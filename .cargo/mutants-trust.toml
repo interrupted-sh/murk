@@ -43,7 +43,31 @@ additional_cargo_test_args = [
 # hanging) still finishes within twice that.
 timeout_multiplier = 2.0
 
+# Equivalent mutants: no test can tell them from the original.
 exclude_re = [
     "impl std::fmt::Debug",
     "impl std::fmt::Display",
+    # An empty read at end of stream already ends in Unreadable; only the broken shortcut is skipped.
+    ': replace > with >= in CatFile::ask$',
+    # --batch asks for the id --batch-check just reported as a blob, so the reply is always "<oid> blob <size>"; the other arms need a race such as a concurrent gc.
+    ": replace match guard kind == \"blob\" with true in VaultReader<'_, F>::blob$",
+    ": replace match guard last == \"missing\" with (true|false) in VaultReader<'_, F>::blob$",
+    # Line number only, as the kind == "blob" guard has the same mutation: same reason as the guards above.
+    "^src/git\\.rs:1636:\\d+: replace == with != in VaultReader<'_, F>::blob$",
+    # If git fails or not all input was written, git lists fewer commits and the length check rejects the result anyway.
+    ': replace \|\| with && in parents_of$',
+    # Line number only, as the length check has the same mutation: rev-list --parents prints full ids for the commit and its parents, so both are valid or invalid together.
+    '^src/git\.rs:1753:\d+: replace && with \|\| in parents_of$',
+    # Only changes when the backoff sleep runs, which is timing only.
+    ': replace > with (<|==|>=) in run_merge_driver_into$',
+    # Line number only because merge_keyed has the same mutation twice: when it matters, check_merge_side refuses any changed legacy side, so the two-way merge against the base gives the same result.
+    '^src/merge\.rs:1151:\d+: replace && with \|\| in merge_keyed$',
+    # Line number only because regenerate_meta has the same mutation twice: the merged vault is signed by the merging key, so unconfirmed_signer is None (and own is Some) or Some(own).
+    '^src/merge\.rs:1341:\d+: replace && with \|\| in regenerate_meta$',
+    # The first attempt also waits up to 25 ms and resets the vault to its own unchanged copy: only the timing changes.
+    ': replace > with >= in save_vault$',
+    # The cfg(not(unix)) branch, not compiled on the Unix runners.
+    ': delete ! in dir_writable$',
+    # For a current load every key branch_removals returns is already in replace_trusted's dropped set, so merging the sets changes nothing.
+    ': replace match guard !current with true in accepted_pin$',
 ]

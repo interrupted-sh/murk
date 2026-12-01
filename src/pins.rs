@@ -2287,10 +2287,406 @@ mod tests {
         with_home(|_| {
             pin_without_copy();
             let held = lock("/proj/.murk").unwrap();
+            // Checked first, so a lock order that lets the request through
+            // fails here instead of blocking on the lock this thread holds.
+            assert_eq!(check_lock_order(), Err(LOCK_ORDER.to_string()));
             eprintln!("ROW R-I5-lockorder:read DECISIVE");
             assert_eq!(read("/proj/.murk"), Err(LOCK_ORDER.to_string()));
             drop(held);
             assert!(read("/proj/.murk").unwrap().is_some());
         });
+    }
+
+    // -- the publish section's lock and its errors --
+
+    /// Sets `MURK_NO_SIGNER_PIN` until dropped. The caller is in [`with_home`].
+    struct PinWritesOff;
+
+    impl PinWritesOff {
+        fn set() -> Self {
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            Self
+        }
+    }
+
+    impl Drop for PinWritesOff {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+        }
+    }
+
+    /// Write a pin file for `vp` that trusts alice, with no sidecar and no
+    /// removal record (so a read copies nothing). Returns the pin file.
+    fn plain_pin(vp: &str) -> PathBuf {
+        let pin = TrustPin {
+            v: PIN_VERSION,
+            vault_id: "id-1".into(),
+            generation: 2,
+            trusted: BTreeSet::from(["age1alice".to_string()]),
+            ..TrustPin::default()
+        };
+        let file = pin_path(vp).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, serde_json::to_string_pretty(&pin).unwrap()).unwrap();
+        file
+    }
+
+    /// Publish an empty vault over `vp` from a fresh snapshot. Returns the
+    /// result, whether this thread held the pin lock in the publish section
+    /// (`None` when the section was not reached), and whether `record` ran.
+    fn publish_once(vp: &str) -> (Result<Publish, String>, Option<bool>, bool) {
+        let snapshot = Snapshot::take(vp, Path::new(vp)).unwrap();
+        publish_snapshot(vp, &snapshot)
+    }
+
+    fn publish_snapshot(
+        vp: &str,
+        snapshot: &Snapshot,
+    ) -> (Result<Publish, String>, Option<bool>, bool) {
+        let held = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = held.clone();
+        test_hooks::set(&test_hooks::UNDER_LOCK, move || {
+            seen.set(Some(check_lock_order().is_err()));
+        });
+        let recorded = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ran = recorded.clone();
+        let record = move |prior: Option<&TrustPin>, _: &crate::git::HeadState, _: Option<&str>| {
+            ran.set(true);
+            TrustPin {
+                v: PIN_VERSION,
+                vault_id: "00112233445566778899aabbccddeeff".into(),
+                ..prior.cloned().unwrap_or_default()
+            }
+        };
+        let staged = crate::vault::stage(Path::new(vp), &crate::testutil::empty_vault()).unwrap();
+        let published = snapshot.publish(staged, Some(record));
+        test_hooks::UNDER_LOCK.with(|h| h.borrow_mut().take());
+        (published, held.get(), recorded.get())
+    }
+
+    #[cfg(unix)]
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Make `dir` read-only until dropped.
+    #[cfg(unix)]
+    struct ReadOnly(PathBuf);
+
+    #[cfg(unix)]
+    impl ReadOnly {
+        fn set(dir: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            Self(dir.to_path_buf())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn a_publish_that_records_the_pin_holds_the_pin_lock() {
+        // The first save of a vault: no pin and no sidecar yet. The pin it
+        // records is written under the lock, so a concurrent writer of the
+        // same pin cannot interleave.
+        with_home(|home| {
+            let vp = old_target(home);
+            let (published, held, recorded) = publish_once(&vp);
+            assert_eq!(published, Ok(Publish::Published));
+            assert_eq!(held, Some(true), "the publish section holds the pin lock");
+            assert!(recorded, "the own-save pin is recorded");
+        });
+    }
+
+    #[test]
+    fn with_pin_writes_off_and_no_pin_a_publish_takes_no_lock_and_records_nothing() {
+        with_home(|home| {
+            let vp = old_target(home);
+            let _off = PinWritesOff::set();
+            let (published, held, recorded) = publish_once(&vp);
+            assert_eq!(published, Ok(Publish::Published));
+            assert_eq!(held, Some(false), "no pin lock without a pin to guard");
+            assert!(!recorded, "MURK_NO_SIGNER_PIN records no pin");
+            assert_eq!(read(&vp).unwrap(), None, "no pin was written");
+        });
+    }
+
+    #[test]
+    fn with_pin_writes_off_a_publish_over_an_existing_pin_holds_its_lock() {
+        // Another process may still write the pin (a revocation), so the
+        // publish checks it under the lock even though it writes no pin.
+        with_home(|home| {
+            let vp = old_target(home);
+            plain_pin(&vp);
+            let _off = PinWritesOff::set();
+            let (published, held, recorded) = publish_once(&vp);
+            assert_eq!(published, Ok(Publish::Published));
+            assert_eq!(held, Some(true));
+            assert!(!recorded);
+        });
+    }
+
+    #[test]
+    fn a_pin_directory_lost_after_the_snapshot_makes_the_publish_decide_again() {
+        // The snapshot read a pin; before the publish, the pin directory
+        // stops being usable (HOME is no longer absolute; a repository
+        // starting to track the directory does the same). The publish
+        // writes nothing and asks the caller to decide again, without the
+        // pin, instead of failing on a lock it no longer needs.
+        with_home(|home| {
+            let vp = old_target(home);
+            plain_pin(&vp);
+            let snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
+            assert!(snapshot.pin().is_some());
+            unsafe { std::env::set_var("HOME", "") };
+            let (published, _, recorded) = publish_snapshot(&vp, &snapshot);
+            unsafe { std::env::set_var("HOME", home) };
+            assert_eq!(published, Ok(Publish::TrustChanged));
+            assert!(!recorded);
+            assert_eq!(std::fs::read(&vp).unwrap(), b"old", "nothing was written");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_pin_directory_that_holds_a_pin_refuses_the_publish() {
+        if running_as_root() {
+            return;
+        }
+        with_home(|home| {
+            let vp = old_target(home);
+            let pin_file = plain_pin(&vp);
+            let _ro = ReadOnly::set(pin_file.parent().unwrap());
+            let (published, held, _) = publish_once(&vp);
+            let err = published.unwrap_err();
+            assert!(err.contains("is read-only"), "{err}");
+            assert!(err.contains("Nothing was written"), "{err}");
+            assert!(err.contains("Run murk with a writable HOME"), "{err}");
+            assert_eq!(held, None, "the publish section was not reached");
+            assert_eq!(std::fs::read(&vp).unwrap(), b"old");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_lock_file_in_a_writable_pin_directory_is_blamed() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        with_home(|home| {
+            let vp = old_target(home);
+            let pin_file = plain_pin(&vp);
+            let lock_file = pin_file.with_extension("lock");
+            std::fs::write(&lock_file, b"").unwrap();
+            std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o400)).unwrap();
+            let (published, _, _) = publish_once(&vp);
+            let err = published.unwrap_err();
+            assert!(
+                err.contains("The lock file in the trust pin directory")
+                    && err.contains("does not open for writing"),
+                "{err}"
+            );
+            assert!(
+                err.contains("Make the lock file writable, or delete it"),
+                "{err}"
+            );
+            assert!(!err.contains("is read-only"), "{err}");
+            assert_eq!(std::fs::read(&vp).unwrap(), b"old");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_error_that_is_not_read_only_fails_the_publish_as_it_is() {
+        // The lock file is a symlink, which murk never follows. That is not
+        // a read-only directory: the error is the open error, and nothing
+        // is published.
+        with_home(|home| {
+            let vp = old_target(home);
+            let pin_file = plain_pin(&vp);
+            let lock_file = pin_file.with_extension("lock");
+            std::os::unix::fs::symlink(Path::new(home).join("elsewhere"), &lock_file).unwrap();
+            let (published, held, _) = publish_once(&vp);
+            let err = published.unwrap_err();
+            assert!(err.starts_with("cannot open "), "{err}");
+            assert!(!err.contains("read-only"), "{err}");
+            assert!(!err.contains("MURK_NO_SIGNER_PIN"), "{err}");
+            assert_eq!(held, None);
+            assert_eq!(std::fs::read(&vp).unwrap(), b"old");
+        });
+    }
+
+    #[test]
+    fn a_target_that_exists_but_cannot_be_read_is_an_error_not_missing() {
+        // Read as missing, a publish would replace a file it never read.
+        with_home(|home| {
+            let dir = Path::new(home).join("work");
+            std::fs::create_dir_all(dir.join(".murk")).unwrap();
+            let vp = dir.join(".murk");
+            let err = Snapshot::take(vp.to_str().unwrap(), &vp)
+                .err()
+                .expect("an unreadable target is an error");
+            assert!(err.starts_with("cannot read "), "{err}");
+        });
+    }
+
+    #[test]
+    fn a_pin_that_exists_but_cannot_be_read_is_an_error_not_missing() {
+        with_home(|_| {
+            let file = pin_path("/proj/.murk").unwrap();
+            std::fs::create_dir_all(&file).unwrap();
+            let err = read("/proj/.murk").unwrap_err();
+            assert!(err.starts_with("cannot read trust pin "), "{err}");
+        });
+    }
+
+    #[test]
+    fn a_sidecar_without_its_pin_that_records_nothing_applies_to_nothing() {
+        with_home(|home| {
+            let dir = Path::new(home).join("proj");
+            std::fs::create_dir_all(&dir).unwrap();
+            let vault_file = dir.join(".murk");
+            let vp = vault_file.to_str().unwrap();
+            let mut vault = crate::testutil::empty_vault();
+            vault.vault_id = "00112233445566778899aabbccddeeff".into();
+            std::fs::write(&vault_file, serde_json::to_string(&vault).unwrap()).unwrap();
+            let pin_file = pin_path(vp).unwrap();
+            std::fs::create_dir_all(pin_file.parent().unwrap()).unwrap();
+            let sidecar = Sidecar {
+                vault_id: vault.vault_id.clone(),
+                path: ".murk".into(),
+                ..Sidecar::default()
+            };
+            std::fs::write(
+                sidecar_path(&pin_file),
+                serde_json::to_string(&sidecar).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(read(vp).unwrap(), None, "the load is a first use");
+        });
+    }
+
+    #[test]
+    fn peek_sidecars_lists_only_sidecars_whose_pin_records_the_same_vault() {
+        with_home(|_| {
+            let dir = pin_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let put = |hash: &str, pin_id: &str, sidecar_id: &str| {
+                let pin = TrustPin {
+                    v: PIN_VERSION,
+                    vault_id: pin_id.into(),
+                    ..TrustPin::default()
+                };
+                let sidecar = Sidecar {
+                    vault_id: sidecar_id.into(),
+                    ..Sidecar::default()
+                };
+                std::fs::write(
+                    dir.join(format!("{hash}.json")),
+                    serde_json::to_string(&pin).unwrap(),
+                )
+                .unwrap();
+                std::fs::write(
+                    dir.join(format!("{hash}.lineage.json")),
+                    serde_json::to_string(&sidecar).unwrap(),
+                )
+                .unwrap();
+            };
+            put("same", "id-1", "id-1");
+            put("other", "id-1", "id-2");
+            put("unnamed", "", "");
+            let found: Vec<PathBuf> = peek_sidecars().into_iter().map(|(p, _)| p).collect();
+            assert_eq!(found, vec![dir.join("same.json")]);
+        });
+    }
+
+    #[test]
+    fn remove_deletes_a_pin_that_has_no_sidecar() {
+        with_home(|_| {
+            let file = pin_without_copy();
+            assert_eq!(remove(&file), Ok(()));
+            assert!(!file.exists());
+        });
+    }
+
+    #[test]
+    fn remove_reports_a_pin_it_cannot_delete() {
+        with_home(|_| {
+            let file = pin_path("/proj/.murk").unwrap();
+            std::fs::create_dir_all(file.join("inside")).unwrap();
+            let err = remove(&file).unwrap_err();
+            assert!(err.starts_with("cannot remove "), "{err}");
+            assert!(file.exists());
+        });
+    }
+
+    #[test]
+    fn tracked_in_names_the_file_git_tracks() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = crate::testutil::real_path(repo.path());
+        let git = |args: &[&str]| {
+            let ok = crate::git::git_command()
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let dir = root.join("home").join("signer-pins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pin.json"), "{}").unwrap();
+        assert!(tracked_in(&dir).is_none(), "nothing is tracked yet");
+        git(&["add", "--", "home/signer-pins/pin.json"]);
+        match tracked_in(&dir) {
+            Some(Committed::Tracked(file)) => {
+                assert_eq!(file, dir.join("pin.json").display().to_string());
+            }
+            _ => panic!("git tracks pin.json"),
+        }
+    }
+
+    #[test]
+    fn tracked_in_passes_on_what_a_failing_git_said() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = crate::testutil::real_path(repo.path());
+        std::fs::write(root.join(".git"), "gitdir: does-not-exist\n").unwrap();
+        let dir = root.join("signer-pins");
+        std::fs::create_dir_all(&dir).unwrap();
+        match tracked_in(&dir) {
+            Some(Committed::Unknown(said)) => {
+                assert!(said.iter().any(|l| l.starts_with("fatal: ")), "{said:?}");
+            }
+            _ => panic!("a failing git is an unknown answer"),
+        }
+    }
+
+    #[test]
+    fn backoff_late_in_a_save_waits_up_to_400_ms() {
+        // Eight waits drawn from 0..=400 ms add up to less than 100 ms with
+        // a probability below 1e-9.
+        let start = std::time::Instant::now();
+        for _ in 0..8 {
+            backoff(PUBLISH_ATTEMPTS);
+        }
+        let waited = start.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_millis(100),
+            "{waited:?}"
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(8 * 400 + 2000),
+            "{waited:?}"
+        );
     }
 }

@@ -4534,4 +4534,566 @@ mod tests {
         assert!(pin.grants.is_empty(), "pin.grants: {:?}", pin.grants);
         assert!(pin.sidecar.revoked_grants_seen.is_empty());
     }
+
+    // The tests below hold guards the trust profile's mutation run found
+    // unheld: each assertion fails on a mutant of the named guard.
+
+    /// Run `f` with HOME at a fresh scratch directory, so neither git nor the
+    /// pins read this machine's own configuration.
+    fn in_scratch_home<T>(f: impl FnOnce() -> T) -> T {
+        let _lock = crate::testutil::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        unsafe {
+            std::env::remove_var("MURK_NO_SIGNER_PIN");
+            std::env::remove_var("MURK_TRUSTED_SIGNERS");
+            std::env::remove_var(EXPECTED_VAULT_VAR);
+        }
+        f()
+    }
+
+    /// A valid vault file `name` in `root` carrying the vault id `id`.
+    fn write_vault_file(root: &std::path::Path, name: &str, id: &str) {
+        let mut v = crate::testutil::empty_vault();
+        v.recipients = vec![crate::testutil::generate_keypair().1];
+        v.vault_id = id.into();
+        crate::vault::write(&root.join(name), &v).unwrap();
+    }
+
+    fn git_at(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = crate::git::git_command()
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "murk test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "murk test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// An empty repository on `main`, and its canonical root.
+    fn scratch_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::testutil::real_path(tmp.path());
+        git_at(&root, &["init", "-q", "-b", "main"]);
+        (tmp, root)
+    }
+
+    /// Commit `contents` as the file `name` and return the commit id.
+    fn commit_file(root: &std::path::Path, name: &str, contents: &str) -> String {
+        std::fs::write(root.join(name), contents).unwrap();
+        git_at(root, &["add", "--", name]);
+        git_at(root, &["commit", "-q", "-m", "save"]);
+        git_at(root, &["rev-parse", "HEAD"])
+    }
+
+    /// A vault file that lists `recipients` and nothing else; `n` tells two
+    /// such files with the same recipients apart.
+    fn recipients_file(recipients: &[&str], n: u32) -> String {
+        serde_json::json!({ "recipients": recipients, "n": n }).to_string()
+    }
+
+    #[test]
+    fn revocation_ids_are_listed_and_escaped_in_what_a_user_reads() {
+        let ids = vec!["r1".to_string(), "r\n2".to_string()];
+        assert_eq!(show_ids(ids.iter()), "r1, r\\n2");
+        assert_eq!(show_ids(std::iter::empty()), "");
+        let case = Case::new(&[A, B], 3, A);
+        for refusal in [
+            Refusal::RevokedGrant {
+                key: B.into(),
+                ids: ids.clone(),
+            },
+            Refusal::RevokedGrantRecipient {
+                key: B.into(),
+                ids: ids.clone(),
+            },
+        ] {
+            let message = refusal_message(".murk", &refusal, &case.loaded(), None);
+            assert!(message.contains("(revocation ids r1, r\\n2)"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_load_is_current_only_as_the_next_state_this_machine_accepts() {
+        let main = HeadState::Branch("main".into());
+        let other = HeadState::Branch("other".into());
+        let on_main = super::accepted_pin(
+            &Case::new(&[A], 3, A).loaded(),
+            None,
+            Acceptance::Load,
+            &main,
+            None,
+        );
+        let current = |generation: u64, pin: Option<&TrustPin>, head: &HeadState| {
+            is_current(&Case::new(&[A], generation, A).vault, pin, head)
+        };
+        // No trust decision, no pin to be behind.
+        assert!(current(1, None, &HeadState::Detached));
+        // A pin that holds no trust decision (the downgrade bit alone) is
+        // none either, on every kind of checkout.
+        let undecided = TrustPin {
+            v: pins::PIN_VERSION,
+            was_signed: true,
+            ..TrustPin::default()
+        };
+        for head in [&main, &HeadState::Detached, &HeadState::NotARepo] {
+            assert!(current(0, Some(&undecided), head), "{head:?}");
+        }
+        // With one: the next state of an accepted branch is current; the
+        // generation already accepted, a branch never accepted here and a
+        // detached HEAD are history.
+        assert!(current(4, Some(&on_main), &main));
+        assert!(current(4, Some(&on_main), &HeadState::NotARepo));
+        assert!(!current(3, Some(&on_main), &main));
+        assert!(!current(4, Some(&on_main), &other));
+        assert!(!current(4, Some(&on_main), &HeadState::Detached));
+        // A murk 0.13 vault has no order: every load of one is current until
+        // this machine has seen 0.14's counter or id, and history after.
+        let old = pre_upgrade(&[A], A);
+        let legacy = accepted_pin(&old.loaded(), None, false);
+        assert_eq!((legacy.generation, legacy.vault_id.as_str()), (0, ""));
+        assert!(is_current(&old.vault, Some(&legacy), &HeadState::NotARepo));
+        assert!(!is_current(
+            &old.vault,
+            Some(&on_main),
+            &HeadState::NotARepo
+        ));
+    }
+
+    #[test]
+    fn a_header_vault_id_is_derived_for_a_0_13_file_only() {
+        let old = pre_upgrade(&[A], A).vault;
+        assert_ne!(header_vault_id(&old), "");
+        assert_eq!(header_vault_id(&old), crate::save::derived_vault_id(&old));
+        let current = Case::new(&[A], 3, A).vault;
+        assert_eq!(header_vault_id(&current), current.vault_id);
+        // A counter with no id is no murk 0.13 file: it has no id.
+        let mut stripped = current;
+        stripped.vault_id.clear();
+        assert_eq!(header_vault_id(&stripped), "");
+    }
+
+    #[test]
+    fn the_shared_vault_id_message_names_every_other_path_once() {
+        let message = |others: &[&str], retired_by: Option<&str>| {
+            let others: Vec<String> = others.iter().map(|o| (*o).to_string()).collect();
+            let retired_by = retired_by.map(str::to_string);
+            shared_vault_id_message("prod.murk", &others, retired_by.as_ref())
+        };
+        // The one other path is the one this machine trusts the vault at.
+        let only = message(&["staging.murk"], Some("staging.murk"));
+        assert!(
+            only.contains("this machine trusts that vault at staging.murk only"),
+            "{only}"
+        );
+        assert!(
+            only.contains("use staging.murk, or review both files and run `murk trust --vault prod.murk --shares-identity-with staging.murk` to trust the vault at prod.murk instead"),
+            "{only}"
+        );
+        // Another path as well: both are named, and the first is the one the
+        // command offers.
+        let retired = message(&["a.murk"], Some("b.murk"));
+        assert!(
+            retired.contains("has the same vault id as a.murk, b.murk. murk cannot tell"),
+            "{retired}"
+        );
+        assert!(
+            retired.ends_with("--shares-identity-with a.murk`"),
+            "{retired}"
+        );
+        assert!(!retired.contains("trusts that vault at"), "{retired}");
+        // A path that is in both lists is named once.
+        let both = message(&["a.murk", "b.murk"], Some("b.murk"));
+        assert!(
+            both.contains("has the same vault id as a.murk, b.murk. murk cannot tell"),
+            "{both}"
+        );
+        // With no retiring path, the others only.
+        let plain = message(&["a.murk", "b.murk"], None);
+        assert!(
+            plain.contains("has the same vault id as a.murk, b.murk. murk cannot tell"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn an_unsigned_refusal_says_what_the_unsigned_vault_changes() {
+        let case = Case::new(&[A, B], 3, A);
+        let message = |refusal: Refusal| {
+            unsigned_refusal_message("v.murk", &refusal, &case.loaded(), "\nCHANGES", "REVIEW")
+        };
+        let tail = "nothing shows who made this change\nCHANGES\nmurk does not encrypt to it until you accept it\nREVIEW";
+        assert_eq!(
+            message(Refusal::UnsignedRecipient { key: B.into() }),
+            format!(
+                "vault v.murk is unsigned and lists {}, a recipient this machine has not accepted — {tail}",
+                label(&case.names, B)
+            )
+        );
+        assert_eq!(
+            message(Refusal::UnsignedGrant { key: B.into() }),
+            format!(
+                "vault v.murk is unsigned and carries an agent grant for {}, which this machine has not accepted — {tail}",
+                crate::truncate_pubkey(B)
+            )
+        );
+        assert_eq!(
+            message(Refusal::UnsignedGroupChange {
+                group: "ops".into()
+            }),
+            format!("vault v.murk is unsigned and changes the membership of group ops — {tail}")
+        );
+        assert_eq!(
+            message(Refusal::UnsignedNotYetTrusted),
+            "vault v.murk is unsigned, and this machine has not accepted it yet — nothing shows who wrote it\nCHANGES\nREVIEW"
+        );
+    }
+
+    #[test]
+    fn a_removed_key_message_tells_a_replay_from_a_possible_re_add() {
+        let case = Case::new(&[A, B], 5, A);
+        let message =
+            |found: u64| removed_key_message("v.murk", &case.loaded(), B, 5, found, false);
+        let replay = "its generation 5 is not newer — an older revision may have been replayed";
+        let re_add = "This revision (generation 6) may re-add them on purpose";
+        for found in [4, 5] {
+            let said = message(found);
+            assert!(said.contains("is not newer"), "{found}: {said}");
+            assert!(
+                !said.contains("may re-add them on purpose"),
+                "{found}: {said}"
+            );
+        }
+        assert!(message(5).contains(replay));
+        let newer = message(6);
+        assert!(newer.contains(re_add), "{newer}");
+        assert!(!newer.contains("not newer"), "{newer}");
+    }
+
+    #[test]
+    fn a_merge_side_re_adds_a_removed_key_only_by_listing_it_above_the_removal() {
+        let pin = TrustPin {
+            v: pins::PIN_VERSION,
+            removed: BTreeMap::from([(B.to_string(), 4)]),
+            removed_on: BTreeMap::from([(B.to_string(), BTreeSet::from(["main".to_string()]))]),
+            branches: BTreeMap::from([("main".to_string(), 4), ("old".to_string(), 3)]),
+            ..TrustPin::default()
+        };
+        let side = |recipients: &[&str], generation: u64| vault(recipients, generation);
+        let merged = side(&[A, B], 9);
+        // `old` was accepted before the removal reached it.
+        let old = Checkout::at(HeadState::Branch("old".into()));
+        let kept =
+            |sides: &[&types::Vault]| removed_key_kept_by_merge(Some(&pin), &merged, sides, &old);
+        let still = Some((B.to_string(), 4));
+        // A side numbered at the removal is not above it, even listing the key.
+        assert_eq!(kept(&[&side(&[A, B], 4)]), still);
+        // Above it, a side that lists the key brings it back.
+        assert_eq!(kept(&[&side(&[B], 5)]), None);
+        assert_eq!(kept(&[&side(&[A, B], 5), &side(&[A], 9)]), None);
+        // Above it, a side that lists others only does not.
+        assert_eq!(kept(&[&side(&[A], 9)]), still);
+    }
+
+    #[test]
+    fn a_load_on_a_branch_records_the_removals_of_keys_the_pin_trusts_only() {
+        let main = HeadState::Branch("main".into());
+        let feature = HeadState::Branch("feature".into());
+        let none = BTreeSet::new();
+        let both = Case::new(&[A, B], 1, A);
+        let accept = |case: &Case, prior: &TrustPin, how, head: &HeadState, commit: &str| {
+            super::accepted_pin(&case.loaded(), Some(prior), how, head, Some(commit))
+        };
+        // main and feature both accepted {A, B} at generation 1.
+        let pin = super::accepted_pin(&both.loaded(), None, Acceptance::Load, &main, Some("c1"));
+        let trust = Acceptance::Trust {
+            reset_counter: false,
+            readmit: &none,
+        };
+        let pin = accept(&both, &pin, trust, &feature, "c1");
+        assert_eq!(
+            pin.sidecar.members_at_mark.get("feature"),
+            Some(&BTreeSet::from([A.to_string(), B.to_string()]))
+        );
+
+        // Another save on main (generation 3) leaves feature's next state,
+        // generation 2, behind the overall mark. When that state drops B,
+        // whom the pin trusts, B is recorded removed, at that load's commit.
+        let saved = accept(
+            &Case::new(&[A, B], 3, A),
+            &pin,
+            Acceptance::OwnSave { before: None },
+            &main,
+            "c2",
+        );
+        let dropped = Case::new(&[A], 2, A);
+        let after = accept(&dropped, &saved, Acceptance::Load, &feature, "c3");
+        assert_eq!(after.removed.get(B), Some(&2));
+        assert_eq!(
+            after.removed_at_commit.get(B).map(String::as_str),
+            Some("c3")
+        );
+
+        // When B was removed on main already (so the pin does not trust B),
+        // feature's load that lacks B records nothing: the removal stays
+        // recorded where and when it was.
+        let removed = accept(
+            &Case::new(&[A], 2, A),
+            &pin,
+            Acceptance::OwnSave { before: None },
+            &main,
+            "c2",
+        );
+        assert!(!removed.trusted.contains(B));
+        assert_eq!(removed.removed.get(B), Some(&2));
+        let after = accept(&dropped, &removed, Acceptance::Load, &feature, "c3");
+        assert_eq!(after.removed, removed.removed);
+        assert_eq!(
+            after.removed_at_commit.get(B).map(String::as_str),
+            Some("c2"),
+            "{:?}",
+            after.removed_at_commit
+        );
+    }
+
+    #[test]
+    fn a_merge_ancestor_of_a_removed_signer_or_another_vault_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let mut pin = pin_for(&Case::new(&[A, B], 3, A));
+        pin.trusted.remove(B);
+        pin.removed.insert(B.into(), 5);
+        let mine = Case::new(&[A], 6, A);
+        let judge = |ancestor: &Case, sides: [&types::Vault; 2]| {
+            with_pin(path, &pin, || {
+                ancestor_verdict(path, &ancestor.loaded(), sides)
+            })
+        };
+        // Signed by B before B's removal: a removed member's history never
+        // decides a merge.
+        assert_eq!(
+            judge(&Case::new(&[A, B], 2, B), [&mine.vault, &mine.vault]),
+            Ok(Verdict::Refused(Refusal::RemovedKey {
+                key: B.into(),
+                removed_at: 5,
+                found: 2,
+                signer: true,
+                unchecked: None,
+            }))
+        );
+        // The same ancestor signed by a trusted member decides it.
+        let own = Case::new(&[A], 2, A);
+        assert_eq!(
+            judge(&own, [&mine.vault, &mine.vault]),
+            Ok(Verdict::Trusted)
+        );
+        // A side that is another vault: refused, whichever side it is.
+        let mut other = mine.vault.clone();
+        other.vault_id = "ffeeddccbbaa99887766554433221100".into();
+        let refused = Ok(Verdict::Refused(Refusal::OtherVault {
+            pinned: other.vault_id.clone(),
+            found: own.vault.vault_id.clone(),
+        }));
+        assert_eq!(judge(&own, [&mine.vault, &other]), refused);
+        assert_eq!(judge(&own, [&other, &mine.vault]), refused);
+        // A murk 0.13 side has no id to be another vault by.
+        let mut legacy = mine.vault.clone();
+        legacy.vault_id.clear();
+        assert_eq!(judge(&own, [&legacy, &mine.vault]), Ok(Verdict::Trusted));
+        assert_eq!(judge(&own, [&mine.vault, &legacy]), Ok(Verdict::Trusted));
+    }
+
+    #[test]
+    fn git_history_is_asked_only_on_a_marked_branch_that_lacks_a_recorded_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let head = dir.path().join(".git/HEAD");
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let pin = TrustPin {
+            v: pins::PIN_VERSION,
+            removed: BTreeMap::from([(B.to_string(), 5)]),
+            removed_on: BTreeMap::from([(B.to_string(), BTreeSet::from(["main".to_string()]))]),
+            branches: BTreeMap::from([("main".to_string(), 5), ("side".to_string(), 3)]),
+            ..TrustPin::default()
+        };
+        let unchecked = |branch: &str, pin: &TrustPin| {
+            std::fs::write(&head, format!("ref: refs/heads/{branch}\n")).unwrap();
+            Checkout::of(path, Some(pin)).history_unchecked(pin, B)
+        };
+        // `side` is marked and the removal is not recorded on it; with no
+        // commit recorded for the removal, git cannot tell, and says so.
+        assert_eq!(
+            unchecked("side", &pin),
+            Some(crate::git::HistoryCheck::Gone)
+        );
+        // Recorded on `main` by name: git is not asked.
+        assert_eq!(unchecked("main", &pin), None);
+        // A branch this machine has no mark for: its `before` set decides.
+        assert_eq!(unchecked("fresh", &pin), None);
+        // A key not recorded as removed: nothing to ask about.
+        let kept = TrustPin {
+            removed: BTreeMap::new(),
+            ..pin.clone()
+        };
+        assert_eq!(unchecked("side", &kept), None);
+    }
+
+    #[test]
+    fn a_removal_is_held_by_a_recorded_branch_tip_only_when_its_vault_drops_the_key() {
+        in_scratch_home(|| {
+            let on = BTreeSet::from(["main".to_string()]);
+            let pin_at = |commit: &str| TrustPin {
+                v: pins::PIN_VERSION,
+                removed_at_commit: BTreeMap::from([(B.to_string(), commit.to_string())]),
+                ..TrustPin::default()
+            };
+
+            // The removal commit lists B, and so does the tip of `main`, a
+            // later commit: the tip holds no removal, and the history shows
+            // no drop.
+            let (_keep, root) = scratch_repo();
+            let vault_file = root.join(".murk");
+            let c = commit_file(&root, ".murk", &recipients_file(&[A, B], 1));
+            commit_file(&root, ".murk", &recipients_file(&[A, B], 2));
+            assert_eq!(
+                removal_in_history(&vault_file, &pin_at(&c), B, &on),
+                crate::git::HistoryCheck::NotFound
+            );
+
+            // The tip of `main` drops B, but a revision between it and the
+            // removal commit is not a vault: the tip holds the removal
+            // without a walk of the history, which could not tell.
+            let (_keep, root) = scratch_repo();
+            let vault_file = root.join(".murk");
+            let c = commit_file(&root, ".murk", &recipients_file(&[A, B], 1));
+            commit_file(&root, ".murk", "this is not a vault");
+            commit_file(&root, ".murk", &recipients_file(&[A], 3));
+            git_at(&root, &["checkout", "-q", "-b", "side"]);
+            assert_eq!(
+                removal_in_history(&vault_file, &pin_at(&c), B, &on),
+                crate::git::HistoryCheck::Found
+            );
+            assert_eq!(
+                removal_in_history(&vault_file, &pin_at(&c), B, &BTreeSet::new()),
+                crate::git::HistoryCheck::Unreadable
+            );
+        });
+    }
+
+    #[test]
+    fn a_vault_id_shared_by_a_tracked_file_warns_when_the_pin_holds_it_here_and_refuses_otherwise()
+    {
+        in_scratch_home(|| {
+            let (_keep, root) = scratch_repo();
+            let id = "00112233445566778899aabbccddeeff";
+            for name in [".murk", "copy.murk"] {
+                write_vault_file(&root, name, id);
+            }
+            git_at(&root, &["add", "--", ".murk", "copy.murk"]);
+            let path = root.join(".murk");
+            let path = path.to_str().unwrap();
+            let pinned = |v: u32, vault_id: &str| TrustPin {
+                v,
+                vault_id: vault_id.into(),
+                trusted: BTreeSet::from([A.to_string()]),
+                ..TrustPin::default()
+            };
+            let shared = |pin: Option<&TrustPin>| shared_identity(path, id, pin, None);
+            let copy = vec!["copy.murk".to_string()];
+
+            let here = shared(Some(&pinned(pins::PIN_VERSION, id)));
+            assert_eq!(
+                (here.warned.clone(), here.refused.clone()),
+                (copy.clone(), vec![])
+            );
+            assert!(!here.refuses());
+            // A pin that records another vault, no id, or a format from
+            // before ids does not hold this vault here.
+            for pin in [
+                Some(pinned(
+                    pins::PIN_VERSION,
+                    "ffeeddccbbaa99887766554433221100",
+                )),
+                Some(pinned(pins::PIN_VERSION, "")),
+                Some(pinned(pins::PIN_VERSION - 1, id)),
+                None,
+            ] {
+                let there = shared(pin.as_ref());
+                assert_eq!(
+                    (there.warned.clone(), there.refused.clone()),
+                    (vec![], copy.clone()),
+                    "{pin:?}"
+                );
+                assert!(there.refuses());
+            }
+            // The path the user named with `--shares-identity-with` warns.
+            let named = shared_identity(path, id, None, Some("copy.murk"));
+            assert_eq!((named.warned, named.refused), (copy, vec![]));
+        });
+    }
+
+    #[test]
+    fn another_paths_pin_refuses_only_while_its_file_is_tracked_and_never_across_repositories() {
+        in_scratch_home(|| {
+            let id = "00112233445566778899aabbccddeeff";
+            let (_keep, root) = scratch_repo();
+            for name in [".murk", "b.murk", "c.murk"] {
+                write_vault_file(&root, name, id);
+            }
+            git_at(&root, &["add", "--", ".murk", "b.murk", "c.murk"]);
+            let abs = |repo: &std::path::Path, name: &str| repo.join(name).display().to_string();
+            let pin = |vault_id: &str, siblings: &[&str]| {
+                let mut pin = TrustPin {
+                    v: pins::PIN_VERSION,
+                    vault_id: vault_id.into(),
+                    trusted: BTreeSet::from([A.to_string()]),
+                    ..TrustPin::default()
+                };
+                pin.sidecar.identity_siblings = siblings.iter().map(|s| (*s).to_string()).collect();
+                pin
+            };
+            let this = abs(&root, ".murk");
+            let mine = pin(id, &[]);
+
+            // This machine trusts the vault at b.murk too: it holds `b.murk`
+            // as the vault's path, so `.murk` is refused for it, while
+            // `c.murk` (no pin of its own) only warns.
+            pins::write(&abs(&root, "b.murk"), &pin(id, &[])).unwrap();
+            let shared = shared_identity(&this, id, Some(&mine), None);
+            assert_eq!(shared.refused, vec!["b.murk".to_string()]);
+            assert_eq!(shared.warned, vec!["c.murk".to_string()]);
+            assert_eq!(shared.retired_by, None);
+
+            // A sidecar in another repository, or for another vault, that
+            // names this path among its identity siblings retires nothing
+            // here.
+            let (_other_keep, other) = scratch_repo();
+            std::fs::write(other.join("staging.murk"), "{}").unwrap();
+            pins::write(&abs(&other, "staging.murk"), &pin(id, &[".murk"])).unwrap();
+            let shared = shared_identity(&this, id, Some(&mine), None);
+            assert_eq!(shared.retired_by, None);
+            let elsewhere = "ffeeddccbbaa99887766554433221100";
+            pins::write(&abs(&root, "c.murk"), &pin(elsewhere, &[".murk"])).unwrap();
+            let shared = shared_identity(&this, id, Some(&mine), None);
+            assert_eq!(shared.retired_by, None);
+
+            // In this repository, for this vault, it does.
+            pins::write(&abs(&root, "c.murk"), &pin(id, &[".murk"])).unwrap();
+            let shared = shared_identity(&this, id, Some(&mine), None);
+            assert_eq!(shared.retired_by.as_deref(), Some("c.murk"));
+            assert!(shared.refuses());
+        });
+    }
 }
