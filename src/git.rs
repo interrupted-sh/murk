@@ -2790,4 +2790,352 @@ mod tests {
 
         assert_eq!(sibling_worktrees(&evil), Vec::<PathBuf>::new());
     }
+
+    // ── vault history walk ──
+
+    /// The key the walk looks for in these fixtures.
+    const WALK_KEY: &str = "age1walkkey";
+
+    /// Whether vault JSON `bytes` lists [`WALK_KEY`], as the trust code asks.
+    fn lists_walk_key(bytes: &[u8]) -> Option<bool> {
+        let vault: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let recipients = vault.get("recipients")?.as_array()?;
+        Some(recipients.iter().any(|r| r.as_str() == Some(WALK_KEY)))
+    }
+
+    /// A vault file whose recipients do or do not list [`WALK_KEY`];
+    /// `salt` makes the blob distinct.
+    fn walk_vault(listed: bool, salt: &str) -> String {
+        let recipients = if listed {
+            format!("[\"{WALK_KEY}\", \"age1other\"]")
+        } else {
+            "[\"age1other\"]".to_string()
+        };
+        format!("{{\"recipients\": {recipients}, \"salt\": \"{salt}\"}}\n")
+    }
+
+    fn head_of_repo(dir: &Path) -> String {
+        git_output(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// Replace the working tree entry at `rel` (file or directory) with a
+    /// file holding `contents`, commit everything, and return the commit.
+    fn commit_file(dir: &Path, rel: &str, contents: &str) -> String {
+        let path = dir.join(rel);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        if let Some(parent) = path.parent() {
+            if parent.is_file() {
+                std::fs::remove_file(parent).unwrap();
+            }
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, contents).unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-q", "-m", rel]);
+        head_of_repo(dir)
+    }
+
+    /// Replace the working tree entry at `rel` with a directory holding one
+    /// file, commit, and return the commit.
+    fn commit_dir(dir: &Path, rel: &str) -> String {
+        let path = dir.join(rel);
+        if path.is_file() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("x"), "x\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-q", "-m", rel]);
+        head_of_repo(dir)
+    }
+
+    /// The object id of `spec` (`<commit>:<path>`).
+    fn object_id(dir: &Path, spec: &str) -> String {
+        git_output(dir, &["rev-parse", spec]).unwrap()
+    }
+
+    fn walk_repo(tmp: &tempfile::TempDir) -> PathBuf {
+        init_repo_with_commit(&tmp.path().join("repo"))
+    }
+
+    #[test]
+    fn branch_tip_is_the_branch_commit_and_none_for_no_such_branch() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let first = head_of_repo(&dir);
+        git_in(&dir, &["branch", "removal"]);
+        commit_file(&dir, "later", "x\n");
+        assert_eq!(branch_tip(&dir, "removal"), Some(first));
+        assert_eq!(branch_tip(&dir, "deleted"), None);
+    }
+
+    #[test]
+    fn vault_at_commit_reads_the_file_at_a_full_commit_id_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let committed = walk_vault(true, "a");
+        let at = commit_file(&dir, "v.murk", &committed);
+        commit_file(&dir, "v.murk", &walk_vault(false, "b"));
+        let vault = dir.join("v.murk");
+        assert_eq!(
+            vault_at_commit(&vault, &at),
+            Some(committed.into_bytes()),
+            "the vault as committed then, not as it is now"
+        );
+        // Only a full commit id: a ref name or short id could name another
+        // commit than the one recorded.
+        assert_eq!(vault_at_commit(&vault, "HEAD"), None);
+        assert_eq!(vault_at_commit(&vault, &at[..12]), None);
+    }
+
+    #[test]
+    fn a_recorded_commit_that_is_not_a_full_id_is_gone() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        commit_file(&dir, "v.murk", &walk_vault(false, "b"));
+        let vault = dir.join("v.murk");
+        assert_eq!(
+            vault_history_drops(&vault, &since, lists_walk_key),
+            HistoryCheck::Found
+        );
+        // A short id names the same commit here, but is not what was recorded.
+        assert_eq!(
+            vault_history_drops(&vault, &since[..12], lists_walk_key),
+            HistoryCheck::Gone
+        );
+    }
+
+    #[test]
+    fn a_revision_where_the_vault_is_a_directory_does_not_hide_an_older_drop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        commit_file(&dir, "v.murk", &walk_vault(false, "b"));
+        commit_dir(&dir, "v.murk");
+        commit_file(&dir, "v.murk", &walk_vault(false, "c"));
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Found,
+            "the revision that is not a file is unreadable, and the walk reads on"
+        );
+    }
+
+    #[test]
+    fn a_revision_where_the_vault_or_its_directory_is_not_a_file_is_unreadable_not_partial() {
+        // A partial clone's promisor remote is configured: a revision counted
+        // as a missing download would answer Partial, and a fetch would be
+        // offered that cannot help.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        git_in(&dir, &["config", "remote.origin.promisor", "true"]);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        commit_dir(&dir, "v.murk");
+        commit_file(&dir, "v.murk", &walk_vault(true, "b"));
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Unreadable,
+            "the vault is a directory"
+        );
+
+        let since = commit_file(&dir, "sub/v.murk", &walk_vault(true, "c"));
+        commit_file(&dir, "sub", "x\n");
+        commit_file(&dir, "sub/v.murk", &walk_vault(true, "d"));
+        assert_eq!(
+            vault_history_drops(&dir.join("sub").join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Unreadable,
+            "the vault's directory is a file"
+        );
+    }
+
+    #[test]
+    fn a_revision_where_the_vault_directory_is_a_file_does_not_hide_an_older_drop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "sub/v.murk", &walk_vault(true, "a"));
+        commit_file(&dir, "sub/v.murk", &walk_vault(false, "b"));
+        commit_file(&dir, "sub", "x\n");
+        commit_file(&dir, "sub/v.murk", &walk_vault(false, "c"));
+        assert_eq!(
+            vault_history_drops(&dir.join("sub").join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Found
+        );
+    }
+
+    #[test]
+    fn a_vault_object_missing_below_the_root_is_not_a_drop() {
+        // The vault sits in a subdirectory and one revision's blob is gone
+        // from the object store: the revision has a vault file whose object
+        // is missing, not no vault file, so it is no drop.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "sub/v.murk", &walk_vault(true, "a"));
+        let damaged = commit_file(&dir, "sub/v.murk", &walk_vault(true, "b"));
+        commit_file(&dir, "sub/v.murk", &walk_vault(true, "c"));
+        let oid = object_id(&dir, &format!("{damaged}:sub/v.murk"));
+        std::fs::remove_file(dir.join(".git/objects").join(&oid[..2]).join(&oid[2..])).unwrap();
+        assert_eq!(
+            vault_history_drops(&dir.join("sub").join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Unreadable
+        );
+    }
+
+    #[test]
+    fn a_vault_revision_of_exactly_the_blob_limit_is_read() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let mut big = walk_vault(true, "a");
+        let limit = usize::try_from(VAULT_BLOB_LIMIT).unwrap();
+        big.insert_str(0, &" ".repeat(limit - big.len()));
+        assert_eq!(big.len(), limit);
+        let since = commit_file(&dir, "v.murk", &big);
+        commit_file(&dir, "v.murk", &walk_vault(false, "b"));
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Found
+        );
+    }
+
+    #[test]
+    fn a_history_of_exactly_the_cap_is_walked_whole() {
+        use std::fmt::Write as _;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        // VAULT_HISTORY_CAP more revisions of the vault, none a drop, written
+        // in one fast-import run.
+        let mut stream = String::from("blob\nmark :1\n");
+        let (a, b) = (walk_vault(true, "x"), walk_vault(true, "y"));
+        write!(stream, "data {}\n{a}\nblob\nmark :2\n", a.len()).unwrap();
+        write!(stream, "data {}\n{b}\n", b.len()).unwrap();
+        let branch = git_output(&dir, &["symbolic-ref", "HEAD"]).unwrap();
+        for n in 0..VAULT_HISTORY_CAP {
+            write!(
+                stream,
+                "commit {branch}\ncommitter t <t@t> {} +0000\ndata 1\nc\n",
+                1_700_000_000 + n
+            )
+            .unwrap();
+            if n == 0 {
+                writeln!(stream, "from {since}").unwrap();
+            }
+            write!(stream, "M 100644 :{} v.murk\n\n", 1 + n % 2).unwrap();
+        }
+        let mut import = Command::new("git")
+            .args(["fast-import", "--quiet", "--force"])
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        import
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stream.as_bytes())
+            .unwrap();
+        assert!(import.wait().unwrap().success());
+        git_in(&dir, &["reset", "-q", "--hard"]);
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::NotFound
+        );
+    }
+
+    #[test]
+    fn an_unreadable_shallow_file_leaves_the_walk_undecided() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        commit_file(&dir, "v.murk", &walk_vault(false, "b"));
+        // Not missing (a full clone) but unreadable: which commits are a
+        // shallow boundary cannot be known.
+        std::fs::create_dir(dir.join(".git/shallow")).unwrap();
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::Unreadable
+        );
+    }
+
+    #[test]
+    fn parents_of_refuses_an_answer_that_leaves_a_commit_out() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let first = head_of_repo(&dir);
+        let second = commit_file(&dir, "a", "x\n");
+        assert_eq!(
+            parents_of(&dir, std::slice::from_ref(&second)),
+            Some(vec![(second.clone(), vec![first])])
+        );
+        // git lists a commit asked twice once.
+        assert_eq!(parents_of(&dir, &[second.clone(), second]), None);
+    }
+
+    /// The walk's `git cat-file` processes are reaped when it returns: a
+    /// long-running murk (`murk mcp`) would otherwise gather one zombie
+    /// process per walk.
+    #[cfg(unix)]
+    #[test]
+    fn the_history_walk_leaves_no_child_process_behind() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        let since = commit_file(&dir, "v.murk", &walk_vault(true, "a"));
+        commit_file(&dir, "v.murk", &walk_vault(true, "b"));
+        assert_eq!(
+            vault_history_drops(&dir.join("v.murk"), &since, lists_walk_key),
+            HistoryCheck::NotFound
+        );
+        let me = std::process::id().to_string();
+        let zombies = || {
+            let out = Command::new("ps")
+                .args(["-A", "-o", "ppid=,stat="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| {
+                    let mut f = l.split_whitespace();
+                    f.next() == Some(me.as_str()) && f.next().is_some_and(|s| s.starts_with('Z'))
+                })
+                .count()
+        };
+        // Other tests in this process may have a child exiting right now:
+        // wait for a moment with none.
+        let clean = (0..50).any(|_| {
+            let none = zombies() == 0;
+            if !none {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            none
+        });
+        assert!(clean, "the walk left unreaped child processes");
+    }
+
+    #[test]
+    fn setup_merge_driver_refuses_a_merge_attribute_in_any_attributes_file() {
+        let _lock = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+        std::fs::write(dir.join(".git/info/attributes"), "*.murk merge=custom\n").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/.gitattributes"), "*.murk binary\n").unwrap();
+
+        let original_dir = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let result = setup_merge_driver();
+        std::env::set_current_dir(original_dir).unwrap();
+
+        let err = result.unwrap_err();
+        for line in [
+            ".git/info/attributes:1: *.murk merge=custom",
+            "sub/.gitattributes:1: *.murk binary",
+        ] {
+            assert!(err.contains(line), "{line} not reported: {err}");
+        }
+        assert!(!dir.join(".gitattributes").exists(), "nothing written");
+    }
 }

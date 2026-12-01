@@ -4450,6 +4450,39 @@ mod tests {
         );
     }
 
+    /// A two-way merge whose sides name a recipient differently, or pin a
+    /// GitHub user to different keys, conflicts on that entry: without an
+    /// authority neither side's label or pin may silently win.
+    #[test]
+    fn two_way_meta_conflicts_on_names_and_github_pins_that_differ() {
+        let ours = crate::types::Meta {
+            recipients: std::collections::HashMap::from([(
+                "age1alice".to_string(),
+                "alice".to_string(),
+            )]),
+            github_pins: std::collections::HashMap::from([(
+                "octo".to_string(),
+                vec!["ssh-ed25519 A".to_string()],
+            )]),
+            ..Default::default()
+        };
+        let theirs = crate::types::Meta {
+            recipients: std::collections::HashMap::from([(
+                "age1alice".to_string(),
+                "mallory".to_string(),
+            )]),
+            github_pins: std::collections::HashMap::from([(
+                "octo".to_string(),
+                vec!["ssh-ed25519 B".to_string()],
+            )]),
+            ..Default::default()
+        };
+        let mut conflicts = Vec::new();
+        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        let fields: Vec<&str> = conflicts.iter().map(|c| c.field.as_str()).collect();
+        assert_eq!(fields, ["names.age1alice", "github_pins.octo"]);
+    }
+
     /// Control for G7 end to end: ours revoked grant G (its set holds G's
     /// id). Theirs is the revision that added G's grant record, over an
     /// authority ancestor from before the grant. Today's recipient rule stops
