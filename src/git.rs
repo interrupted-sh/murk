@@ -2804,14 +2804,14 @@ mod tests {
     }
 
     /// A vault file whose recipients do or do not list [`WALK_KEY`];
-    /// `salt` makes the blob distinct.
-    fn walk_vault(listed: bool, salt: &str) -> String {
+    /// `marker` makes the blob distinct.
+    fn walk_vault(listed: bool, marker: &str) -> String {
         let recipients = if listed {
             format!("[\"{WALK_KEY}\", \"age1other\"]")
         } else {
             "[\"age1other\"]".to_string()
         };
-        format!("{{\"recipients\": {recipients}, \"salt\": \"{salt}\"}}\n")
+        format!("{{\"recipients\": {recipients}, \"marker\": \"{marker}\"}}\n")
     }
 
     fn head_of_repo(dir: &Path) -> String {
