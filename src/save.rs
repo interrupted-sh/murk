@@ -2732,4 +2732,173 @@ mod tests {
             "the vault file is unchanged"
         );
     }
+
+    #[test]
+    fn a_save_that_decides_again_starts_from_the_vault_as_loaded() {
+        // The first attempt loses the race (the pin changed): the second
+        // must not build on the first attempt's prepared vault, so the save
+        // counter moves by one, not two.
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, _) = saved_once(dir.path(), &alice);
+        let generation = vault::read(Path::new(&ps)).unwrap().generation;
+
+        let pin_file = crate::pins::pin_path(&ps).unwrap();
+        let runs = before_publish(move |run| {
+            if run == 1 {
+                let mut bytes = fs::read(&pin_file).unwrap();
+                bytes.push(b'\n');
+                fs::write(&pin_file, bytes).unwrap();
+            }
+        });
+        save_vault(&ps, &mut vault.clone(), &state, &changed).unwrap();
+        assert_eq!(runs.get(), 2, "the save decided again");
+        assert_eq!(
+            vault::read(Path::new(&ps)).unwrap().generation,
+            generation + 1
+        );
+    }
+
+    /// A state whose grant `bot` is for `pubkey`.
+    fn granted(alice: &str, pubkey: &str) -> types::Murk {
+        types::Murk {
+            recipients: HashMap::from([(alice.to_string(), "alice".to_string())]),
+            grants: BTreeMap::from([(
+                "bot".to_string(),
+                types::GrantEntry {
+                    pubkey: pubkey.to_string(),
+                    scope: vec!["API_KEY".into()],
+                    issued_at: "2026-01-01T00:00:00Z".into(),
+                    expires_at: "2999-01-01T00:00:00Z".into(),
+                    issuer: alice.to_string(),
+                    anchors: Vec::new(),
+                },
+            )]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_revoked_grant_gets_a_fresh_random_revocation_id() {
+        let (_, alice) = generate_keypair();
+        let (_, bot) = generate_keypair();
+        let dir = tempfile::tempdir().unwrap();
+        let vp = dir.path().join(".murk");
+        let vp = vp.to_str().unwrap();
+        let original = granted(&alice, &bot);
+        let mut current = original.clone();
+        current.grants.clear();
+        let id = |set: &types::RevokedGrants| -> String {
+            let ids = set.get(&bot).expect("the dropped grant is revoked");
+            assert_eq!(ids.len(), 1);
+            ids.iter().next().unwrap().clone()
+        };
+        let first = id(&revoked_grants_for_save(vp, &original, &current, None).set);
+        let second = id(&revoked_grants_for_save(vp, &original, &current, None).set);
+        for id in [&first, &second] {
+            assert!(
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{id:?} is 32 lowercase hex characters"
+            );
+        }
+        assert_ne!(first, second, "each revocation has its own id");
+    }
+
+    #[test]
+    fn a_grant_sighted_before_the_first_commit_is_revoked_once_it_is_gone() {
+        // This machine saw the grant live on main before main had a commit
+        // (the sighting's commit is ""). A save on main, now at a commit,
+        // without the grant record gives the key a revocation id.
+        let (_, bot) = generate_keypair();
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = crate::testutil::real_path(tmp.path());
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@test.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@test.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let vp = repo.join(".murk");
+        let vp = vp.to_str().unwrap();
+        let mut pin = crate::pins::TrustPin {
+            v: crate::pins::PIN_VERSION,
+            ..Default::default()
+        };
+        pin.sidecar.grants_live_on.insert(
+            bot.clone(),
+            BTreeMap::from([("main".to_string(), String::new())]),
+        );
+        let state = types::Murk::default();
+        let revoked = revoked_grants_for_save(vp, &state, &state, Some(&pin));
+        assert_eq!(revoked.sighted, BTreeSet::from([bot.clone()]));
+        assert!(revoked.set.contains_key(&bot), "the key gets an id");
+    }
+
+    #[test]
+    fn a_save_that_lists_a_revoked_grant_key_is_refused() {
+        // The vault revoked bot's grant (its own record carries the id) but
+        // still lists bot as a plain recipient.
+        let (_, alice) = generate_keypair();
+        let (_, bot) = generate_keypair();
+        let dir = tempfile::tempdir().unwrap();
+        let vp = dir.path().join(".murk");
+        let vp = vp.to_str().unwrap();
+        let mut vault = empty_vault();
+        vault.recipients = vec![alice.clone(), bot.clone()];
+        let mut original = granted(&alice, &bot);
+        original.grants.clear();
+        original.revoked_grants = BTreeMap::from([(
+            bot.clone(),
+            BTreeSet::from(["00112233445566778899aabbccddeeff".to_string()]),
+        )]);
+        let err = refuse_revoked_grants(vp, &vault, &original, &original, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("refusing to save: this vault lists"), "{err}");
+        assert!(err.contains("00112233445566778899aabbccddeeff"), "{err}");
+        assert!(
+            !err.contains("this revision does not record the revocation"),
+            "the vault records the revocation itself: {err}"
+        );
+    }
+
+    #[test]
+    fn a_revocation_seen_only_in_another_revision_is_named_as_such() {
+        let (_, alice) = generate_keypair();
+        let (_, bot) = generate_keypair();
+        let dir = tempfile::tempdir().unwrap();
+        let vp = dir.path().join(".murk");
+        let vp = vp.to_str().unwrap();
+        let mut vault = empty_vault();
+        vault.recipients = vec![alice.clone(), bot.clone()];
+        let state = granted(&alice, &bot);
+        let mut pin = crate::pins::TrustPin {
+            v: crate::pins::PIN_VERSION,
+            ..Default::default()
+        };
+        pin.sidecar.revoked_grants_seen.insert(
+            bot.clone(),
+            BTreeSet::from(["ffeeddccbbaa99887766554433221100".to_string()]),
+        );
+        let err = refuse_revoked_grants(vp, &vault, &state, &state, Some(&pin))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("holds a grant for"), "{err}");
+        assert!(
+            err.contains("this revision does not record the revocation"),
+            "{err}"
+        );
+    }
 }
