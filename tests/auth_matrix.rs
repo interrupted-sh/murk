@@ -121,7 +121,24 @@ fn git(repo: &Path, home: &Path, args: &[&str]) {
 }
 
 impl Fixture {
+    /// A vault write after a grant's TTL drops the grant, so the expiring
+    /// grant's TTL must outlast the fixture writes that follow it. Under load
+    /// those take longer than any fixed TTL: start short, so the matrix waits
+    /// little for the grant to expire, and build again with twice the TTL when
+    /// the writes overran it.
     fn build() -> Self {
+        let mut ttl = Duration::from_secs(10);
+        loop {
+            if let Some(fx) = Self::build_with(ttl) {
+                return fx;
+            }
+            ttl *= 2;
+        }
+    }
+
+    /// The fixture with an expiring grant of `expiring_ttl`, or `None` when
+    /// the writes after the grant took longer than that.
+    fn build_with(expiring_ttl: Duration) -> Option<Self> {
         let dir = TempDir::new().unwrap();
         let repo = dir.path().join("repo");
         let home = dir.path().join("home");
@@ -253,12 +270,10 @@ impl Fixture {
             ],
             "",
         );
-        // A vault write after a grant's TTL drops the grant, so the TTL must
-        // outlast the fixture's remaining writes; checked below. murk stores
-        // `expires_at` truncated to the second, so the grant expires between
-        // TTL - 1s after the command starts and TTL after it returns.
-        const EXPIRING_TTL: Duration = Duration::from_secs(10);
-        let ttl = format!("{}s", EXPIRING_TTL.as_secs());
+        // murk stores `expires_at` truncated to the second, so the grant
+        // expires between TTL - 1s after the command starts and TTL after it
+        // returns.
+        let ttl = format!("{}s", expiring_ttl.as_secs());
         let granting = Instant::now();
         run(
             "owner",
@@ -276,8 +291,8 @@ impl Fixture {
             ],
             "",
         );
-        let still_valid_until = granting + EXPIRING_TTL - Duration::from_secs(1);
-        let expired_at = Instant::now() + EXPIRING_TTL + Duration::from_millis(100);
+        let still_valid_until = granting + expiring_ttl - Duration::from_secs(1);
+        let expired_at = Instant::now() + expiring_ttl + Duration::from_millis(100);
         run("owner", &["circle", "revoke", "revoked"], "");
 
         // Commit, then change the shared and group values so `diff` has
@@ -316,10 +331,10 @@ impl Fixture {
         let read = |path: &Path| fs::read_to_string(path).unwrap();
         ids.insert("grant", Who::from_secret("grant", &read(&grant_key)));
         ids.insert("expired", Who::from_secret("expired", &read(&expired_key)));
-        assert!(
-            Instant::now() < still_valid_until,
-            "the fixture took longer than the expiring grant's TTL, so a later write may have dropped it"
-        );
+        // A later write may have dropped the grant: build again.
+        if Instant::now() >= still_valid_until {
+            return None;
+        }
         for vault in ["test.murk", ".merge/ours.murk", ".merge/theirs.murk"] {
             assert!(
                 read(&repo.join(vault)).contains(&ids["expired"].pubkey),
@@ -330,14 +345,14 @@ impl Fixture {
             std::thread::sleep(wait);
         }
 
-        Fixture {
+        Some(Fixture {
             _dir: dir,
             repo,
             grant_key,
             expired_key,
             ids,
             signers: signers.into_inner(),
-        }
+        })
     }
 }
 
