@@ -28,6 +28,8 @@ Teams often share `.env` files over chat, which leaves secrets in message histor
 
 murk is simple: one key on your machine, one encrypted file in your repo. See [THREAT_MODEL.md](THREAT_MODEL.md) for what it protects and what it doesn't.
 
+For the story behind murk and how it handles teammates joining and leaving, read [Introducing murk: secrets you can commit](https://blog.interrupted.sh/introducing-murk).
+
 ## How murk compares
 
 | | murk | SOPS | Vault | dotenvx | git-crypt |
