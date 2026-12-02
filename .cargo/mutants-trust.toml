@@ -37,6 +37,7 @@ additional_cargo_test_args = [
     "--test", "env_anchor",
     "--test", "no_signer_pin",
     "--test", "format4",
+    "--test", "mutant_kills_save_load_merge_git",
 ]
 
 # The baseline takes a few minutes; a mutant that slows a path down (without

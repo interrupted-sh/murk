@@ -2007,6 +2007,9 @@ mod tests {
                 std::env::remove_var("MURK_KEY_FILE");
                 std::env::remove_var("MURK_NO_SIGNER_PIN");
                 std::env::remove_var("MURK_TRUSTED_SIGNERS");
+                std::env::remove_var("MURK_EXPECTED_VAULT");
+                std::env::remove_var("MURK_STRICT");
+                std::env::remove_var("MURK_AGENT");
             }
             f()
         }
@@ -2208,5 +2211,514 @@ mod tests {
                 .is_err_and(|e| e.to_string().contains("rolled back")),
             "{late:?}"
         );
+    }
+
+    /// Alice's vault at `path`, made and pinned as `murk init` leaves it.
+    fn alice_vault(alice: &Machine, path: &str) {
+        alice.run(|| {
+            let id = crypto::parse_identity(&alice.secret).unwrap();
+            let v = crate::create_vault("team.murk", &id, "alice").unwrap();
+            vault::write(std::path::Path::new(path), &v).unwrap();
+            crate::pin_created_vault(path, &v, &id).unwrap();
+        });
+    }
+
+    /// `vault` with its header and meta rewritten by `edit`, the meta MACed
+    /// afresh and encrypted to `recipients`: what the author of a meta blob
+    /// can do. The result carries no signature unless `edit` adds one.
+    fn rewrite(
+        vault: &types::Vault,
+        identity: &crypto::MurkIdentity,
+        recipients: &[crypto::MurkRecipient],
+        edit: impl FnOnce(&mut types::Vault, &mut types::Meta),
+    ) -> types::Vault {
+        let mut vault = vault.clone();
+        let mut meta = decrypt_meta(&vault, identity).unwrap().unwrap();
+        vault.sig = None;
+        meta.sig = None;
+        edit(&mut vault, &mut meta);
+        let mac_key_hex = generate_mac_key();
+        let mac_key = decode_mac_key(&mac_key_hex).unwrap();
+        meta.mac = compute_mac(&vault, &meta.groups, &meta.grants, Some(&mac_key));
+        meta.mac_key = Some(mac_key_hex);
+        vault.meta = encrypt_value(&serde_json::to_vec(&meta).unwrap(), recipients).unwrap();
+        vault
+    }
+
+    /// Put `HOME` back after a test that moved it, and clear the key.
+    fn restore_home(prev: Option<std::ffi::OsString>) {
+        unsafe {
+            std::env::remove_var("MURK_KEY");
+            match prev {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+
+    /// The verifying key `machine` signs with.
+    fn verifying_key_of(machine: &Machine) -> String {
+        crypto::parse_identity(&machine.secret)
+            .unwrap()
+            .signing_key()
+            .unwrap()
+            .verifying_key()
+    }
+
+    #[test]
+    fn a_grant_record_bound_to_the_loaders_own_key_is_dropped_on_every_load() {
+        // A 3.x grant is never a meta recipient, so a record bound to a key
+        // that opens the meta was written by a meta writer. Left in the
+        // loaded state it would expire the operator, or revoke them on their
+        // next save: `decrypt_vault` and `inspect_vault` both drop it, and
+        // keep a record bound to any other key.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let (alice, bob, ci) = (Machine::new(), Machine::new(), Machine::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+
+        // Bob, a member whose signature is as good as any, writes the meta.
+        let id = crypto::parse_identity(&alice.secret).unwrap();
+        let bob_id = crypto::parse_identity(&bob.secret).unwrap();
+        let forged = rewrite(
+            &read_vault(path).unwrap(),
+            &id,
+            &[make_recipient(&alice.pubkey), make_recipient(&bob.pubkey)],
+            |vault, meta| {
+                vault.recipients.push(bob.pubkey.clone());
+                vault.recipients.push(ci.pubkey.clone());
+                meta.recipients.insert(bob.pubkey.clone(), "bob".into());
+                meta.recipients.insert(ci.pubkey.clone(), "agent:ci".into());
+                meta.signers
+                    .insert(bob.pubkey.clone(), verifying_key_of(&bob));
+                meta.grants
+                    .insert("ghost".into(), grant_to(&alice.pubkey, &bob.pubkey));
+                meta.grants
+                    .insert("ci".into(), grant_to(&ci.pubkey, &bob.pubkey));
+            },
+        );
+        let forged = types::Vault {
+            sig: crate::signature::sign_vault(&forged, &bob_id),
+            ..forged
+        };
+
+        let decrypted =
+            decrypt_vault(&forged, &id).map(|m| m.grants.into_keys().collect::<Vec<_>>());
+        vault::write(std::path::Path::new(path), &forged).unwrap();
+        let inspected = alice
+            .run(|| inspect_vault(path).map(|i| i.murk.grants.into_keys().collect::<Vec<_>>()));
+        restore_home(prev_home);
+
+        assert_eq!(decrypted.unwrap(), ["ci"], "decrypt_vault");
+        assert_eq!(inspected.unwrap(), ["ci"], "inspect_vault");
+    }
+
+    #[test]
+    fn verify_grant_signature_accepts_only_a_vault_a_named_signer_signed() {
+        // `murk mcp` trusts the vault id and generation in a header only after
+        // this check: the vault must be signed by a signer the grant's key
+        // file names, under that signer's key, and unmodified since.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let (alice, carol) = (Machine::new(), Machine::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+        alice.write(path, |_, murk| {
+            murk.values.insert("A".into(), crate::testutil::secret("1"));
+        });
+        let signed = read_vault(path).unwrap();
+
+        let key_file_naming = |m: &Machine| {
+            let signers =
+                trust::TrustedSigners::from([(m.pubkey.clone(), Some(verifying_key_of(m)))]);
+            format!(
+                "{}AGE-SECRET-KEY-1ABC\n",
+                crate::agents::anchor_lines(&signers)
+            )
+        };
+        let mut unsigned = signed.clone();
+        unsigned.sig = None;
+        let mut modified = signed.clone();
+        modified.vault_name = "other".into();
+
+        let outcome = alice.run(|| {
+            let check = |v: &types::Vault, key_file: &str| {
+                verify_grant_signature(v, key_file).map_err(|e| e.to_string())
+            };
+            [
+                check(&signed, &key_file_naming(&alice)),
+                check(&signed, &key_file_naming(&carol)),
+                check(&signed, "AGE-SECRET-KEY-1ABC\n"),
+                check(&unsigned, &key_file_naming(&alice)),
+                check(&modified, &key_file_naming(&alice)),
+            ]
+        });
+        restore_home(prev_home);
+
+        assert_eq!(outcome[0], Ok(()));
+        for (case, want) in [
+            (1, "not a trusted signer"),
+            (2, "names no trusted signers"),
+            (3, "the vault is unsigned"),
+            (4, "does not verify"),
+        ] {
+            let err = outcome[case].clone().expect_err("must be refused");
+            assert!(
+                err.contains(want),
+                "case {case}: want {want:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_legacy_view_signature_counts_only_inside_the_meta() {
+        // Where a signature lives fixes its view: a view 1 signature (murk
+        // 0.13 and before) belongs in the meta. The same valid signature as
+        // the vault's top-level one is refused as invalid.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let alice = Machine::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+        let id = crypto::parse_identity(&alice.secret).unwrap();
+        let recipients = [make_recipient(&alice.pubkey)];
+        let base = read_vault(path).unwrap();
+        let signer = signing::signing_key_from_age_bytes(&[7u8; 32]);
+        let legacy = |top_level: bool| {
+            rewrite(&base, &id, &recipients, |vault, meta| {
+                "2.0".clone_into(&mut vault.version);
+                vault.vault_id.clear();
+                vault.generation = 0;
+                meta.signers
+                    .insert(alice.pubkey.clone(), signing::verifying_key_b64(&signer));
+                let msg = crate::signature::signing_message(
+                    vault,
+                    &meta.groups,
+                    &meta.grants,
+                    &meta.github_pins,
+                    &meta.signers,
+                );
+                let sig = types::VaultSignature {
+                    signer: alice.pubkey.clone(),
+                    v: crate::signature::LEGACY_SIGNED_VIEW_VERSION,
+                    sig: signing::sign(&signer, &msg),
+                };
+                if top_level {
+                    vault.sig = Some(sig);
+                } else {
+                    meta.sig = Some(sig);
+                }
+            })
+        };
+        let in_meta = legacy(false);
+        let at_top = legacy(true);
+
+        // The signature itself is sound wherever it sits: only its place differs.
+        let meta = decrypt_meta(&at_top, &id).unwrap().unwrap();
+        let verified = verify_vault_signature(
+            &at_top,
+            &meta.groups,
+            &meta.grants,
+            &meta.github_pins,
+            &meta.signers,
+            at_top.sig.as_ref().unwrap(),
+        );
+        let in_meta = decrypt_vault(&in_meta, &id).map(|m| m.signature);
+        let at_top = decrypt_vault(&at_top, &id).map(|m| m.signature);
+        restore_home(prev_home);
+
+        assert!(verified.is_some());
+        assert_eq!(
+            in_meta.unwrap(),
+            types::SignatureState::Signed {
+                signer: alice.pubkey.clone(),
+                v: 1
+            }
+        );
+        let err = at_top.unwrap_err().to_string();
+        assert!(err.contains("signature is invalid"), "{err}");
+    }
+
+    #[test]
+    fn only_a_legacy_view_signature_is_read_from_the_meta() {
+        // A signature inside the meta is view 1 or nothing: any other view is
+        // refused as invalid, before its signer is looked at. A view 1
+        // signature by an agent grant's key is refused as the grant forgery
+        // it is, so the two messages tell the guard's two outcomes apart.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let (alice, agent) = (Machine::new(), Machine::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+        let id = crypto::parse_identity(&alice.secret).unwrap();
+        let recipients = [make_recipient(&alice.pubkey)];
+        let base = read_vault(path).unwrap();
+        let signer = signing::signing_key_from_age_bytes(&[7u8; 32]);
+
+        let outcomes: Vec<_> = [
+            crate::signature::LEGACY_SIGNED_VIEW_VERSION,
+            crate::signature::SIGNED_VIEW_VERSION,
+            crate::signature::SIGNED_VIEW_VERSION + 1,
+        ]
+        .into_iter()
+        .map(|v| {
+            let vault = rewrite(&base, &id, &recipients, |_, meta| {
+                meta.grants
+                    .insert("ghost".into(), grant_to(&agent.pubkey, &alice.pubkey));
+                meta.sig = Some(types::VaultSignature {
+                    signer: agent.pubkey.clone(),
+                    v,
+                    sig: signing::sign(&signer, b"not the vault"),
+                });
+            });
+            let err = decrypt_vault(&vault, &id).map(|_| ()).unwrap_err();
+            (v, err.to_string())
+        })
+        .collect();
+        restore_home(prev_home);
+
+        assert!(
+            outcomes[0].1.contains("signed by agent grant ghost"),
+            "{outcomes:?}"
+        );
+        for (v, err) in &outcomes[1..] {
+            assert!(
+                err.contains("signature is invalid") && !err.contains("agent grant"),
+                "view {v}: {err}"
+            );
+        }
+    }
+
+    /// Alice's vault at `path` with `DB_URL` granted to `agent` as `bot`, the
+    /// grant record expiring at `expires_at`.
+    fn grant_bot(alice: &Machine, agent: &Machine, path: &str, expires_at: &str) {
+        alice_vault(alice, path);
+        alice.write(path, |vault, murk| {
+            murk.values
+                .insert("DB_URL".into(), crate::testutil::secret("prod-db"));
+            vault.recipients.push(agent.pubkey.clone());
+            murk.recipients
+                .insert(agent.pubkey.clone(), "agent:bot".into());
+            murk.grants.insert(
+                "bot".into(),
+                types::GrantEntry {
+                    expires_at: expires_at.into(),
+                    ..grant_to(&agent.pubkey, &alice.pubkey)
+                },
+            );
+        });
+    }
+
+    /// The key file Alice mints for `agent`'s grant `bot`: her signing key as
+    /// the one trusted signer, and the key file's own expiry `expires`.
+    fn bot_key_file(alice: &Machine, agent: &Machine, expires: &str) -> String {
+        let signers =
+            trust::TrustedSigners::from([(alice.pubkey.clone(), Some(verifying_key_of(alice)))]);
+        format!(
+            "{}{}{}\n",
+            crate::agents::anchor_lines(&signers),
+            crate::agents::grant_lines("bot", expires),
+            agent.secret
+        )
+    }
+
+    #[test]
+    fn a_grant_is_bounded_by_the_earlier_of_its_record_and_its_key_file() {
+        // Whichever of the grant record and the key file ends first is the
+        // expiry the loaded grant shows and every later check sees.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let cases = [
+            // (record, key file, expiry shown)
+            (
+                "2099-01-01T00:00:00Z",
+                "2098-06-01T00:00:00Z",
+                "2098-06-01T00:00:00Z",
+            ),
+            (
+                "2098-06-01T00:00:00Z",
+                "2099-01-01T00:00:00Z",
+                "2098-06-01T00:00:00Z",
+            ),
+        ];
+        let mut shown = Vec::new();
+        for (record, key_file, _) in cases {
+            let (alice, agent) = (Machine::new(), Machine::new());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("team.murk");
+            let path = path.to_str().unwrap();
+            grant_bot(&alice, &agent, path, record);
+            let key_text = bot_key_file(&alice, &agent, key_file);
+            let loaded = agent
+                .run(|| load_parsed_vault(path, read_vault(path).unwrap(), &key_text))
+                .map(|(_, murk, _)| murk.grants["bot"].expires_at.clone());
+            shown.push(loaded.map_err(|e| e.to_string()));
+        }
+        restore_home(prev_home);
+
+        for ((record, key_file, want), got) in cases.iter().zip(shown) {
+            assert_eq!(
+                got.as_deref(),
+                Ok(*want),
+                "record {record}, key file {key_file}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_grant_load_neither_reads_nor_writes_a_trust_pin() {
+        // A grant is trusted by the signers its key file names, never by this
+        // machine's pin: loading one records nothing on the machine it runs on.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let (alice, agent) = (Machine::new(), Machine::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        grant_bot(&alice, &agent, path, "2099-01-01T00:00:00Z");
+        let key_text = bot_key_file(&alice, &agent, "2099-01-01T00:00:00Z");
+
+        let (loaded, pin_file) = agent.run(|| {
+            let loaded = load_parsed_vault(path, read_vault(path).unwrap(), &key_text)
+                .map(|(_, murk, _)| murk.loaded_as_grant);
+            (loaded, crate::pins::pin_path(path).unwrap())
+        });
+        restore_home(prev_home);
+
+        assert!(loaded.unwrap(), "a grant load");
+        assert!(!pin_file.exists(), "a pin was written at {pin_file:?}");
+    }
+
+    #[test]
+    fn a_load_with_pin_writes_off_leaves_the_pin_alone_and_says_nothing() {
+        // MURK_NO_SIGNER_PIN stops murk writing a pin, not loading: a vault
+        // the existing pin trusts loads with no warning and the pin as it was.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let alice = Machine::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+        let before = alice.pin_bytes(path);
+
+        let loaded = alice.run(|| {
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            let loaded = load_vault(path).map(|(_, murk, _)| murk.warnings);
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            loaded
+        });
+        let after = alice.pin_bytes(path);
+        restore_home(prev_home);
+
+        assert_eq!(loaded.unwrap(), Vec::<String>::new());
+        assert_eq!(after, before);
+    }
+
+    /// Alice's key on a machine with no trust pin for the vault.
+    fn without_pin(alice: &Machine) -> Machine {
+        Machine {
+            home: tempfile::tempdir().unwrap(),
+            secret: alice.secret.clone(),
+            pubkey: alice.pubkey.clone(),
+        }
+    }
+
+    /// How `machine` judges `revision` of the vault at `path`, as `murk diff`
+    /// does.
+    fn revision_standing(
+        machine: &Machine,
+        path: &str,
+        revision: &types::Vault,
+    ) -> Result<RevisionTrust, String> {
+        let contents = serde_json::to_string_pretty(revision).unwrap();
+        machine.run(|| {
+            let id = crypto::parse_identity(&machine.secret).unwrap();
+            decrypt_vault_revision(path, &contents, &id)
+                .map(|(_, _, standing)| standing)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    #[test]
+    fn a_revision_is_judged_by_what_this_machine_has_decided() {
+        // `murk diff` shows history it cannot vouch for with a warning rather
+        // than refusing it, but only where that is no downgrade: a revision
+        // from before vault ids existed, or any revision on a machine that
+        // has made no trust decision for the vault. An unsigned revision that
+        // carries a vault id, on a machine that has decided, is refused.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_home = std::env::var_os("HOME");
+        let alice = Machine::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.murk");
+        let path = path.to_str().unwrap();
+        alice_vault(&alice, path);
+        alice.write(path, |_, murk| {
+            murk.values.insert("A".into(), crate::testutil::secret("1"));
+        });
+        let id = crypto::parse_identity(&alice.secret).unwrap();
+        let signed = read_vault(path).unwrap();
+        let mut stripped = signed.clone();
+        stripped.sig = None;
+        let pre_0_14 = rewrite(
+            &signed,
+            &id,
+            &[make_recipient(&alice.pubkey)],
+            |vault, _| {
+                vault.vault_id.clear();
+                vault.generation = 0;
+            },
+        );
+        let stranger = without_pin(&alice);
+
+        let judged = |machine: &Machine| {
+            [&signed, &stripped, &pre_0_14].map(|rev| revision_standing(machine, path, rev))
+        };
+        let (decided, undecided) = (judged(&alice), judged(&stranger));
+        restore_home(prev_home);
+
+        // Where the machine has decided: a signed revision is trusted, a
+        // stripped one refused, and one with no vault id is old history.
+        assert_eq!(decided[0], Ok(RevisionTrust::Trusted));
+        let refused = decided[1].clone().expect_err("a stripped revision");
+        assert!(refused.contains("unsigned"), "{refused}");
+        assert_eq!(decided[2], Ok(RevisionTrust::Unsigned));
+
+        // Where it has not, nothing here says the revision is wrong; it is
+        // flagged as untrusted, except old history, which is just unsigned.
+        for (case, rev) in [(0, "signed"), (1, "stripped")] {
+            assert!(
+                matches!(&undecided[case], Ok(RevisionTrust::NotTrustedHere(_))),
+                "{rev}: {:?}",
+                undecided[case]
+            );
+        }
+        assert_eq!(undecided[2], Ok(RevisionTrust::Unsigned));
     }
 }

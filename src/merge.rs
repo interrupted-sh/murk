@@ -2859,6 +2859,39 @@ mod tests {
     }
 
     #[test]
+    fn a_keyless_merge_at_exactly_the_generation_limit_is_written() {
+        // The limit itself is a counter every machine accepts, so a keyless
+        // merge of unchanged sides there still writes ours back; one past it
+        // is refused.
+        use crate::trust::MAX_GENERATION;
+
+        let _env = crate::testutil::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let mut v: Vault = serde_json::from_str(&base_vault_json()).unwrap();
+        v.vault_id = "00112233445566778899aabbccddeeff".into();
+        let merge_at = |generation: u64, v: &mut Vault| {
+            v.generation = generation;
+            let json = serde_json::to_string(&*v).unwrap();
+            run_merge_driver(&json, &json, &json, ".murk").unwrap()
+        };
+
+        let at_limit = merge_at(MAX_GENERATION, &mut v);
+        assert!(at_limit.result.conflicts.is_empty());
+        assert!(at_limit.needs_key.is_none(), "{:?}", at_limit.needs_key);
+        assert!(at_limit.writes_result());
+
+        let past_limit = merge_at(MAX_GENERATION + 1, &mut v);
+        assert!(past_limit.result.conflicts.is_empty());
+        assert!(
+            past_limit.needs_key.is_some(),
+            "merged clean above the limit"
+        );
+        assert!(!past_limit.writes_result());
+    }
+
+    #[test]
     fn a_keyless_merge_never_takes_a_header_change_from_theirs() {
         // The MAC and signature cover `generation` and `vault_id`. Without a
         // key nothing is re-MACed, so a theirs that changed either (and
@@ -3853,6 +3886,182 @@ mod tests {
     }
 
     #[test]
+    fn rekeyed_secrets_with_the_same_plaintext_on_both_sides_keep_ours_without_a_conflict() {
+        // Both sides re-encrypted the value (a fresh ciphertext each) and hold
+        // the same plaintext now, changed or not: there is nothing to decide,
+        // whether or not the ancestor is trusted, and the merged value stays
+        // the ciphertext encrypted to ours' recipients. Where they differ the
+        // conflict says why, and keeps ours.
+        use crate::testutil::{generate_keypair, make_identity, make_recipient};
+
+        let (secret, pubkey) = generate_keypair();
+        let identity = make_identity(&secret);
+        let vault = |value: &str| Vault {
+            secrets: BTreeMap::from([(
+                "KEY".to_string(),
+                SecretEntry {
+                    shared: crate::encrypt_value(value.as_bytes(), &[make_recipient(&pubkey)])
+                        .unwrap(),
+                    ..Default::default()
+                },
+            )]),
+            ..base_vault()
+        };
+        // Resolve KEY over `[base, ours, theirs]` holding `values`: the merged
+        // vault, ours, and the conflicts.
+        let resolve = |base_trusted: bool, values: [&str; 3]| {
+            let [base, ours, theirs] = values.map(vault);
+            let mut merged = ours.clone();
+            let mut conflicts = Vec::new();
+            resolve_rekeyed(
+                &mut merged,
+                [&base, &ours, &theirs],
+                base_trusted,
+                &identity,
+                &mut BTreeSet::from(["KEY".to_string()]),
+                &mut conflicts,
+            );
+            (merged, ours, conflicts)
+        };
+
+        for (what, base_trusted, values) in [
+            ("both made the same change", true, ["1", "2", "2"]),
+            ("neither changed it", true, ["1", "1", "1"]),
+            ("same change, ancestor not trusted", false, ["1", "2", "2"]),
+            ("unchanged, ancestor not trusted", false, ["1", "1", "1"]),
+        ] {
+            let (merged, ours, conflicts) = resolve(base_trusted, values);
+            assert!(conflicts.is_empty(), "{what}: {conflicts:?}");
+            assert_eq!(
+                merged.secrets["KEY"].shared, ours.secrets["KEY"].shared,
+                "{what}: ours' ciphertext stays"
+            );
+        }
+
+        let (merged, ours, conflicts) = resolve(true, ["1", "2", "3"]);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(
+            conflicts[0]
+                .reason
+                .contains("changed differently on both sides"),
+            "{:?}",
+            conflicts[0].reason
+        );
+        assert_eq!(merged.secrets["KEY"].shared, ours.secrets["KEY"].shared);
+
+        // An ancestor nobody trusts cannot say which side changed it.
+        let (_, _, conflicts) = resolve(false, ["1", "2", "3"]);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(
+            conflicts[0]
+                .reason
+                .contains("cannot tell which side changed it"),
+            "{:?}",
+            conflicts[0].reason
+        );
+    }
+
+    #[test]
+    fn same_plaintext_equates_absent_slots_and_identical_ciphertexts() {
+        // A key that cannot read a value still sees two copies of the same
+        // ciphertext, or two absent slots, as the same plaintext; two
+        // different ciphertexts it cannot read are unknown, and a present
+        // value never equals an absent one.
+        use crate::testutil::{generate_keypair, make_identity, make_recipient};
+
+        let (_, owner) = generate_keypair();
+        let (stranger_secret, _) = generate_keypair();
+        let stranger = make_identity(&stranger_secret);
+        let enc = |value: &str| {
+            crate::encrypt_value(value.as_bytes(), &[make_recipient(&owner)]).unwrap()
+        };
+        let (first, second) = (enc("1"), enc("1"));
+
+        assert_eq!(same_plaintext(None, None, &stranger), Some(true));
+        assert_eq!(
+            same_plaintext(Some(&first), Some(&first), &stranger),
+            Some(true)
+        );
+        assert_eq!(same_plaintext(Some(&first), Some(&second), &stranger), None);
+        assert_eq!(same_plaintext(Some(&first), None, &stranger), Some(false));
+        assert_eq!(same_plaintext(None, Some(&first), &stranger), Some(false));
+    }
+
+    #[test]
+    fn dropping_a_stale_grouped_ciphertext_keeps_the_entrys_other_values() {
+        // Ours encrypted three values to group ops, bob among its members,
+        // and the merge removed bob. Each grouped ciphertext is dropped and
+        // reported. An entry that still holds a shared or private value
+        // stays; one left with nothing goes.
+        let members = |names: &[&str]| -> Groups {
+            BTreeMap::from([(
+                "ops".to_string(),
+                names.iter().map(|n| (*n).to_string()).collect(),
+            )])
+        };
+        let entry = |shared: &str, private: &[(&str, &str)]| SecretEntry {
+            shared: shared.into(),
+            private: private
+                .iter()
+                .map(|(pk, ct)| ((*pk).to_string(), (*ct).to_string()))
+                .collect(),
+            grouped: BTreeMap::from([("ops".to_string(), "ops-cipher".to_string())]),
+        };
+        let mut merged = Vault {
+            secrets: BTreeMap::from([
+                ("SHARED".to_string(), entry("shared-cipher", &[])),
+                (
+                    "PRIVATE".to_string(),
+                    entry("", &[("age1alice", "alice-cipher")]),
+                ),
+                ("ONLY".to_string(), entry("", &[])),
+            ]),
+            ..base_vault()
+        };
+        let ours = merged.clone();
+        let base = Vault {
+            secrets: BTreeMap::new(),
+            ..base_vault()
+        };
+        let theirs = base.clone();
+        let mut conflicts = Vec::new();
+
+        check_grouped_ciphertexts(
+            &mut merged,
+            &base,
+            [
+                ("ours", &ours, &members(&["alice", "bob"])),
+                ("theirs", &theirs, &members(&["alice"])),
+            ],
+            &members(&["alice"]),
+            &mut conflicts,
+        );
+
+        let mut fields: Vec<&str> = conflicts.iter().map(|c| c.field.as_str()).collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["secrets.ONLY", "secrets.PRIVATE", "secrets.SHARED"]
+        );
+        assert!(
+            conflicts.iter().all(|c| c
+                .reason
+                .contains("ours encrypted it to members of group ops")),
+            "{conflicts:?}"
+        );
+        assert_eq!(merged.secrets["SHARED"].shared, "shared-cipher");
+        assert_eq!(
+            merged.secrets["PRIVATE"].private["age1alice"],
+            "alice-cipher"
+        );
+        assert!(
+            merged.secrets.values().all(|e| e.grouped.is_empty()),
+            "every stale ciphertext is dropped"
+        );
+        assert!(!merged.secrets.contains_key("ONLY"), "nothing left to keep");
+    }
+
+    #[test]
     fn regenerate_meta_refuses_invalid_meta_instead_of_dropping_it() {
         use crate::testutil::{ENV_LOCK, generate_keypair, make_recipient};
 
@@ -4236,6 +4445,137 @@ mod tests {
             "{:?}",
             forged.conflicts
         );
+    }
+
+    /// A vault of one secret holding `value`, numbered `generation` under
+    /// `vault_id`, sealed and signed by `identity`.
+    fn sealed_side(
+        identity: &crate::crypto::MurkIdentity,
+        (vault_id, generation): (&str, u64),
+        value: &str,
+    ) -> Vault {
+        let mut vault = base_vault();
+        vault.recipients = vec![identity.pubkey_string().unwrap()];
+        vault.vault_id = vault_id.into();
+        vault.generation = generation;
+        vault.secrets.get_mut("DB_URL").unwrap().shared = value.into();
+        seal(&mut vault, &crate::types::Meta::default(), identity);
+        vault
+    }
+
+    #[test]
+    fn a_side_with_either_half_of_the_0_14_header_makes_a_changed_0_13_side_a_rollback() {
+        // Theirs is a murk 0.13 file (no vault id, no counter) that changed a
+        // secret; ours is unchanged from the ancestor. A file with only an id,
+        // or only a counter, was still written by 0.14, so theirs may not
+        // override it. With nothing but 0.13 files in the merge, it may.
+        use crate::testutil::{ENV_LOCK, generate_keypair, make_identity, temp_home};
+
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = temp_home();
+        let (secret, pubkey) = generate_keypair();
+        let identity = make_identity(&secret);
+        let merge_with_unchanged = |header: (&str, u64)| {
+            let ours = sealed_side(&identity, header, "base-cipher");
+            let theirs = sealed_side(&identity, ("", 0), "theirs-cipher");
+            trusting(&secret, &pubkey, || keyed(&ours, &ours, &theirs, ".murk")).0
+        };
+
+        let only_0_13 = merge_with_unchanged(("", 0));
+        assert!(only_0_13.conflicts.is_empty(), "{:?}", only_0_13.conflicts);
+
+        for (what, header) in [
+            ("only a counter", ("", 1)),
+            ("only a vault id", ("00112233445566778899aabbccddeeff", 0)),
+        ] {
+            let result = merge_with_unchanged(header);
+            assert!(
+                result
+                    .conflicts
+                    .iter()
+                    .any(|c| c.field == "theirs" && c.reason.contains("murk 0.13 revision")),
+                "{what}: {:?}",
+                result.conflicts
+            );
+            assert!(
+                result.conflicts.iter().all(|c| c.field != "ours"),
+                "{what}: {:?}",
+                result.conflicts
+            );
+        }
+    }
+
+    #[test]
+    fn sides_with_different_vault_ids_are_different_vaults() {
+        // No pin on this machine says which id is right; two sides that each
+        // pass their own checks but carry different ids are still not one
+        // vault, and the merge writes nothing.
+        use crate::testutil::{ENV_LOCK, generate_keypair, make_identity, temp_home};
+
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = temp_home();
+        let (secret, pubkey) = generate_keypair();
+        let identity = make_identity(&secret);
+        let ours = sealed_side(&identity, ("00112233445566778899aabbccddeeff", 1), "base");
+        let same_vault = sealed_side(&identity, ("00112233445566778899aabbccddeeff", 2), "new");
+        let other_vault = sealed_side(&identity, ("ffeeddccbbaa99887766554433221100", 2), "new");
+
+        let (result, regenerated) = trusting(&secret, &pubkey, || {
+            keyed(&ours, &ours, &same_vault, ".murk")
+        });
+        assert!(regenerated, "{:?}", result.conflicts);
+        assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+
+        let (result, regenerated) = trusting(&secret, &pubkey, || {
+            keyed(&ours, &ours, &other_vault, ".murk")
+        });
+        assert!(!regenerated);
+        assert!(
+            result
+                .conflicts
+                .iter()
+                .any(|c| c.field == "vault_id" && c.reason.contains("different vaults")),
+            "{:?}",
+            result.conflicts
+        );
+        assert_eq!(result.vault.meta, ours.meta, "nothing re-MACed or signed");
+    }
+
+    #[test]
+    fn a_side_that_rewrote_only_the_meta_still_needs_a_newer_counter() {
+        // Ours keeps the ancestor's secrets and recipients, but its meta was
+        // re-encrypted (a group or grant change would do it) and the counter
+        // did not move: that is a changed vault at an old number, a rollback.
+        use crate::testutil::{ENV_LOCK, generate_keypair};
+
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (secret, _) = generate_keypair();
+        let prev_home = std::env::var_os("HOME");
+
+        let (regenerated, _, conflicts, _) = merge_numbered(&secret, [2, 2, 3], 2);
+        assert!(!regenerated, "{conflicts:?}");
+        assert!(
+            conflicts
+                .iter()
+                .any(|c| c.field == "ours"
+                    && c.reason.contains("is not above the common ancestor's 2")),
+            "{conflicts:?}"
+        );
+        // The same rewrite numbered one higher is a normal save.
+        let (regenerated, _, conflicts, _) = merge_numbered(&secret, [2, 3, 3], 2);
+        assert!(regenerated, "{conflicts:?}");
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
     }
 
     #[test]
