@@ -18,7 +18,9 @@ fn stderr_of(cmd: &mut assert_cmd::Command) -> String {
 fn a_save_says_which_recipients_a_group_gained() {
     let dir = TempDir::new().unwrap();
     let (key, _) = init_vault(&dir);
-    let bob = age::x25519::Identity::generate().to_public().to_string();
+    let bob = murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string();
     murk(&dir, &key)
         .args([
             "circle",

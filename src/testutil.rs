@@ -93,7 +93,7 @@ use age::secrecy::ExposeSecret;
 use crate::{crypto, types};
 
 pub fn generate_keypair() -> (String, String) {
-    let identity = age::x25519::Identity::generate();
+    let identity = crypto::generate_age_identity();
     let secret = identity.to_string();
     let pubkey = identity.to_public().to_string();
     (secret.expose_secret().to_string(), pubkey)

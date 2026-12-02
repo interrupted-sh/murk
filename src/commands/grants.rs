@@ -283,7 +283,7 @@ pub(crate) fn mint_grant(
     try_or_die(murk_cli::check_agent_keys(&vault, only));
 
     // Mint a fresh ephemeral identity for the agent — never the operator's key.
-    let agent_id = age::x25519::Identity::generate();
+    let agent_id = murk_cli::crypto::generate_age_identity();
     let agent_secret = agent_id.to_string();
     let agent_pubkey = agent_id.to_public().to_string();
 
@@ -1168,7 +1168,7 @@ mod tests {
     /// alive), the vault path and the operator key.
     fn operator_vault() -> (tempfile::TempDir, String, String) {
         let dir = tempfile::TempDir::new().unwrap();
-        let operator = age::x25519::Identity::generate();
+        let operator = murk_cli::crypto::generate_age_identity();
         let secret = age::secrecy::ExposeSecret::expose_secret(&operator.to_string()).to_string();
         // SAFETY: serialised by `ENV`; no other test in this binary touches it.
         unsafe {

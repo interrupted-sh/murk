@@ -1780,7 +1780,9 @@ fn row_r_i5_readonly_pin_order_group() {
         let base = TempDir::new().unwrap();
         let (machine, repo) = alice_repo(base.path());
         let alice = Person::of(machine);
-        let bob = age::x25519::Identity::generate().to_public().to_string();
+        let bob = murk_cli::crypto::generate_age_identity()
+            .to_public()
+            .to_string();
         let setup = alice.run(&repo, &["circle", "authorize", &bob, "--name", "bob"]);
         p.require(setup.ok, format!("bob is authorized: {}", setup.said()))?;
         let setup = alice.run(&repo, &["group", "create", "ops"]);

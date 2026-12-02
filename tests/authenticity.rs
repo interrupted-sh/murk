@@ -2148,7 +2148,9 @@ fn another_vaults_0_13_file_is_refused_on_a_branch_not_upgraded_yet() {
     // A genuine older revision of this vault, re-signed with a key this
     // machine never trusted added as a recipient, also loads as history; a
     // save over it would encrypt the new secret to that key, so it is refused.
-    let outsider = age::x25519::Identity::generate().to_public().to_string();
+    let outsider = murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string();
     let alice_id = murk_cli::crypto::parse_identity(ROLLBACK_ALICE_KEY).unwrap();
     let mut widened: murk_cli::types::Vault = serde_json::from_str(ROLLBACK_LEAKED).unwrap();
     widened.recipients.push(outsider);

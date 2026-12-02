@@ -33,7 +33,11 @@ impl std::fmt::Display for CryptoError {
 /// Wraps an age x25519 recipient, an SSH public key recipient, or a plugin
 /// recipient like `age1yubikey1...`. Plugin recipients dispatch to an external
 /// `age-plugin-<name>` binary during encryption.
+// age 0.13 deprecates classic X25519 and SSH encryption in favour of its
+// post-quantum `age::pq` types. murk still writes X25519 and SSH recipients,
+// so the code that names those types allows the deprecation.
 #[derive(Clone)]
+#[allow(deprecated)]
 pub enum MurkRecipient {
     Age(age::x25519::Recipient),
     Ssh(age::ssh::Recipient),
@@ -180,6 +184,7 @@ impl MurkIdentity {
     /// `ssh-rsa AAAA...`. For plugin keys: the `age1<plugin>1...` recipient
     /// that was parsed from the identity file's recipient header
     /// (`# Recipient:` or `# public key:`).
+    #[allow(deprecated)]
     pub fn pubkey_string(&self) -> Result<String, CryptoError> {
         match self {
             MurkIdentity::Age(id) => Ok(id.to_public().to_string()),
@@ -257,6 +262,12 @@ pub fn operator_key(identity: &MurkIdentity) -> Option<String> {
     }
 }
 
+/// A fresh random X25519 identity (an ephemeral agent key, or a test key).
+#[allow(deprecated)]
+pub fn generate_age_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
 /// The raw 32-byte X25519 secret of an age identity. Zeroized on drop.
 pub(crate) fn age_secret_bytes(id: &age::x25519::Identity) -> Option<Zeroizing<[u8; 32]>> {
     use age::secrecy::ExposeSecret;
@@ -273,8 +284,11 @@ pub(crate) fn age_secret_bytes(id: &age::x25519::Identity) -> Option<Zeroizing<[
 ///
 /// Tries x25519 (`age1...`), then SSH (`ssh-ed25519 ...` / `ssh-rsa ...`),
 /// then age plugin recipients (`age1<plugin>1...`).
+#[allow(deprecated)]
 pub fn parse_recipient(pubkey: &str) -> Result<MurkRecipient, CryptoError> {
-    if let Ok(r) = pubkey.parse::<age::x25519::Recipient>() {
+    let folded = fold_bech32_case(pubkey, false);
+    let as_age = folded.as_deref().map_or(pubkey, String::as_str);
+    if let Ok(r) = as_age.parse::<age::x25519::Recipient>() {
         if !age_u_is_canonical(pubkey) {
             return Err(CryptoError::InvalidKey(format!(
                 "not a canonical age public key (high bit set or out of range): {pubkey}"
@@ -321,6 +335,29 @@ fn age_u_is_canonical(recipient: &str) -> bool {
     false
 }
 
+/// The single-case Bech32 key `key` in the case age expects (`upper` for
+/// identities, lowercase for recipients), or `None` if it already is in that
+/// case or is mixed case. Bech32 is case-insensitive and age before 0.13
+/// accepted either single case; age 0.13 accepts only the expected one. murk
+/// keeps accepting both, as it did, and mixed case stays invalid.
+fn fold_bech32_case(key: &str, upper: bool) -> Option<Zeroizing<String>> {
+    let has_lower = key.bytes().any(|b| b.is_ascii_lowercase());
+    let has_upper = key.bytes().any(|b| b.is_ascii_uppercase());
+    match (upper, has_lower, has_upper) {
+        (true, true, false) => Some(Zeroizing::new(key.to_ascii_uppercase())),
+        (false, false, true) => Some(Zeroizing::new(key.to_ascii_lowercase())),
+        _ => None,
+    }
+}
+
+/// Parse an age X25519 secret key (`AGE-SECRET-KEY-1…`), in either case.
+fn parse_age_identity(key: &str) -> Option<age::x25519::Identity> {
+    match fold_bech32_case(key, true) {
+        Some(upper) => upper.parse().ok(),
+        None => key.parse().ok(),
+    }
+}
+
 /// Parse a secret key or identity-file contents into a `MurkIdentity`.
 ///
 /// Accepts three shapes:
@@ -334,7 +371,7 @@ fn age_u_is_canonical(recipient: &str) -> bool {
 /// Comments and blank lines are permitted anywhere.
 pub fn parse_identity(input: &str) -> Result<MurkIdentity, CryptoError> {
     let trimmed = input.trim();
-    if let Ok(id) = trimmed.parse::<age::x25519::Identity>() {
+    if let Some(id) = parse_age_identity(trimmed) {
         return Ok(MurkIdentity::Age(id));
     }
 
@@ -410,7 +447,7 @@ pub fn parse_identity(input: &str) -> Result<MurkIdentity, CryptoError> {
             });
         }
         // Unrecognised non-comment line — retry as an age key for trailing-whitespace tolerance.
-        if let Ok(id) = line.parse::<age::x25519::Identity>() {
+        if let Some(id) = parse_age_identity(line) {
             return Ok(MurkIdentity::Age(id));
         }
         break;
@@ -543,7 +580,7 @@ mod tests {
     use age::secrecy::ExposeSecret;
 
     fn generate_keypair() -> (String, String) {
-        let identity = age::x25519::Identity::generate();
+        let identity = generate_age_identity();
         let secret = identity.to_string();
         let pubkey = identity.to_public().to_string();
         (secret.expose_secret().to_string(), pubkey)
@@ -652,6 +689,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn age_recipient_with_the_high_bit_set_is_refused() {
         // Same X25519 key as `pubkey` (X25519 ignores bit 255) under another
         // string: an alias that `circle revoke` would not remove.
@@ -721,6 +759,24 @@ mod tests {
         let recipient_hrp = Hrp::parse(&format!("age1{plugin}")).unwrap();
         let recipient = bech32::encode::<Bech32>(recipient_hrp, &entropy).unwrap();
         (identity, recipient)
+    }
+
+    /// Bech32 is case-insensitive: a lowercase age secret key is the same
+    /// identity (age 0.13 itself accepts only uppercase). Mixed case is not
+    /// valid Bech32 and stays rejected.
+    #[test]
+    fn age_secret_key_parses_in_either_case_but_not_mixed() {
+        let (secret, pubkey) = generate_keypair();
+        let lower = secret.to_ascii_lowercase();
+        let id = parse_identity(&lower).unwrap();
+        assert_eq!(id.pubkey_string().unwrap(), pubkey);
+        let file = format!("# a comment\n{lower}  \n");
+        assert_eq!(
+            parse_identity(&file).unwrap().pubkey_string().unwrap(),
+            pubkey
+        );
+        let mixed = format!("age-{}", &secret[4..]);
+        assert!(parse_identity(&mixed).is_err());
     }
 
     #[test]
