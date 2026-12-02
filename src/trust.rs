@@ -1070,14 +1070,13 @@ fn load_verdict(
 ) -> Verdict {
     let head = &checkout.head;
     // A vault a removed key signed before its removal (see
-    // `signed_before_removal`) is judged as signed by the member it was then.
-    // Only this verdict sees it: the pin's trusted set is never changed by it.
+    // `signed_before_removal`, which holds only for a key the pin records as
+    // removed) is judged as signed by the member it was then. Only this
+    // verdict sees it: the pin's trusted set is never changed by it.
     let before = pin.and_then(|p| match loaded.signature {
         types::SignatureState::Signed { signer, .. } => {
             let key = canonical_recipient(signer).into_owned();
-            (p.removed.contains_key(&key)
-                && signed_before_removal(p, &key, loaded.vault.generation, checkout))
-            .then(|| {
+            signed_before_removal(p, &key, loaded.vault.generation, checkout).then(|| {
                 let mut view = p.clone();
                 view.trusted.insert(key);
                 view
@@ -5170,5 +5169,320 @@ mod tests {
             assert_eq!(shared.retired_by.as_deref(), Some("c.murk"));
             assert!(shared.refuses());
         });
+    }
+
+    /// A load judged outside git, with no anchor or expected vault.
+    fn load(c: &Case, pin: &TrustPin) -> Verdict {
+        super::load_verdict(
+            &c.loaded(),
+            Some(pin),
+            None,
+            None,
+            &Checkout::at(HeadState::NotARepo),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_generation_jump_counts_from_a_nonzero_mark_and_allows_exactly_the_step() {
+        let pin = pin_for(&Case::new(&[A], 5, A));
+        let at = |g| load(&Case::new(&[A], g, A), &pin);
+        assert_eq!(at(5 + MAX_GENERATION_STEP), Verdict::Trusted);
+        assert_eq!(
+            at(6 + MAX_GENERATION_STEP),
+            Verdict::Refused(Refusal::GenerationJump {
+                pinned: 5,
+                found: 6 + MAX_GENERATION_STEP
+            })
+        );
+        // A pin from the 0.13 vault has no counter yet: the first 0.14 vault
+        // may start anywhere.
+        let fresh = pin_for(&pre_upgrade(&[A], A));
+        assert_eq!(fresh.generation, 0);
+        assert_eq!(
+            load(&Case::new(&[A], 6 + MAX_GENERATION_STEP, A), &fresh),
+            Verdict::Trusted
+        );
+    }
+
+    #[test]
+    fn a_removed_signer_is_still_an_operator_and_never_a_grant() {
+        let pin = pin_for(&Case::new(&[A, B], 3, A));
+        let pin = accepted_pin(&Case::new(&[A], 4, A).loaded(), Some(&pin), false);
+        assert!(!pin.trusted.contains(B) && pin.ever_trusted.contains(B));
+        let mut bound = Case::new(&[A, B], 5, A);
+        bound.grants.insert(
+            "bot".into(),
+            types::GrantEntry {
+                pubkey: B.into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            verdict(&bound.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::GrantBindsOperator {
+                grant: "bot".into(),
+                key: B.into()
+            })
+        );
+        // Even if such a vault were recorded, B is never pinned as a grant:
+        // that would refuse B as a signer here for good.
+        let recorded = super::accepted_pin(
+            &bound.loaded(),
+            Some(&pin),
+            Acceptance::OwnSave { before: None },
+            &HeadState::NotARepo,
+            None,
+        );
+        assert!(!recorded.grants.contains(B), "{:?}", recorded.grants);
+    }
+
+    #[test]
+    fn an_ssh_signer_entry_may_carry_a_colon_in_its_comment_and_never_a_verifying_key() {
+        use crate::testutil::SSH_ED25519_PK;
+        let line = format!("{SSH_ED25519_PK} deploy@host:2222");
+        assert_eq!(
+            parse_trusted_signer(&line),
+            Ok((SSH_ED25519_PK.to_string(), None))
+        );
+        // What `murk trust --print-key` and an anchor write parses back.
+        let (vk, _) = vks();
+        let ssh = format_trusted_signer(SSH_ED25519_PK, Some(&vk));
+        assert_eq!(ssh, SSH_ED25519_PK);
+        assert_eq!(
+            parse_trusted_signer(&ssh),
+            Ok((SSH_ED25519_PK.to_string(), None))
+        );
+        assert_eq!(format_trusted_signer(A, Some(&vk)), format!("{A}:{vk}"));
+    }
+
+    #[test]
+    fn the_counter_limit_names_the_pin_only_when_this_machine_is_at_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let mut pin = pin_for(&Case::new(&[A], 7, A));
+        let below = with_pin(path, &pin, || counter_limit_recovery(path, Some(&pin)));
+        assert_eq!(
+            below,
+            format!("restore an earlier {path} from git and run `murk trust`")
+        );
+        pin.generation = MAX_GENERATION;
+        let at_cap = with_pin(path, &pin, || counter_limit_recovery(path, Some(&pin)));
+        assert!(at_cap.contains("delete this vault's trust pin"), "{at_cap}");
+    }
+
+    #[test]
+    fn the_0_14_state_of_a_pin_is_a_counter_or_an_id() {
+        let old = pre_upgrade(&[A], A);
+        let trust = Acceptance::Trust {
+            reset_counter: false,
+            readmit: &BTreeSet::new(),
+        };
+        let mut counter_only = pin_for(&Case::new(&[A], 3, A));
+        counter_only.vault_id.clear();
+        let mut id_only = pin_for(&Case::new(&[A], 3, A));
+        id_only.generation = 0;
+        let none = pin_for(&old);
+        assert_eq!((none.generation, none.vault_id.as_str()), (0, ""));
+        for (pin, upgraded) in [(&counter_only, true), (&id_only, true), (&none, false)] {
+            assert_eq!(upgraded_at(pin, &HeadState::NotARepo), upgraded);
+            assert_eq!(
+                pre_upgrade_read_only(Some(pin), &HeadState::NotARepo, &old.vault),
+                upgraded
+            );
+            assert_eq!(
+                older_pre_upgrade_copy(Some(pin), &old.vault, trust, false),
+                upgraded
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_detached_head_is_told_to_check_out_a_branch_before_accepting() {
+        let detached = pre_upgrade_read_only_message(".murk", &HeadState::Detached);
+        assert!(detached.contains("check out a branch"), "{detached}");
+        for head in [HeadState::NotARepo, HeadState::Branch("main".into())] {
+            let msg = pre_upgrade_read_only_message(".murk", &head);
+            assert!(!msg.contains("check out a branch"), "{msg}");
+            assert!(msg.contains("run `murk trust --vault .murk`"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_half_upgraded_merge_side_is_refused_where_the_pin_saw_0_14() {
+        // A side with only one of the id and the counter is a 0.13 revision
+        // judged against any 0.14 state in the pin, on any branch.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/fresh\n").unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let mut pin = pin_for(&Case::new(&[A], 3, A));
+        pin.branches = [("feature".to_string(), 3), ("fresh".to_string(), 0)].into();
+        let id_no_counter = Case::new(&[A], 0, A);
+        let refused = with_pin(path, &pin, || {
+            check_merge_side(
+                path,
+                &id_no_counter.loaded(),
+                Some((&id_no_counter.vault, None)),
+                false,
+                false,
+            )
+        });
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("murk 0.13 revision")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_counter_without_an_id_is_judged_by_the_pins_counter_and_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let mut side = Case::new(&[A], 2, A);
+        side.vault.vault_id.clear();
+        let check = |pin: &TrustPin| {
+            with_pin(path, pin, || {
+                check_merge_side(
+                    path,
+                    &side.loaded(),
+                    Some((&side.vault, None)),
+                    false,
+                    false,
+                )
+            })
+        };
+        // The pin holds a counter (and no id): refused.
+        let mut counter_only = pin_for(&Case::new(&[A], 3, A));
+        counter_only.vault_id.clear();
+        let refused = check(&counter_only);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("murk 0.13 revision")),
+            "{refused:?}"
+        );
+        // The pin is from the 0.13 vault: no 0.14 state to compare with.
+        assert_eq!(check(&pin_for(&pre_upgrade(&[A], A))), Ok(()));
+    }
+
+    #[test]
+    fn a_pin_without_an_id_takes_a_merge_side_with_one() {
+        // The first 0.14 vault merged over the 0.13 one this machine pinned.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let old = pre_upgrade(&[A], A);
+        let pin = pin_for(&old);
+        let side = Case::new(&[A], 1, A);
+        let merged = with_pin(path, &pin, || {
+            check_merge_side(path, &side.loaded(), Some((&old.vault, None)), true, true)
+        });
+        assert_eq!(merged, Ok(()));
+    }
+
+    #[test]
+    fn a_merge_side_may_jump_exactly_the_step_past_a_nonzero_mark() {
+        let side = |pin: &TrustPin, base: Option<&types::Vault>, g| {
+            let c = Case::new(&[A], g, A);
+            merge_side_counter_or_removal(".murk", &c.loaded(), base, None, Some(pin))
+        };
+        let pin = pin_for(&Case::new(&[A], 5, A));
+        assert_eq!(side(&pin, None, 5 + MAX_GENERATION_STEP), None);
+        assert!(
+            side(&pin, None, 6 + MAX_GENERATION_STEP).is_some_and(|e| e.contains("jumps")),
+            "a jump past the pin's mark"
+        );
+        // The ancestor's counter is a mark too.
+        let fresh = pin_for(&pre_upgrade(&[A], A));
+        let base = vault(&[A], 5);
+        assert!(side(&fresh, Some(&base), 6 + MAX_GENERATION_STEP).is_some());
+        // With no counter anywhere there is nothing to jump from.
+        assert_eq!(side(&fresh, None, 6 + MAX_GENERATION_STEP), None);
+    }
+
+    #[test]
+    fn the_overall_mark_moves_only_forward_on_a_current_acceptance() {
+        let main = HeadState::Branch("main".into());
+        let at = |g: u64, sig: &str| {
+            let mut v = vault(&[A], g);
+            v.sig = Some(types::VaultSignature {
+                signer: A.into(),
+                v: crate::signature::SIGNED_VIEW_VERSION,
+                sig: sig.into(),
+            });
+            v
+        };
+        let start = || {
+            let mut p = TrustPin {
+                v: pins::PIN_VERSION,
+                generation: 5,
+                ..Default::default()
+            };
+            advance_marks(&mut p, &at(5, "five"), true, false, &main);
+            assert_eq!((p.generation, p.branches.get("main")), (5, Some(&5)));
+            p
+        };
+        // History (a detached HEAD) never raises the overall mark.
+        let mut p = start();
+        advance_marks(&mut p, &at(7, "seven"), false, false, &HeadState::Detached);
+        assert_eq!(p.generation, 5);
+        // Nor does history on a branch lower its mark.
+        let mut p = start();
+        advance_marks(&mut p, &at(3, "three"), false, false, &main);
+        assert_eq!(p.branches.get("main"), Some(&5));
+        // Accepting another vault at the mark without a reset keeps the
+        // fingerprint the mark was taken at, so it still reads as a fork.
+        let mut p = start();
+        let head = p.head.clone();
+        advance_marks(&mut p, &at(5, "fork"), true, false, &HeadState::NotARepo);
+        assert_eq!(p.head, head);
+        // An older vault accepted without a reset lowers nothing.
+        let mut p = start();
+        advance_marks(&mut p, &at(3, "three"), true, false, &HeadState::NotARepo);
+        assert_eq!(p.generation, 5);
+        // In a git checkout a reset lowers the branch's mark only.
+        let mut p = start();
+        advance_marks(&mut p, &at(3, "three"), true, true, &main);
+        assert_eq!((p.generation, p.branches.get("main")), (5, Some(&3)));
+    }
+
+    #[test]
+    fn an_accepted_0_13_copy_is_superseded_only_by_a_current_0_14_acceptance() {
+        let old = pre_upgrade(&[A], A);
+        let mut pin = pin_for(&Case::new(&[A], 5, A));
+        pin.accepted_pre_upgrade
+            .insert(String::new(), pre_upgrade_fingerprint(&old.vault));
+        let accepted = pin.accepted_pre_upgrade.clone();
+        let here = HeadState::NotARepo;
+        // Reading a newer vault as history, or loading the 0.13 copy again.
+        record_pre_upgrade_acceptance(&mut pin, &vault(&[A], 6), Acceptance::Load, false, &here);
+        record_pre_upgrade_acceptance(&mut pin, &old.vault, Acceptance::Load, true, &here);
+        assert_eq!(pin.accepted_pre_upgrade, accepted);
+        record_pre_upgrade_acceptance(&mut pin, &vault(&[A], 6), Acceptance::Load, true, &here);
+        assert!(pin.accepted_pre_upgrade.is_empty());
+    }
+
+    #[test]
+    fn an_own_save_that_drops_a_member_drops_them_from_the_trusted_set() {
+        let mut pin = pin_for(&Case::new(&[A, B], 3, A));
+        let before: BTreeSet<String> = [A.to_string(), B.to_string()].into();
+        let dropped = replace_trusted(
+            &mut pin,
+            &vault(&[A], 4),
+            Acceptance::OwnSave {
+                before: Some(&before),
+            },
+            true,
+            true,
+        );
+        assert_eq!(dropped, [B.to_string()].into());
+        assert_eq!(pin.trusted, [A.to_string()].into());
     }
 }

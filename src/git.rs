@@ -3138,4 +3138,175 @@ mod tests {
         }
         assert!(!dir.join(".gitattributes").exists(), "nothing written");
     }
+
+    /// An attributes file murk cannot read must stop setup: git may read it,
+    /// and what it says is unknown. Only a file that is not there is skipped.
+    #[test]
+    fn an_attributes_file_that_exists_but_cannot_be_read_is_an_error_not_a_gap() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        assert!(
+            attribute_files(&dir, None).is_ok(),
+            "a file that is not there is skipped"
+        );
+        // A directory where `.git/info/attributes` belongs: reading it fails,
+        // and not with "not found".
+        std::fs::create_dir_all(dir.join(".git/info/attributes")).unwrap();
+        let err = attribute_files(&dir, None).unwrap_err();
+        assert!(err.starts_with("reading .git/info/attributes: "), "{err}");
+        assert!(
+            err.ends_with("\nmurk setup-merge-driver changed nothing"),
+            "{err}"
+        );
+    }
+
+    /// `core.ignorecase` maps HEAD's spelling to the one stored branch that
+    /// matches it. The loose refs it looks through are the regular files under
+    /// `refs/heads`, at any depth: a link is not one (and a linked directory
+    /// is not entered).
+    #[test]
+    fn loose_branches_are_regular_ref_files_at_any_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        std::fs::create_dir_all(git.join("refs/heads/team/deep")).unwrap();
+        std::fs::write(git.join("config"), "[core]\n\tignorecase = true\n").unwrap();
+        std::fs::write(git.join("refs/heads/team/deep/Feature"), "0\n").unwrap();
+        let vault = dir.path().join(".murk");
+        let head = |h: &str| {
+            std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{h}\n")).unwrap();
+            head_state(&vault)
+        };
+        let branch = |b: &str| HeadState::Branch(b.into());
+        assert_eq!(head("TEAM/DEEP/feature"), branch("team/deep/Feature"));
+        // Written by hand, so this runs the same on any filesystem; a link
+        // needs unix.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("team/deep/Feature", git.join("refs/heads/Link")).unwrap();
+            std::os::unix::fs::symlink("team", git.join("refs/heads/Dir")).unwrap();
+            assert_eq!(head("link"), branch("link"), "a link to a ref");
+            assert_eq!(head("dir"), branch("dir"), "a link to a directory");
+            assert_eq!(head("TEAM/DEEP/feature"), branch("team/deep/Feature"));
+        }
+    }
+
+    /// `vault_at_revision` reads the vault from the repository that holds the
+    /// file, wherever the process runs, and a revision without the file is
+    /// "no vault", not an error.
+    #[test]
+    fn a_vault_is_read_at_a_revision_from_its_own_repository() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        commit_file(&dir, "sub/v.murk", "first\n");
+        commit_file(&dir, "sub/v.murk", "second\n");
+        let at =
+            |git_ref: &str, rel: &str| vault_at_revision(git_ref, dir.join(rel).to_str().unwrap());
+        assert_eq!(at("HEAD", "sub/v.murk"), Ok(Some("second\n".to_string())));
+        assert_eq!(at("HEAD~1", "sub/v.murk"), Ok(Some("first\n".to_string())));
+        assert_eq!(at("HEAD", "sub/absent.murk"), Ok(None));
+        assert_eq!(at("HEAD~2", "sub/v.murk"), Ok(None));
+    }
+
+    /// A revision that is empty or starts with `-` is refused before git sees
+    /// it, with its own message.
+    #[test]
+    fn a_revision_that_is_empty_or_an_option_is_refused() {
+        for git_ref in ["", "-x", "--upload-pack=evil"] {
+            assert_eq!(
+                vault_at_revision(git_ref, "v.murk"),
+                Err(format!("invalid git revision {git_ref:?}"))
+            );
+        }
+    }
+
+    /// Whatever git does with a revision that is not one commit, the answer is
+    /// that it names no commit: not a failure in a later git command, and not
+    /// a negated id read as a commit.
+    #[test]
+    fn a_revision_that_is_not_a_commit_names_no_commit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = walk_repo(&tmp);
+        commit_file(&dir, "v.murk", "x\n");
+        let vault = dir.join("v.murk");
+        for git_ref in ["no-such-branch", "^HEAD", "HEAD^{tree}"] {
+            assert_eq!(
+                vault_at_revision(git_ref, vault.to_str().unwrap()),
+                Err(format!("{git_ref} does not name a git commit"))
+            );
+        }
+    }
+
+    /// Only `HEAD` in a repository with no commit yet means "no vault"; any
+    /// other revision there is unknown.
+    #[test]
+    fn only_head_of_a_repository_with_no_commit_is_no_vault() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = crate::testutil::real_path(tmp.path());
+        git_in(&dir, &["init"]);
+        let vault = dir.join("v.murk");
+        let vault = vault.to_str().unwrap();
+        assert_eq!(vault_at_revision("HEAD", vault), Ok(None));
+        assert_eq!(
+            vault_at_revision("no-such-branch", vault),
+            Err("no-such-branch does not name a git commit".to_string())
+        );
+    }
+
+    /// Environment the re-run of the test below reads its fixture from.
+    const OUTSIDE_VAULT: &str = "MURK_TEST_OUTSIDE_CHECKOUT_VAULT";
+    const OUTSIDE_COMMIT: &str = "MURK_TEST_OUTSIDE_CHECKOUT_COMMIT";
+
+    /// A vault whose directory has no `.git` entry above it is not vouched for
+    /// as committed, even where git itself is pointed at a repository that
+    /// holds it (`GIT_DIR` and `GIT_WORK_TREE`, as in a hook): murk's own
+    /// answer to "is this a checkout" is the lexical one, as everywhere else.
+    ///
+    /// `GIT_DIR` would break every other test of this process that runs git,
+    /// so the test runs itself again with that environment (see
+    /// `OUTSIDE_VAULT`), and the re-run does the checking.
+    #[test]
+    fn a_vault_outside_a_checkout_is_not_committed_even_where_git_finds_a_repository() {
+        if let (Some(vault), Ok(commit)) = (
+            std::env::var_os(OUTSIDE_VAULT),
+            std::env::var(OUTSIDE_COMMIT),
+        ) {
+            let vault = PathBuf::from(vault);
+            let (dir, name) = (vault.parent().unwrap(), vault.file_name().unwrap());
+            assert!(is_ancestor(dir, "HEAD", &commit), "git does not see HEAD");
+            assert!(vault_committed_at_head(dir, name), "git does not see it");
+            assert!(!committed_vault_at_or_before(&vault, &commit));
+            return;
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let work = init_repo_with_commit(&tmp.path().join("work"));
+        let commit = commit_file(&work, "v.murk", &walk_vault(true, "a"));
+        // Move the repository out of its working tree.
+        let gitdir = work.parent().unwrap().join("gitdir");
+        std::fs::rename(work.join(".git"), &gitdir).unwrap();
+        assert_eq!(worktree_root(&work), None, "{work:?} is in a checkout");
+        // libtest names the test without the crate prefix.
+        let test = std::any::type_name_of_val(
+            &a_vault_outside_a_checkout_is_not_committed_even_where_git_finds_a_repository,
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(OUTSIDE_VAULT, work.join("v.murk"))
+            .env(OUTSIDE_COMMIT, &commit)
+            .env("GIT_DIR", &gitdir)
+            .env("GIT_WORK_TREE", &work)
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            out.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}\n{stderr}"
+        );
+    }
 }

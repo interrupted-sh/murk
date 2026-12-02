@@ -1326,4 +1326,130 @@ mod tests {
         // reported as exposed even though it has no shared value.
         assert_eq!(result.exposed_keys, vec!["SCOPED_ONLY"]);
     }
+
+    #[test]
+    fn canonical_recipient_folds_only_ssh_and_age_spellings() {
+        // A tab between type and key material is not the canonical form.
+        let tabbed = SSH_ED25519_PK.replacen(' ', "\t", 1);
+        assert_eq!(canonical_recipient(&tabbed), SSH_ED25519_PK);
+        // Bech32 age keys are case-insensitive.
+        assert_eq!(canonical_recipient(&AGE_PK.to_ascii_uppercase()), AGE_PK);
+        // Anything else is case-sensitive and compared as written (trimmed):
+        // folding would make distinct strings name the same recipient.
+        for other in [
+            "ecdsa-sha2-nistp256 AAAAE2VjZHNh bob@laptop",
+            "sk-ssh-ed25519@openssh.com AAAAGnNr",
+            "Not-A-Key",
+        ] {
+            assert_eq!(canonical_recipient(&format!(" {other} ")), other);
+        }
+    }
+
+    #[test]
+    fn duplicate_recipients_groups_spellings_of_one_key() {
+        let (_, other) = generate_keypair();
+        let commented = format!("{SSH_ED25519_PK} bob@laptop");
+        let upper = AGE_PK.to_ascii_uppercase();
+        let mut vault = empty_vault();
+        vault.recipients = vec![
+            commented.clone(),
+            AGE_PK.to_string(),
+            other,
+            SSH_ED25519_PK.to_string(),
+            upper.clone(),
+        ];
+        assert_eq!(
+            duplicate_recipients(&vault),
+            vec![
+                vec![commented.as_str(), SSH_ED25519_PK],
+                vec![AGE_PK, upper.as_str()],
+            ]
+        );
+
+        vault
+            .recipients
+            .retain(|pk| pk != SSH_ED25519_PK && *pk != upper);
+        assert_eq!(duplicate_recipients(&vault), Vec::<Vec<&str>>::new());
+    }
+
+    /// The header holds the bare key; an older murk keyed its display name by
+    /// the commented spelling. Both entries are one target, listed once each.
+    #[test]
+    fn revoke_targets_groups_header_and_name_map_spellings() {
+        let (_, owner) = generate_keypair();
+        let commented = format!("{SSH_ED25519_PK} bob@laptop");
+        let mut vault = empty_vault();
+        vault.recipients = vec![owner.clone(), SSH_ED25519_PK.to_string()];
+        let mut murk = empty_murk();
+        murk.recipients.insert(owner.clone(), "alice".into());
+        murk.recipients.insert(commented.clone(), "bob".into());
+
+        assert_eq!(
+            revoke_targets(&vault, &murk, SSH_ED25519_PK).unwrap(),
+            vec![vec![SSH_ED25519_PK.to_string(), commented]]
+        );
+        assert_eq!(
+            revoke_targets(&vault, &murk, "alice").unwrap(),
+            vec![vec![owner]]
+        );
+    }
+
+    /// Revoking a signer revokes the grant anchored on it; removing the grant
+    /// key's entries must leave every other recipient's untouched.
+    #[test]
+    fn anchored_grant_revoke_removes_only_the_grant_key() {
+        let (_, alice) = generate_keypair();
+        let (_, bob) = generate_keypair();
+        let (_, carol) = generate_keypair();
+        let (_, grant) = generate_keypair();
+        let mut vault = empty_vault();
+        vault.recipients = vec![alice.clone(), bob.clone(), carol.clone(), grant.clone()];
+        vault.secrets.insert(
+            "KEY".into(),
+            types::SecretEntry {
+                shared: "ct".into(),
+                private: BTreeMap::from([
+                    (alice.clone(), "scoped_ct".into()),
+                    (grant.clone(), "scoped_ct".into()),
+                ]),
+                grouped: BTreeMap::default(),
+            },
+        );
+        let mut murk = empty_murk();
+        murk.recipients.insert(alice.clone(), "alice".into());
+        murk.recipients.insert(carol.clone(), "carol".into());
+        murk.recipients.insert(grant.clone(), "agent".into());
+        murk.private.insert(
+            "KEY".into(),
+            HashMap::from([
+                (alice.clone(), secret("alice's override")),
+                (grant.clone(), secret("agent's copy")),
+            ]),
+        );
+        murk.groups
+            .insert("ops".into(), vec![alice.clone(), carol.clone()]);
+        murk.grants.insert(
+            "ci".into(),
+            types::GrantEntry {
+                pubkey: grant.clone(),
+                anchors: vec![bob.clone()],
+                ..Default::default()
+            },
+        );
+
+        let result = revoke_recipient(&mut vault, &mut murk, &bob).unwrap();
+
+        assert_eq!(result.revoked_grants.len(), 1);
+        assert_eq!(vault.recipients, vec![alice.clone(), carol.clone()]);
+        assert_eq!(
+            murk.recipients.keys().collect::<BTreeSet<_>>(),
+            BTreeSet::from([&alice, &carol])
+        );
+        assert_eq!(murk.private["KEY"].keys().collect::<Vec<_>>(), vec![&alice]);
+        assert_eq!(
+            vault.secrets["KEY"].private.keys().collect::<Vec<_>>(),
+            vec![&alice]
+        );
+        assert_eq!(murk.groups["ops"], vec![alice, carol]);
+    }
 }

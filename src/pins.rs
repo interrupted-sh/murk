@@ -1501,6 +1501,23 @@ mod tests {
         out
     }
 
+    #[test]
+    fn a_key_pinned_on_a_signers_word_counts_only_while_that_signer_is_trusted() {
+        let mut pin = TrustPin {
+            v: PIN_VERSION,
+            trusted: ["age1alice".into(), "age1bob".into()].into(),
+            signers: [("age1bob".into(), "vk-bob".into())].into(),
+            added_by: [("age1bob".into(), "age1alice".into())].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            pin.pinned_key("age1bob").map(String::as_str),
+            Some("vk-bob")
+        );
+        pin.trusted.remove("age1alice");
+        assert_eq!(pin.pinned_key("age1bob"), None);
+    }
+
     /// A long-lived process (a binding, `murk mcp`) that saw an untracked
     /// pin directory must stop using it once git tracks a file there, and
     /// use it again once git no longer does.
