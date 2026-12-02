@@ -338,14 +338,47 @@ mod tests {
     impl Drop for OperatorEnv {
         fn drop(&mut self) {
             unsafe {
-                if let Some(v) = &self.prev_agent {
-                    std::env::set_var("MURK_AGENT", v);
+                match &self.prev_agent {
+                    Some(v) => std::env::set_var("MURK_AGENT", v),
+                    None => std::env::remove_var("MURK_AGENT"),
                 }
-                if let Some(v) = &self.prev_self_scope {
-                    std::env::set_var("MURK_SELF_SCOPE", v);
+                match &self.prev_self_scope {
+                    Some(v) => std::env::set_var("MURK_SELF_SCOPE", v),
+                    None => std::env::remove_var("MURK_SELF_SCOPE"),
                 }
             }
         }
+    }
+
+    #[test]
+    fn agent_policy_applies_to_grants_and_under_self_scope() {
+        let _env = OperatorEnv::clear();
+        let murk = agent_murk("age1agent");
+        // A grant is held to the policy without any env opt-in.
+        assert!(agent_policy_applies(&murk, "age1agent"));
+        // A plain operator is not.
+        assert!(!agent_policy_applies(&murk, "age1operator"));
+        // Self-scope holds the operator to it too.
+        unsafe { std::env::set_var("MURK_SELF_SCOPE", "1") };
+        assert!(agent_policy_applies(&murk, "age1operator"));
+    }
+
+    #[test]
+    fn ensure_writable_refuses_only_a_grant_load() {
+        let grant_load = Murk {
+            loaded_by: Some("age1agent".into()),
+            loaded_as_grant: true,
+            ..agent_murk("age1agent")
+        };
+        let err = ensure_writable(&grant_load).unwrap_err();
+        assert!(err.to_string().contains("read-only"), "{err}");
+
+        // An operator load of a vault that has grants may write.
+        let operator_load = Murk {
+            loaded_by: Some("age1operator".into()),
+            ..agent_murk("age1agent")
+        };
+        assert!(ensure_writable(&operator_load).is_ok());
     }
 
     #[test]
