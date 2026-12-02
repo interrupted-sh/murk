@@ -1395,4 +1395,245 @@ mod tests {
                 .any(|i| matches!(i, RotationIssue::Overdue { .. }))
         );
     }
+
+    /// A murk with `K` held by the readable group `team`, and a vault whose
+    /// on-disk entry for `K` also holds the group `ops`, which the operator
+    /// cannot read.
+    fn with_foreign_group() -> (types::Vault, types::Murk) {
+        let mut vault = vault_with(types::SchemaEntry::default());
+        let mut entry = types::SecretEntry::default();
+        entry.grouped.insert("team".into(), "ct-team".into());
+        entry.grouped.insert("ops".into(), "ct-ops".into());
+        vault.secrets.insert("K".into(), entry);
+        let mut murk = empty_murk();
+        murk.grouped
+            .entry("K".into())
+            .or_default()
+            .insert("team".into(), secret("team-value"));
+        (vault, murk)
+    }
+
+    #[test]
+    fn key_tiers_reports_unreadable_groups_as_foreign() {
+        let (vault, murk) = with_foreign_group();
+        let tiers = key_tiers(&vault, &murk, "K", "pk");
+        assert_eq!(tiers.groups, vec!["team"]);
+        assert_eq!(tiers.foreign_groups, vec!["ops"]);
+    }
+
+    /// A non-member of a group holding `K` can't change its metadata or base
+    /// value; a personal override is still theirs to write.
+    #[test]
+    fn a_foreign_group_blocks_base_writes_but_not_an_override() {
+        let (mut vault, mut murk) = with_foreign_group();
+        assert!(require_group_access(&vault, &murk, "K", "pk").is_err());
+        for tier in [None, Some(crate::SecretTier::Everyone)] {
+            let err = set_secret(
+                &mut vault,
+                &mut murk,
+                "K",
+                "new",
+                None,
+                None,
+                tier.as_ref(),
+                &[],
+                "pk",
+            );
+            assert!(err.is_err(), "{tier:?}");
+        }
+        assert!(!murk.values.contains_key("K"));
+        assert_eq!(murk.grouped["K"]["team"].as_str(), "team-value");
+
+        let write = set_secret(
+            &mut vault,
+            &mut murk,
+            "K",
+            "mine",
+            None,
+            None,
+            Some(&crate::SecretTier::Me),
+            &[],
+            "pk",
+        )
+        .unwrap();
+        assert_eq!(write.tiers, vec![crate::SecretTier::Me]);
+        assert_eq!(murk.private["K"]["pk"].as_str(), "mine");
+    }
+
+    /// A key whose only values are other recipients' overrides has no tier to
+    /// keep, so an implicit write is refused rather than made shared.
+    #[test]
+    fn set_secret_refuses_to_guess_a_tier_for_others_overrides() {
+        let mut vault = vault_with(types::SchemaEntry::default());
+        let mut entry = types::SecretEntry::default();
+        entry.private.insert("other".into(), "ct-other".into());
+        vault.secrets.insert("K".into(), entry);
+        let mut murk = empty_murk();
+        let refused = set_secret(
+            &mut vault,
+            &mut murk,
+            "K",
+            "new",
+            None,
+            None,
+            None,
+            &[],
+            "pk",
+        );
+        assert!(refused.is_err());
+        assert!(!murk.values.contains_key("K"));
+
+        // With its own override beside them, the operator's override is updated.
+        murk.private
+            .entry("K".into())
+            .or_default()
+            .insert("pk".into(), secret("old"));
+        let write = set_secret(
+            &mut vault,
+            &mut murk,
+            "K",
+            "new",
+            None,
+            None,
+            None,
+            &[],
+            "pk",
+        )
+        .unwrap();
+        assert_eq!(write.tiers, vec![crate::SecretTier::Me]);
+        assert_eq!(murk.private["K"]["pk"].as_str(), "new");
+
+        // An on-disk entry without overrides is a new key: it becomes shared.
+        vault
+            .secrets
+            .insert("N".into(), types::SecretEntry::default());
+        let write =
+            set_secret(&mut vault, &mut murk, "N", "v", None, None, None, &[], "pk").unwrap();
+        assert_eq!(write.tiers, vec![crate::SecretTier::Everyone]);
+        assert_eq!(murk.values["N"].as_str(), "v");
+    }
+
+    /// An explicit tier writes there and reports the base tier the key left;
+    /// an override, or a write to the tier the key is already in, moves
+    /// nothing.
+    #[test]
+    fn set_secret_with_a_tier_reports_only_real_moves() {
+        use crate::SecretTier;
+        let (_, operator) = generate_keypair();
+        let write_to = |tier: SecretTier| {
+            let mut vault = vault_with(types::SchemaEntry::default());
+            let mut murk = empty_murk();
+            murk.groups.insert("team".into(), vec![operator.clone()]);
+            murk.values.insert("K".into(), secret("shared"));
+            let write = set_secret(
+                &mut vault,
+                &mut murk,
+                "K",
+                "new",
+                None,
+                None,
+                Some(&tier),
+                &[],
+                &operator,
+            )
+            .unwrap();
+            (write, murk)
+        };
+
+        let (write, murk) = write_to(SecretTier::Everyone);
+        assert_eq!(write.moved_from, vec![]);
+        assert_eq!(murk.values["K"].as_str(), "new");
+        assert!(!murk.private.contains_key("K"));
+
+        let (write, murk) = write_to(SecretTier::Me);
+        assert_eq!(write.moved_from, vec![]);
+        assert_eq!(murk.values["K"].as_str(), "shared");
+        assert_eq!(murk.private["K"][&operator].as_str(), "new");
+
+        let (write, murk) = write_to(SecretTier::Group("team".into()));
+        assert_eq!(write.moved_from, vec![SecretTier::Everyone]);
+        assert!(!murk.values.contains_key("K"));
+        assert_eq!(murk.grouped["K"]["team"].as_str(), "new");
+    }
+
+    /// Rotation replaces the value in its own tier; only a shared or group
+    /// rotation settles a pending post-revoke rotation, and a tier the
+    /// operator holds no value in is refused.
+    #[test]
+    fn rotate_secret_replaces_in_place_and_settles_only_exposed_values() {
+        use crate::SecretTier;
+        let pending = || {
+            vault_with(types::SchemaEntry {
+                revoked_at: Some("2026-06-18T00:00:00Z".into()),
+                ..Default::default()
+            })
+        };
+        let mut murk = empty_murk();
+        murk.values.insert("K".into(), secret("shared"));
+        murk.private
+            .entry("K".into())
+            .or_default()
+            .insert("pk".into(), secret("mine"));
+
+        let mut vault = pending();
+        rotate_secret(&mut vault, &mut murk, "K", "mine2", &SecretTier::Me, "pk").unwrap();
+        assert_eq!(murk.private["K"]["pk"].as_str(), "mine2");
+        assert_eq!(murk.values["K"].as_str(), "shared");
+        assert!(vault.schema["K"].revoked_at.is_some());
+
+        rotate_secret(
+            &mut vault,
+            &mut murk,
+            "K",
+            "shared2",
+            &SecretTier::Everyone,
+            "pk",
+        )
+        .unwrap();
+        assert_eq!(murk.values["K"].as_str(), "shared2");
+        assert_eq!(vault.schema["K"].revoked_at, None);
+
+        let group = SecretTier::Group("team".into());
+        assert!(rotate_secret(&mut vault, &mut murk, "K", "x", &group, "pk").is_err());
+        assert!(!murk.grouped.contains_key("K"));
+    }
+
+    /// A shared write replaces the value a revoked recipient could read and so
+    /// settles the pending rotation; a personal override does not.
+    #[test]
+    fn add_secret_settles_a_pending_rotation_only_for_shared_writes() {
+        let pending = || {
+            vault_with(types::SchemaEntry {
+                revoked_at: Some("2026-06-18T00:00:00Z".into()),
+                ..Default::default()
+            })
+        };
+        let mut vault = pending();
+        add_secret(
+            &mut vault,
+            &mut empty_murk(),
+            "K",
+            "v",
+            None,
+            None,
+            true,
+            &[],
+            Some("pk"),
+        );
+        assert!(vault.schema["K"].revoked_at.is_some());
+
+        let mut vault = pending();
+        add_secret(
+            &mut vault,
+            &mut empty_murk(),
+            "K",
+            "v",
+            None,
+            None,
+            false,
+            &[],
+            None,
+        );
+        assert_eq!(vault.schema["K"].revoked_at, None);
+    }
 }
