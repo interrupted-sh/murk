@@ -2901,4 +2901,349 @@ mod tests {
             "{err}"
         );
     }
+
+    // -- pruning grants before a save --
+
+    /// The moment the grant pruning tests treat as now.
+    fn june_2026() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .unwrap()
+            .to_utc()
+    }
+
+    const EXPIRED: &str = "2026-01-01T00:00:00Z";
+    const LIVE: &str = "2999-01-01T00:00:00Z";
+
+    /// A vault, and the state loaded from it, with alice, a bot grant named
+    /// `bot` (scoped to `scope`, expiring at `expires_at`) and the group `ops`
+    /// holding both. Every key in `keys` has a shared ciphertext, a copy for
+    /// the bot and a schema entry in the vault, and a value in the state.
+    /// Returns the bot's key too.
+    fn grant_world(
+        keys: &[&str],
+        scope: &[&str],
+        expires_at: &str,
+    ) -> (types::Vault, types::Murk, String) {
+        let (_, alice) = generate_keypair();
+        let (_, bot) = generate_keypair();
+        let mut vault = empty_vault();
+        vault.recipients = vec![alice.clone(), bot.clone()];
+        let mut state = types::Murk {
+            recipients: HashMap::from([
+                (alice.clone(), "alice".to_string()),
+                (bot.clone(), "agent:bot".to_string()),
+            ]),
+            groups: BTreeMap::from([("ops".to_string(), vec![alice.clone(), bot.clone()])]),
+            grants: BTreeMap::from([(
+                "bot".to_string(),
+                types::GrantEntry {
+                    pubkey: bot.clone(),
+                    scope: scope.iter().map(ToString::to_string).collect(),
+                    issued_at: "2025-12-01T00:00:00Z".into(),
+                    expires_at: expires_at.into(),
+                    issuer: alice,
+                    anchors: Vec::new(),
+                },
+            )]),
+            ..Default::default()
+        };
+        for key in keys {
+            vault.secrets.insert(
+                (*key).to_string(),
+                types::SecretEntry {
+                    shared: "stored-shared-ciphertext".into(),
+                    private: BTreeMap::from([(bot.clone(), "stored-bot-copy".to_string())]),
+                    grouped: BTreeMap::new(),
+                },
+            );
+            vault
+                .schema
+                .insert((*key).to_string(), types::SchemaEntry::default());
+            state.values.insert((*key).to_string(), secret("value"));
+        }
+        (vault, state, bot)
+    }
+
+    /// Whether the vault still holds the bot's private copy of `key`.
+    fn bot_copy_kept(vault: &types::Vault, bot: &str, key: &str) -> bool {
+        vault.secrets[key].private.contains_key(bot)
+    }
+
+    /// A live grant whose keys are all still shared, or still stand because the
+    /// writer never read them, needs nothing: no pruned state, no clone, and the
+    /// vault is left as it is.
+    #[test]
+    fn a_grant_that_is_live_and_in_scope_is_left_alone() {
+        let (mut vault, state, bot) =
+            grant_world(&["API_KEY", "CARRIED"], &["API_KEY", "CARRIED"], LIVE);
+        // The writer could not read CARRIED at load (the carry-over case).
+        let mut original = state.clone();
+        original.values.remove("CARRIED");
+        let current = original.clone();
+        let stored = vault.secrets.clone();
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026()).unwrap();
+
+        assert!(pruned.is_none(), "{pruned:?}");
+        assert_eq!(vault.secrets, stored);
+        assert!(vault.recipients.contains(&bot));
+    }
+
+    /// A key that left the shared tier (deleted, or never had one the writer
+    /// could read as shared) leaves the grant's scope and the bot's copy of it is
+    /// deleted, while a shared value the writer never could read still stands
+    /// and keeps its grant.
+    #[test]
+    fn a_grant_loses_the_keys_that_left_the_shared_tier() {
+        let all = ["KEEP", "CARRIED", "DELETED", "GROUPED"];
+        let (mut vault, state, bot) = grant_world(&all, &all, LIVE);
+        // GROUPED holds no shared ciphertext at all.
+        vault.secrets.get_mut("GROUPED").unwrap().shared.clear();
+        // The writer read KEEP and DELETED at load, but not CARRIED.
+        let mut original = state.clone();
+        original.values.retain(|k, _| k == "KEEP" || k == "DELETED");
+        let mut current = original.clone();
+        current.values.remove("DELETED");
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("two keys left the scope");
+
+        assert_eq!(pruned.grants["bot"].scope, ["KEEP", "CARRIED"]);
+        assert!(pruned.recipients.contains_key(&bot), "the grant stays");
+        for (key, kept) in [
+            ("KEEP", true),
+            ("CARRIED", true),
+            ("DELETED", false),
+            ("GROUPED", false),
+        ] {
+            assert_eq!(bot_copy_kept(&vault, &bot, key), kept, "{key}");
+        }
+    }
+
+    /// A grant none of whose keys is shared any more is removed with its
+    /// recipient entry, group membership and copies, though it has not expired,
+    /// and nothing is marked as owed a rotation: it expired nowhere.
+    #[test]
+    fn a_grant_whose_whole_scope_is_gone_is_removed_with_its_recipient() {
+        let (mut vault, state, bot) = grant_world(&["GONE"], &["GONE"], LIVE);
+        let original = state.clone();
+        let mut current = original.clone();
+        current.values.remove("GONE");
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the grant is pruned");
+
+        assert!(pruned.grants.is_empty());
+        assert!(!pruned.recipients.contains_key(&bot));
+        assert!(!vault.recipients.contains(&bot));
+        assert!(!pruned.groups["ops"].contains(&bot));
+        assert!(!bot_copy_kept(&vault, &bot, "GONE"));
+        assert_eq!(vault.schema["GONE"].revoked_at, None);
+    }
+
+    /// An expired grant is removed even though everything it was scoped to is
+    /// still shared. Keys this save leaves unchanged are owed a rotation, since
+    /// the agent could read them; one rotated in this very save is not.
+    #[test]
+    fn an_expired_grant_is_removed_and_only_unchanged_keys_owe_a_rotation() {
+        let (mut vault, state, bot) =
+            grant_world(&["SAME", "ROTATED"], &["SAME", "ROTATED"], EXPIRED);
+        let original = state.clone();
+        let mut current = original.clone();
+        current.values.insert("ROTATED".into(), secret("new value"));
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the grant expired");
+
+        assert!(pruned.grants.is_empty());
+        assert!(!pruned.recipients.contains_key(&bot));
+        assert!(!vault.recipients.contains(&bot));
+        assert!(!pruned.groups["ops"].contains(&bot));
+        assert_eq!(
+            vault.schema["SAME"].revoked_at.as_deref(),
+            Some("2026-06-01T00:00:00Z")
+        );
+        assert_eq!(vault.schema["ROTATED"].revoked_at, None);
+    }
+
+    /// A grant a save earlier in the same command already revoked (the vault
+    /// no longer lists its key) is still cleaned out of the state this save
+    /// writes: the name map, the groups, and the vault's scoped copies.
+    #[test]
+    fn an_expired_grant_already_revoked_from_the_vault_is_cleared_from_the_state() {
+        let (mut vault, state, bot) = grant_world(&["API_KEY"], &["API_KEY"], EXPIRED);
+        vault.recipients.retain(|pk| pk != &bot);
+
+        let pruned = prune_grants(&mut vault, &state, &state, june_2026())
+            .unwrap()
+            .expect("the grant expired");
+
+        assert!(pruned.grants.is_empty());
+        assert!(!pruned.recipients.contains_key(&bot));
+        assert_eq!(pruned.recipients.len(), 1, "alice stays");
+        assert_eq!(pruned.groups["ops"].len(), 1, "{:?}", pruned.groups);
+        assert!(!pruned.groups["ops"].contains(&bot));
+        assert!(!bot_copy_kept(&vault, &bot, "API_KEY"));
+    }
+
+    // -- recipient spellings --
+
+    /// A header listing one key in two spellings (as murk ≤ 0.13 could write)
+    /// comes out of a save listing it once, canonically spelled.
+    #[test]
+    fn a_save_writes_each_recipient_once_in_its_canonical_spelling() {
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let (sk, pubkey) = generate_keypair();
+        unsafe { std::env::set_var("MURK_KEY", &sk) };
+        unsafe { std::env::remove_var("MURK_KEY_FILE") };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.murk");
+
+        let mut vault = signed_test_vault(&pubkey.to_ascii_uppercase(), &make_recipient(&pubkey));
+        vault.recipients.push(pubkey.clone());
+        let state = types::Murk {
+            values: HashMap::from([("API_KEY".into(), secret("REAL"))]),
+            recipients: HashMap::from([(pubkey.clone(), "alice".to_string())]),
+            ..Default::default()
+        };
+        let saved = save_vault(path.to_str().unwrap(), &mut vault, &state, &state);
+        unsafe { std::env::remove_var("MURK_KEY") };
+
+        saved.unwrap();
+        assert_eq!(vault.recipients, std::slice::from_ref(&pubkey));
+        assert_eq!(
+            vault::read(&path).unwrap().recipients,
+            std::slice::from_ref(&pubkey)
+        );
+    }
+
+    /// Several spellings of one key collapse to one entry, spelled canonically.
+    /// The entry already spelled canonically wins, and otherwise the first.
+    #[test]
+    fn canonical_keys_prefers_the_canonical_spelling_then_the_first() {
+        let canonical = SSH_ED25519_PK.to_string();
+        let laptop = format!("{SSH_ED25519_PK} laptop");
+        let desktop = format!("{SSH_ED25519_PK} desktop");
+        let (_, other) = generate_keypair();
+        let entries = |pairs: &[(&String, u8)]| -> Vec<(String, u8)> {
+            let mut all: Vec<(String, u8)> =
+                pairs.iter().map(|(k, v)| ((*k).clone(), *v)).collect();
+            all.push((other.clone(), 9));
+            canonical_keys(all)
+        };
+        let expect = |value: u8| {
+            let mut want = vec![(canonical.clone(), value), (other.clone(), 9)];
+            want.sort();
+            want
+        };
+
+        assert_eq!(entries(&[(&canonical, 1), (&laptop, 2)]), expect(1));
+        assert_eq!(entries(&[(&laptop, 1), (&canonical, 2)]), expect(2));
+        assert_eq!(entries(&[(&laptop, 1), (&desktop, 2)]), expect(1));
+        assert_eq!(entries(&[(&desktop, 1), (&laptop, 2)]), expect(1));
+    }
+
+    // -- unsafe recipients --
+
+    /// A low-order key listed as an agent grant is never a meta or shared
+    /// recipient, and an unchanged grant keeps its stored record, so nothing in
+    /// the save would encrypt to it. The save still refuses, writing nothing.
+    #[test]
+    fn an_unchanged_save_still_refuses_a_low_order_grant_key() {
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let (sk, alice) = generate_keypair();
+        unsafe { std::env::set_var("MURK_KEY", &sk) };
+        unsafe { std::env::remove_var("MURK_KEY_FILE") };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.murk");
+
+        for weak in crate::testutil::LOW_ORDER_AGE_RECIPIENTS {
+            let mut vault = signed_test_vault(&alice, &make_recipient(&alice));
+            vault.recipients.push(weak.to_string());
+            vault
+                .agents
+                .insert(weak.to_string(), "stored-agent-record".into());
+            let state = types::Murk {
+                values: HashMap::from([("API_KEY".into(), secret("REAL"))]),
+                recipients: HashMap::from([(alice.clone(), "alice".to_string())]),
+                grants: BTreeMap::from([(
+                    "bot".to_string(),
+                    types::GrantEntry {
+                        pubkey: weak.to_string(),
+                        scope: vec!["API_KEY".into()],
+                        issued_at: "2026-01-01T00:00:00Z".into(),
+                        expires_at: LIVE.into(),
+                        issuer: alice.clone(),
+                        anchors: Vec::new(),
+                    },
+                )]),
+                ..Default::default()
+            };
+            let before = vault.meta.clone();
+
+            let err = save_vault(path.to_str().unwrap(), &mut vault, &state, &state);
+
+            let err = err.expect_err(weak).to_string();
+            assert!(
+                err.contains("unsafe") && err.contains(weak) && err.contains("revoke it first"),
+                "{weak}: {err}"
+            );
+            assert!(!path.exists() && vault.meta == before, "{weak}");
+        }
+        unsafe { std::env::remove_var("MURK_KEY") };
+    }
+
+    // -- values the writer cannot read --
+
+    /// Adding a recipient to the shared tier is refused while the writer cannot
+    /// read a shared value, since it could not encrypt it to the new recipient,
+    /// but deleting that value in the same save is deliberate and allowed.
+    #[test]
+    fn a_new_shared_recipient_is_refused_only_for_unreadable_values_left_in_place() {
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let (_, dave) = generate_keypair();
+
+        let attempt = |name: &str, delete: bool| {
+            let (path, alice_sk, _, _) = vault_with_foreign_group(name);
+            let ps = path.to_str().unwrap().to_string();
+            unsafe { std::env::set_var("MURK_KEY", &alice_sk) };
+            let (mut vault, mut original, _) = load_vault(&ps).unwrap();
+            // The writer reads SHARED at load, or (as an agent grant) does not.
+            if !delete {
+                original.values.remove("SHARED");
+                original.loaded_by = None;
+            }
+            let mut current = original.clone();
+            current.values.remove("SHARED");
+            vault.recipients.push(dave.clone());
+            current.recipients.insert(dave.clone(), "dave".to_string());
+            let on_disk = fs::read(&path).unwrap();
+            let result = save_vault(&ps, &mut vault, &original, &current);
+            unsafe { std::env::remove_var("MURK_KEY") };
+            let unchanged = fs::read(&path).unwrap() == on_disk;
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            (result, unchanged)
+        };
+
+        let (kept, unchanged) = attempt("murk_test_shared_gained_unreadable", false);
+        let err = kept.unwrap_err().to_string();
+        assert!(err.contains("SHARED (shared)"), "{err}");
+        assert!(unchanged, "a refused save writes nothing");
+
+        let (deleted, unchanged) = attempt("murk_test_shared_gained_deleted", true);
+        deleted.unwrap();
+        assert!(!unchanged, "the deleting save is written");
+    }
 }
