@@ -309,7 +309,38 @@ mod tests {
             "age1alice"
         );
         assert_eq!(resolve_member(&vault, &murk, "alice").unwrap(), "age1alice");
-        assert!(resolve_member(&vault, &murk, "nobody").is_err());
+        // An unknown spec points the user at authorizing the recipient first,
+        // not at an ambiguity they can't resolve.
+        let err = resolve_member(&vault, &murk, "nobody")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no recipient matches"), "{err}");
+
+        murk.recipients.insert("age1bob".into(), "bob".into());
+        murk.recipients.insert("age1bob2".into(), "bob".into());
+        let err = resolve_member(&vault, &murk, "bob")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+    }
+
+    #[test]
+    fn add_member_refuses_only_grant_keys() {
+        let mut murk = empty_murk();
+        murk.grants.insert(
+            "ci".into(),
+            types::GrantEntry {
+                pubkey: "age1agent".into(),
+                ..Default::default()
+            },
+        );
+        create_group(&mut murk, "prod", "age1alice").unwrap();
+        // A grant reads only its --only keys; a group would widen that.
+        let err = add_member(&mut murk, "prod", "age1agent", "age1alice").unwrap_err();
+        assert!(err.to_string().contains("can't join a group"), "{err}");
+        // A grant elsewhere in the vault doesn't block an ordinary recipient.
+        assert!(add_member(&mut murk, "prod", "age1bob", "age1alice").unwrap());
+        assert_eq!(murk.groups["prod"], ["age1alice", "age1bob"]);
     }
 
     /// An older murk stored keys as typed, so a group may list its member
