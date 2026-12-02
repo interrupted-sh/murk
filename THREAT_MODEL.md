@@ -260,6 +260,7 @@ What happens to a key that fails the check:
 - For an age signer, the verifying key must be the one this machine pinned for that signer, or the one `MURK_TRUSTED_SIGNERS` gives.
   - A trusted signer with no pinned key yet is refused until `murk trust` confirms the key.
   - A different key for a signer whose key is pinned is refused as a forgery, and `murk trust` will not accept it. An age key's verifying key is derived from its secret, so it cannot change.
+  - This also holds for a signer this machine removed: their key stays pinned, so a vault signed as them under another key is refused as a forgery, not as a removed member's vault, and `murk trust --re-add` will not accept it.
   - ssh-ed25519 signers need no pinned key.
 - A murk 0.13 (view 1) signature verifies only on a 2.x vault without a vault id or save counter.
   - A view-1-signed vault is refused only where this machine has a 0.14 mark. On a git branch that is a mark above 0 for the branch in the pin. Outside git it is the overall mark or a pinned vault id. A detached HEAD has no mark.

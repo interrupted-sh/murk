@@ -2292,3 +2292,214 @@ fn row_r_i10_h_older_exposure() {
         Ok(())
     });
 }
+
+// ── R-I1-b: a removed member's pinned signing key still decides ──
+
+/// The R-I1-b scene: bob writes once and alice's machine confirms his
+/// signing key, then alice revokes him on main. Before the revoke, bob's
+/// second machine saves a vault numbered above the removal, signed with
+/// his own key; it is returned and not committed.
+fn pinned_bob_scene(s: &Scene) -> Vec<u8> {
+    s.run_ok(&s.bob, &["trust", "--yes"]);
+    s.cmd(&s.bob)
+        .args(["add", "FROM_BOB"])
+        .write_stdin("bob\n")
+        .assert()
+        .success();
+    s.run_ok(&s.alice, &["trust", "--yes"]);
+    commit(&s.repo, "bob writes");
+    let bob_late = s.laptop("bob-late");
+    bob_late
+        .with_key(&s.repo, &s.bob.key_file())
+        .args(["trust", "--yes"])
+        .assert()
+        .success();
+    super::set_pin_generation(&bob_late, &s.repo, 40);
+    bob_late
+        .with_key(&s.repo, &s.bob.key_file())
+        .args(["add", "BOB_LATE"])
+        .write_stdin("bob-late\n")
+        .assert()
+        .success();
+    let genuine = working(&s.repo);
+    git_ok(&s.repo, &["checkout", "--", ".murk"]);
+    s.revoke_bob();
+    genuine
+}
+
+/// Mallory's forgery, from public keys only: her own vault, encrypted to
+/// alice, bob and carol, with main's vault id and a counter above it, the
+/// signer registry mapping bob to her own verifying key, and signed by her
+/// as bob. She is not a recipient.
+fn forged_as_bob(s: &Scene) -> Vec<u8> {
+    use super::common::forgery;
+    let mallory = s.laptop("mallory");
+    let forge = s.base.join("forge");
+    mallory.init(&forge, "mallory");
+    for (name, who) in [("alice", &s.alice), ("bob", &s.bob), ("carol", &s.carol)] {
+        mallory
+            .murk(&forge)
+            .args(["circle", "authorize", &who.pubkey(), "--name", name])
+            .assert()
+            .success();
+    }
+    mallory.add(&forge, "DB_URL", "attacker");
+    let main: serde_json::Value = serde_json::from_slice(&working(&s.repo)).unwrap();
+    let id = murk_cli::crypto::parse_identity(&mallory.secret_key()).unwrap();
+    let vk = id.signing_key().unwrap().verifying_key();
+    let mut vault: murk_cli::types::Vault =
+        serde_json::from_slice(&fs::read(forge.join(".murk")).unwrap()).unwrap();
+    let mut meta = murk_cli::decrypt_meta(&vault, &id).unwrap().unwrap();
+    meta.signers = [(s.bob.pubkey(), vk)].into();
+    let recipients: Vec<murk_cli::MurkRecipient> = vault
+        .recipients
+        .iter()
+        .map(|r| murk_cli::crypto::parse_recipient(r).unwrap())
+        .collect();
+    vault.meta = murk_cli::encrypt_value(&serde_json::to_vec(&meta).unwrap(), &recipients).unwrap();
+    vault.vault_id = main["vault_id"].as_str().unwrap().to_string();
+    vault.generation = main["generation"].as_u64().unwrap() + 3;
+    let own = mallory.pubkey();
+    vault.recipients.retain(|r| *r != own);
+    forgery::reseal_unchecked(&mut vault, &id);
+    let path = s.base.join("forged.murk");
+    fs::write(&path, serde_json::to_string_pretty(&vault).unwrap()).unwrap();
+    super::resign_as(&path, &s.bob.pubkey(), &mallory);
+    fs::read(path).unwrap()
+}
+
+/// Whether `stderr` calls the vault a forgery under a key other than the
+/// one pinned for bob, and offers no `--re-add`.
+fn names_forgery(stderr: &str) -> bool {
+    stderr.contains("bob")
+        && stderr.contains("forgery")
+        && stderr.contains("pinned for them")
+        && !stderr.contains("--re-add")
+}
+
+/// A forged vault lists bob, whom alice's machine pinned and then recorded
+/// as removed, and is signed as bob under mallory's key. Every load refuses
+/// it as a forgery. `murk trust` and `murk trust --re-add bob` refuse it
+/// too, and the pin and its sidecar are unchanged.
+#[test]
+fn row_r_i1_b_load() {
+    check("R-I1-b:load", |p: &mut Probe| {
+        let s = Scene::new();
+        pinned_bob_scene(&s);
+        let forged = forged_as_bob(&s);
+        p.require(
+            s.pin_on_bob(&s.alice) == (true, false),
+            "alice's pin records bob as removed",
+        )?;
+        p.require(
+            s.pin(&s.alice).0["signers"].get(s.bob.pubkey()).is_some(),
+            "alice's pin keeps bob's signing key",
+        )?;
+        put(&s.repo, &forged, "forged as bob");
+        let before = s.pin(&s.alice);
+
+        let get = s.run(&s.alice, &["get", "DB_URL"]);
+        p.reached();
+        let stderr = text(&get.stderr);
+        p.note(format!("get: {}", stderr.trim()));
+        p.target(
+            !get.status.success() && !text(&get.stdout).contains("attacker"),
+            "the load is refused",
+        );
+        p.target(
+            names_forgery(&stderr),
+            "the load names a forgery, no --re-add",
+        );
+        let trust = s.run(&s.alice, &["trust", "--yes"]);
+        p.note(format!("trust: {}", text(&trust.stderr).trim()));
+        p.target(
+            !trust.status.success() && names_forgery(&text(&trust.stderr)),
+            "murk trust refuses it as a forgery, no --re-add",
+        );
+        let re_add = s.run(&s.alice, &["trust", "--re-add", &s.bob.pubkey(), "--yes"]);
+        p.note(format!("re-add: {}", text(&re_add.stderr).trim()));
+        p.target(
+            !re_add.status.success() && names_forgery(&text(&re_add.stderr)),
+            "murk trust --re-add bob refuses it as a forgery",
+        );
+        p.target(
+            s.pin(&s.alice) == before,
+            "the pin and its sidecar are unchanged (removal record, trusted set, mark)",
+        );
+        Ok(())
+    });
+}
+
+/// The same forgery arriving as the merge driver's theirs: the merge stops,
+/// .murk stays main's file, the refusal names a forgery and no `--re-add`,
+/// and the pin and its sidecar are unchanged.
+#[test]
+fn row_r_i1_b_merge() {
+    check("R-I1-b:merge", |p: &mut Probe| {
+        let s = Scene::new();
+        pinned_bob_scene(&s);
+        let forged = forged_as_bob(&s);
+        git_ok(&s.repo, &["checkout", "-q", "-b", "forged"]);
+        put(&s.repo, &forged, "forged as bob");
+        git_ok(&s.repo, &["checkout", "-q", "main"]);
+        s.alice.add(&s.repo, "MAIN_K", "main-k");
+        commit(&s.repo, "main moves on");
+        let main_file = working(&s.repo);
+        let before = s.pin(&s.alice);
+
+        let (merged, stderr) = git_merge(&s.alice, &s.repo, "forged");
+        p.reached();
+        p.note(format!("merge: {}", stderr.trim()));
+        p.target(!merged, "the merge stops");
+        p.target(working(&s.repo) == main_file, ".murk is main's file");
+        p.target(
+            names_forgery(&stderr),
+            "the refusal names a forgery, no --re-add",
+        );
+        p.target(
+            s.pin(&s.alice) == before,
+            "the pin and its sidecar are unchanged",
+        );
+        Ok(())
+    });
+}
+
+/// Control for R-I1-b: a vault bob signed with his own pinned key after the
+/// removal is refused as signed by a removed member, naming `--re-add`, not
+/// as a forgery; a deliberate `murk trust --re-add bob` accepts it.
+#[test]
+fn row_r_i1_b_genuine() {
+    check("R-I1-b:genuine", |p: &mut Probe| {
+        let s = Scene::new();
+        let genuine = pinned_bob_scene(&s);
+        p.require(
+            generation(&genuine) > generation(&working(&s.repo)),
+            "bob's vault is numbered above the removal",
+        )?;
+        put(&s.repo, &genuine, "bob signs after his removal");
+
+        let get = s.run(&s.alice, &["get", "BOB_LATE"]);
+        p.reached();
+        let stderr = text(&get.stderr);
+        p.note(format!("get: {}", stderr.trim()));
+        p.target(!get.status.success(), "the load is refused");
+        p.target(
+            stderr.contains("removed from this vault") && !stderr.contains("forgery"),
+            "the refusal names the removal, not a forgery",
+        );
+        p.target(names_re_add(&stderr), "the refusal names bob and --re-add");
+        let re_add = s.run(&s.alice, &["trust", "--re-add", &s.bob.pubkey(), "--yes"]);
+        p.note(format!("re-add: {}", text(&re_add.stderr).trim()));
+        p.target(re_add.status.success(), "murk trust --re-add bob succeeds");
+        let again = s.run(&s.alice, &["get", "BOB_LATE"]);
+        p.target(
+            again.status.success() && text(&again.stdout).contains("bob-late"),
+            "the next load succeeds",
+        );
+        p.target(
+            s.pin_on_bob(&s.alice) == (false, true),
+            "alice's pin trusts bob and records no removal",
+        );
+        Ok(())
+    });
+}

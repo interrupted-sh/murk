@@ -1729,7 +1729,9 @@ fn unsigned_verdict(
 
 /// The signer rules for a signed vault: not a grant key, in the trusted set
 /// (the environment's or anchor's when given, else the pin's), and signed
-/// under the verifying key pinned or given for it.
+/// under the verifying key pinned or given for it. A signer outside the
+/// trusted set whose key this machine pinned is held to that key first (see
+/// [`pinned_key_refusal`]).
 fn signer_verdict(
     loaded: &Loaded<'_>,
     pin: Option<&TrustPin>,
@@ -1750,12 +1752,42 @@ fn signer_verdict(
             });
         }
     };
+    // Rule 4 before rule 3 for a signer this machine does not trust (a
+    // removed member): a signature under another key than the one pinned
+    // for them is a forgery, which `murk trust` never accepts, not a signer
+    // that `murk trust` (or `--re-add`) could trust again.
     if !is_trusted {
-        return Some(Refusal::UntrustedSigner {
-            signer: signer.to_string(),
-        });
+        return pinned_key_refusal(loaded, trusted_pin, signer).or(Some(
+            Refusal::UntrustedSigner {
+                signer: signer.to_string(),
+            },
+        ));
     }
     signer_key_refusal(loaded, signer, external_signers, trusted_pin)
+}
+
+/// Rule 4 against the pin alone: [`Refusal::SignerKeyChanged`] when this
+/// machine pinned a verifying key for `signer` and `loaded` is signed under
+/// another one. It holds whether the signer is trusted now or not: a removed
+/// member's key stays pinned (see [`pin_signing_keys`]). `None` for an ssh
+/// signer, or when no key is pinned for the signer.
+fn pinned_key_refusal(
+    loaded: &Loaded<'_>,
+    pin: Option<&TrustPin>,
+    signer: &str,
+) -> Option<Refusal> {
+    let vk = loaded.signer_vk?;
+    signed_under_other_key(pin, signer, vk).then(|| Refusal::SignerKeyChanged {
+        signer: signer.to_string(),
+    })
+}
+
+/// Whether `pin` holds a verifying key for `signer` that differs from `vk`
+/// (see [`TrustPin::pinned_key`]).
+pub fn signed_under_other_key(pin: Option<&TrustPin>, signer: &str, vk: &str) -> bool {
+    pin.filter(|p| p.has_trust())
+        .and_then(|p| p.pinned_key(canonical_recipient(signer).as_ref()))
+        .is_some_and(|pinned| pinned != vk)
 }
 
 /// The vault id `loaded` is judged by. A v1 vault, and an unsigned murk 0.13
@@ -1934,6 +1966,21 @@ pub fn check_merge_side(
         let msg = refusal_message(vault_path, &refusal, side, pin.as_ref());
         return Err(msg.lines().next().unwrap_or_default().to_string());
     }
+    // A side signed under another key than the one this machine pinned for
+    // its signer is a forgery, also when the signer was removed here: say so
+    // before the removal rule, whose way out (`murk trust`) does not apply.
+    // As on a load, a key `MURK_TRUSTED_SIGNERS` gives for the signer
+    // replaces the pinned one.
+    let env_signers = env_trusted_signers()?;
+    if let types::SignatureState::Signed { signer, .. } = side.signature
+        && !env_signers
+            .as_ref()
+            .is_some_and(|e| e.contains_key(canonical_recipient(signer).as_ref()))
+        && let Some(refusal) = pinned_key_refusal(side, pin.as_ref(), signer)
+    {
+        let msg = refusal_message(vault_path, &refusal, side, pin.as_ref());
+        return Err(msg.lines().next().unwrap_or_default().to_string());
+    }
     // Only an authority ancestor says that a side kept a key rather than
     // added it (see `merge_side_counter_or_removal`).
     let authority = base.filter(|(_, groups)| groups.is_some()).map(|(b, _)| b);
@@ -1946,7 +1993,6 @@ pub fn check_merge_side(
     ) {
         return Err(refusal);
     }
-    let env_signers = env_trusted_signers()?;
     let side_pin = pin.map(|mut p| {
         p.generation = 0;
         p.branches.clear();
@@ -2938,10 +2984,9 @@ pub fn refusal_message(
             label(loaded.names, signer),
             crate::signing::fingerprint(vk).unwrap_or_else(|| "(invalid)".into())
         ),
-        Refusal::SignerKeyChanged { signer } => format!(
-            "vault {vault_path} is signed by {} with a signing key that is not theirs — an age key's signing key cannot change, so this is a forgery\nrestore {vault_path} from git",
-            label(loaded.names, signer)
-        ),
+        Refusal::SignerKeyChanged { signer } => {
+            signer_key_changed_message(vault_path, signer, loaded, pin)
+        }
         Refusal::GrantBindsOperator { grant, key } => format!(
             "vault {vault_path} binds agent grant {} to {}, which signs this vault as a teammate — agent grants get freshly minted keys, so it has been tampered with\nnothing from it was recorded; restore {vault_path} from git",
             crate::validate::show(grant),
@@ -3110,6 +3155,36 @@ pub fn unchecked_removal_text(
     };
     format!(
         "vault {vault_path} lists {who}, who was removed from this vault at generation {removed_at} on this machine, and murk cannot tell whether this branch merged that removal: {cause}. It may be a stale fork that brings them back, so murk refuses it\n{way}"
+    )
+}
+
+/// The message for [`Refusal::SignerKeyChanged`]: it names the key the
+/// signature should have verified under, the one pinned here when that is
+/// the one it differs from (also for a removed signer), and never a way to
+/// accept the vault.
+fn signer_key_changed_message(
+    vault_path: &str,
+    signer: &str,
+    loaded: &Loaded<'_>,
+    pin: Option<&TrustPin>,
+) -> String {
+    let fp = |vk: &str| crate::signing::fingerprint(vk).unwrap_or_else(|| "(invalid)".into());
+    let pinned = loaded
+        .signer_vk
+        .filter(|vk| signed_under_other_key(pin, signer, vk))
+        .zip(pin.and_then(|p| p.pinned_key(canonical_recipient(signer).as_ref())));
+    let anchor = match (pinned, pin) {
+        (Some((found, pinned)), _) => format!(
+            "the one this machine pinned for them (pinned {}, found {})",
+            fp(pinned),
+            fp(found)
+        ),
+        (None, Some(_)) => format!("the one {TRUSTED_SIGNERS_VAR} gives for them"),
+        (None, None) => "the one this machine trusts for them".into(),
+    };
+    format!(
+        "vault {vault_path} is signed as {} under a signing key that differs from {anchor} — an age key's signing key cannot change, so this is a forgery, and `murk trust` will not accept it\nrestore {vault_path} from git",
+        label(loaded.names, signer)
     )
 }
 

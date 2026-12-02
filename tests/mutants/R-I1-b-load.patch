@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -1757,7 +1757,7 @@
+     // for them is a forgery, which `murk trust` never accepts, not a signer
+     // that `murk trust` (or `--re-add`) could trust again.
+     if !is_trusted {
+-        return pinned_key_refusal(loaded, trusted_pin, signer).or(Some(
++        return pinned_key_refusal(loaded, trusted_pin, signer).filter(|_| false).or(Some(
+             Refusal::UntrustedSigner {
+                 signer: signer.to_string(),
+             },

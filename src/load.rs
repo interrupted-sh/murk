@@ -1386,7 +1386,8 @@ mod tests {
         // Refused for the swapped key (and, the pin having seen the vault in
         // 0.14 form, it would be refused as a rollback next).
         assert!(
-            err.to_string().contains("signing key that is not theirs"),
+            err.to_string()
+                .contains("under a signing key that differs from"),
             "expected a changed-key refusal, got: {err}"
         );
 

@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -1787,7 +1787,7 @@
+ pub fn signed_under_other_key(pin: Option<&TrustPin>, signer: &str, vk: &str) -> bool {
+     pin.filter(|p| p.has_trust())
+         .and_then(|p| p.pinned_key(canonical_recipient(signer).as_ref()))
+-        .is_some_and(|pinned| pinned != vk)
++        .is_some_and(|pinned| pinned != vk || !pinned.is_empty())
+ }
+ 
+ /// The vault id `loaded` is judged by. A v1 vault, and an unsigned murk 0.13

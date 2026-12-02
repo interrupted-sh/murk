@@ -226,6 +226,22 @@ fn decide(
         }
         Verdict::Refused(r) => Some(r.clone()),
     };
+    // A refusal `murk trust` never accepts (a forgery, say) comes first, so
+    // its way out is never `--re-add` of a removed key it also names.
+    if let Some(r) = &refusal
+        && !r.acceptable()
+    {
+        let reason = inspected.refusal_message(vault_path).unwrap_or_default();
+        eprintln!(
+            "{} {}",
+            "⚠".yellow(),
+            reason.lines().next().unwrap_or_default()
+        );
+        die(
+            &format_args!("refusing to trust it\nrestore {vault_path} from git"),
+            1,
+        );
+    }
     if refusal.is_some()
         && let Some((key, at)) = removed.iter().find(|(k, _)| !readmit.contains(*k))
     {
@@ -253,12 +269,6 @@ fn decide(
         "⚠".yellow(),
         reason.lines().next().unwrap_or_default()
     );
-    if !refusal.acceptable() {
-        die(
-            &format_args!("refusing to trust it\nrestore {vault_path} from git"),
-            1,
-        );
-    }
     // Another vault's unsigned murk 0.13 file: nothing signed shows whose it
     // is, and accepting it would record its recipients (or re-sign it) under
     // this vault's id. Never.
@@ -820,7 +830,19 @@ fn print_summary(vault_path: &str, inspected: &murk_cli::InspectedVault, already
                 });
                 let fp = murk_cli::signing::fingerprint(vk).unwrap_or_default();
                 eprintln!("  signing key {fp}");
-                if pinned.is_none() && inspected.assessment.env_signers.is_none() {
+                let canon = murk_cli::canonical_recipient(signer).into_owned();
+                let other_key = inspected.assessment.env_signers.is_none()
+                    && murk_cli::trust::signed_under_other_key(pin, signer, vk);
+                if let Some(pinned) = pin.and_then(|p| p.pinned_key(&canon)).filter(|_| other_key) {
+                    eprintln!(
+                        "              {}",
+                        format!(
+                            "differs from the signing key this machine pinned for them ({}) — a forgery, which murk trust will not accept",
+                            murk_cli::signing::fingerprint(pinned).unwrap_or_default()
+                        )
+                        .red()
+                    );
+                } else if pinned.is_none() && inspected.assessment.env_signers.is_none() {
                     eprintln!(
                         "              {}",
                         "not confirmed on this machine — trust on first use: check this fingerprint with them (`murk trust --print-key` on their machine)"
