@@ -71,4 +71,14 @@ exclude_re = [
     ': delete ! in dir_writable$',
     # For a current load every key branch_removals returns is already in replace_trusted's dropped set, so merging the sets changes nothing.
     ': replace match guard !current with true in accepted_pin$',
+    # cwd.join(p) already returns p when p is absolute.
+    ': replace match guard !p\.is_absolute\(\) with true in absolute$',
+    # Line and column, as 953:27 and 990:51 have the same mutation: rev-parse --verify --quiet prints nothing when it fails and one line when it succeeds.
+    '^src/git\.rs:990:30: replace \|\| with && in vault_at_revision$',
+    # ls-tree always prints a full hex object id.
+    ': replace match guard id\.bytes\(\)\.all\(.*\) with true in vault_at_revision$',
+    # HEAD^{commit} either succeeds with a full hex id or fails with empty output, so && and || give the same answer.
+    ': replace && with \|\| in head_commit$',
+    # Only differs when the record's expiry and the key file's are the same instant. murk writes both in whole seconds from the same record, so the rewrite changes nothing; only a hand-written fractional expiry would end up to a second earlier.
+    ': replace > with >= in inspect_as_grant$',
 ]

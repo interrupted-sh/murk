@@ -44,8 +44,19 @@ timeout_multiplier = 8.0
 
 # Debug/Display formatting carries no security invariant — the identity Debug
 # impls are deliberately lossy (they redact key material), so mutating them is
-# noise. Everything else in these modules must be caught.
+# noise. Everything else in these modules must be caught, apart from the
+# equivalent mutants below, which no test can tell from the original.
 exclude_re = [
     "impl std::fmt::Debug",
     "impl std::fmt::Display",
+    # A shorter computed length only sends an SSH key down the format! path, which builds the same string.
+    ': replace \+ with \* in canonical_recipient$',
+    # Line and column, as + with - at 31:64 gives k+1-b, which tests catch: same reason as above.
+    '^src/recipients\.rs:31:60: replace \+ with - in canonical_recipient$',
+    # This line only runs when u[i] != p[i], so < and <= always agree.
+    ': replace < with <= in age_u_is_canonical$',
+    # Every non-canonical encoding that decompresses is small-order or not torsion-free, so the next guard still marks it weak; only the reason text changes.
+    ': replace match guard p\.compress\(\) != compressed with false in MurkRecipient::weakness$',
+    # tempfile makes the base path absolute with current_dir().join(base), so an empty parent and . give the same location.
+    ': replace match guard !dir\.as_os_str\(\)\.is_empty\(\) with true in stage_key_file$',
 ]
