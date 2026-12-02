@@ -128,7 +128,16 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.target }}
+      # Key the cache by target. Without a key every Linux job here shares one
+      # cache (the default key is only the job id, runner OS/arch and a rust
+      # environment hash), and so does Node's `build` job on the same tag. Cross
+      # mounts target/ into its container, which has an older glibc than the
+      # runner, so a build script compiled on the runner by another job fails
+      # to run there (GLIBC_2.25 not found). With a per-target key, a cross
+      # target only restores caches that cross built for that same target.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.target }}
 
       - name: Install cross
         if: matrix.cross
