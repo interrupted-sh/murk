@@ -474,6 +474,34 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_signature_covers_the_github_pins() {
+        let (secret, pubkey) = generate_keypair();
+        let mut vault = signed_test_vault(&pubkey, &make_recipient(&pubkey));
+        vault.version = "2.0".into();
+        let (g, gr, _, _) = empty();
+        let crypto::MurkIdentity::Age(id) = make_identity(&secret) else {
+            unreachable!()
+        };
+        let bytes = crypto::age_secret_bytes(&id).unwrap();
+        let sk = signing::signing_key_from_age_bytes(bytes.as_slice());
+        let signers = BTreeMap::from([(pubkey.clone(), signing::verifying_key_b64(&sk))]);
+        let pins = HashMap::from([("API_KEY".to_string(), vec!["octocat".to_string()])]);
+        let sig = types::VaultSignature {
+            signer: pubkey,
+            v: LEGACY_SIGNED_VIEW_VERSION,
+            sig: signing::sign(&sk, &signing_message(&vault, &g, &gr, &pins, &signers)),
+        };
+        assert!(verify_vault_signature(&vault, &g, &gr, &pins, &signers, &sig).is_some());
+        let swapped = HashMap::from([("API_KEY".to_string(), vec!["mallory".to_string()])]);
+        for forged in [swapped, HashMap::new()] {
+            assert!(
+                verify_vault_signature(&vault, &g, &gr, &forged, &signers, &sig).is_none(),
+                "{forged:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ssh_signed_vault_verifies_without_registry() {
         let identity = make_identity(SSH_ED25519_SK);
         let recipient = make_recipient(SSH_ED25519_PK);
