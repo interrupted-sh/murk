@@ -2082,4 +2082,121 @@ mod tests {
         assert_eq!(shorten_home("/home/mickey/k", ""), "/home/mickey/k");
         assert_eq!(shorten_home("relative/k", "/home/mickey"), "relative/k");
     }
+
+    /// The children murk spawns (editor, `exec` child, git) never inherit the
+    /// key variables; other variables pass through.
+    #[test]
+    fn strip_key_env_removes_only_the_key_variables() {
+        use std::ffi::OsStr;
+        let mut cmd = std::process::Command::new("true");
+        cmd.env(ENV_MURK_KEY, "AGE-SECRET-KEY-1CHILD")
+            .env(ENV_MURK_KEY_FILE, "/keys/k")
+            .env("MURK_VAULT", ".murk");
+        strip_key_env(&mut cmd);
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(envs[OsStr::new(ENV_MURK_KEY)], None);
+        assert_eq!(envs[OsStr::new(ENV_MURK_KEY_FILE)], None);
+        assert_eq!(envs[OsStr::new("MURK_VAULT")], Some(OsStr::new(".murk")));
+    }
+
+    /// The loose-permission error names the file's own mode bits.
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_loose_mode_reports_the_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("k");
+        std::fs::write(&path, "AGE-SECRET-KEY-1MODE").unwrap();
+        for (mode, loose) in [(0o640, Some(0o640)), (0o604, Some(0o604)), (0o600, None)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(secret_file_loose_mode(&path), loose, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn read_stored_key_trims_the_key_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("k");
+        stage_key_file(&path, "  AGE-SECRET-KEY-1STORED \n", false)
+            .unwrap()
+            .commit()
+            .unwrap_or_else(|e| panic!("{}", e.reason));
+        let key = read_stored_key(&path).unwrap();
+        assert_eq!(key.expose_secret(), "AGE-SECRET-KEY-1STORED");
+    }
+
+    #[test]
+    fn locate_key_reports_murk_key_as_the_source() {
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        unsafe { env::set_var(ENV_MURK_KEY, "AGE-SECRET-KEY-1LOCATE") };
+        unsafe { env::remove_var(ENV_MURK_KEY_FILE) };
+        let located = locate_key("/project/.murk");
+        unsafe { env::remove_var(ENV_MURK_KEY) };
+        assert_eq!(located, Ok(Some(KeySource::EnvVar)));
+    }
+
+    /// `--vault dir/./.murk` and `dir//.murk` are the vault `dir/.murk` and use
+    /// its key; a key murk before 0.14 stored under the path as spelled is
+    /// still found, and a missing one is not invented.
+    #[test]
+    fn redundant_path_segments_name_the_same_vault_key() {
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let project = tempfile::tempdir().unwrap();
+        let plain = project.path().join(".murk");
+        let plain_key = key_file_path(plain.to_str().unwrap()).unwrap();
+        for spelled in [
+            format!("{}/./.murk", project.path().display()),
+            format!("{}//.murk", project.path().display()),
+        ] {
+            assert_eq!(key_file_path(&spelled).unwrap(), plain_key, "{spelled}");
+            assert_eq!(discover_key_file(&spelled), None, "{spelled}");
+            let legacy = dirs_path().unwrap().join(vault_hash(Path::new(&spelled)));
+            assert_ne!(legacy, plain_key);
+            std::fs::write(&legacy, "AGE-SECRET-KEY-1LEGACY").unwrap();
+            assert_eq!(
+                discover_key_file(&spelled),
+                Some(legacy.clone()),
+                "{spelled}"
+            );
+            std::fs::remove_file(&legacy).unwrap();
+        }
+    }
+
+    /// `murk init` offers the keys stored for the other vaults beside this
+    /// one, never this vault's own key nor a vault with no key, and asking
+    /// never creates a key store.
+    #[test]
+    fn neighbour_vault_keys_are_offered_without_creating_a_key_store() {
+        let _env = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = crate::testutil::temp_home();
+        let keys_dir = Path::new(&env::var_os("HOME").unwrap()).join(".config/murk/keys");
+        let project = tempfile::tempdir().unwrap();
+        let path = |name: &str| project.path().join(name).to_str().unwrap().to_string();
+        for name in [".murk", ".murk.staging", ".murk.prod"] {
+            std::fs::write(path(name), "").unwrap();
+        }
+
+        assert_eq!(stored_keys_for_neighbour_vaults(&path(".murk")), vec![]);
+        assert!(!keys_dir.exists(), "asking created {}", keys_dir.display());
+
+        let staging_key = key_file_path(&path(".murk.staging")).unwrap();
+        std::fs::write(&staging_key, "AGE-SECRET-KEY-1STAGING").unwrap();
+        std::fs::write(
+            key_file_path(&path(".murk")).unwrap(),
+            "AGE-SECRET-KEY-1OWN",
+        )
+        .unwrap();
+        assert_eq!(
+            stored_keys_for_neighbour_vaults(&path(".murk")),
+            vec![(".murk.staging".to_string(), staging_key)]
+        );
+    }
 }

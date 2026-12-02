@@ -965,4 +965,64 @@ mod tests {
         let id = parse_identity(sk).unwrap();
         assert!(id.is_signing_capable());
     }
+
+    /// `weakness` judges any `MurkRecipient`, not only one `parse_recipient`
+    /// built: a non-canonical spelling of a real key (u + p, or bit 255 set)
+    /// names the same X25519 key under another string, so it is weak.
+    #[test]
+    fn weakness_flags_non_canonical_aliases_of_a_real_age_key() {
+        use curve25519_dalek::constants::X25519_BASEPOINT;
+        use curve25519_dalek::montgomery::MontgomeryPoint;
+        use curve25519_dalek::scalar::Scalar;
+        let recipient = |u: &[u8; 32]| {
+            MurkRecipient::Age(age_recipient_from_u(u).parse().expect("age parses any u"))
+        };
+
+        // u = 9 (the base point) is a real prime-order key; p + 9 is its alias.
+        assert_eq!(recipient(&X25519_BASEPOINT.to_bytes()).weakness(), None);
+        let mut p_plus_9 = [0xffu8; 32];
+        p_plus_9[0] = 0xed + 9;
+        p_plus_9[31] = 0x7f;
+        let mut high_bit = X25519_BASEPOINT.to_bytes();
+        high_bit[31] |= 0x80;
+        for alias in [p_plus_9, high_bit] {
+            assert_eq!(
+                recipient(&alias).weakness(),
+                Some("non-canonical X25519 encoding"),
+                "{alias:02x?}"
+            );
+        }
+
+        // A real key whose top byte is 0x7f and low byte >= 0xed is canonical
+        // (it is below p), so it is not weak.
+        let near_p = (1u64..1_000_000)
+            .map(|k| (Scalar::from(k) * X25519_BASEPOINT).to_bytes())
+            .find(|u| u[31] == 0x7f && u[0] >= 0xed)
+            .expect("about one key in 1700 has this shape");
+        assert!(MontgomeryPoint(near_p).to_edwards(0).is_some());
+        assert_eq!(recipient(&near_p).weakness(), None, "{near_p:02x?}");
+    }
+
+    /// Only age identities publish a verifying key in the signer registry; an
+    /// ssh-ed25519 key is its own verifying key and is never registered.
+    #[test]
+    fn only_age_identities_register_a_verifying_key() {
+        let (secret, _) = generate_keypair();
+        assert!(parse_identity(&secret).unwrap().registers_verifying_key());
+        let ssh = parse_identity(crate::testutil::SSH_ED25519_SK).unwrap();
+        assert!(!ssh.registers_verifying_key());
+    }
+
+    /// An ssh identity is certainly an operator, so its public key is the
+    /// operator key; an age identity may be an agent grant, so it has none.
+    #[test]
+    fn operator_key_is_the_pubkey_of_ssh_identities_only() {
+        let (secret, _) = generate_keypair();
+        assert_eq!(operator_key(&parse_identity(&secret).unwrap()), None);
+        let ssh = parse_identity(crate::testutil::SSH_ED25519_SK).unwrap();
+        assert_eq!(
+            operator_key(&ssh).as_deref(),
+            Some(crate::testutil::SSH_ED25519_PK)
+        );
+    }
 }
