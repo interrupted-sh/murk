@@ -1070,14 +1070,13 @@ fn load_verdict(
 ) -> Verdict {
     let head = &checkout.head;
     // A vault a removed key signed before its removal (see
-    // `signed_before_removal`) is judged as signed by the member it was then.
-    // Only this verdict sees it: the pin's trusted set is never changed by it.
+    // `signed_before_removal`, which holds only for a key the pin records as
+    // removed) is judged as signed by the member it was then. Only this
+    // verdict sees it: the pin's trusted set is never changed by it.
     let before = pin.and_then(|p| match loaded.signature {
         types::SignatureState::Signed { signer, .. } => {
             let key = canonical_recipient(signer).into_owned();
-            (p.removed.contains_key(&key)
-                && signed_before_removal(p, &key, loaded.vault.generation, checkout))
-            .then(|| {
+            signed_before_removal(p, &key, loaded.vault.generation, checkout).then(|| {
                 let mut view = p.clone();
                 view.trusted.insert(key);
                 view
