@@ -35,7 +35,7 @@ pub struct Who {
 impl Who {
     /// A fresh x25519 identity.
     pub fn generate(label: &str) -> Self {
-        let identity = age::x25519::Identity::generate();
+        let identity = murk_cli::crypto::generate_age_identity();
         Self {
             label: label.to_string(),
             secret: identity.to_string().expose_secret().to_string(),

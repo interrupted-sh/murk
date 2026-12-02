@@ -16,7 +16,9 @@ use common::{MURK_CONTEXT_VARS, init_vault, murk, murk_bin};
 
 /// A fresh age recipient, as a string.
 fn age_pubkey() -> String {
-    age::x25519::Identity::generate().to_public().to_string()
+    murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string()
 }
 
 fn authorize(dir: &TempDir, key: &str, pubkey: &str, name: Option<&str>) {
@@ -63,7 +65,7 @@ fn private_key_given_as_recipient_is_never_echoed() {
     let (key, _) = init_vault(&dir);
     let secret = {
         use age::secrecy::ExposeSecret;
-        age::x25519::Identity::generate()
+        murk_cli::crypto::generate_age_identity()
             .to_string()
             .expose_secret()
             .to_string()
@@ -1231,7 +1233,7 @@ fn rotate_list_gate_survives_header_edits() {
 fn rotate_list_with_a_key_that_cannot_verify_fails() {
     let dir = TempDir::new().unwrap();
     let (_, _) = vault_needing_rotation(&dir, "expires_at");
-    let stranger = age::x25519::Identity::generate();
+    let stranger = murk_cli::crypto::generate_age_identity();
     let stranger_key = age::secrecy::ExposeSecret::expose_secret(&stranger.to_string()).to_string();
     murk(&dir, &stranger_key)
         .args(["rotate", "--list", "--vault", "test.murk"])

@@ -1941,7 +1941,7 @@ fn authorize_adds_recipient() {
     let (key, _) = init_vault(&dir);
 
     // Generate a second keypair to authorize.
-    let second_identity = age::x25519::Identity::generate();
+    let second_identity = murk_cli::crypto::generate_age_identity();
     let second_pubkey = second_identity.to_public().to_string();
 
     murk(&dir, &key)
@@ -2000,7 +2000,7 @@ fn revoke_removes_recipient() {
     let dir = TempDir::new().unwrap();
     let (key, _) = init_vault(&dir);
 
-    let second_identity = age::x25519::Identity::generate();
+    let second_identity = murk_cli::crypto::generate_age_identity();
     let second_pubkey = second_identity.to_public().to_string();
 
     // Authorize then revoke.
@@ -2037,7 +2037,7 @@ fn revoke_by_pubkey_works() {
     let dir = TempDir::new().unwrap();
     let (key, _) = init_vault(&dir);
 
-    let second_identity = age::x25519::Identity::generate();
+    let second_identity = murk_cli::crypto::generate_age_identity();
     let second_pubkey = second_identity.to_public().to_string();
 
     murk(&dir, &key)
@@ -2088,7 +2088,9 @@ fn revoke_rotate_rotates_exposed_secrets() {
         .assert()
         .success();
 
-    let second_pubkey = age::x25519::Identity::generate().to_public().to_string();
+    let second_pubkey = murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string();
     murk(&dir, &key)
         .args([
             "circle",
@@ -2136,7 +2138,9 @@ fn revoke_without_rotate_keeps_value() {
         .assert()
         .success();
 
-    let second_pubkey = age::x25519::Identity::generate().to_public().to_string();
+    let second_pubkey = murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string();
     murk(&dir, &key)
         .args([
             "circle",
@@ -2175,7 +2179,9 @@ fn revoke_marks_keys_for_rotation_until_rotated() {
         .assert()
         .success();
 
-    let second_pubkey = age::x25519::Identity::generate().to_public().to_string();
+    let second_pubkey = murk_cli::crypto::generate_age_identity()
+        .to_public()
+        .to_string();
     murk(&dir, &key)
         .args([
             "circle",
@@ -2373,7 +2379,7 @@ fn authorized_recipient_can_decrypt() {
         .success();
 
     // Generate second identity and authorize.
-    let id_b = age::x25519::Identity::generate();
+    let id_b = murk_cli::crypto::generate_age_identity();
     let pk_b = id_b.to_public().to_string();
     let key_b = {
         use age::secrecy::ExposeSecret;
