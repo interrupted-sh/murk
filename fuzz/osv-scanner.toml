@@ -26,3 +26,10 @@ id = "RUSTSEC-2026-0543"
 reason = """
 chrono is unmaintained; informational, no vulnerability and no patched
 version. Same dependency and reasoning as the root workspace (../deny.toml)."""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = """
+curve25519-dalek 4.1.3 AVX-512 backend bug. The fuzz harnesses build on
+nightly, so they may select that backend, but they are never shipped. Same
+dependency and reasoning as the root workspace (../deny.toml)."""

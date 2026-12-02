@@ -53,22 +53,28 @@ jobs:
           fi
           echo "Check advisories: $check"
           echo "advisories=$check" >>"$GITHUB_OUTPUT"
-      # One invocation: each run of the action reinstalls the toolchain in its
-      # container.
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+      # cargo-deny runs on the runner, not in EmbarkStudios/cargo-deny-action:
+      # that action's container ships only its own Rust and installs the
+      # pinned toolchain again on every run. Here it uses the toolchain
+      # setup-rust already installed. Pin cargo-deny so a release with new
+      # checks reaches CI only through a reviewed bump.
+      - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # cargo-deny, cargo-audit
         with:
-          command: check ${{ steps.deps.outputs.advisories == 'true' && 'advisories ' || '' }}bans licenses sources
-      - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # cargo-audit
-        if: steps.deps.outputs.advisories == 'true'
-        with:
-          tool: cargo-audit
+          tool: cargo-deny@0.21.0,cargo-audit
+      - name: Check dependencies with cargo-deny
+        env:
+          CHECKS: ${{ steps.deps.outputs.advisories == 'true' && 'advisories ' || '' }}bans licenses sources
+        run: |
+          cargo --version
+          # shellcheck disable=SC2086 # CHECKS is a word list
+          cargo deny --all-features --log-level warn check $CHECKS
       # Unmaintained and unsound advisories are warnings by default, but OSV
       # counts them, so deny them here to catch drift before a scan does. The
       # fuzz targets are a separate workspace and need their own lockfile pass.
       - name: Audit dependencies
         if: steps.deps.outputs.advisories == 'true'
         run: |
-          audit() { cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0374 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0543 --deny unmaintained --deny unsound "$@"; }
+          audit() { cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0374 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0620 --deny unmaintained --deny unsound "$@"; }
           audit
           audit --file fuzz/Cargo.lock
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

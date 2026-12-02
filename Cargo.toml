@@ -68,7 +68,9 @@ blake3 = "1"
 ed25519-dalek = "3"
 # Point checks on recipient keys (reject low-order and torsion points before
 # age encrypts to them). Already in the tree via ed25519-dalek.
-curve25519-dalek = { version = "5", default-features = false }
+# At least 5.1: deny.toml ignores RUSTSEC-2026-0620 for the 4.x that age and
+# ssh-key pin, and the ignore matches by ID, so this floor keeps 5.0 out.
+curve25519-dalek = { version = "5.1", default-features = false }
 # OpenSSH private-key parsing for ssh-ed25519 vault signing. RSA/encryption
 # features are deliberately off: we only need ed25519, and keeping RSA out avoids
 # widening the Marvin-attack surface (RUSTSEC-2023-0071, already tracked in deny.toml).
