@@ -741,7 +741,7 @@ pub(crate) fn rotate_exposed(
         }
     }
     let outcome = run_rotation(vault, current, pubkey, plans, source);
-    murk_cli::mark_revoked(vault, &outcome.left, chrono::Utc::now());
+    murk_cli::mark_revoked(vault, &outcome.left, murk_cli::time::UtcTime::now());
     outcome
 }
 

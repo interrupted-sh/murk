@@ -12,6 +12,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use jiff::SignedDuration;
+use murk_cli::time::UtcTime;
 use predicates::prelude::*;
 use tempfile::TempDir;
 // Shared with the other suites; this one only needs `murk_bin`.
@@ -644,15 +646,13 @@ fn agent_get(base: &Path, repo: &Path, key: &Path) -> assert_cmd::Command {
 }
 
 /// The `# murk-grant-expires:` time in the key file at `key`.
-fn key_file_expiry(key: &Path) -> chrono::DateTime<chrono::Utc> {
+fn key_file_expiry(key: &Path) -> UtcTime {
     let text = fs::read_to_string(key).unwrap();
     let line = text
         .lines()
         .find_map(|l| l.strip_prefix("# murk-grant-expires:"))
         .unwrap_or_else(|| panic!("no expiry line in {text}"));
-    chrono::DateTime::parse_from_rfc3339(line.trim())
-        .unwrap()
-        .to_utc()
+    UtcTime::parse(line.trim()).unwrap()
 }
 
 /// A copy of a grant key file outlives its TTL only if something other than
@@ -666,7 +666,9 @@ fn a_grant_key_file_is_refused_after_its_own_expiry_whatever_the_record_says() {
     // parallel run. Taken after minting, `expired_by` is no earlier than the
     // grant's expiry.
     let (alice, repo, key) = granted_repo(base.path(), "15s");
-    let expired_by = chrono::Utc::now() + chrono::Duration::seconds(15);
+    let expired_by = UtcTime::now()
+        .checked_add(SignedDuration::from_secs(15))
+        .unwrap();
 
     // A library save, run in a child so its environment stays its own.
     let mut extend = std::process::Command::new(std::env::current_exe().unwrap());
@@ -693,8 +695,7 @@ fn a_grant_key_file_is_refused_after_its_own_expiry_whatever_the_record_says() {
         .assert()
         .success()
         .stdout("prod-db\n");
-    let left = (expired_by - chrono::Utc::now())
-        .to_std()
+    let left = std::time::Duration::try_from(expired_by.duration_since(UtcTime::now()))
         .unwrap_or_default();
     std::thread::sleep(left + std::time::Duration::from_millis(500));
     agent_get(base.path(), &repo, &key)
@@ -712,8 +713,10 @@ fn grant_record_extension_child() {
     let vault_path = std::env::var("EXTEND_VAULT").unwrap();
     let (mut vault, original, _) = murk_cli::load_vault(&vault_path).unwrap();
     let mut current = original.clone();
-    let later = (chrono::Utc::now() + chrono::Duration::days(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let later = UtcTime::now()
+        .checked_add(SignedDuration::from_hours(24))
+        .unwrap()
+        .format();
     current.grants.get_mut("bot").unwrap().expires_at = later.clone();
     murk_cli::save_vault(&vault_path, &mut vault, &original, &current).unwrap();
     let (_, saved, _) = murk_cli::load_vault(&vault_path).unwrap();
@@ -762,8 +765,13 @@ fn renewing_a_grant_extends_its_key_files_expiry() {
 
     let renewed = key_file_expiry(&key);
     assert!(
-        renewed > first + chrono::Duration::days(29),
-        "{first} -> {renewed}"
+        renewed
+            > first
+                .checked_add(SignedDuration::from_hours(29 * 24))
+                .unwrap(),
+        "{} -> {}",
+        first.format(),
+        renewed.format()
     );
     agent_get(base.path(), &repo, &key)
         .assert()

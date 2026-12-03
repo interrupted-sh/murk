@@ -15,6 +15,7 @@
 //! closed on every value read, from every entry point).
 
 use crate::error::MurkError;
+use crate::time::UtcTime;
 use crate::types::{GrantEntry, Murk, Policy, Vault};
 
 /// Check that every key in `keys` is permitted to agents by the vault's policy.
@@ -121,7 +122,7 @@ pub fn enforce_agent_policy(
     // expired duplicate must not hide behind a valid one. Fail closed on any.
     let is_agent = is_agent_identity(murk, pubkey);
     if is_agent {
-        let now = chrono::Utc::now();
+        let now = UtcTime::now();
         for (name, grant) in murk
             .grants
             .iter()
@@ -150,20 +151,20 @@ pub fn enforce_agent_policy(
 pub(crate) fn check_grant_expiry(
     name: &str,
     grant: &GrantEntry,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTime,
 ) -> Result<(), MurkError> {
     if grant.expires_at.is_empty() {
         return Err(MurkError::Grant(format!(
             "grant {name} has no expiry (it predates grant TTLs) — renew it with `murk agent grant --renew` or close it with `murk agent revoke {name}`"
         )));
     }
-    let Ok(exp) = chrono::DateTime::parse_from_rfc3339(&grant.expires_at) else {
+    let Some(exp) = UtcTime::parse(&grant.expires_at) else {
         return Err(MurkError::Grant(format!(
             "grant {name} has an unreadable expiry ({:?}) — refusing to read; renew with `murk agent grant --renew` or close it with `murk agent revoke {name}`",
             grant.expires_at
         )));
     };
-    if exp.with_timezone(&chrono::Utc) <= now {
+    if exp <= now {
         return Err(MurkError::Grant(format!(
             "grant {name} expired {} — renew with `murk agent grant --renew` or close it with `murk agent revoke {name}`",
             grant.expires_at
@@ -502,9 +503,7 @@ mod tests {
 
     #[test]
     fn check_grant_expiry_boundary_is_inclusive() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-06-16T02:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let now = UtcTime::parse("2026-06-16T02:00:00Z").unwrap();
         let grant = GrantEntry {
             expires_at: "2026-06-16T02:00:00Z".into(),
             ..Default::default()

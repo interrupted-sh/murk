@@ -297,7 +297,7 @@ fn prune_grants(
     vault: &mut types::Vault,
     original: &types::Murk,
     current: &types::Murk,
-    now: chrono::DateTime<chrono::Utc>,
+    now: crate::time::UtcTime,
 ) -> Result<Option<types::Murk>, MurkError> {
     let expired = |name: &str, grant: &types::GrantEntry| {
         crate::policy::check_grant_expiry(name, grant, now).is_err()
@@ -750,7 +750,7 @@ fn prepare_save(
     // This build MACs and signs in the 3.x format, so the header says so.
     types::VAULT_VERSION.clone_into(&mut vault.version);
     canonicalise_recipients(vault);
-    let pruned = prune_grants(vault, original, current, chrono::Utc::now())?;
+    let pruned = prune_grants(vault, original, current, crate::time::UtcTime::now())?;
     let current = pruned.as_ref().unwrap_or(current);
 
     let recipients = meta_recipients(vault, current)?;
@@ -2905,10 +2905,8 @@ mod tests {
     // -- pruning grants before a save --
 
     /// The moment the grant pruning tests treat as now.
-    fn june_2026() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
-            .unwrap()
-            .to_utc()
+    fn june_2026() -> crate::time::UtcTime {
+        crate::time::UtcTime::parse("2026-06-01T00:00:00Z").unwrap()
     }
 
     const EXPIRED: &str = "2026-01-01T00:00:00Z";

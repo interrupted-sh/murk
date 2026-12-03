@@ -47,6 +47,7 @@ pub mod recovery;
 pub mod scan;
 pub(crate) mod secrets;
 pub mod signing;
+pub mod time;
 pub mod trust;
 pub mod types;
 pub(crate) mod validate;
@@ -417,7 +418,7 @@ pub fn decrypt_meta(
         .map_err(|e| format!("vault meta is invalid ({e}) — vault may have been tampered with"))?;
     if vault.version.starts_with("2.") {
         let pubkey = identity.pubkey_string().map_err(|e| e.to_string())?;
-        let now = chrono::Utc::now();
+        let now = time::UtcTime::now();
         for (name, grant) in meta.grants.iter().filter(|(_, g)| g.pubkey == pubkey) {
             policy::check_grant_expiry(name, grant, now).map_err(|e| e.to_string())?;
         }
@@ -538,7 +539,7 @@ pub fn resolve_vault_path(arg: &str) -> String {
 
 /// Generate an ISO-8601 UTC timestamp.
 pub(crate) fn now_utc() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    time::UtcTime::now().format()
 }
 
 #[cfg(test)]

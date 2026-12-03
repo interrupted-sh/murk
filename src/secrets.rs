@@ -3,8 +3,10 @@
 
 //! Secret CRUD operations on the in-memory `Murk` state.
 
+use jiff::SignedDuration;
 use zeroize::Zeroizing;
 
+use crate::time::{UtcTime, whole_days};
 use crate::{now_utc, types};
 
 /// Add or update a secret in the working state.
@@ -229,8 +231,8 @@ fn upsert_schema(
 /// without a schema entry are skipped — `rotation_health` only reads the schema,
 /// so an unschematized key could not be flagged anyway. `now` is injected to keep
 /// this testable and consistent with [`rotation_health`].
-pub fn mark_revoked(vault: &mut types::Vault, keys: &[String], now: chrono::DateTime<chrono::Utc>) {
-    let ts = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+pub fn mark_revoked(vault: &mut types::Vault, keys: &[String], now: UtcTime) {
+    let ts = now.format();
     for key in keys {
         if let Some(entry) = vault.schema.get_mut(key) {
             entry.revoked_at = Some(ts.clone());
@@ -520,26 +522,23 @@ pub enum RotationIssue {
 /// deterministically testable. Expects a vault that passed validation (every
 /// vault read goes through [`crate::vault::parse`]), so its timestamps are
 /// RFC-3339; one that somehow is not is skipped rather than guessed at.
-pub fn rotation_health(
-    vault: &types::Vault,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Vec<RotationIssue> {
-    use chrono::Duration;
-
+pub fn rotation_health(vault: &types::Vault, now: UtcTime) -> Vec<RotationIssue> {
     let mut issues = Vec::new();
     for (key, entry) in &vault.schema {
         // Soft rotation interval, anchored on the last value change (`updated`).
         if let Some(days) = entry.rotation_interval_days {
             match &entry.updated {
                 Some(ts) => {
-                    if let Some(updated) = parse_ts(ts) {
-                        let due = updated + Duration::days(i64::from(days));
-                        if now > due {
+                    if let Some(updated) = UtcTime::parse(ts) {
+                        // A due date past year 9999 is not overdue.
+                        let due =
+                            updated.checked_add(SignedDuration::from_hours(i64::from(days) * 24));
+                        if let Some(due) = due.filter(|due| now > *due) {
                             issues.push(RotationIssue::Overdue {
                                 key: key.clone(),
                                 last_rotated: ts.clone(),
                                 interval_days: days,
-                                overdue_days: (now - due).num_days(),
+                                overdue_days: whole_days(now.duration_since(due)),
                             });
                         }
                     }
@@ -553,17 +552,20 @@ pub fn rotation_health(
 
         // Hard expiry.
         if let Some(ts) = &entry.expires_at {
-            match parse_ts(ts) {
+            match UtcTime::parse(ts) {
                 Some(expiry) if now >= expiry => issues.push(RotationIssue::Expired {
                     key: key.clone(),
                     expired_at: ts.clone(),
-                    days_ago: (now - expiry).num_days(),
+                    days_ago: whole_days(now.duration_since(expiry)),
                 }),
-                Some(expiry) if expiry - now <= Duration::days(EXPIRY_WARN_DAYS) => {
+                Some(expiry)
+                    if expiry.duration_since(now)
+                        <= SignedDuration::from_hours(EXPIRY_WARN_DAYS * 24) =>
+                {
                     issues.push(RotationIssue::ExpiringSoon {
                         key: key.clone(),
                         expires_at: ts.clone(),
-                        days_left: (expiry - now).num_days(),
+                        days_left: whole_days(expiry.duration_since(now)),
                     });
                 }
                 _ => {}
@@ -580,13 +582,6 @@ pub fn rotation_health(
         }
     }
     issues
-}
-
-/// Parse an ISO-8601 / RFC-3339 timestamp (the format `now_utc` emits) into UTC.
-fn parse_ts(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
 #[cfg(test)]
@@ -1086,10 +1081,8 @@ mod tests {
         assert_eq!(vault.schema["K"].rotation_interval_days, None);
     }
 
-    fn ts(s: &str) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .unwrap()
-            .with_timezone(&chrono::Utc)
+    fn ts(s: &str) -> UtcTime {
+        UtcTime::parse(s).unwrap()
     }
 
     fn vault_with(entry: types::SchemaEntry) -> types::Vault {
@@ -1122,6 +1115,33 @@ mod tests {
             ..Default::default()
         });
         let issues = rotation_health(&vault, ts("2026-02-01T00:00:00Z"));
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn rotation_health_counts_whole_days_and_stops_at_year_9999() {
+        // A day short of 31 days overdue counts as 30.
+        let vault = vault_with(types::SchemaEntry {
+            updated: Some("2026-01-01T00:00:00+01:00".into()),
+            rotation_interval_days: Some(30),
+            ..Default::default()
+        });
+        assert!(matches!(
+            &rotation_health(&vault, ts("2026-03-02T22:59:59.9Z"))[..],
+            [RotationIssue::Overdue {
+                overdue_days: 30,
+                ..
+            }]
+        ));
+        // A due date past year 9999 is never overdue, and a far-off expiry
+        // (`--expires 9999-12-31`) stays silent.
+        let far = vault_with(types::SchemaEntry {
+            updated: Some("2026-01-01T00:00:00Z".into()),
+            rotation_interval_days: Some(u32::MAX),
+            expires_at: Some("9999-12-31T23:59:59Z".into()),
+            ..Default::default()
+        });
+        let issues = rotation_health(&far, ts("2026-06-01T00:00:00Z"));
         assert!(issues.is_empty(), "{issues:?}");
     }
 
@@ -1186,7 +1206,7 @@ mod tests {
         mark_revoked(
             &mut vault,
             &["K".into(), "ABSENT".into()],
-            ts("2026-06-18T12:00:00Z"),
+            ts("2026-06-18T14:00:00.987654321+02:00"),
         );
         assert_eq!(
             vault.schema["K"].revoked_at.as_deref(),

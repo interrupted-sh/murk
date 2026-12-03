@@ -57,11 +57,13 @@ base64 = "0.23.0"
 bech32 = "0.12.0"
 bip39 = "3.0.0"
 clap = { version = "4.6.1", features = ["derive", "env"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 colored = "3"
 rand = "0.10.1"
 rpassword = "7"
 serde = { version = "1.0.228", features = ["derive"] }
+# Timestamps. Only `std` (the clock): murk reads and writes UTC RFC 3339 and
+# needs no time zone database.
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 serde_json = "1.0.150"
 sha2 = "0.11.0"
 blake3 = "1"
@@ -93,7 +95,7 @@ zeroize = { version = "1", features = ["serde"] }
 # transport, and JSON-schema generation for tool parameters. schemars is a direct
 # dep so the `JsonSchema` derive on tool request structs resolves (rmcp's own
 # examples do the same). The async stack is dormant during normal commands.
-rmcp = { version = "3.0.0", default-features = false, features = ["server", "macros", "transport-io", "schemars"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io", "schemars"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
@@ -122,7 +124,7 @@ proptest = "1"
 # process over the official SDK's MCP client. Cargo unions these with the
 # server-side features above for test builds; a normal/release build ignores
 # dev-dependencies, so the shipped binary keeps only the server features.
-rmcp = { version = "3.0.0", default-features = false, features = ["client", "transport-child-process"] }
+rmcp = { version = "3.12", default-features = false, features = ["client", "transport-child-process"] }
 
 [workspace.metadata.dylint]
 libraries = [{ path = "lints/murk_lints" }]

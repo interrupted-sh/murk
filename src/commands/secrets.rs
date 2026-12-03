@@ -519,7 +519,7 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
     let issues = rotatable_issues(
         &vault,
         &orphaned,
-        murk_cli::rotation_health(&vault, chrono::Utc::now()),
+        murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now()),
     );
 
     if !verified {
@@ -806,15 +806,11 @@ pub(crate) fn parse_expires(input: Option<&str>) -> Result<Option<Option<String>
     if s.eq_ignore_ascii_case("never") || s.eq_ignore_ascii_case("none") {
         return Ok(Some(None));
     }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        let norm = dt
-            .with_timezone(&chrono::Utc)
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
-        return Ok(Some(Some(norm)));
+    if let Some(t) = murk_cli::time::UtcTime::parse_in_range(s) {
+        return Ok(Some(Some(t.format())));
     }
-    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return Ok(Some(Some(format!("{}T23:59:59Z", d.format("%Y-%m-%d")))));
+    if let Some(d) = murk_cli::time::parse_date(s) {
+        return Ok(Some(Some(format!("{d}T23:59:59Z"))));
     }
     Err(format!(
         "invalid --expires {raw:?} (use a date like 2026-09-01, or never)"
@@ -1256,5 +1252,32 @@ mod describe_flags {
         assert_eq!(parse_expires(None), Ok(None));
         // Garbage is rejected.
         assert!(parse_expires(Some("2026-13-99")).is_err());
+    }
+
+    #[test]
+    fn expires_keeps_the_lenient_forms_and_their_normal_form() {
+        for (input, stored) in [
+            ("2026-09-01T14:30:00.75+02:30", "2026-09-01T12:00:00Z"),
+            ("2026-09-01 12:00:00z", "2026-09-01T12:00:00Z"),
+            ("2026-08-31T23:00:00\u{2212}13:00", "2026-09-01T12:00:00Z"),
+            ("2026-9-1", "2026-09-01T23:59:59Z"),
+            ("+2026-09-01", "2026-09-01T23:59:59Z"),
+            ("9999-12-31", "9999-12-31T23:59:59Z"),
+            ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(
+                parse_expires(Some(input)),
+                Ok(Some(Some(stored.into()))),
+                "{input:?}"
+            );
+        }
+        // Outside years 0000-9999 in UTC there is no four-digit year to store.
+        for past in [
+            "9999-12-31T23:00:00-01:00",
+            "0000-01-01T00:00:00+01:00",
+            "+12026-09-01",
+        ] {
+            assert!(parse_expires(Some(past)).is_err(), "{past:?}");
+        }
     }
 }
