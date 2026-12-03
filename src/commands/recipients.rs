@@ -14,8 +14,9 @@ pub(crate) fn is_ssh_rsa(key: &str) -> bool {
 }
 
 /// Abort if any of the given keys are ssh-rsa, unless the user passed
-/// `--allow-ssh-rsa`. Default-closed because ssh-rsa has known weaknesses
-/// (see RUSTSEC-2023-0071) and ed25519 is strictly better for this use case.
+/// `--allow-ssh-rsa`. Default-closed because ed25519 keys are smaller and
+/// simpler, RSA support is a larger attack surface, and SSH keys of any type
+/// have no post-quantum path, so RSA's larger keys buy nothing here.
 pub(crate) fn reject_rsa_keys(keys: &[String], allow: bool) {
     let rsa_count = keys.iter().filter(|k| is_ssh_rsa(k)).count();
     if rsa_count == 0 {
@@ -23,7 +24,7 @@ pub(crate) fn reject_rsa_keys(keys: &[String], allow: bool) {
     }
     if allow {
         eprintln!(
-            "{} {} ssh-rsa key{} authorized via --allow-ssh-rsa — ed25519 is strongly recommended (see RUSTSEC-2023-0071)",
+            "{} {} ssh-rsa key{} authorized via --allow-ssh-rsa — ed25519 is strongly recommended (smaller keys, smaller attack surface)",
             "warn".yellow().bold(),
             rsa_count,
             if rsa_count == 1 { "" } else { "s" }
@@ -32,7 +33,7 @@ pub(crate) fn reject_rsa_keys(keys: &[String], allow: bool) {
     }
     die(
         &format_args!(
-            "refusing to authorize {rsa_count} ssh-rsa key{s} — ed25519 is strongly recommended (see RUSTSEC-2023-0071). Pass --allow-ssh-rsa to override.",
+            "refusing to authorize {rsa_count} ssh-rsa key{s} — ed25519 is strongly recommended (smaller keys, smaller attack surface). Pass --allow-ssh-rsa to override.",
             s = if rsa_count == 1 { "" } else { "s" }
         ),
         1,
@@ -93,7 +94,7 @@ pub(crate) fn cmd_authorize(
         };
         if rsa_skipped > 0 && !allow_ssh_rsa {
             eprintln!(
-                "{} skipped {} ssh-rsa key{} from {}@github — ed25519 is strongly recommended (see RUSTSEC-2023-0071). Pass --allow-ssh-rsa to include them.",
+                "{} skipped {} ssh-rsa key{} from {}@github — ed25519 is strongly recommended (smaller keys, smaller attack surface). Pass --allow-ssh-rsa to include them.",
                 "warn".yellow().bold(),
                 rsa_skipped,
                 if rsa_skipped == 1 { "" } else { "s" },

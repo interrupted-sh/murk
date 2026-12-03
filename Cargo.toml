@@ -72,8 +72,8 @@ ed25519-dalek = "3"
 # pins, and the ignore matches by ID, so this floor keeps 5.0 out.
 curve25519-dalek = { version = "5.1", default-features = false }
 # OpenSSH private-key parsing for ssh-ed25519 vault signing. RSA/encryption
-# features are deliberately off: we only need ed25519, and keeping RSA out avoids
-# widening the Marvin-attack surface (RUSTSEC-2023-0071, already tracked in deny.toml).
+# features are deliberately off: we only need ed25519, and keeping RSA out of
+# this crate keeps its attack surface small.
 ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "alloc"] }
 constant_time_eq = "0.4"
 tempfile = "3.27.0"
