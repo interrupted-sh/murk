@@ -268,7 +268,7 @@ Lists all recipients. With `MURK_KEY`, shows display names from the encrypted me
 
 ## `murk circle authorize`
 
-Adds a new recipient. Re-encrypts all shared secrets to include the new public key. Accepts `age1...`, `ssh-ed25519 ...`, `ssh:PATH` (the first non-empty line of an SSH public key file), `ssh:` (`~/.ssh/id_ed25519.pub`) or `github:username`. With `--group`, also adds the new recipient(s) to that group in the same step (you must be a member of the group). murk refuses `ssh-rsa` recipients, however the key is spaced or commented, unless you pass `--allow-ssh-rsa` (see RUSTSEC-2023-0071). For `github:username`, it skips RSA keys with a warning and refuses only when every key is RSA. When a GitHub user's keys differ from the pinned set (see `github_pins` under [Meta](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#meta)), authorize stops unless you pass `--force`.
+Adds a new recipient. Re-encrypts all shared secrets to include the new public key. Accepts `age1...`, `ssh-ed25519 ...`, `ssh:PATH` (the first non-empty line of an SSH public key file), `ssh:` (`~/.ssh/id_ed25519.pub`) or `github:username`. With `--group`, also adds the new recipient(s) to that group in the same step (you must be a member of the group). murk refuses `ssh-rsa` recipients, however the key is spaced or commented, unless you pass `--allow-ssh-rsa`, because ed25519 keys are smaller and RSA support is a larger attack surface. For `github:username`, it skips RSA keys with a warning and refuses only when every key is RSA. When a GitHub user's keys differ from the pinned set (see `github_pins` under [Meta](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#meta)), authorize stops unless you pass `--force`.
 
 ## `murk circle revoke`
 

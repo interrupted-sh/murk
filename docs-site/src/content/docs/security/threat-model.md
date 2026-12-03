@@ -1062,7 +1062,7 @@ The evidence:
 
 *Gaps:* unknown JSON fields are ignored, not rejected. No fuzz target reaches the decryption and verification path (`decrypt_vault`), which needs a key.
 
-**Cryptographic weaknesses (CWE-327, CWE-208).** murk uses no custom primitives ([Cryptographic properties](#cryptographic-properties)). It compares MACs in constant time (`constant_time_eq` in `verify_mac`, `src/mac.rs`). The `rsa` crate's timing side channel (RUSTSEC-2023-0071) is handled by refusing `ssh-rsa` recipients by default ([SECURITY.md](https://github.com/interrupted-sh/murk/blob/main/SECURITY.md)). *Gap:* legacy unkeyed `sha256:` and `sha256v2:` MACs are still accepted on load. They're flagged as legacy (`legacy_mac` in `resolve_meta_state`).
+**Cryptographic weaknesses (CWE-327, CWE-208).** murk uses no custom primitives ([Cryptographic properties](#cryptographic-properties)). It compares MACs in constant time (`constant_time_eq` in `verify_mac`, `src/mac.rs`). It refuses `ssh-rsa` recipients by default, because RSA support is a larger attack surface than ed25519 ([SECURITY.md](https://github.com/interrupted-sh/murk/blob/main/SECURITY.md)). *Gap:* legacy unkeyed `sha256:` and `sha256v2:` MACs are still accepted on load. They're flagged as legacy (`legacy_mac` in `resolve_meta_state`).
 
 **Vulnerable and untrusted dependencies, and build integrity (CWE-1395, CWE-494, OWASP A06, A08).**
 
@@ -1077,7 +1077,7 @@ The evidence:
 
 *Gaps:*
 
-- RUSTSEC-2023-0071 and RUSTSEC-2026-0374 (unmaintained `basic-toml`, used only at compile time by age) are ignored, with the reasons in `deny.toml`.
+- RUSTSEC-2026-0374 (unmaintained `basic-toml`, used only at compile time by age) is ignored, with the reason in `deny.toml`.
 - The reproducibility job builds on Linux x86-64 and Windows x86-64 only. The release also ships macOS and ARM Linux binaries, and a build on another OS image or linker can differ ([Verifying releases](/security/verifying/)).
 - The npm native builds run in container images pinned by tag, not digest.
 - crates.io has no attestation support of its own. From 0.13.0, the release workflow attests the exact `.crate` published to crates.io, checks it against the crates.io index checksum, and attaches it to the GitHub release. Crates for 0.12.0 and earlier have no attestation and can only be checked by rebuilding from the signed tag ([Verifying releases](/security/verifying/)).

@@ -4,14 +4,6 @@
 # deny.toml and the cargo audit flags in .github/workflows/ci.yaml.
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2023-0071"
-reason = """
-rsa Marvin Attack timing sidechannel; no fixed rsa release exists. Reachable
-through ssh-rsa recipients, but exploiting it needs many timed decryption
-queries against a server, and murk is a local CLI. Prefer ed25519 keys.
-Revisit when the rsa crate ships a fix."""
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0374"
 reason = """
 basic-toml is unmaintained, with no replacement release. Not shipped: it runs

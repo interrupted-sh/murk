@@ -4,12 +4,6 @@ yanked = "warn"
 # cargo audit flags in .github/workflows/ci.yaml. Scorecard's Vulnerabilities
 # check reads only the OSV config.
 ignore = [
-    # rsa timing sidechannel (Marvin Attack) — no fix available upstream.
-    # Reachable: murk accepts ssh-rsa recipients via `circle authorize`, `ssh:`,
-    # and `github:username`. Risk is low (timing oracle requires many decryption
-    # queries against a server; murk is a local CLI). Prefer ed25519 keys.
-    # Revisit when the rsa crate ships a fix.
-    "RUSTSEC-2023-0071",
     # basic-toml is unmaintained (archived upstream), no replacement release.
     # Not shipped: it only runs at compile time inside age's i18n-embed-fl and
     # i18n-embed-impl proc macros, which read age's own bundled i18n.toml, so

@@ -18,16 +18,14 @@ For a detailed analysis of what murk protects and what it does not, see [THREAT_
 - **Secret names and metadata are public.** The `.murk` header is plaintext. It shows what secrets exist (for example `STRIPE_SECRET_KEY`), and for each one its description, example, tags, created and updated times, rotation interval and expiry. It also shows the recipients' public keys and the names of the groups that hold values. Only values are encrypted, so never put a real value in `--example`. This is a deliberate trade-off for usability (`murk info` without a key, readable git diffs).
 - **Agent mode holds only while its variables stay set.** Strict and agent mode (`MURK_STRICT`, `MURK_AGENT`) stop murk from looking up your stored key. They hold only while `MURK_AGENT`, `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` stay set in the agent's shell. An agent that runs as your user can unset them. Its next `murk` command then finds your stored key from the vault's path, and its grant no longer limits it. A change to this lookup is planned for 0.16. Until then, the boundary is a separate OS user or a container that cannot read `~/.config/murk`.
 
-## Known Issues
+## SSH-RSA Recipients
 
-**SSH-RSA timing side channel (RUSTSEC-2023-0071).** The `rsa` crate behind age's SSH-RSA support is affected by the Marvin Attack, a timing side channel. There is no upstream fix yet.
-
-murk rejects `ssh-rsa` recipients by default:
+murk refuses `ssh-rsa` recipients by default:
 
 - `circle authorize` and `ssh:` paths refuse RSA keys unless you pass `--allow-ssh-rsa`.
 - `github:username` skips RSA keys with a warning. It refuses only when every key it finds is RSA.
 
-The risk is low for a local CLI, because the attack needs many decryption queries against a server. The default still keeps weak keys out of the recipient list. Prefer ed25519 keys.
+Prefer ed25519 keys. They are smaller and simpler, and RSA support is a larger attack surface. SSH keys of any type have no post-quantum path, so RSA's larger keys buy nothing here.
 
 ## Supply Chain
 

@@ -409,9 +409,9 @@ SSH keys of a GitHub account. See [working in teams](/guides/teams/) for the
 GitHub flow and how it records key fingerprints.
 
 murk accepts `ssh-ed25519` keys by default. It refuses to authorize an
-`ssh-rsa` key unless you pass `--allow-ssh-rsa`, because ed25519 is strongly
-recommended (see RUSTSEC-2023-0071). With `github:username`, murk skips RSA
-keys with a warning instead, and fails only if every key is RSA.
+`ssh-rsa` key unless you pass `--allow-ssh-rsa`: ed25519 keys are smaller and
+simpler, and RSA support is a larger attack surface. With `github:username`,
+murk skips RSA keys with a warning instead, and fails only if every key is RSA.
 
 ### Signing behavior differs by key type
 
