@@ -105,9 +105,9 @@ pub fn header_stanza_tags(file: &[u8]) -> Option<Vec<String>> {
     loop {
         let line = next_line(&mut rest)?;
         if let Some(mac) = line.strip_prefix(b"--- ") {
-            return canonical(mac)
-                .is_some_and(|m| m.len() == 32)
-                .then_some(tags);
+            // Length first: decoding allocates from the input length.
+            let ok = mac.len() == 43 && canonical(mac).is_some_and(|m| m.len() == 32);
+            return ok.then_some(tags);
         }
         let mut args = line.strip_prefix(b"-> ")?.split(|&b| b == b' ');
         let tag = args.next()?;
@@ -218,6 +218,27 @@ impl PathExposure {
     /// True when the path holds ciphertexts and every one is post-quantum.
     pub fn is_post_quantum(&self) -> bool {
         self.total > 0 && self.exposed == 0
+    }
+
+    /// The not-post-quantum tags for display, at most nine entries whatever
+    /// the vault holds: each known tag by name, then every other tag counted
+    /// in one `N unknown tags` entry.
+    pub fn tag_summary(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut unknown = 0usize;
+        for tag in &self.tags {
+            if LEGACY_TAGS.contains(&tag.as_str()) || tag == UNREADABLE || tag == NO_RECIPIENT {
+                out.push(tag.clone());
+            } else {
+                unknown += 1;
+            }
+        }
+        match unknown {
+            0 => {}
+            1 => out.push("1 unknown tag".into()),
+            n => out.push(format!("{n} unknown tags")),
+        }
+        out
     }
 }
 
@@ -403,6 +424,14 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+
+        // The display summary names known tags and counts the rest.
+        let mut path = PathExposure::default();
+        path.add_unit([&c, &classify(&header(&["X25519"]))]);
+        assert_eq!(path.tag_summary(), ["X25519", "50000 unknown tags"]);
+        let mut one = PathExposure::default();
+        one.add_unit([&classify(&header(&["yubikey", "ssh-rsa"]))]);
+        assert_eq!(one.tag_summary(), ["ssh-rsa", "1 unknown tag"]);
     }
 
     fn encrypt(recipients: &[&dyn age::Recipient]) -> Vec<u8> {

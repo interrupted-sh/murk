@@ -215,3 +215,64 @@ fn exposure_comes_from_the_stored_stanzas_not_the_recipient_list() {
     let err = doctor(plain.path());
     assert_eq!(pq_lines(&err).len(), 1, "{err}");
 }
+
+/// A ciphertext header with 50,000 distinct stanza tags, stored as bob's
+/// private copy of a value and resealed with the owner's key so `verify`
+/// accepts the vault. The note lines stay short: unknown tags are counted,
+/// not listed.
+#[test]
+fn many_distinct_tags_print_short_lines() {
+    let dir = TempDir::new().unwrap();
+    let key = exposed_vault(dir.path());
+
+    let mut header = b"age-encryption.org/v1\n".to_vec();
+    for i in 0..50_000 {
+        writeln!(header, "-> t{i}\n").unwrap();
+    }
+    header.extend_from_slice(b"--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\npayload");
+    let crafted = base64::engine::general_purpose::STANDARD.encode(header);
+
+    let path = dir.path().join(VAULT);
+    let mut vault: murk_cli::types::Vault =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    vault
+        .secrets
+        .get_mut("SHARED")
+        .unwrap()
+        .private
+        .insert(SSH_ED25519_PK.into(), crafted);
+    // A new save number, so this machine's trust pin takes it as the next save.
+    vault.generation += 1;
+    let id = murk_cli::crypto::parse_identity(&key).unwrap();
+    common::forgery::reseal(&mut vault, &id);
+    fs::write(&path, serde_json::to_string_pretty(&vault).unwrap()).unwrap();
+
+    let verify = murk(&dir, &key)
+        .args(["verify", "--vault", VAULT])
+        .output()
+        .unwrap();
+    let keyless = TempDir::new().unwrap();
+    let doctor = murk_bin(keyless.path())
+        .current_dir(dir.path())
+        .args(["doctor", "--vault", VAULT])
+        .output()
+        .unwrap();
+    let verify_err = stderr(&verify);
+    assert!(verify.status.success(), "{verify_err}");
+    assert!(
+        verify_err.contains("private values: 2 of 2 not post-quantum (X25519, 50000 unknown tags)"),
+        "{verify_err}"
+    );
+    for err in [verify_err, stderr(&doctor)] {
+        let lines = pq_lines(&err);
+        assert!(!lines.is_empty(), "{err}");
+        for line in lines {
+            assert!(
+                line.len() < 200,
+                "{} characters: {}",
+                line.len(),
+                &line[..200]
+            );
+        }
+    }
+}

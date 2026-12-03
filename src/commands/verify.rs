@@ -399,11 +399,10 @@ fn post_quantum_notes(vault: &types::Vault) {
         } else {
             format!("{} of {} ", p.exposed, p.total)
         };
-        let tags: Vec<&str> = p.tags.iter().map(String::as_str).collect();
         eprintln!(
             "{} post-quantum  {path}: {count}not post-quantum ({})",
             "note".blue().bold(),
-            tags.join(", ")
+            p.tag_summary().join(", ")
         );
     }
     if exposure.any_exposed() {
