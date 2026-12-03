@@ -78,6 +78,8 @@ murk doesn't try to protect against these, or protects against them only in part
 
 **Compromised machines.** If an attacker gets access to a machine where the secret key lives (`~/.config/murk/keys/`, in memory, or in an environment variable), they can decrypt every shared secret and any private secret belonging to that key.
 
+**Future quantum computers.** Every vault today is encrypted to keys that a future quantum computer could break. These are age keys (X25519), SSH keys, including the keys that `github:USERNAME` fetches, and hardware or plugin keys. An attacker can record a copy of the vault now and decrypt it later. Every clone, fork, mirror, backup and old commit is such a copy. The copy stays exposed after you change keys, revoke a recipient, re-encrypt the vault or rewrite history. So rotate long-lived secrets at their source eventually. SSH keys have no post-quantum path. murk plans to support age's post-quantum keys once it adopts that key type. Signatures are not exposed in the same way: to forge one, an attacker needs a working quantum computer at that time. `murk verify` shows the exposure of each kind of stored ciphertext. See [Post-quantum exposure](/concepts/post-quantum/).
+
 **Secret names are public.** The `.murk` header stores secret names, descriptions, and examples in plaintext. Anyone with repo access knows you have a `STRIPE_SECRET_KEY` or a `DATABASE_URL`. That is a deliberate trade-off. It's what lets `murk info` work without a key and keeps git diffs readable. If your threat model requires hiding *what services you use*, murk doesn't address that. The `--example` option of `murk add`, `murk generate`, `murk import` and `murk describe` writes into this public header, so give it a made-up value, never a real one.
 
 **In-memory secret exposure.** Zeroization is best-effort. What murk does:
@@ -840,7 +842,7 @@ murk depends on [age](https://age-encryption.org/) (via the `age` crate) for enc
 
 murk uses age for all encryption and decryption. It doesn't implement custom cryptographic primitives. It defines a vault format and a BLAKE3 keyed integrity layer on top of age.
 
-- **Encryption:** age v1 (X25519 key agreement, ChaCha20-Poly1305 payload encryption)
+- **Encryption:** age v1 (X25519 key agreement, ChaCha20-Poly1305 payload encryption). The key agreement is not post-quantum (see [Non-goals](#non-goals))
 - **Per-value encryption:** each secret value is encrypted independently with a fresh age file key
 - **Recipient types:** age x25519 keys (`age1...`), SSH keys (`ssh-ed25519`, `ssh-rsa`) and age plugin identities such as YubiKey or Secure Enclave (`age1yubikey1...`). age handles all three natively. murk refuses `ssh-rsa` unless `--allow-ssh-rsa` is passed.
 - **Integrity (tamper-evidence):** BLAKE3 keyed MAC, stored inside an age-encrypted meta blob. It covers secret names, all encrypted values (shared, grouped, private), the recipient set, schema, group definitions, grants, policy, revocation markers and the header identity fields. Older MAC versions, including legacy SHA-256, are accepted on load for vaults written before 3.0.

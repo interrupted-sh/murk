@@ -41,6 +41,7 @@ pub mod mask;
 pub(crate) mod merge;
 pub mod pins;
 pub(crate) mod policy;
+pub mod quantum;
 pub(crate) mod recipients;
 pub mod recovery;
 pub mod scan;
