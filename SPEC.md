@@ -911,7 +911,7 @@ murk is appropriate for dev tooling and small teams. It is not designed for regu
 - `ed25519-dalek`: vault signatures
 - `ssh-key`: parses OpenSSH ed25519 private keys for signing
 - `sha2`: the `<vault-hash>` in key paths, the `<hash>` in pin paths, key fingerprints, and legacy integrity hashes (backward compatibility)
-- `chrono`: timestamps
+- `jiff`: timestamps
 - `colored`: terminal output
 - `rpassword`: hidden input prompting
 

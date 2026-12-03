@@ -11,14 +11,6 @@ only at compile time inside age's i18n-embed proc macros, which parse age's own
 bundled i18n.toml and never murk input. Drop once age moves off i18n-config."""
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0543"
-reason = """
-chrono is unmaintained. An informational "unmaintained" advisory: no security
-vulnerability and no patched version. chrono comes in through murk-cli itself
-and through rmcp and schemars. Drop once murk's own date handling moves off
-chrono and rmcp and schemars no longer pull it in."""
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0620"
 reason = """
 curve25519-dalek AVX-512 backend bug. murk's own 5.x is patched (>= 5.1.0);

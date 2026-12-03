@@ -3,6 +3,8 @@
 
 use super::*;
 use colored::Colorize;
+use jiff::SignedDuration;
+use murk_cli::time::UtcTime;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, IsTerminal};
@@ -266,7 +268,7 @@ pub(crate) fn mint_grant(
         // The previous key can still decrypt what it could read from git
         // history, so those keys owe a rotation, as after `agent revoke`.
         let owed = still_exposed(&vault, &exposed, &result.exposed_groups);
-        murk_cli::mark_revoked(&mut vault, &owed, chrono::Utc::now());
+        murk_cli::mark_revoked(&mut vault, &owed, UtcTime::now());
         renewed = Some(owed);
     }
 
@@ -299,7 +301,7 @@ pub(crate) fn mint_grant(
         &agent_pubkey,
         only,
         &issuer,
-        chrono::Utc::now(),
+        UtcTime::now(),
         ttl_dur,
     ));
 
@@ -893,7 +895,7 @@ pub(crate) fn print_isolation_snippet() {
 
 pub(crate) fn cmd_agent_ls(json: bool, vault_path: &str) {
     let (_vault, murk, _identity) = load_vault(vault_path);
-    let now = chrono::Utc::now();
+    let now = UtcTime::now();
 
     if json {
         let grants: Vec<serde_json::Value> = murk
@@ -962,7 +964,7 @@ pub(crate) fn cmd_agent_revoke(
     // Record the rotation the handed-off key now owes before persisting, as
     // `circle revoke` does, so declining the prompt leaves it flagged.
     let owed = still_exposed(&vault, &exposed, &result.exposed_groups);
-    murk_cli::mark_revoked(&mut vault, &owed, chrono::Utc::now());
+    murk_cli::mark_revoked(&mut vault, &owed, UtcTime::now());
 
     // Each exposed value is rotated in its own tier: the shared value (the
     // grant's private copies were copies of it) and values in groups the grant
@@ -1080,34 +1082,34 @@ fn still_exposed(
 }
 
 /// True if `expires_at` (ISO-8601 UTC) is in the past.
-pub(crate) fn grant_is_expired(expires_at: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+pub(crate) fn grant_is_expired(expires_at: &str, now: UtcTime) -> bool {
     // Missing or unreadable counts as expired, matching the read-time gate.
-    chrono::DateTime::parse_from_rfc3339(expires_at)
-        .map(|e| e.with_timezone(&chrono::Utc) <= now)
-        .unwrap_or(true)
+    UtcTime::parse(expires_at).is_none_or(|e| e <= now)
 }
 
 /// A colored status string for a grant: time remaining, or how long expired.
 /// An expired grant no longer reads and is removed by the next vault write.
-pub(crate) fn grant_status(expires_at: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+pub(crate) fn grant_status(expires_at: &str, now: UtcTime) -> String {
     const GONE: &str = "removed on the next vault write";
     if expires_at.is_empty() {
         return format!("no expiry (predates grant TTLs) — {GONE}")
             .yellow()
             .to_string();
     }
-    let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) else {
+    let Some(exp) = UtcTime::parse(expires_at) else {
         return format!("unreadable expiry {expires_at:?} — {GONE}")
             .yellow()
             .to_string();
     };
-    let exp = exp.with_timezone(&chrono::Utc);
     if exp <= now {
-        format!("expired {} ago — {GONE}", human_duration(now - exp))
-            .yellow()
-            .to_string()
+        format!(
+            "expired {} ago — {GONE}",
+            human_duration(now.duration_since(exp))
+        )
+        .yellow()
+        .to_string()
     } else {
-        format!("expires in {}", human_duration(exp - now))
+        format!("expires in {}", human_duration(exp.duration_since(now)))
             .green()
             .to_string()
     }
@@ -1115,8 +1117,8 @@ pub(crate) fn grant_status(expires_at: &str, now: chrono::DateTime<chrono::Utc>)
 
 /// Render a duration roughly, e.g. `2h`, `45m`, `3d`. Coarse on purpose — grant
 /// TTLs are advisory, so minute-precision is plenty.
-pub(crate) fn human_duration(d: chrono::Duration) -> String {
-    let secs = d.num_seconds().abs();
+pub(crate) fn human_duration(d: SignedDuration) -> String {
+    let secs = d.as_secs().abs();
     if secs >= 86_400 {
         format!("{}d", secs / 86_400)
     } else if secs >= 3_600 {

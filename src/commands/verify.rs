@@ -491,7 +491,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
     };
     if let Ok((vault, _raw)) = murk_cli::vault::read_with_raw(Path::new(vault_path)) {
         warn_if_keyless(vault_path);
-        let issues = murk_cli::rotation_health(&vault, chrono::Utc::now());
+        let issues = murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now());
         for issue in rotatable_issues(&vault, &orphaned, issues) {
             findings.push(rotation_finding(&issue));
         }

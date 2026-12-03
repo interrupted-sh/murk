@@ -286,9 +286,9 @@ fn recipient(field: &str, pk: &str) -> Result<(), String> {
 
 /// An RFC 3339 timestamp (murk writes `YYYY-MM-DDTHH:MM:SSZ`).
 fn timestamp(field: &str, ts: &str) -> Result<(), String> {
-    chrono::DateTime::parse_from_rfc3339(ts)
+    crate::time::UtcTime::parse(ts)
         .map(|_| ())
-        .map_err(|_| format!("{field}: not an RFC 3339 timestamp: {}", show(ts)))
+        .ok_or_else(|| format!("{field}: not an RFC 3339 timestamp: {}", show(ts)))
 }
 
 /// Free text in a vault being read (descriptions, tags, names): any Unicode

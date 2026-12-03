@@ -91,7 +91,7 @@ pub const GRANT_EXPIRES_PREFIX: &str = "# murk-grant-expires:";
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct KeyFileGrant {
     pub id: Option<String>,
-    pub expires: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires: Option<crate::time::UtcTime>,
 }
 
 /// The grant id and expiry a grant key file carries. A malformed or repeated
@@ -111,9 +111,9 @@ pub fn grant_from_key_text(text: &str) -> Result<KeyFileGrant, String> {
             }
         } else if let Some(exp) = line.strip_prefix(GRANT_EXPIRES_PREFIX) {
             let exp = exp.trim();
-            let parsed = chrono::DateTime::parse_from_rfc3339(exp)
-                .map_err(|_| format!("grant key file: unreadable grant expiry {exp:?}"))?;
-            if out.expires.replace(parsed.to_utc()).is_some() {
+            let parsed = crate::time::UtcTime::parse(exp)
+                .ok_or_else(|| format!("grant key file: unreadable grant expiry {exp:?}"))?;
+            if out.expires.replace(parsed).is_some() {
                 return Err("grant key file: more than one grant expiry line".into());
             }
         }
@@ -253,10 +253,7 @@ mod tests {
         );
         let grant = grant_from_key_text(&text).unwrap();
         assert_eq!(grant.id.as_deref(), Some("bot"));
-        assert_eq!(
-            grant.expires.unwrap().to_rfc3339(),
-            "2026-06-16T02:00:00+00:00"
-        );
+        assert_eq!(grant.expires.unwrap().format(), "2026-06-16T02:00:00Z");
         assert_eq!(
             grant_from_key_text("AGE-SECRET-KEY-1ABC\n").unwrap(),
             KeyFileGrant::default()

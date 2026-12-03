@@ -995,8 +995,10 @@ fn rotate_list_reports_each_rotation_problem() {
             .assert()
             .success();
     }
-    let soon = (chrono::Utc::now() + chrono::Duration::days(3))
-        .format("%Y-%m-%d")
+    let soon = murk_cli::time::UtcTime::now()
+        .checked_add(jiff::SignedDuration::from_hours(3 * 24))
+        .unwrap()
+        .format()[..10]
         .to_string();
     murk(&dir, &key)
         .args([

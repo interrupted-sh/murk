@@ -545,11 +545,11 @@ fn inspect_as_grant(
             record.name
         )));
     }
-    let now = chrono::Utc::now();
+    let now = crate::time::UtcTime::now();
     policy::check_grant_expiry(&record.name, &record.grant, now)?;
     let mut warnings = Vec::new();
     if let Some(exp) = bound.expires {
-        let exp_text = exp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let exp_text = exp.format();
         if exp <= now {
             return Err(MurkError::Grant(format!(
                 "grant {} expired {exp_text} (its key file's expiry) — renew with `murk agent \
@@ -559,9 +559,7 @@ fn inspect_as_grant(
         }
         // The record parsed above; keep the earlier bound, so every later
         // check and display of this grant sees the expiry actually enforced.
-        if chrono::DateTime::parse_from_rfc3339(&record.grant.expires_at)
-            .is_ok_and(|rec| rec.to_utc() > exp)
-        {
+        if crate::time::UtcTime::parse(&record.grant.expires_at).is_some_and(|rec| rec > exp) {
             record.grant.expires_at = exp_text;
         }
     } else {

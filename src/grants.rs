@@ -20,9 +20,10 @@
 //! git, so a leaked grant key works against history until `agent revoke` +
 //! rotate. `agent ls` flags grants that are past their TTL.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
 
 use crate::error::MurkError;
+use crate::time::UtcTime;
 use crate::types;
 
 /// Validate a short identifier: 1–64 chars of `[A-Za-z0-9_-]`. Shared by grant
@@ -53,13 +54,13 @@ pub fn validate_grant_name(name: &str) -> Result<(), MurkError> {
 }
 
 /// Longest accepted grant TTL. Grants are meant to be short-lived; this bound
-/// also keeps `issued_at + ttl` far inside chrono's date range.
+/// also keeps `issued_at + ttl` far inside the representable date range.
 const MAX_TTL_DAYS: i64 = 365;
 
-/// Parse a TTL like `90s`, `30m`, `2h`, or `7d` into a [`Duration`]. A bare
+/// Parse a TTL like `90s`, `30m`, `2h`, or `7d` into a duration. A bare
 /// number is rejected — the unit must be explicit so `2` is never ambiguous.
 /// TTLs longer than [`MAX_TTL_DAYS`] are refused.
-pub fn parse_ttl(s: &str) -> Result<Duration, MurkError> {
+pub fn parse_ttl(s: &str) -> Result<SignedDuration, MurkError> {
     let s = s.trim();
     let (num, unit) = s.split_at(
         s.find(|c: char| !c.is_ascii_digit())
@@ -77,19 +78,19 @@ pub fn parse_ttl(s: &str) -> Result<Duration, MurkError> {
     if n <= 0 {
         return Err(MurkError::Grant("ttl must be positive".into()));
     }
-    let dur = match unit {
-        "s" => Duration::try_seconds(n),
-        "m" => Duration::try_minutes(n),
-        "h" => Duration::try_hours(n),
-        "d" => Duration::try_days(n),
+    let unit_secs: i64 = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
         other => {
             return Err(MurkError::Grant(format!(
                 "unknown ttl unit \"{other}\" — use s, m, h, or d"
             )));
         }
     };
-    match dur {
-        Some(d) if d <= Duration::days(MAX_TTL_DAYS) => Ok(d),
+    match n.checked_mul(unit_secs) {
+        Some(secs) if secs <= MAX_TTL_DAYS * 86_400 => Ok(SignedDuration::from_secs(secs)),
         _ => Err(too_long()),
     }
 }
@@ -108,8 +109,8 @@ pub fn create_grant(
     agent_pubkey: &str,
     scope: &[String],
     issuer_pubkey: &str,
-    issued_at: DateTime<Utc>,
-    ttl: Duration,
+    issued_at: UtcTime,
+    ttl: SignedDuration,
 ) -> Result<types::GrantEntry, MurkError> {
     validate_grant_name(name)?;
     if current.grants.contains_key(name) {
@@ -163,8 +164,11 @@ pub fn create_grant(
     let entry = types::GrantEntry {
         pubkey: agent_pubkey.to_string(),
         scope: scope_sorted,
-        issued_at: fmt_ts(issued_at),
-        expires_at: fmt_ts(issued_at + ttl),
+        issued_at: issued_at.format(),
+        expires_at: issued_at
+            .checked_add(ttl)
+            .ok_or_else(|| MurkError::Grant("grant expiry is past year 9999".into()))?
+            .format(),
         issuer: issuer_pubkey.to_string(),
         anchors: Vec::new(),
     };
@@ -179,12 +183,6 @@ pub fn remove_grant(current: &mut types::Murk, name: &str) -> Result<types::Gran
         .grants
         .remove(name)
         .ok_or_else(|| MurkError::Grant(format!("grant not found: {name}")))
-}
-
-/// Format a timestamp the same way as the rest of the vault (ISO-8601 UTC,
-/// second precision).
-fn fmt_ts(dt: DateTime<Utc>) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 #[cfg(test)]
@@ -203,10 +201,10 @@ mod tests {
 
     #[test]
     fn parse_ttl_units() {
-        assert_eq!(parse_ttl("90s").unwrap(), Duration::seconds(90));
-        assert_eq!(parse_ttl("30m").unwrap(), Duration::minutes(30));
-        assert_eq!(parse_ttl("2h").unwrap(), Duration::hours(2));
-        assert_eq!(parse_ttl("7d").unwrap(), Duration::days(7));
+        assert_eq!(parse_ttl("90s").unwrap(), SignedDuration::from_secs(90));
+        assert_eq!(parse_ttl("30m").unwrap(), SignedDuration::from_mins(30));
+        assert_eq!(parse_ttl("2h").unwrap(), SignedDuration::from_hours(2));
+        assert_eq!(parse_ttl("7d").unwrap(), SignedDuration::from_hours(7 * 24));
     }
 
     #[test]
@@ -220,8 +218,14 @@ mod tests {
 
     #[test]
     fn parse_ttl_caps_length_at_the_boundary() {
-        assert_eq!(parse_ttl("365d").unwrap(), Duration::days(365));
-        assert_eq!(parse_ttl("8760h").unwrap(), Duration::days(365));
+        assert_eq!(
+            parse_ttl("365d").unwrap(),
+            SignedDuration::from_hours(365 * 24)
+        );
+        assert_eq!(
+            parse_ttl("8760h").unwrap(),
+            SignedDuration::from_hours(365 * 24)
+        );
         assert!(parse_ttl("366d").is_err());
         assert!(parse_ttl("8761h").is_err());
     }
@@ -256,9 +260,8 @@ mod tests {
     #[test]
     fn create_grant_encrypts_scope_and_records_metadata() {
         let mut current = murk_with(&[("STRIPE_KEY", "sk_live_1"), ("OTHER", "v")]);
-        let issued = DateTime::parse_from_rfc3339("2026-06-16T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        // A fractional issue time with an offset records as whole UTC seconds.
+        let issued = UtcTime::parse("2026-06-16T01:00:00.999+01:00").unwrap();
         let entry = create_grant(
             &mut current,
             "codex",
@@ -266,7 +269,7 @@ mod tests {
             &["STRIPE_KEY".into()],
             "age1owner",
             issued,
-            Duration::hours(2),
+            SignedDuration::from_hours(2),
         )
         .unwrap();
 
@@ -288,7 +291,7 @@ mod tests {
     #[test]
     fn create_grant_rejects_unknown_key() {
         let mut current = murk_with(&[("STRIPE_KEY", "sk")]);
-        let issued = Utc::now();
+        let issued = UtcTime::now();
         let err = create_grant(
             &mut current,
             "codex",
@@ -296,7 +299,7 @@ mod tests {
             &["NOPE".into()],
             "age1owner",
             issued,
-            Duration::hours(1),
+            SignedDuration::from_hours(1),
         )
         .unwrap_err();
         assert!(err.to_string().contains("NOPE"));
@@ -307,7 +310,7 @@ mod tests {
     #[test]
     fn create_grant_rejects_pubkey_already_bound_to_another_grant() {
         let mut current = murk_with(&[("STRIPE_KEY", "sk"), ("DB_URL", "pg")]);
-        let issued = Utc::now();
+        let issued = UtcTime::now();
         create_grant(
             &mut current,
             "codex",
@@ -315,7 +318,7 @@ mod tests {
             &["STRIPE_KEY".into()],
             "age1owner",
             issued,
-            Duration::hours(1),
+            SignedDuration::from_hours(1),
         )
         .unwrap();
 
@@ -326,7 +329,7 @@ mod tests {
             &["DB_URL".into()],
             "age1owner",
             issued,
-            Duration::hours(1),
+            SignedDuration::from_hours(1),
         )
         .unwrap_err();
         assert!(err.to_string().contains("already bound to grant codex"));
@@ -338,7 +341,7 @@ mod tests {
     #[test]
     fn create_grant_rejects_duplicate_name() {
         let mut current = murk_with(&[("K", "v")]);
-        let issued = Utc::now();
+        let issued = UtcTime::now();
         create_grant(
             &mut current,
             "dup",
@@ -346,7 +349,7 @@ mod tests {
             &["K".into()],
             "age1owner",
             issued,
-            Duration::hours(1),
+            SignedDuration::from_hours(1),
         )
         .unwrap();
         let err = create_grant(
@@ -356,7 +359,7 @@ mod tests {
             &["K".into(), "J".into()],
             "age1owner",
             issued,
-            Duration::hours(1),
+            SignedDuration::from_hours(1),
         )
         .unwrap_err()
         .to_string();
@@ -376,8 +379,8 @@ mod tests {
             "age1a",
             &["K".into()],
             "age1owner",
-            Utc::now(),
-            Duration::hours(1),
+            UtcTime::now(),
+            SignedDuration::from_hours(1),
         )
         .unwrap();
         let removed = remove_grant(&mut current, "g").unwrap();

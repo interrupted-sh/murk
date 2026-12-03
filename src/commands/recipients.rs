@@ -409,7 +409,7 @@ pub(crate) fn cmd_revoke(
         })
         .cloned()
         .collect();
-    murk_cli::mark_revoked(&mut vault, &owed, chrono::Utc::now());
+    murk_cli::mark_revoked(&mut vault, &owed, murk_cli::time::UtcTime::now());
     // A grant revoked because it trusted the revoked signer: the agent's key
     // can still decrypt its copies from git history, as after `agent revoke`.
     let grant_owed: Vec<String> = result
@@ -417,7 +417,7 @@ pub(crate) fn cmd_revoke(
         .iter()
         .flat_map(|(_, g)| g.scope.iter().cloned())
         .collect();
-    murk_cli::mark_revoked(&mut vault, &grant_owed, chrono::Utc::now());
+    murk_cli::mark_revoked(&mut vault, &grant_owed, murk_cli::time::UtcTime::now());
 
     // With --rotate, check the rotation batch against the post-revoke state
     // before writing anything, so refused input leaves the vault untouched.
@@ -748,7 +748,7 @@ pub(crate) fn cmd_group(sub: GroupCommand) {
                         .filter(|(_, e)| e.grouped.contains_key(&name))
                         .map(|(k, _)| k.clone())
                         .collect();
-                    murk_cli::mark_revoked(&mut vault, &owed, chrono::Utc::now());
+                    murk_cli::mark_revoked(&mut vault, &owed, murk_cli::time::UtcTime::now());
                     save_vault(&vault_path, &mut vault, &original, &current);
                     eprintln!(
                         "{} removed {} from group {}",
