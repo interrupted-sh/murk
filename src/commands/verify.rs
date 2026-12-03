@@ -324,6 +324,12 @@ pub(crate) fn cmd_verify(vault_path: &str) {
         });
     }
 
+    // Post-quantum exposure, per access path, from the stanza tags each
+    // stored ciphertext's age header carries. Information only: a vault has
+    // no post-quantum option yet, so it is not a finding and does not change
+    // the exit code.
+    post_quantum_notes(vault);
+
     for entries in murk_cli::duplicate_recipients(vault) {
         findings.push(Finding {
             category: "recipients",
@@ -374,6 +380,60 @@ fn key_with_fingerprint<'a>(
     keys.into_iter().find(|key| {
         murk_cli::signing::ssh_ed25519_fingerprint(key).is_some_and(|fp| fp == fingerprint)
     })
+}
+
+/// The `verify` lines for post-quantum exposure: one per access path that
+/// holds ciphertexts, then a link to the docs when any path is exposed.
+fn post_quantum_notes(vault: &types::Vault) {
+    let exposure = murk_cli::quantum::vault_exposure(vault);
+    for (path, p) in exposure.paths() {
+        if p.total == 0 {
+            continue;
+        }
+        if p.exposed == 0 {
+            eprintln!("{} post-quantum  {path}: post-quantum", "ok".green().bold());
+            continue;
+        }
+        let count = if path == "everyone" && p.exposed == p.total {
+            String::new()
+        } else {
+            format!("{} of {} ", p.exposed, p.total)
+        };
+        eprintln!(
+            "{} post-quantum  {path}: {count}not post-quantum ({})",
+            "note".blue().bold(),
+            p.tag_summary().join(", ")
+        );
+    }
+    if exposure.any_exposed() {
+        eprintln!("      {}", murk_cli::quantum::DOCS_URL.dimmed());
+    }
+}
+
+/// `["X25519", "SSH", "plugin"]` as `X25519, SSH and plugin`.
+fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The one-line post-quantum note that `doctor` prints: the kinds of key the
+/// vault's stored ciphertexts are encrypted to, when any of them is not
+/// post-quantum. Read from the ciphertext headers, so it needs no key. It is
+/// information, not a finding: it never changes the exit code.
+fn note_post_quantum(vault: &types::Vault) {
+    let exposure = murk_cli::quantum::vault_exposure(vault);
+    if !exposure.any_exposed() {
+        return;
+    }
+    eprintln!(
+        "{} post-quantum  this vault uses {} keys, which are not post-quantum. See {}",
+        "note".blue().bold(),
+        join_and(&exposure.exposed_key_kinds()),
+        murk_cli::quantum::DOCS_URL.dimmed()
+    );
 }
 
 pub(crate) fn cmd_doctor(vault_path: &str) {
@@ -503,6 +563,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
             None,
         );
         findings.extend(shared_identity_findings(vault_path, &shared));
+        note_post_quantum(&vault);
     }
 
     // ── Orphaned groups ──

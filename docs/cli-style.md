@@ -13,6 +13,7 @@ message. Data lines have no prefix (see [Streams](#streams)).
 |---------|----------------|-------------------------------------------------|
 | `ok`    | green bold     | check passed / operation succeeded              |
 | `warn`  | yellow bold    | non-fatal issue the user should see             |
+| `note`  | blue bold      | information that needs no action now. It never changes the exit code (the post-quantum exposure line) |
 | `✕`     | red            | fatal error, printed right before exit. Each further line of the message prints as an indented `hint` line |
 | `hint`  | cyan bold      | next-action suggestion under a warn or `✕` line |
 | `◆`     | magenta        | action-completed branding mark (not a status)   |
