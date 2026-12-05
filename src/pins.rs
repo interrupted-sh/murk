@@ -81,9 +81,9 @@ pub struct TrustPin {
     pub signers: BTreeMap<String, String>,
     /// For a `signers` entry this machine pinned from a signer registry on
     /// another signer's word: canonical recipient → that signer. The entry
-    /// counts only while that signer is trusted (see [`TrustPin::pinned_key`]).
-    /// An entry without one was confirmed here: with `murk trust`, or as this
-    /// machine's own key.
+    /// counts only while that signer may vouch for it (see
+    /// [`TrustPin::believed_keys`]). An entry without one was confirmed
+    /// here: with `murk trust`, or as this machine's own key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub added_by: BTreeMap<String, String>,
     /// Keys an accepted vault removed: canonical key → the generation of the
@@ -260,23 +260,84 @@ impl TrustPin {
         self.v >= PIN_VERSION && !self.trusted.is_empty()
     }
 
-    /// The verifying key pinned for `key` (canonical), if it still counts: an
-    /// entry pinned on another signer's word counts only while that signer is
-    /// trusted here and a member of every pinned group `key` is in.
+    /// The verifying key pinned for `key` (canonical), if it still counts
+    /// (see [`TrustPin::believed_keys`]).
     pub fn pinned_key(&self, key: &str) -> Option<&String> {
         let vk = self.signers.get(key)?;
-        match self.added_by.get(key) {
-            Some(adder)
-                if !self.trusted.contains(adder)
-                    || self
-                        .groups
-                        .values()
-                        .any(|members| members.contains(key) && !members.contains(adder)) =>
-            {
-                None
-            }
-            _ => Some(vk),
+        if !self.added_by.contains_key(key) {
+            return Some(vk);
         }
+        self.believed_keys(&BTreeMap::new())
+            .contains(key)
+            .then_some(vk)
+    }
+
+    /// The recipients whose pinned verifying key counts. An entry with no
+    /// `added_by` was confirmed here and always counts. One pinned on a
+    /// signer's word counts only while that signer may vouch for it (see
+    /// [`TrustPin::may_vouch`]), and the signer's own key counts by this same
+    /// rule. The set grows from the confirmed entries to a fixpoint, so a
+    /// chain counts only back to a confirmed key, and a cycle never does.
+    /// `groups` are groups to judge by besides the pinned ones and the
+    /// deleted ones the sidecar keeps (a vault's groups, when it is accepted).
+    pub fn believed_keys(&self, groups: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+        let mut believed: BTreeSet<String> = self
+            .signers
+            .keys()
+            .filter(|k| !self.added_by.contains_key(*k))
+            .cloned()
+            .collect();
+        loop {
+            let grown: Vec<String> = self
+                .added_by
+                .iter()
+                .filter(|(key, adder)| {
+                    !believed.contains(*key)
+                        && self.signers.contains_key(*key)
+                        && self.may_vouch(adder, key, &believed, groups)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            if grown.is_empty() {
+                return believed;
+            }
+            believed.extend(grown);
+        }
+    }
+
+    /// Whether `adder`'s word binds a verifying key to `key` (both canonical),
+    /// given the keys `believed` so far: `adder` is trusted here and not
+    /// removed, has a key that counts (an ssh-ed25519 key is its own), and is
+    /// a member of every group that holds `key`: the pinned groups, `groups`,
+    /// and each deleted group the sidecar keeps, with its members at deletion.
+    pub fn may_vouch(
+        &self,
+        adder: &str,
+        key: &str,
+        believed: &BTreeSet<String>,
+        groups: &BTreeMap<String, BTreeSet<String>>,
+    ) -> bool {
+        self.trusted.contains(adder)
+            && !self.removed.contains_key(adder)
+            && (adder.starts_with("ssh-ed25519 ") || believed.contains(adder))
+            && self
+                .groups
+                .values()
+                .chain(groups.values())
+                .chain(self.sidecar.deleted_groups.values())
+                .all(|members| !members.contains(key) || members.contains(adder))
+    }
+
+    /// This pin with only the entries that count (see
+    /// [`TrustPin::believed_keys`]), for a pin judged under other groups or
+    /// another trusted set (a merge side or ancestor, a historical
+    /// revision): an entry this pin does not believe must not count there.
+    #[must_use]
+    pub fn believed_only(mut self) -> Self {
+        let believed = self.believed_keys(&BTreeMap::new());
+        self.signers.retain(|k, _| believed.contains(k));
+        self.added_by.retain(|k, _| believed.contains(k));
+        self
     }
 
     /// The pin's removal records, as the sidecar keeps them.
@@ -1509,12 +1570,19 @@ mod tests {
         out
     }
 
+    /// The fixture gives alice the key her vault was signed under: an age
+    /// signer whose own key this machine does not believe has no word to
+    /// vouch with, so an entry pinned on it does not count.
     #[test]
     fn a_key_pinned_on_a_signers_word_counts_only_while_that_signer_is_trusted() {
         let mut pin = TrustPin {
             v: PIN_VERSION,
             trusted: ["age1alice".into(), "age1bob".into()].into(),
-            signers: [("age1bob".into(), "vk-bob".into())].into(),
+            signers: [
+                ("age1alice".into(), "vk-alice".into()),
+                ("age1bob".into(), "vk-bob".into()),
+            ]
+            .into(),
             added_by: [("age1bob".into(), "age1alice".into())].into(),
             ..Default::default()
         };
@@ -1522,6 +1590,9 @@ mod tests {
             pin.pinned_key("age1bob").map(String::as_str),
             Some("vk-bob")
         );
+        let mut unbelieved = pin.clone();
+        unbelieved.signers.remove("age1alice");
+        assert_eq!(unbelieved.pinned_key("age1bob"), None);
         pin.trusted.remove("age1alice");
         assert_eq!(pin.pinned_key("age1bob"), None);
     }

@@ -1,22 +1,12 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -267,7 +267,7 @@
-         let vk = self.signers.get(key)?;
-         match self.added_by.get(key) {
-             Some(adder)
--                if !self.trusted.contains(adder)
-+                if false && !self.trusted.contains(adder)
-                     || self
-                         .groups
-                         .values()
---- a/src/trust.rs
-+++ b/src/trust.rs
-@@ -2670,7 +2670,7 @@
-     // verified under the very key dropped.
-     let mut unfit = BTreeSet::new();
-     added_by.retain(|pk, adder| {
--        if !trusted.contains(adder) {
-+        if false && !trusted.contains(adder) {
-             signers.remove(pk);
-             dropped.insert(pk.clone());
-             return false;
+@@ -317,8 +317,7 @@
+         believed: &BTreeSet<String>,
+         groups: &BTreeMap<String, BTreeSet<String>>,
+     ) -> bool {
+-        self.trusted.contains(adder)
+-            && !self.removed.contains_key(adder)
++        true
+             && (adder.starts_with("ssh-ed25519 ") || believed.contains(adder))
+             && self
+                 .groups

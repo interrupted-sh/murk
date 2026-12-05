@@ -133,7 +133,7 @@ When someone is authorized with an age key, their signing key isn't in any vault
 
 This is trust on first use. The key arrives in a vault, so the fingerprint comparison is what stops someone with write access from registering their own key under a teammate's recipient. Once confirmed, the key is pinned and never replaced.
 
-Confirmation spreads. A machine that confirmed the key writes a vault whose signed registry carries it. A machine that loads that vault learns the key without another prompt, because the entry comes from a vault signed by a signer it already trusts. It holds that key on the signer's word. If the signer is removed, or the teammate joins a group the signer isn't in, the key needs `murk trust` again (unless a member of that group vouches for it). `ssh-ed25519` teammates, including those added with `murk circle authorize github:user`, need none of this, because their recipient string is their verifying key.
+Confirmation spreads. A machine that confirmed the key writes a vault whose signed registry carries it. A machine that loads that vault learns the key without another prompt, because the entry comes from a vault signed by a signer it already trusts. It holds that key on the signer's word. If the signer is removed, the teammate joins a group the signer isn't in, or the key the signer's word rests on stops counting, the key needs `murk trust` again (unless someone who may vouch for it, such as a member of that group, writes it first). `ssh-ed25519` teammates, including those added with `murk circle authorize github:user`, need none of this, because their recipient string is their verifying key.
 
 ### CI
 
