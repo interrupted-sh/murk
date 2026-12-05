@@ -859,6 +859,377 @@ The driver also takes git's merge base as given and cannot tell that ours alread
 
 ---
 
+## Post-quantum vaults (format 4.0)
+
+> **Draft.** This section specifies the vault kind that `murk init --pq` will create. murk does not write format 4.0 yet. Where this section and the rest of this document differ, this section holds for a 4.0 vault, and the rest holds for every 2.x and 3.x vault. A 2.x or 3.x vault is never converted to 4.0, and a 4.0 vault is never converted back.
+
+In a post-quantum vault every member and every agent grant has a post-quantum age key (`age1pq1…`, stanza tag `mlkem768x25519`), and every member signs with ML-DSA-44 (FIPS 204). Each value is encrypted with a symmetric key that belongs to its audience. That key is wrapped with age, once for each member of the audience. The key layer (member seeds, the ML-DSA-44 key, fingerprints and recovery phrases) is specified with the post-quantum keys and is only referred to here.
+
+### What must hold
+
+- **Audiences.** Every value keeps the audience it has in a 3.0 vault ([Secrets](#secrets)): `shared` to every member except agent grants, `grouped` to the current members of its group, `scoped` (private) to one recipient, a grant included. No rule in this section makes an audience wider.
+- **Post-quantum only.** Every age file that a 4.0 vault stores classifies as post-quantum by the stanza rules of `src/quantum.rs`. Every recipient is an `age1pq1…` key. A legacy, SSH, `github:` or plugin recipient is refused.
+- **Audience keys.** Only a member of an audience ever makes or holds its key. An audience key opens only the ciphertexts written while its audience had exactly the members it was wrapped to. A member never gets a key that opens a ciphertext written before they joined the audience. A member removed from an audience never gets a key that opens a ciphertext written after the removal.
+- **Writers outside the audience.** Where one party writes a ciphertext that another party reads, the writer needs only the reader's public key, and the result is readable by the reader alone. An operator who changes a value in a grant's scope refreshes the grant's copy without being able to read anything written to the grant, and the copy of a group value stays unreadable to every member outside that group. A party that may not read an audience never writes into it.
+- **Bound ciphertexts.** A value ciphertext decrypts only as the value of its own vault, audience, audience epoch (where it has one) and secret name. A ciphertext moved to another name, audience, epoch or vault fails to decrypt, and murk reports tampering.
+- **Current epochs only.** A value under an epoch that is not its audience's current epoch never loads, and no merge result carries one. Two branches that each add values to an existing audience, with no membership change, merge cleanly.
+- **Signers through recipients.** A signature counts only as the signature of the recipient its signing key is bound to. A signing key becomes bound to a recipient only with proof that the holder of that recipient's decryption key agrees. Trust, removal and grant revocation key off the recipient.
+- **Binding provenance.** Every binding names the member who authorized it, and carries that member's signature over it. Every machine attributes the binding to that authorizer, whichever save it first sees the binding in, and stops counting it when the authorizer is removed.
+- **Grants.** A grant never opens the meta, never writes, and checks a vault only by its signature against fingerprints named outside the vault.
+- **Readable history.** murk never writes a 4.0 vault larger than it can read back from git history.
+- **Older murk.** murk 0.14 and later report a 4.0 vault as a version they do not support, never as a parse error or as tampering.
+
+The refusals that the tests must show are listed in [What must hold: tested refusals](#what-must-hold-tested-refusals).
+
+### Keys and names
+
+A member's key is the 32-byte seed of the key layer. The seed is the member's age post-quantum identity (`AGE-SECRET-KEY-PQ-1…`). The member's ML-DSA-44 signing key is generated from the FIPS 204 seed `blake3::derive_key("murk.vault.signing.mldsa44.v1", seed)`.
+
+Each member has two fingerprints, defined by the key layer:
+
+- the **recipient fingerprint**: SHA-256 over `murk.recipient.fp.v1`, a zero byte, and the canonical recipient string as age's `Display` prints it (UTF-8), and
+- the **signer fingerprint**: SHA-256 over the key layer's signer domain tag and the 1,312-byte ML-DSA-44 verifying key.
+
+Both are written `SHA256:` followed by the unpadded standard base64 of all 32 bytes. The vault binds the two as a pair ([Enrollment](#enrollment-and-the-signer-binding)). In this section, a **pair entry** is the text `pq <recipient fingerprint> <signer fingerprint>`.
+
+The vault stores each full key once:
+
+- the full recipient key in `recipients`, and
+- the full verifying key in `bindings`.
+
+Every other reference to a member is its recipient fingerprint: the keys of `scoped`, `agents` and `bindings`, the `signer` of the signature, the meta's names, groups, grants and revocations, the trust pin, grant anchors and `MURK_TRUSTED_SIGNERS`. Where a signer must be named on its own, it is named by a pair entry, never by its signer fingerprint alone.
+
+**Display.** Human output names a member by their display name and the short form of their recipient fingerprint: `SHA256:` and the first 8 characters (`alice SHA256:Xy3kP0aQ`). Output about signatures (`murk trust`, `murk verify`) shows the short signer fingerprint as well. When two members in one listing share a short form, murk shows the full fingerprint for both. A command that takes a member accepts a display name, a full recipient key or a full recipient fingerprint, and a short form only when exactly one member matches it. Pins, anchors and `MURK_TRUSTED_SIGNERS` take full fingerprints only.
+
+**Machine-readable output.** `murk circle` run without a key prints the full recipient keys, one per line, for piping. Every `--json` output gives the full recipient key and both full fingerprints. Machine-readable output never gets a display label (name plus short fingerprint) in place of a key.
+
+### File layout
+
+```json
+{
+  "version": "4.0",
+  "created": "2026-12-05T00:00:00Z",
+  "vault_name": ".murk",
+  "repo": "https://github.com/org/repo",
+  "vault_id": "0123456789abcdef0123456789abcdef",
+  "generation": 12,
+  "recipients": ["age1pq1…", "age1pq1…", "age1pq1…"],
+  "bindings": {
+    "SHA256:<alice>": {
+      "key": "<base64 ML-DSA-44 verifying key>",
+      "commitment": "<base64 32 bytes>",
+      "authorizer": "SHA256:<alice>",
+      "authorization": "<base64 ML-DSA-44 signature>",
+      "confirmation": { "nonce": "<base64 32 bytes>", "sig": "<base64 ML-DSA-44 signature>" }
+    },
+    "SHA256:<bob>": {
+      "key": "<base64 ML-DSA-44 verifying key>",
+      "commitment": "<base64 32 bytes>",
+      "authorizer": "SHA256:<alice>",
+      "authorization": "<base64 ML-DSA-44 signature>",
+      "challenge": "<base64 age file to bob>"
+    }
+  },
+  "schema": { "DATABASE_URL": { "description": "postgres connection string" } },
+  "envelopes": {
+    "shared": { "epoch": "<32 hex>", "wrap": "<base64 age file>" },
+    "groups": { "prod": { "epoch": "<32 hex>", "wrap": "<base64 age file>" } }
+  },
+  "agents": { "SHA256:<grant>": "<base64 direct seal>" },
+  "secrets": {
+    "DATABASE_URL": {
+      "shared": "<base64 sealed value>",
+      "scoped": { "SHA256:<bob>": "<base64 direct seal>", "SHA256:<grant>": "<base64 direct seal>" }
+    },
+    "STRIPE_KEY": { "shared": "", "grouped": { "prod": "<base64 sealed value>" } }
+  },
+  "meta": "<base64 sealed meta>",
+  "sig": { "signer": "SHA256:<alice>", "v": 3, "sig": "<base64 ML-DSA-44 signature>" }
+}
+```
+
+- `recipients`: every member and every agent grant, as full `age1pq1…` keys, each once.
+- `bindings`: for each member that is not an agent grant, keyed by recipient fingerprint, the verifying key and the binding data of [Enrollment](#enrollment-and-the-signer-binding). An agent grant has no entry.
+- `envelopes`: `shared`, and one entry for each group in the meta, keyed by group name. Each entry has the audience's current `epoch` and the `wrap` of its key.
+- `secrets.*.shared`, `secrets.*.grouped` and `meta`: sealed with an audience key. `secrets.*.scoped` and `agents`: direct seals, age files to one recipient ([Value encryption](#value-encryption)).
+- The meta holds `recipients` (recipient fingerprint → display name), `groups` (group → recipient fingerprints), `grants`, and `revoked_grants` (keyed by recipient fingerprint). A grant record names its `pubkey` and `issuer` by recipient fingerprint, and its `anchors` as pair entries. The meta has no `mac`, `mac_key`, `signers` or `github_pins`.
+
+**No MAC.** A 4.0 vault has no BLAKE3 MAC. Every member can sign, so an unsigned 4.0 vault is refused for every key ([Trust in a 4.0 vault](#trust-in-a-40-vault)), and the signature covers everything the MAC would cover. The binding of each ciphertext ([Value encryption](#value-encryption)) ties it to its place.
+
+### Version
+
+A 4.0 vault has `version` `4.0`. A 4.x minor version is accepted. A major version above 4 fails the load with "written by a newer murk". This release reads majors 2, 3 and 4, writes `3.0` for every vault that is not post-quantum and `4.0` for every post-quantum vault, and never writes a vault in the other kind.
+
+The 4.0 layout keeps every field that the 3.x parser of murk 0.14 and later needs, with the same JSON type: `version`, `created`, `vault_name`, `recipients` (a list of strings), `schema`, `secrets` (with a string `shared` in each entry), `meta` (a string) and `sig` (`signer`, `v`, `sig`). Those builds ignore the new fields and reach their version check:
+
+- murk 0.14 to 0.15.3 report "unsupported vault version: 4.0. murk … supports vault versions 2.x and 3.x".
+- murk 0.15.4 and later report that the vault was written by a newer murk, for any major version above 3.
+
+Their merge driver cannot read a 4.0 side, so it writes conflict markers that name it ([Inputs](#inputs)). A load of a 4.0 vault never fails with a JSON error in these builds. A 4.0 layout change that breaks this is not allowed.
+
+### Load-time validation
+
+A 4.0 vault passes the checks of [Load-time validation](#load-time-validation) with these changes, before anything is decrypted:
+
+- `recipients`: each an `age1pq1…` key that the age crate parses as a post-quantum recipient. Any other key type fails the load: "this post-quantum vault lists a key that is not post-quantum (…)".
+- Every map key that names a member (`bindings`, `scoped`, `agents`, and every member reference in the meta) is a full recipient fingerprint of a key in `recipients`. A key in `bindings` that is not, or a listed recipient that is neither an agent grant nor in `bindings`, fails the load.
+- `bindings`: `key` is exactly 1,312 bytes, `commitment` and `confirmation.nonce` 32 bytes, `authorization` and `confirmation.sig` exactly 2,420 bytes, and `authorizer` a full recipient fingerprint. An entry has a `challenge` or a `confirmation`, never both and never neither. No two entries have the same verifying key.
+- `epoch`: 32 lowercase hex characters. No two envelopes in one file have the same epoch.
+- Every `wrap`, `challenge` and direct seal is an age v1 file that classifies as post-quantum (`quantum::classify`: at most one `-grease` stanza skipped, every other stanza `mlkem768x25519`). Its number of other stanzas equals the size of its audience: the number of non-grant members for `shared`, the group's members for a group (checked once the meta is open), and 1 for a direct seal and a challenge.
+- Every sealed value names, in its first 17 bytes, the format byte and the current epoch of its audience. A value under any other epoch fails the load: "secret K (audience A) is sealed under epoch E, which is not the audience's current epoch: the vault may have been tampered with".
+- `shared` exists, and every group in the meta has an envelope and no other group does (checked once the meta is open). `shared` in a secret is empty only for a secret with no shared value.
+- `sig` is present, with `v` 3 and a `signer` that has a binding.
+
+### Audiences and envelope keys
+
+An **audience** is the set of recipients that may read a ciphertext:
+
+| Audience | Members | Holds |
+| -------- | ------- | ----- |
+| `shared` | every recipient except agent grants | the `shared` values and the meta |
+| group `G` | the members of `G` in the meta | the `grouped` values for `G` |
+| private `R` | the recipient `R` alone (a member or an agent grant) | `R`'s `scoped` values, and for a grant its `agents` record |
+
+`shared` and each group have one **audience key**: 32 bytes from the operating system's random number generator. Each key has an **epoch**: 16 random bytes, made with the key and never reused. The `wrap` is one age file, encrypted with age to post-quantum recipients only, one stanza for each member of the audience. Its plaintext is the domain tag `murk.vault.envelope.v1`, a zero byte, the vault id (16 bytes), the audience (as in the associated data below), the epoch (16 bytes) and the key (32 bytes). An unwrap that finds another vault id, audience or epoch than the envelope's place fails the load as tampering.
+
+**Envelopes exist for the life of the audience.** `murk init --pq` makes the `shared` envelope. The save that creates a group makes its envelope, whether or not the group holds a value yet, and the save that deletes the group deletes it. So the first value in an existing group goes under the epoch both branches already share, and a merge of two branches that each add values to that group is case (a) of [Merges in a 4.0 vault](#merges-in-a-40-vault). The creator of a group is one of its members (rule 7 under [Trust](#trust)), so only a member makes the key.
+
+**Single-recipient slots are direct seals, not envelopes.** A private value and everything written to an agent grant (its `scoped` copies and its `agents` record) are each one age file to that recipient alone. The reasons:
+
+- **Writers outside the audience.** Operators write to a grant. When an operator changes a value in a grant's scope, the save re-encrypts the grant's copy with the grant's public key alone (`resync_grant_private` in `src/save.rs`). The record is written the same way whenever it changes (`agents::blobs_for`). A symmetric key wrapped only to the grant cannot be used for that: the operator cannot unwrap it, so it could not add a copy.
+- **The maker of a key holds it.** A grant envelope made by the minting operator would give that operator the key for every copy that later operators add, including copies of group values the minter is not allowed to read. A private envelope made by anyone but its owner would do the same. A direct seal has no key that outlives one value.
+- **No first-value race.** A direct seal has no epoch, so two branches that each add a private value or a grant copy merge by ciphertext, as in 3.0, whoever merges.
+
+The cost is about 2.4 KB per private value and per grant copy: a grant with 20 keys in scope stores about 50 KB with its record, where an envelope would store about 7 KB.
+
+**Who writes what another reads.** These are all the places in a 4.0 vault where the writer is not the reader:
+
+| Ciphertext | Written by | Read by | Rule |
+| ---------- | ---------- | ------- | ---- |
+| A grant's `scoped` copy | any operator who can read the value and changes it, or mints, renews or re-scopes the grant | the grant | Direct seal with the grant's public key. A copy of a group value is written only by a member of the group, because only a member can change it ([Schema](#schema), `check_foreign_groups` in `src/secrets.rs`), and is readable by the grant alone. |
+| A grant's `agents` record | any operator who changes the grant record | the grant | Direct seal with the grant's public key. |
+| A private value | its owner (`--group me`) | its owner | Direct seal. Another operator never writes it: a save carries it byte for byte, and a revoke deletes it. |
+| A `grouped` value | a member of the group (`add_grouped_secret` refuses anyone else) | the group's members | Sealed with the group key. A writer outside the group never writes into it. |
+| A `shared` value and the meta | any member (the saving key is always a recipient) | every member | Sealed with the `shared` key. |
+| A group's or `shared`'s new wrap | a member of that audience | its members | Made only by a member: a rotation needs the old values' plaintext. |
+| A binding `challenge` | the authorizer | the new member | Direct age file to the new member alone. |
+
+**The meta** is sealed with the `shared` key, slot kind meta. Its audience is the same as in 3.0 (every recipient except agent grants), and it saves an age file of 2.1 KB for each member.
+
+### Value encryption
+
+Each audience key `K` gives one AEAD key: `blake3::derive_key("murk.vault.audience.xchacha20poly1305.v1", K)`. Values are sealed with XChaCha20-Poly1305 (RustCrypto `chacha20poly1305`, already a dependency of age) and a 24-byte nonce from the operating system's random number generator, new for each seal.
+
+A sealed blob is, before base64: the format byte `0x04`, the epoch (16 bytes), the nonce (24 bytes) and the AEAD output (ciphertext and 16-byte tag).
+
+The **binding** of a ciphertext is the domain tag `murk.vault.seal.v1` and a zero byte, then these fields, each variable field as an 8-byte big-endian length followed by its bytes:
+
+1. the vault id, 16 bytes,
+2. the audience kind, 1 byte (`0x01` shared, `0x02` group, `0x03` private), then the audience name (empty for shared, the UTF-8 group name, or the 32 bytes of the recipient fingerprint),
+3. the epoch, 16 bytes (empty for a direct seal),
+4. the slot kind, 1 byte (`0x01` secret value, `0x02` meta, `0x03` grant record),
+5. the secret name (empty for the meta and a grant record).
+
+A sealed blob uses the binding as its AEAD associated data. A **direct seal** is an age file to one recipient whose plaintext is the binding followed by the value. After it decrypts, murk compares the binding with the ciphertext's place and refuses a mismatch as tampering, before the value is used.
+
+So every ciphertext decrypts only in its own vault, audience, epoch, slot and name. murk compares the epoch in a sealed blob with the envelope's before it decrypts, and refuses a mismatch as tampering. A save keeps the bytes of every value it did not change and whose audience it did not rotate, so ciphertext comparison in the merge driver works as in 3.0. The binding has no `generation` for the same reason.
+
+murk adds no primitive: age for the wraps and direct seals, XChaCha20-Poly1305 for sealed values, BLAKE3 `derive_key` for key separation.
+
+### Membership changes
+
+**Every change to an audience's members makes a new audience key and a new epoch, and re-encrypts every ciphertext in that audience, in the same save.** This applies to a removal and to an addition:
+
+- A removal must, so that the removed member cannot read what is written later.
+- An addition must, so that the new member cannot read the old versions of values that git history keeps under the old key: values changed or deleted before they joined, which their audience at the time did not include. In 3.0 a member added later cannot read those either, so keeping the key would widen an audience into the past. A fresh key also keeps the rule that one epoch has exactly one member set, which the pin checks ([Trust in a 4.0 vault](#trust-in-a-40-vault)) and the merge driver relies on.
+
+The re-encryption is symmetric and costs one new wrap for the audience. Only a member of the audience can do it, because it needs the old values' plaintext and makes the new key. The changes that rotate an audience:
+
+- `circle authorize`: `shared`.
+- `circle revoke R`: `shared`, every group that held `R`, and the deletion of `R`'s private values and of the copies and record of every grant that the revocation revokes ([Revoking a recipient revokes the grants that trust it](#revoking-a-recipient-revokes-the-grants-that-trust-it)).
+- `group add --member`, `group rm --member`: that group. Rule 7 under [Trust](#trust) already requires a member of the group.
+- `group create` makes the group's envelope, and deleting the group deletes it.
+- Agent grants and private values have no audience key, so granting, revoking, renewing and re-scoping a grant only write or delete direct seals.
+
+**A revoke that cannot rotate every group.** `circle revoke R` is refused, and writes nothing, when the saving key cannot open a group that holds `R`. A revoke that left such a group's key in place would publish a wrap that `R` still opens after the removal. The refusal names each such group and its other members: "you are not a member of group G, so you cannot give it a new key without R. Ask a member of G (…) to run `murk group rm G --member R` first, or to run the revoke". Once no group that the saving key cannot open holds `R`, the revoke goes through. A group whose only member is `R` is deleted with its values by the revoke, which needs no key, and its values are marked as owing rotation.
+
+The `revoked_at` rules of [Schema](#schema) are unchanged: a removed member could read the values in git history, so the values they could read still owe rotation.
+
+The code must make these rules hard to break: an audience key type that only fresh generation and unwrapping construct, a wrap function that refuses a member set other than the one the key was made or unwrapped for, no function that adds a stanza to an existing wrap, and a direct-seal function that takes exactly one recipient.
+
+### Post-quantum only
+
+- `circle authorize` in a 4.0 vault takes only a key bundle ([Enrollment](#enrollment-and-the-signer-binding)). It refuses an `age1…` X25519 key, an `ssh-ed25519` or `ssh-rsa` key, `github:USER`, a plugin recipient and a bare `age1pq1…` key, each with a message that names the kind: "this vault is post-quantum: it takes only post-quantum age keys, as a key bundle (`murk init --pq` prints one). An ssh-ed25519 key is not post-quantum."
+- `murk init --pq` makes or reuses only a post-quantum key. It refuses a legacy key in `MURK_KEY`, `MURK_KEY_FILE` or the stored key path, and names the source.
+- `agent grant` mints post-quantum grant keys.
+- Before it publishes, every save and keyed merge checks every age file it writes into a 4.0 vault: the file classifies as post-quantum, and its number of non-GREASE stanzas equals the size of its audience (1 for a direct seal). A failed check is an internal error, and nothing is written.
+- `murk verify`, `doctor`, `info` and `circle` report the exposure of a sealed value as that of its audience's wrap, and of a direct seal by its own header.
+
+Classification by stanza tag shows what an honest writer encrypted to. It is not proof against a member who holds an audience key ([THREAT_MODEL.md](THREAT_MODEL.md#post-quantum-vaults)).
+
+### Signatures in a 4.0 vault
+
+A 4.0 vault carries signed view 3 in the top-level `sig`, and nothing else:
+
+- **Message.** The domain tag `murk.vault.sig.v3\n` followed by the JSON serialization of the parsed vault without `sig`, as for view 2 ([Signed message](#signed-message)). It covers every header field, `bindings`, `envelopes`, `agents`, `secrets` and `meta`.
+- **Signature.** ML-DSA-44 (FIPS 204, pure ML-DSA, hedged signing) with the context string `murk.vault.sig.v3`. `sig` is the base64 of its 2,420 bytes.
+- **Signer.** `sig.signer` is the signer's recipient fingerprint. The verifying key is the one in `bindings` under that fingerprint. The signature block does not repeat it, so the vault stores it once, and a grant load and `murk verify --signature-only` read it from `bindings` and check its signer fingerprint against a pair entry.
+- **Verification.** The signer must be a current recipient with a binding, not an agent grant, and its binding must be confirmed, or confirmed by this same vault ([Enrollment](#enrollment-and-the-signer-binding)). The signature must verify under the binding's key with FIPS 204 ML-DSA.Verify and the context string. A view other than 3 in a 4.0 vault, or a view-3 signature in a 3.x vault, fails the load as tampering. A view above 3 fails with "written by a newer murk".
+- **Verifying keys.** A verifying key is accepted only as exactly 1,312 bytes in canonical padded base64, so one key has one spelling and one signer fingerprint. It enters murk only from `bindings` and from a key bundle. The pin, anchors and `MURK_TRUSTED_SIGNERS` hold its fingerprint.
+
+An agent grant has no binding, so it never signs a vault that loads.
+
+### Enrollment and the signer binding
+
+A new member hands over a **key bundle**: one line of text, `murk-bundle-pq1 ` followed by the base64 of their canonical recipient string (UTF-8, length-prefixed), their verifying key, and an ML-DSA-44 signature by that verifying key over the domain tag `murk.enroll.bundle.v1`, a zero byte, the length-prefixed recipient string and the verifying key (context string `murk.enroll.bundle.v1`). `murk init --pq` prints it for a key that is not yet a member.
+
+The bundle signature proves only that the holder of the signing key agrees. Any party can pair someone else's public recipient with their own signing key and sign that. So the bundle alone binds nothing.
+
+**Authorize.** `murk circle authorize <bundle>` checks the bundle signature, and refuses a bundle whose recipient is already a member, or whose signer fingerprint the vault or this machine's pin binds to any recipient, a removed one included. It then adds the recipient and writes a **pending** binding:
+
+- `key`: the verifying key,
+- `challenge`: an age file to the new recipient alone (post-quantum, one stanza) whose plaintext is a nonce of 32 random bytes,
+- `commitment`: SHA-256 over the domain tag `murk.vault.member.challenge.v1`, a zero byte, the vault id, the recipient fingerprint, the signer fingerprint and the nonce,
+- `authorizer`: the authorizing member's recipient fingerprint, and
+- `authorization`: an ML-DSA-44 signature by the authorizer's signing key over the domain tag `murk.vault.member.authorize.v1`, a zero byte, the vault id, the authorizer's recipient fingerprint, the new recipient fingerprint, the signer fingerprint and the commitment (context string `murk.vault.member.authorize.v1`).
+
+Only a member with a confirmed binding can authorize. The vault's creator, at `murk init --pq`, is its own authorizer. Every field but `challenge` and `confirmation` is fixed once written.
+
+**Confirm.** The member's own murk confirms the binding in the member's first save (any write command). It does so only when the binding's `key` is the verifying key its own seed derives and the decrypted nonce matches the commitment. It writes `confirmation`: the nonce, and an ML-DSA-44 signature by the member's signing key over the domain tag `murk.vault.member.confirm.v1`, a zero byte, the vault id, the recipient fingerprint, the signer fingerprint, the commitment and the nonce (context string `murk.vault.member.confirm.v1`). It removes `challenge`. The same save is the member's first signed save.
+
+A binding is **confirmed** when its confirmation verifies under its `key` and the nonce matches its `commitment`. Only the holder of the recipient's decryption key and the authorizer know the nonce before it is revealed, and only the holder of the signing key can sign. So a confirmed binding shows that the recipient's holder agreed, unless the authorizer forged it ([Limits](#limits-of-the-binding)).
+
+**When the binding is not yours.** When a member's own keyed load finds a binding for its recipient whose `key` is not the one its seed derives, the load warns: "this vault binds your key to a signing key that is not yours (SHA256:…). Ask a member to authorize you again with your key bundle". That member's murk refuses to confirm the binding and refuses every write.
+
+**What holds before confirmation:**
+
+- The new member is a recipient from the authorizing save on. `shared` is rotated to include them, so they can read.
+- No vault signed under the pending key loads anywhere, except the one save that carries its valid confirmation, and that one only where the pin holds the same commitment (or `murk trust` accepts it on a machine that has none).
+- No anchor, `murk trust --print-key` output or trust pin entry for another machine's use names the pending pair. A grant minted while a member is pending does not anchor that member.
+- A pending member cannot issue a grant or sign a merge. The first signed write is an ordinary save.
+- A pending binding's `key`, `commitment`, `authorizer` and `authorization` never change, and neither do they once it is confirmed. A vault that changes any of them for the same recipient is refused as tampering. To correct a wrong binding, revoke the member and authorize them again.
+
+**Alternatives compared.** A bundle signature alone fails the required property, as above. A challenge that the authorizer encrypts to the new member and that the member answers before the authorize proves the binding only to the authorizer, needs an extra exchange out of band with the member online, and leaves no proof in the vault. A check that the verifying key derives from the recipient's seed cannot be done from public keys without a zero-knowledge proof, which is a new primitive. Confirmation in the first save needs no extra exchange, puts the proof in the signed vault for every machine that saw the commitment, and makes the real recipient's own murk detect a wrong binding.
+
+#### Limits of the binding
+
+The authorizer makes the challenge, so the authorizer knows the nonce and can confirm a pairing of another member's recipient with a signing key the authorizer holds. The protection against that is the existing rule for entries on someone else's word ([Registry entries](#registry-entries)), with the authorizer taken from the binding itself: every machine records the binding with its `authorizer` in `added_by`, and drops it when the authorizer is removed ([Trust in a 4.0 vault](#trust-in-a-40-vault), rule 2). The real recipient's own murk reports the wrong binding on its next keyed load. A machine with no pin for the vault accepts the binding only through `murk trust`, which shows the pair for an out-of-band check, or through `MURK_TRUSTED_SIGNERS`.
+
+**After the authorizer leaves.** The authorization is checked against the authorizer's binding in the same vault. Once the authorizer is removed, their binding leaves the vault, so no machine can check the authorization again, and the bindings they authorized count on no one's word. On every machine, a member authorized by a removed member needs `murk trust` (an out-of-band check of their fingerprints) before their next signed save loads, as for a 3.0 registry entry whose adder was removed. The entry is fixed, so another member cannot vouch for it in the vault.
+
+### Trust in a 4.0 vault
+
+The rules of [Trust](#trust) apply, with keys named by recipient fingerprint, and with these changes:
+
+1. **Unsigned.** Every member can sign, so an unsigned or stripped 4.0 vault is refused for every key, and `murk trust` re-signs it only with a member key.
+2. **Bindings in the pin.** The pin's `signers` maps a recipient fingerprint to a signer fingerprint and a commitment, with a pending or confirmed state, and `added_by` names the binding's `authorizer`. A load that accepts a vault records each binding it does not hold, with these checks:
+   - When the authorizer is a current member with a binding in the same vault, the authorization must verify under that binding's key, or the vault is refused as tampering. The pin records the authorizer in `added_by`, whichever trusted signer signed the vault that this machine first sees the binding in.
+   - When the authorizer is the binding's own recipient (the vault's creator), the binding counts as vouched by no one. It is recorded only by `murk trust` or this machine's own save, with no `added_by`.
+   - When the authorizer is not a current member and the pin records them as removed, the binding is not recorded: it was on the word of a removed member.
+   - When the authorizer is not a current member and this pin never saw them as a member (not in `ever_trusted` or `removed`), the vault is refused as tampering. A machine with no pin cannot tell a removed authorizer from one that never was a member, so there `murk trust` shows such a binding as "authorized by a key that is not in this vault" and does not record it.
+   - When the authorizer is removed later, every binding with that `added_by` is dropped, as in 3.0.
+
+   A recorded binding is never replaced: a vault that binds a recorded recipient to another signer fingerprint, commitment or authorizer is refused as tampering, and `murk trust` does not accept it.
+3. **Signers through recipients.** A signer counts only through the recipient its binding names. A vault that binds one signer fingerprint to two recipients, or binds a signer fingerprint that the pin holds for another recipient (a removed one included), is refused as tampering. The trusted set, `removed`, grant anchors and `MURK_TRUSTED_SIGNERS` name recipients. A signer fingerprint never appears in them without its recipient.
+4. **Signing key.** Rule 4 holds with the binding in place of the registry entry. A vault signed by a pending member loads only when it carries that member's valid confirmation and the commitment the pin holds. Then the load marks the binding confirmed. With no binding in the pin, it is refused until `murk trust`. A member whose binding this machine recorded from the authorizing vault therefore needs no `murk trust` for their first save.
+5. **Epochs.** The pin keeps, for `shared` and each group, the epochs it accepted, each with the SHA-256 of the sorted recipient fingerprints of its members. A vault whose audience carries an epoch the pin holds with another member set is refused as tampering: an audience changed its members without a new key. The list grows by one entry for each membership change and nothing prunes it.
+6. **Kind.** The pin records that the vault id is a 4.0 vault. A 2.x or 3.x file with that vault id is refused as a downgrade, and `murk trust` does not accept it.
+7. **Trusted-signer entries.** `MURK_TRUSTED_SIGNERS` and anchor lines take pair entries (`pq SHA256:<recipient> SHA256:<signer>`). `murk trust --print-key` prints the pair entry of the current key once its binding is confirmed.
+
+### Agent grants in a 4.0 vault
+
+A grant's key is a fresh post-quantum age key. Its record (`agents[<grant fingerprint>]`) and each `scoped` copy are direct seals to the grant's key, the record with slot kind grant record. The grant has no stanza in any wrap, so it never opens the meta or any other audience. Any operator who may change a value in the grant's scope refreshes the grant's copy with the grant's public key, as in 3.0 (`resync_grant_private`), and cannot read any other ciphertext written to the grant.
+
+The key file has one anchor line per trusted signer, as a pair entry, then the grant id, the expiry and the key:
+
+```
+# murk-trusted-signer: pq SHA256:<recipient> SHA256:<signer>
+# murk-grant-id: <grant name>
+# murk-grant-expires: <RFC 3339 UTC>
+AGE-SECRET-KEY-PQ-1…
+```
+
+The anchor holds this machine's confirmed bindings of trusted signers, plus the minting key. A grant load runs the steps of [A grant load](#a-grant-load) with these checks in step 2: `sig.signer` is a recipient fingerprint in the anchor, the `key` of its binding has the anchor's signer fingerprint for that recipient, the binding is confirmed, and the signature verifies under that key. In steps 3 and 4 the grant decrypts its record and its copies, and refuses any whose binding names another vault, recipient, slot or secret name. A grant is still read-only, and revoking a recipient still revokes every grant whose anchors name that recipient.
+
+### Merges in a 4.0 vault
+
+The rules of [Merge](#merge) apply. A side, ancestor or result of another kind than 4.0, when another input is 4.0, is refused like an input of another vault.
+
+**Format 3.0 today.** A removal of a vault member on one branch and a new secret on the other is handled this way:
+
+- `merge_recipients` reports the one-sided removal as a conflict ("removed on one side but not the other") and keeps the removed key in the result.
+- `merge_secrets_with_reencrypted_side` takes the re-encrypted side as the base and inserts the other side's new secret as it is, so it is still encrypted to the removed member.
+- `regenerate_meta` stops at the first conflict: no new MAC and no signature. The driver exits 1 and writes the conflicted file with ours' meta, which does not load. With no key, the merge is the same and the conflicted file does not load either.
+- A group member removed on one side and a group value added on the other is not a conflict at the member level: `merge_groups` takes the removal. Then `check_grouped_ciphertexts` finds the value encrypted to the removed member, reports a conflict and drops it from the written file.
+
+So a 3.0 merge never signs a result that gives a removed member a new value, but its conflicted file can still hold one. A one-sided group addition with a new group value on the other side merges cleanly, and the added member cannot read that value until it is written again.
+
+**Format 4.0.** Direct seals (private values, grant copies and records) have no epoch and merge by ciphertext, as in 3.0. For `shared` and each group, the merged epoch is:
+
+- neither side rotated: the ancestor's epoch,
+- one side rotated: that side's epoch,
+- both sides rotated, or both sides created the same group: a fresh key and epoch, made by a keyed merge for the merged member set. A merge never reuses either side's key.
+
+Every value in a written result, clean or conflicted, is sealed under its audience's merged epoch. A value that would not be is dropped from the written file, and the drop is a conflict that names the secret and the side.
+
+| Case | Keyed merge | Merge without a key | No driver (a server-side merge) |
+| ---- | ----------- | ------------------- | ------------------------------- |
+| (a) Both sides change values in one audience, no membership change, including the first values of a group that the ancestor already had | Clean, as in 3.0: one epoch (the group's envelope exists from its creation), values merged slot by slot by ciphertext, then signed. | Exits 1, as in 3.0: the merged secrets differ from ours. | Text conflict, or a file whose signature fails. Never served. |
+| (b) One side rotates the audience, the other adds or changes values under the old epoch | Conflict, and each such value is dropped from the file. One exception: when the rotation only added members, and the merging key opens both epochs, the merge re-seals the value under the new epoch. A rotation that removed a member is always a conflict for it. A one-sided change of vault members is a conflict already, as in 3.0. | Exits 1: theirs changed the meta, or the merged secrets differ from ours. A conflicted file drops each value under the old epoch. | As (a). |
+| (c) Both sides rotate the same audience, or both create the same group | A fresh key and epoch for the merged members. The merging key must open both sides' epochs and be in the merged audience, or it is a conflict. Values both sides kept are compared by plaintext, as for `rekeyed` secrets in 3.0. A value changed on one side takes that side, and a value changed differently on both is a conflict. | Exits 1: theirs changed the meta. | As (a). |
+
+These rules give the required results:
+
+- **No new value for a removed member.** A merged epoch's members are the merged members of the audience. A value from the old epoch is re-sealed only when the rotation removed nobody, and dropped otherwise. A fresh epoch is wrapped only to the merged members.
+- **No silent loss.** Every dropped value is a named conflict, and a merge with a conflict exits 1 and signs nothing.
+- **No stale epoch as current.** No written result holds a value under another epoch than its audience's, and a load refuses one ([Load-time validation](#load-time-validation-1)).
+
+Compared with 3.0, the outcomes of cases (a), (c) and the vault-member case of (b) are unchanged. Two differ. A conflicted 4.0 file never holds a value that the merge removed a member from. A one-sided group addition with a value change on the other side is clean only when the merging key can re-seal the value, and is a conflict otherwise, where 3.0 merged it and left the added member unable to read it.
+
+### Size
+
+A save, a `murk trust` re-sign or a keyed merge of a 4.0 vault whose written file would be larger than 8 MiB (`VAULT_BLOB_LIMIT` in `src/git.rs`, the largest vault revision the history check reads) is refused before anything is written: "the vault would be N MiB, larger than the 8 MiB that murk reads from git history. Nothing was written". So the history check never meets an unreadable revision that murk wrote. The 64 MiB limit on every read (`MAX_VAULT_BYTES` in `src/validate.rs`) and on 3.0 writes (`vault::stage` in `src/vault.rs`) is unchanged.
+
+Expected sizes, with every secret in the `shared` audience, a 64-byte value and about 190 bytes of schema and JSON per secret. Each member adds about 10.4 KB to the header (a 1.96 KB recipient, a 1.75 KB verifying key, a 3.3 KB authorization and a 3.3 KB confirmation). A post-quantum stanza is about 2.1 KB stored, an age file adds about 0.3 KB, and the signature 3.3 KB. "Without envelopes" means one age file per value with a stanza for each member.
+
+| Members | Secrets | With envelopes | Without envelopes |
+| ------- | ------- | -------------- | ----------------- |
+| 5 | 50 | 85 KB | 0.6 MB |
+| 5 | 500 | 245 KB | 5.5 MB |
+| 20 | 50 | 274 KB | 2.3 MB |
+| 20 | 500 | 434 KB | 21 MB (over 8 MiB) |
+| 50 | 50 | 653 KB | 5.8 MB |
+| 50 | 500 | 812 KB | 52 MB (over 8 MiB) |
+
+Each group adds 0.3 KB plus 2.1 KB per member, from its creation. Each private value and each grant copy or record adds about 2.4 KB (a direct seal). A pending member adds a 2.4 KB challenge until they confirm.
+
+### Recovery
+
+A post-quantum recovery phrase is the marker word `pq` followed by the 24 BIP39 words that encode the 32-byte seed. A phrase without the marker always restores a legacy key. `murk recover` never converts one kind into the other.
+
+Never put `pq` in front of an old legacy phrase. That makes a post-quantum key from the same 32 bytes as the legacy key, and anyone who recorded the legacy public key can recover those bytes with a quantum computer. murk cannot detect this. The docs, `murk init --pq` and `murk recover` say so.
+
+### What must hold: tested refusals
+
+Each item is a refusal or a failure that a test must produce. A test passes only when murk refuses with the stated error and writes nothing.
+
+- A member outside group `G` cannot unwrap `G`'s envelope or decrypt a `grouped` value of `G`. A member cannot decrypt another recipient's `scoped` value. A grant cannot unwrap the `shared` envelope, the meta or any group.
+- An operator who changes a value in a grant's scope refreshes the grant's copy, and the new copy decrypts with the grant's key. The operator's key, and every other member's, fails to decrypt that copy and the grant's record. A grant copy of a group value does not decrypt with the key of a member outside the group, and a member outside the group cannot change the value or write the copy. A member outside `G` cannot write any `grouped` value of `G`.
+- `circle revoke R` by a member who cannot open a group that holds `R` is refused, and the vault file is unchanged. After `group rm G --member R` by a member of `G`, the same revoke goes through, and no wrap in the result has a stanza that `R`'s identity opens.
+- A machine that first sees a binding in a later save by another member (it did not load the authorizing save) records the binding's `authorizer` in `added_by`, and drops the binding when that authorizer is removed. A binding whose authorization does not verify under the authorizer's binding, one that changes its recorded authorizer, and one whose authorizer this pin never saw as a member, are each refused as tampering. After the authorizer's removal, the member's next signed save is refused on every machine until `murk trust`.
+- Two branches that each add a first value to a group that the ancestor already had merge cleanly with a key.
+- A sealed value or direct seal copied to another secret name, to another audience or recipient, under another epoch (with the epoch bytes changed to match), and into another vault with the same audience fails to decrypt or fails its binding check, and the load reports tampering. So does a `wrap` moved to another audience's place.
+- After `circle revoke R` and after `group rm --member R`, no wrap of an affected audience has a stanza that `R`'s identity opens, and a value written afterwards does not decrypt with `R`'s key. This holds for the result of each merge case, (a), (b) and (c), keyed and without a key, with the removal on ours and on theirs.
+- A file in which a value's epoch is not its audience's current epoch fails the load. A merge result never holds one. A vault that reuses an epoch with another member set is refused on a machine that pinned that epoch.
+- A bundle that pairs one party's recipient with another party's signing key never yields a signature accepted as that recipient's: not in a keyed load, not in a grant load, not by `murk verify --signature-only`. The real recipient's own murk refuses to confirm it and reports it. A bundle whose signature fails, and one whose signer fingerprint is already bound, are refused at `circle authorize`. A vault that changes a recorded binding is refused.
+- `circle authorize` refuses an X25519 key, an `ssh-ed25519` key, an `ssh-rsa` key, `github:USER`, a plugin recipient and a bare `age1pq1…` key in a 4.0 vault. A 4.0 file that lists any of them fails the load.
+- A wrap, challenge or direct seal with a non-post-quantum stanza, or with a stanza count other than its audience size, fails the load, and the same check stops a save before it publishes.
+- A save and a keyed merge whose 4.0 result is larger than 8 MiB are refused, and the vault file is unchanged.
+- An unsigned or stripped 4.0 vault is refused for every key. A 3.x file with a vault id pinned as 4.0 is refused.
+- A 4.0 fixture parses with the 3.x serde types (so murk 0.14 to 0.15.3 reach their version check), and this build refuses a major 5 file with "written by a newer murk".
+
+---
+
 ## Security Model
 
 **What murk protects against:**
