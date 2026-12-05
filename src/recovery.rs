@@ -50,14 +50,19 @@ pub fn generate() -> Result<(Zeroizing<String>, Zeroizing<String>, String), Reco
 }
 
 /// Re-derive the BIP39 24-word mnemonic from an existing MURK_KEY.
-/// Decodes the Bech32 key back to raw bytes, then encodes as a mnemonic.
+///
+/// Only an age X25519 secret key (`AGE-SECRET-KEY-1…`, either case) has a
+/// phrase: its 32 raw bytes are the BIP39 entropy, so [`recover`] gives the
+/// same key back. Any other string is refused rather than encoded, because
+/// its phrase would restore a different key, or none.
 ///
 /// Plugin identities (`AGE-PLUGIN-*`) have no recovery phrase because BIP39
 /// words encode the raw 32 key bytes and hardware-backed keys never leave
 /// the device. Back up a second hardware device as a vault recipient instead.
 pub fn phrase_from_key(secret_key: &str) -> Result<Zeroizing<String>, RecoveryError> {
     let trimmed = secret_key.trim();
-    if trimmed.to_ascii_uppercase().contains("AGE-PLUGIN-") {
+    let upper = Zeroizing::new(trimmed.to_ascii_uppercase());
+    if upper.contains("AGE-PLUGIN-") {
         return Err(RecoveryError::InvalidKey(
             "plugin identities (YubiKey, Secure Enclave, FIDO2) do not have recovery phrases. \
              BIP39 words encode the raw 32 key bytes, but hardware-backed keys never leave the \
@@ -66,13 +71,23 @@ pub fn phrase_from_key(secret_key: &str) -> Result<Zeroizing<String>, RecoveryEr
                 .into(),
         ));
     }
+    if upper.starts_with("AGE-SECRET-KEY-PQ-1") {
+        return Err(RecoveryError::InvalidKey(
+            "post-quantum age keys (AGE-SECRET-KEY-PQ-1…) are not supported by this version of \
+             murk and have no recovery phrase"
+                .into(),
+        ));
+    }
 
-    // age keys are uppercase; bech32 decoding requires lowercase.
-    let lowercase = Zeroizing::new(trimmed.to_lowercase());
-    let (_, key_bytes) =
-        bech32::decode(&lowercase).map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
-    let key_bytes = Zeroizing::new(key_bytes);
-    let mnemonic = bip39::Mnemonic::from_entropy(&key_bytes)
+    let identity = crate::crypto::parse_age_identity(trimmed).ok_or_else(|| {
+        RecoveryError::InvalidKey(
+            "recovery phrases exist only for age X25519 secret keys (AGE-SECRET-KEY-1…)".into(),
+        )
+    })?;
+    let key_bytes = crate::crypto::age_secret_bytes(&identity).ok_or_else(|| {
+        RecoveryError::InvalidKey("could not read the age secret key bytes".into())
+    })?;
+    let mnemonic = bip39::Mnemonic::from_entropy(key_bytes.as_slice())
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
     Ok(Zeroizing::new(mnemonic.to_string()))
 }
@@ -84,6 +99,12 @@ pub fn recover(phrase: &str) -> Result<Zeroizing<String>, RecoveryError> {
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
 
     let entropy = Zeroizing::new(mnemonic.to_entropy());
+    if entropy.len() != 32 {
+        return Err(RecoveryError::Bip39(format!(
+            "a murk recovery phrase has 24 words, not {}",
+            mnemonic.word_count()
+        )));
+    }
     bytes_to_age_key(&entropy)
 }
 
@@ -198,5 +219,70 @@ mod tests {
 
         let e = RecoveryError::InvalidKey("not a key".into());
         assert!(e.to_string().contains("not a key"));
+    }
+
+    /// Bech32 with `hrp` over `len` bytes, uppercased like an age key.
+    fn bech32_key(hrp: &str, len: u8) -> String {
+        let bytes: Vec<u8> = (0..len).map(|i| i ^ 0x5a).collect();
+        bech32::encode::<Bech32>(Hrp::parse(hrp).unwrap(), &bytes)
+            .unwrap()
+            .to_uppercase()
+    }
+
+    fn invalid_key_message(input: &str) -> String {
+        match phrase_from_key(input) {
+            Err(e @ RecoveryError::InvalidKey(_)) => e.to_string(),
+            other => panic!("{input} must be refused as an invalid key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_recipient() {
+        let (_, _, pubkey) = generate().unwrap();
+        let msg = invalid_key_message(&pubkey);
+        assert!(msg.contains("only for age X25519 secret keys"), "{msg}");
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_unknown_prefix() {
+        invalid_key_message(&bech32_key("not-an-age-key-", 32));
+        invalid_key_message(&bech32_key("age-secret-key-x-", 32));
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_wrong_length_secret_keys() {
+        // BIP39 accepts 16 to 32 bytes of entropy; age accepts only 32.
+        for len in [16, 31] {
+            invalid_key_message(&bech32_key("age-secret-key-", len));
+            invalid_key_message(&bech32_key("age-secret-key-", len).to_lowercase());
+        }
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_post_quantum_keys_in_any_case() {
+        let upper = bech32_key("age-secret-key-pq-", 32);
+        for key in [upper.clone(), upper.to_lowercase(), format!("  {upper}\n")] {
+            let msg = invalid_key_message(&key);
+            assert!(
+                msg.contains("post-quantum") && msg.contains("not supported by this version"),
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn phrase_from_key_lowercase_legacy_key_matches_uppercase() {
+        let (phrase, key, _) = generate().unwrap();
+        let from_lower = phrase_from_key(&key.to_lowercase()).unwrap();
+        assert_eq!(from_lower, phrase);
+        assert_eq!(phrase_from_key(&key).unwrap(), phrase);
+    }
+
+    #[test]
+    fn recover_rejects_valid_12_word_phrase() {
+        let twelve = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        bip39::Mnemonic::parse_in_normalized(bip39::Language::English, twelve).unwrap();
+        let err = recover(twelve).unwrap_err().to_string();
+        assert!(err.contains("24 words, not 12"), "{err}");
     }
 }
