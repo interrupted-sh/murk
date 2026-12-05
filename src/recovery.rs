@@ -24,6 +24,19 @@ impl std::fmt::Display for RecoveryError {
 /// age uses lowercase internally, then uppercases the full string for display.
 const AGE_SECRET_KEY_HRP: Hrp = Hrp::parse_unchecked("age-secret-key-");
 
+/// Room for a 24-word English phrase: at most 8 letters per word plus a
+/// separator, so writing the phrase never reallocates and leaves no unwiped
+/// copy behind.
+const PHRASE_CAPACITY: usize = 24 * 9;
+
+/// A mnemonic's words, written into a buffer that is wiped on drop.
+fn phrase_string(mnemonic: &bip39::Mnemonic) -> Zeroizing<String> {
+    use std::fmt::Write;
+    let mut phrase = Zeroizing::new(String::with_capacity(PHRASE_CAPACITY));
+    write!(phrase, "{mnemonic}").expect("writing to a String cannot fail");
+    phrase
+}
+
 /// Generate a new age keypair and return the BIP39 24-word mnemonic,
 /// secret key string, and public key string.
 ///
@@ -34,7 +47,8 @@ const AGE_SECRET_KEY_HRP: Hrp = Hrp::parse_unchecked("age-secret-key-");
 /// The mnemonic and secret key are returned in `Zeroizing` wrappers so the
 /// plaintext is cleared from memory when dropped.
 pub fn generate() -> Result<(Zeroizing<String>, Zeroizing<String>, String), RecoveryError> {
-    let entropy = Zeroizing::new([0u8; 32].map(|_| rand::random::<u8>()));
+    let mut entropy = Zeroizing::new([0u8; 32]);
+    rand::fill(&mut entropy[..]);
     let mnemonic = bip39::Mnemonic::from_entropy(&*entropy)
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
 
@@ -46,7 +60,7 @@ pub fn generate() -> Result<(Zeroizing<String>, Zeroizing<String>, String), Reco
         .pubkey_string()
         .map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
 
-    Ok((Zeroizing::new(mnemonic.to_string()), secret_key, pubkey))
+    Ok((phrase_string(&mnemonic), secret_key, pubkey))
 }
 
 /// Re-derive the BIP39 24-word mnemonic from an existing MURK_KEY.
@@ -89,7 +103,7 @@ pub fn phrase_from_key(secret_key: &str) -> Result<Zeroizing<String>, RecoveryEr
     })?;
     let mnemonic = bip39::Mnemonic::from_entropy(key_bytes.as_slice())
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
-    Ok(Zeroizing::new(mnemonic.to_string()))
+    Ok(phrase_string(&mnemonic))
 }
 
 /// Recover an age secret key from a BIP39 24-word mnemonic phrase.
@@ -98,23 +112,28 @@ pub fn recover(phrase: &str) -> Result<Zeroizing<String>, RecoveryError> {
     let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase)
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
 
-    let entropy = Zeroizing::new(mnemonic.to_entropy());
-    if entropy.len() != 32 {
+    let (entropy, len) = mnemonic.to_entropy_array();
+    let entropy = Zeroizing::new(entropy);
+    if len != 32 {
         return Err(RecoveryError::Bip39(format!(
             "a murk recovery phrase has 24 words, not {}",
             mnemonic.word_count()
         )));
     }
-    bytes_to_age_key(&entropy)
+    bytes_to_age_key(&entropy[..len])
 }
 
 /// Bech32-encode raw key bytes as an AGE-SECRET-KEY-1... string.
 /// This matches exactly how the age crate encodes keys internally.
+///
+/// The uppercase encoding is written straight into a buffer sized up front
+/// and wiped on drop, so no lowercase copy or reallocated remnant remains.
 fn bytes_to_age_key(key_bytes: &[u8]) -> Result<Zeroizing<String>, RecoveryError> {
-    let encoded = bech32::encode::<Bech32>(AGE_SECRET_KEY_HRP, key_bytes)
+    let len = bech32::encoded_length::<Bech32>(AGE_SECRET_KEY_HRP, key_bytes)
         .map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
-
-    let key_str = Zeroizing::new(encoded.to_uppercase());
+    let mut key_str = Zeroizing::new(String::with_capacity(len));
+    bech32::encode_upper_to_fmt::<Bech32, _>(&mut *key_str, AGE_SECRET_KEY_HRP, key_bytes)
+        .map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
 
     // Validate by round-tripping through the age crate.
     crate::crypto::parse_identity(&key_str)
