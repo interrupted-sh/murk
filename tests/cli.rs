@@ -5685,6 +5685,56 @@ fn restore_invalid_phrase_fails() {
         .failure();
 }
 
+/// Piped input is read into a fixed buffer: a phrase padded with whitespace
+/// within the limit still restores, and a line past it is refused rather
+/// than read into a growing buffer.
+#[test]
+fn restore_bounds_piped_input() {
+    let dir = TempDir::new().unwrap();
+    let (murk_key, _pubkey) = init_vault(&dir);
+    let output = murk(&dir, &murk_key).arg("recover").output().unwrap();
+    let phrase = String::from_utf8(output.stdout).unwrap().trim().to_string();
+
+    murk_bin(dir.path())
+        .arg("restore")
+        .write_stdin(format!(
+            "{}{phrase}{}\n",
+            " ".repeat(1500),
+            "\t".repeat(1500)
+        ))
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&murk_key));
+
+    murk_bin(dir.path())
+        .arg("restore")
+        .write_stdin(format!("{phrase}{}\n", " ".repeat(5000)))
+        .current_dir(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "recovery phrase input is too long",
+        ))
+        .stdout(predicate::str::is_empty());
+
+    // Padding of 3-byte whitespace (U+3000) whose character the limit splits.
+    let lead = (4096 - phrase.len() + 1) % 3;
+    murk_bin(dir.path())
+        .arg("restore")
+        .write_stdin(format!(
+            "{}{phrase}{}\n",
+            " ".repeat(lead),
+            "\u{3000}".repeat(2000)
+        ))
+        .current_dir(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "recovery phrase input is too long",
+        ));
+}
+
 #[test]
 fn old_vault_without_repo_parses() {
     let dir = TempDir::new().unwrap();

@@ -400,13 +400,35 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_unknown_major_version() {
-        let mut vault = test_vault();
-        vault.version = "99.0".into();
-        let json = serde_json::to_string(&vault).unwrap();
-        let result = parse(&json);
-        let err = result.unwrap_err().to_string();
-        assert!(err.contains("unsupported vault version: 99.0"));
+    fn parse_rejects_newer_major_version_as_newer_murk() {
+        for v in ["99.0", "4.0", "10.1", "4.1", "4.0.2", "4.12.3"] {
+            let mut vault = test_vault();
+            vault.version = v.into();
+            let json = serde_json::to_string(&vault).unwrap();
+            let err = parse(&json).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!(
+                    "this vault was written by a newer murk: vault version {v}. "
+                )) && err.contains("supports vault versions 2.x and 3.x. Upgrade murk"),
+                "{v}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_rejects_malformed_or_old_version_as_unsupported() {
+        for v in [
+            "4", "4.", "4.x", "4.01", "04.0", "4.0.0.0", "1.0", "0.1", "-4.0",
+        ] {
+            let mut vault = test_vault();
+            vault.version = v.into();
+            let json = serde_json::to_string(&vault).unwrap();
+            let err = parse(&json).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("unsupported vault version: {v}. ")),
+                "{v}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -464,7 +486,7 @@ mod tests {
             ("unsupported vault version: 2.01", |v| {
                 v["version"] = "2.01".into();
             }),
-            ("unsupported vault version: 20.0", |v| {
+            ("written by a newer murk: vault version 20.0", |v| {
                 v["version"] = "20.0".into();
             }),
             ("unsupported vault version: 2.0-beta", |v| {

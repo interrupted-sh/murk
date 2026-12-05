@@ -174,7 +174,7 @@ A load also refuses a `generation` more than 1,000,000 above this machine's over
 
 ### Version
 
-The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other major is rejected on load. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
+The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other version is rejected on load: one of that shape with a major above 3 (e.g. `4.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
 
 Major 3 means the MAC (`blake3v8:`) and the signature (signed view 2) cover the header identity fields. Major 2 is the format of murk 0.13 and older ([B1](#b1-format-2x-vaults)).
 
