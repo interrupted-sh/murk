@@ -4716,11 +4716,42 @@ mod tests {
         (pin, vk_a, vk_p, vk_a2)
     }
 
+    /// One vault: A signs as X under the key A bound, creates group `x` =
+    /// [X] (so X's entry no longer counts once this vault is recorded) and
+    /// vouches for Y with a second key A holds. X may not vouch in the very
+    /// vault that drops X's entry.
+    fn vouched_by_an_entry_this_vault_drops() -> (TrustPin, Verdict) {
+        let (vk_a, vk_p) = vks();
+        let vk_a2 = crate::signing::age_signing_key(&[9u8; 32]).verifying_key();
+        let all = [A, P, N, X, Y];
+        let mut start = Case::new(&all, 1, P).with_vk(&vk_p);
+        start.registry = BTreeMap::from([(P.into(), vk_p.clone()), (A.into(), vk_a.clone())]);
+        let pin = accepted_pin(&start.loaded(), None, true);
+        let mut bind = Case::new(&all, 2, A).with_vk(&vk_a);
+        bind.registry = BTreeMap::from([(A.into(), vk_a.clone()), (X.into(), vk_a.clone())]);
+        let pin = accepted_pin(&bind.loaded(), Some(&pin), false);
+        let mut as_x = Case::new(&all, 3, X).with_vk(&vk_a);
+        as_x.groups = BTreeMap::from([("x".to_string(), vec![X.to_string()])]);
+        as_x.registry = BTreeMap::from([(X.into(), vk_a.clone()), (Y.into(), vk_a2)]);
+        let judged = verdict(&as_x.loaded(), Some(&pin), None);
+        (accepted_pin(&as_x.loaded(), Some(&pin), false), judged)
+    }
+
+    #[test]
+    fn a_signer_whose_entry_this_vault_drops_vouches_for_nobody_in_it() {
+        let (pin, judged) = vouched_by_an_entry_this_vault_drops();
+        assert_eq!(judged, Verdict::Trusted);
+        assert_eq!((pin.signers.get(X), pin.signers.get(Y)), (None, None));
+        assert_eq!(pin.added_by.get(Y), None);
+    }
+
     /// Row R-I2-d. A chain: X's entry (A's word) goes when X joins prod, and
     /// Y's entry (X's word) goes with it, so when Y joins prod later A
-    /// cannot sign as Y to add A to prod.
+    /// cannot sign as Y to add A to prod. The single-vault form: X's word
+    /// counts for nothing in the vault that drops X's entry.
     #[test]
     fn row_r_i2_d() {
+        let (single, _) = vouched_by_an_entry_this_vault_drops();
         let (pin, _, vk_p, vk_a2) = vouched_through_x();
         let all = [A, P, N, X, Y];
         let mut add_x = Case::new(&all, 4, P).with_vk(&vk_p);
@@ -4732,6 +4763,7 @@ mod tests {
         assert_eq!(verdict(&add_y.loaded(), Some(&pin), None), Verdict::Trusted);
         let pin = accepted_pin(&add_y.loaded(), Some(&pin), false);
         eprintln!("ROW R-I2-d DECISIVE");
+        assert_eq!(single.pinned_key(Y), None, "single vault");
         let mut forged = Case::new(&all, 6, Y).with_vk(&vk_a2);
         forged.groups = prod(&[P, N, X, Y, A]);
         assert_eq!(
