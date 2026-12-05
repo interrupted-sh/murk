@@ -1,22 +1,22 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -142,7 +142,7 @@
-     pub fn pinned_key(&self, key: &str) -> Option<&String> {
+@@ -267,7 +267,7 @@
          let vk = self.signers.get(key)?;
          match self.added_by.get(key) {
--            Some(adder) if !self.trusted.contains(adder) => None,
-+            Some(adder) if false && !self.trusted.contains(adder) => None,
-             _ => Some(vk),
-         }
-     }
+             Some(adder)
+-                if !self.trusted.contains(adder)
++                if false && !self.trusted.contains(adder)
+                     || self
+                         .groups
+                         .values()
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -1717,7 +1717,7 @@
-     // that must not pin it again under a new name.
-     let mut dropped = BTreeSet::new();
+@@ -2670,7 +2670,7 @@
+     // verified under the very key dropped.
+     let mut unfit = BTreeSet::new();
      added_by.retain(|pk, adder| {
--        let stands = trusted.contains(adder);
-+        let stands = trusted.contains(adder) || true;
-         if !stands {
+-        if !trusted.contains(adder) {
++        if false && !trusted.contains(adder) {
              signers.remove(pk);
              dropped.insert(pk.clone());
+             return false;

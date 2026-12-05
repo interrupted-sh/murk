@@ -262,11 +262,19 @@ impl TrustPin {
 
     /// The verifying key pinned for `key` (canonical), if it still counts: an
     /// entry pinned on another signer's word counts only while that signer is
-    /// trusted here.
+    /// trusted here and a member of every pinned group `key` is in.
     pub fn pinned_key(&self, key: &str) -> Option<&String> {
         let vk = self.signers.get(key)?;
         match self.added_by.get(key) {
-            Some(adder) if !self.trusted.contains(adder) => None,
+            Some(adder)
+                if !self.trusted.contains(adder)
+                    || self
+                        .groups
+                        .values()
+                        .any(|members| members.contains(key) && !members.contains(adder)) =>
+            {
+                None
+            }
             _ => Some(vk),
         }
     }

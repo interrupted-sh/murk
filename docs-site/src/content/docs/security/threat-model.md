@@ -490,6 +490,8 @@ murk makes no copy under `MURK_NO_SIGNER_PIN`. When it can't write the sidecar, 
 
 **Registry entries depend on whoever added them.** A verifying key pinned for a teammate from another signer's registry counts only while that signer is trusted. Removing the signer drops it, so a key the signer bound to a teammate's name stops working.
 
+**Registry entries follow group membership.** An entry held on a signer's word also counts only while that signer is a member of every group its recipient is in. When a recipient joins a group whose members, as this machine pinned them before, don't include the signer, or the signer leaves such a group, the entry is dropped. So a trusted signer who bound their own key to a teammate's name while the teammate was in no group can't sign as that teammate once the teammate joins a group, and so can't change a group they aren't in under the teammate's name. A merge applies the same rule against the common ancestor's groups. The teammate's next signed write needs `murk trust`, unless a member of the group vouches for their key first.
+
 An entry counts as independently confirmed only when it is one of these:
 
 - the signing key of a vault the user accepted with `murk trust` after seeing its fingerprint

@@ -1,0 +1,29 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -268,10 +268,11 @@
+         match self.added_by.get(key) {
+             Some(adder)
+                 if !self.trusted.contains(adder)
+-                    || self
+-                        .groups
+-                        .values()
+-                        .any(|members| members.contains(key) && !members.contains(adder)) =>
++                    || false
++                        && self
++                            .groups
++                            .values()
++                            .any(|members| members.contains(key) && !members.contains(adder)) =>
+             {
+                 None
+             }
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2676,7 +2676,7 @@
+             dropped.insert(pk.clone());
+             return false;
+         }
+-        let fits = after.iter().all(|(name, members)| {
++        let fits = true || after.iter().all(|(name, members)| {
+             !members.contains(pk)
+                 || (members.contains(adder)
+                     && pinned_groups
