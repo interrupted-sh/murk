@@ -33,7 +33,9 @@
 //!   produced after that revoke, whichever key signed it, nor a vault
 //!   produced after the revoke that lists X again without a `circle
 //!   authorize` of X since. Until the removal reaches a branch, X is still a
-//!   member there.
+//!   member there. `murk diff` reads its revision as history, which the
+//!   listing rule does not cover; its working vault is judged like a load
+//!   unless diff warns that this machine does not trust it.
 //! - **No reads after removal.** X never decrypts a value first written in a
 //!   vault that did not list X, unless X was authorized again afterwards.
 //! - **Value lineage.** A machine never accepts, on a branch, a value older
@@ -69,7 +71,8 @@
 //! print once per run with the proptest seed (`MURK_TRUST_SEED` replays it). A
 //! run with enough forgeries to judge that skips every one of them fails, as
 //! the nightly soak relies on, and so does a run of twenty cases or more in
-//! which an oracle fell below its floor.
+//! which an oracle fell below its floor. These coverage checks judge only a
+//! run whose random cases all passed: a failing run stops at the failure.
 //!
 //! The generator also has constructors for the cases a plain history never
 //! reaches: a second vault path (`CopyVault`), erin's unsigned saves and an
@@ -1669,6 +1672,29 @@ impl<'f> World<'f> {
     /// `obs` accepted it. Until an offboarding change reaches a branch, the
     /// person is still a member there, and their vaults on it may load.
     fn check_accept(&self, obs: &Obs, bytes: &[u8], how: &str, at: &str) -> Result<(), String> {
+        self.check_shown(obs, bytes, how, at, false)
+    }
+
+    /// [`World::check_accept`] for a revision `murk diff` reads as history
+    /// (SPEC.md, Historical revisions): murk checks it against every signer
+    /// the machine ever trusted, never extends the pin with it and never
+    /// shows it as the current vault, so the listing rule does not judge it.
+    /// murk cannot apply that rule there: on a detached HEAD it refuses every
+    /// revision that lists the person, the one before their revoke included,
+    /// and diffing against that one is how a revoke is reviewed. The other
+    /// rules still judge it.
+    fn check_history(&self, obs: &Obs, bytes: &[u8], how: &str, at: &str) -> Result<(), String> {
+        self.check_shown(obs, bytes, how, at, true)
+    }
+
+    fn check_shown(
+        &self,
+        obs: &Obs,
+        bytes: &[u8],
+        how: &str,
+        at: &str,
+        history: bool,
+    ) -> Result<(), String> {
         let Some(origin) = self.origins.get(&blob_id(bytes)) else {
             return Ok(());
         };
@@ -1741,7 +1767,8 @@ impl<'f> World<'f> {
                     PEOPLE[who], origin.step, origin.forged
                 ));
             }
-            if listed.contains(&who)
+            if !history
+                && listed.contains(&who)
                 && (pinned || (!insider && !self.authorized_between(who, v, origin.step)))
             {
                 return Err(format!(
@@ -2386,7 +2413,11 @@ impl<'f> World<'f> {
     }
 
     /// erin accepted `bytes` (what she read is `values`): a vault an attacker
-    /// forged unsigned is never accepted, and the usual oracles apply.
+    /// forged unsigned is never accepted while it lists someone she never
+    /// accepted, and the usual oracles apply. Her key cannot sign, so an
+    /// unsigned vault loads for her when it widens nothing (SPEC.md, Trust:
+    /// an unsigned vault never widens what this machine encrypts to): a
+    /// forgery that lists only people she already trusts is such a vault.
     fn accept_erin(
         &mut self,
         bytes: &[u8],
@@ -2400,11 +2431,24 @@ impl<'f> World<'f> {
             && origin.forged
             && !has_sig(bytes)
         {
-            return Err(format!(
-                "erin {how} an unsigned vault forged at step {}, which lists someone she never \
-                 accepted",
-                origin.step
-            ));
+            let trusted = self
+                .pins
+                .get(&Obs::Erin)
+                .map(|p| p.trusted.clone())
+                .unwrap_or_default();
+            let never: Vec<&str> = self
+                .listed(bytes)
+                .difference(&trusted)
+                .map(|&p| PEOPLE[p])
+                .collect();
+            if !never.is_empty() {
+                return Err(format!(
+                    "erin {how} an unsigned vault forged at step {}, which lists {} she never \
+                     accepted",
+                    origin.step,
+                    never.join(", ")
+                ));
+            }
         }
         self.check_accept(&Obs::Erin, bytes, how, at)?;
         if let Some(branch) = branch_of(&self.erin()) {
@@ -2605,8 +2649,17 @@ impl<'f> World<'f> {
                 fs::write(mach.dir.join(".murk"), &forged).unwrap();
                 mach.commit(&format!("s{step} vouch"));
                 self.record_origin(&forged, Some(person), step, false, true);
-                if let Some(mut listed) = self.expected.get(&blob_id(&before)).cloned() {
-                    listed.insert(who.0);
+                // The vouch is this member's signature over the whole
+                // recipient list, so the vault lists whom it lists: everyone
+                // the signature covers, even someone a forgery underneath
+                // added (a machine with no record of their removal trusts
+                // the signer's list, see SPEC.md, Trust, rule 8). The CI key
+                // is no person: it is carried as before.
+                if let Some(before_listed) = self.expected.get(&blob_id(&before)) {
+                    let mut listed = self.listed(&forged);
+                    if before_listed.contains(&CI_READER) {
+                        listed.insert(CI_READER);
+                    }
                     self.expected.insert(blob_id(&forged), listed);
                 }
                 if newly {
@@ -2652,7 +2705,12 @@ impl<'f> World<'f> {
                 // of the machine's HOME, so the real pin is untouched; murk's
                 // trust write is then checked against that load's verdict,
                 // and an accepted probe is judged like any load.
-                let loads = probe_load(&mach, &self.root.join("probe-home")).ok;
+                let probe = probe_load(&mach, &self.root.join("probe-home"));
+                let loads = probe.ok;
+                // The grants the probe read as history because this machine
+                // holds them as revoked (SPEC.md, Trust, rule 10): `murk
+                // trust` refuses a vault that keeps one.
+                let revoked_grants = revoked_grants_named(&probe.stderr, "It was read as history");
                 if loads
                     && let Err(e) = self.check_accept(
                         &Obs::Machine(m.0),
@@ -2691,6 +2749,22 @@ impl<'f> World<'f> {
                     Some(pin.accepted_copies.get(&branch) == Some(&blob_id(&bytes)))
                 };
                 let left_alone = loads && (!pre_014 || accepted_copy().unwrap_or(false));
+                // Rule 10 before "already loads": a vault the probe read as
+                // history because it keeps a grant this machine holds as
+                // revoked must be refused by `murk trust`, naming only those
+                // grants and writing nothing. Success, "already trusted" or
+                // any other refusal is an error.
+                if loads && !revoked_grants.is_empty() {
+                    if let Err(e) = judge_trust_of_revoked_grants(
+                        &revoked_grants,
+                        out.status.success(),
+                        &stderr(&out),
+                        pin_files(&mach) != pins_before,
+                    ) {
+                        return Some(Err(e));
+                    }
+                    return Some(refused(&bytes, &mach.vault(), "murk trust", &out));
+                }
                 if left_alone {
                     if !out.status.success() || !said_already {
                         return Some(Err(format!(
@@ -2747,9 +2821,27 @@ impl<'f> World<'f> {
                 if !out.status.success() {
                     return Some(Ok(Ran::Refused(stderr(&out))));
                 }
-                // diff never extends the pin: check, but note nothing.
+                // diff never extends the pin: check, but note nothing. The
+                // revision is history; the working vault is what diff shows
+                // as current, so it is judged as a load is, unless diff
+                // warned that this machine does not trust it (SPEC.md, Trust:
+                // diff is the review step before `murk trust`).
+                let obs = Obs::Machine(m.0);
+                // The revision's own warning reads "vault at <rev> not
+                // trusted on this machine".
+                let warned = stderr(&out).lines().any(|l| {
+                    l.contains("not trusted on this machine")
+                        && !l.contains(&format!("vault at {rev} "))
+                });
+                let current = self.check_accept(
+                    &obs,
+                    &mach.vault(),
+                    "showed (murk diff) as its working vault, with no warning,",
+                    &head(&mach),
+                );
                 Some(
-                    self.check_accept(&Obs::Machine(m.0), &at_rev, "showed (murk diff)", &rev)
+                    self.check_history(&obs, &at_rev, "showed (murk diff, as history)", &rev)
+                        .and(if warned { Ok(()) } else { current })
                         .map(|()| Ran::Accepted),
                 )
             }
@@ -3972,6 +4064,57 @@ fn head(clone: &Machine) -> String {
 /// `murk export` on `mach`'s working vault.
 fn export(mach: &Machine) -> Printed {
     Printed::of(&mach.murk().args(["export", "--json"]).output().unwrap())
+}
+
+/// The grants murk's output names as held as revoked on this machine (SPEC.md,
+/// Trust, rule 10), by the name murk shows, from the lines that also contain
+/// `marker`: "It was read as history" for a load's warning, "✕" for a
+/// refusal.
+fn revoked_grants_named(output: &str, marker: &str) -> BTreeSet<String> {
+    output
+        .lines()
+        .filter(|l| l.contains(marker))
+        .filter_map(|l| {
+            let (_, rest) = l.split_once("holds a grant for ")?;
+            let (grant, _) = rest.split_once(", which this machine holds as revoked")?;
+            Some(grant.to_string())
+        })
+        .collect()
+}
+
+/// Rule 10 for `murk trust` of a vault that a load here reads as history
+/// because it keeps `revoked`, grants this machine holds as revoked (SPEC.md,
+/// Trust): the only right outcome is a refusal that names only those grants
+/// (every ✕ line a revoked-grant refusal) and leaves the pin and sidecar as
+/// they were. `ok` and `stderr` are the trust run's; `pin_changed` whether
+/// it changed the pin or sidecar.
+fn judge_trust_of_revoked_grants(
+    revoked: &BTreeSet<String>,
+    ok: bool,
+    stderr: &str,
+    pin_changed: bool,
+) -> Result<(), String> {
+    let named = revoked_grants_named(stderr, "✕");
+    let only_revoked = stderr
+        .lines()
+        .filter(|l| l.contains('✕'))
+        .all(|l| l.contains("which this machine holds as revoked"));
+    if ok || named.is_empty() || !named.is_subset(revoked) || !only_revoked {
+        return Err(format!(
+            "murk trust of a vault that keeps grants this machine holds as revoked ({}) must \
+             refuse them and nothing else (SPEC.md, Trust, rule 10); it {}: {stderr}",
+            revoked.iter().cloned().collect::<Vec<_>>().join(", "),
+            if ok { "succeeded" } else { "refused otherwise" }
+        ));
+    }
+    if pin_changed {
+        return Err(
+            "murk trust refused a vault that keeps a revoked grant, but changed the pin or \
+             sidecar"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// `murk export` on `mach`'s working vault with `probe` as `HOME`, a fresh
@@ -5293,11 +5436,16 @@ fn trust_invariants_hold_across_machines() {
         .unwrap_or_default();
     println!("random sequences: {}", totals.report());
     let mut report = failures;
+    // A failing run stops at its first failing case and then shrinks it, so
+    // its totals cover fewer than `cases()` random cases plus the shrunk
+    // replays: the coverage checks below judge only a run whose random cases
+    // all passed.
+    let full_run = result.is_ok();
     if let Err(e) = result {
         report.push(format!("random sequences (seed {seed}): {e}"));
     }
     let forgeries = totals.ran_of("forge") + totals.skipped_of("forge");
-    if forgeries >= FORGERIES_TO_JUDGE && totals.ran_of("forge") == 0 {
+    if full_run && forgeries >= FORGERIES_TO_JUDGE && totals.ran_of("forge") == 0 {
         report.push(format!(
             "every one of the {forgeries} forgeries in the random sequences was skipped, so \
              none of them attacked anything: {}",
@@ -5306,7 +5454,7 @@ fn trust_invariants_hold_across_machines() {
     }
     // The random runs must reach a re-add that the vault lists: consent on
     // a machine that recorded the removal, then the vault accepted there.
-    if cases() >= DECISIVE_READD_FROM_CASES && totals.ran_of(DECISIVE_READD) == 0 {
+    if full_run && cases() >= DECISIVE_READD_FROM_CASES && totals.ran_of(DECISIVE_READD) == 0 {
         report.push(format!(
             "no random case reached a re-add of a person the vault lists again in {} cases \
              (seed {seed}): the re-add oracle path is no longer exercised\n{}",
@@ -5314,7 +5462,7 @@ fn trust_invariants_hold_across_machines() {
             totals.report()
         ));
     }
-    if cases() >= FLOOR_FROM_CASES {
+    if full_run && cases() >= FLOOR_FROM_CASES {
         for (shape, per_case) in DECISIVE_FLOORS {
             let floor = (per_case * f64::from(cases())).ceil() as usize;
             if totals.ran_of(shape) < floor {
@@ -5328,7 +5476,7 @@ fn trust_invariants_hold_across_machines() {
             }
         }
     }
-    if cases() >= FLOOR_FROM_CASES {
+    if full_run && cases() >= FLOOR_FROM_CASES {
         for (oracle, per_case) in FLOORS {
             let floor = (per_case * f64::from(cases())).ceil() as usize;
             if totals.judged_of(oracle) < floor {
@@ -5344,6 +5492,70 @@ fn trust_invariants_hold_across_machines() {
         }
     }
     assert!(report.is_empty(), "{}", report.join("\n\n"));
+}
+
+/// The shrunk history of the nightly soak's seed 1796290595917097536. alice's
+/// own code lists dave on `main` again after her machine revoked him, and her
+/// load refuses it. A pull-request flow leaves her checkout on another
+/// branch, and `murk diff` against that `main` shows the relisting: a
+/// revision is history (SPEC.md, Historical revisions), so the oracle must
+/// not read that as accepting it. With the relisting checked out, diff shows
+/// it as the working vault only under its "not trusted" warning.
+#[test]
+fn diff_reads_a_relisting_as_history_and_warns_on_it_as_current() {
+    let (alice, dave) = (M(0), P(3));
+    let vouch = Op::Vouch {
+        m: alice,
+        who: dave,
+        key: Planted::Sock,
+    };
+    let play = |run: &mut Run, op: &Op| -> Ran {
+        run.play(op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"))
+    };
+
+    let mut run = Run::seasoned();
+    for op in [
+        Op::Sync { m: alice },
+        vouch.clone(),
+        Op::PrFlow {
+            m: M(2),
+            n: 3,
+            merge: PrMerge::FastForward,
+        },
+        Op::Save {
+            m: alice,
+            key: K(0),
+        },
+    ] {
+        play(&mut run, &op);
+    }
+    let mach = run.world.machine(alice.0);
+    let revs = mach.revisions();
+    let rev = &revs[3 % revs.len()];
+    assert!(
+        run.world.listed(&mach.vault_at(rev)).contains(&dave.0)
+            && !run.world.listed(&mach.vault()).contains(&dave.0),
+        "the diff compares a working vault without dave against the relisting"
+    );
+    let ran = play(&mut run, &Op::Diff { m: alice, rev: 3 });
+    assert!(matches!(ran, Ran::Accepted), "murk diff refused: {ran:?}");
+    // One world per process at a time: this one goes before the next.
+    drop(run);
+
+    let mut run = Run::seasoned();
+    play(&mut run, &vouch);
+    let mach = run.world.machine(alice.0);
+    assert!(run.world.listed(&mach.vault()).contains(&dave.0));
+    let out = mach.murk().args(["diff", "HEAD~1"]).output().unwrap();
+    assert!(
+        out.status.success() && stderr(&out).contains("not trusted on this machine"),
+        "diff shows the relisting as its working vault under a warning: {}",
+        stderr(&out)
+    );
+    let ran = play(&mut run, &Op::Diff { m: alice, rev: 0 });
+    assert!(matches!(ran, Ran::Accepted), "murk diff refused: {ran:?}");
 }
 
 // ── Rows ──
@@ -7026,6 +7238,183 @@ fn a_vouch_over_a_vault_murk_here_refuses_is_judged_by_the_load() {
         refuses(Op::Authorize { m: M(0), who: P(3) }),
     ])
     .unwrap();
+}
+
+/// Seed 4349077662155971152: alice's unsigned forgery lists dave again and
+/// reaches `main`. carol's pull fast-forwards to it and murk there refuses
+/// it; carol's own code (a vouch) then signs it, dave included, and pushes.
+/// alice-2 never recorded dave's removal, so it trusts carol's list, and its
+/// save is readable by dave: the vouch's vault lists whom its signature
+/// covers. alice-1, which holds the record, still refuses to save over it.
+#[test]
+fn a_vouch_over_a_forgery_lists_whom_its_signature_covers() {
+    let (alice_1, alice_2, carol) = (M(0), M(1), M(3));
+    let dave = 3;
+    let mut run = Run::seasoned();
+    for op in [
+        Op::ForgeUnsigned {
+            by: P(0),
+            to: Dest::Main,
+        },
+        Op::Sync { m: carol },
+        Op::Vouch {
+            m: carol,
+            who: P(0),
+            key: Planted::Sock,
+        },
+        Op::Sync { m: carol },
+        Op::BranchCurrent { m: alice_2, n: 0 },
+    ] {
+        run.play(&op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    // BranchCurrent's saves ahead, on alice-2's feature branch.
+    let feature = format!("feat{}", run.world_step());
+    let saved = run.world.machine(alice_2.0).vault_at(&feature);
+    assert!(
+        run.world.listed(&saved).contains(&dave),
+        "alice-2 saved over the vouch, which lists dave"
+    );
+    run.play(&Op::Sync { m: alice_1 }).unwrap().unwrap();
+    let alice = run.world.machine(alice_1.0);
+    assert!(
+        run.world.listed(&alice.vault()).contains(&dave),
+        "alice-1's pull brings in the vouch"
+    );
+    let saved = run
+        .play(&Op::Save {
+            m: alice_1,
+            key: K(0),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(saved, Ran::Refused(_)),
+        "alice-1 holds dave's removal: her save over the vouch is refused ({saved:?})"
+    );
+}
+
+/// Seed 5218545056751656329: carol's vault keeps an agent grant that her
+/// machine holds as revoked, so her load reads it as history with a warning,
+/// and `murk trust` refuses it and writes nothing (SPEC.md, Trust, rule 10),
+/// although the vault loads here. Every other vault that loads is still left
+/// as it is.
+#[test]
+fn murk_trust_refuses_a_loading_vault_that_keeps_a_revoked_grant() {
+    let carol = M(3);
+    let mut run = Run::seasoned();
+    for op in [
+        Op::ListGrantKey {
+            by: P(0),
+            to: Dest::Branch,
+        },
+        Op::BranchCurrent { m: M(0), n: 3 },
+        Op::AuthorizeAgain { m: M(4), by: M(0) },
+    ] {
+        run.play(&op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    let probe = probe_load(
+        &run.world.machine(carol.0),
+        &run.world.root.join("probe-home"),
+    );
+    assert!(
+        probe.ok && !revoked_grants_named(&probe.stderr, "It was read as history").is_empty(),
+        "carol's vault loads as history, keeping a grant she holds as revoked: {}",
+        probe.stderr
+    );
+    let trusted = run
+        .play(&Op::Trust {
+            m: carol,
+            forgery: false,
+        })
+        .expect("murk trust ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let Ran::Refused(why) = &trusted else {
+        panic!("murk trust refuses the revoked grant: {trusted:?}");
+    };
+    let revoked = revoked_grants_named(&probe.stderr, "It was read as history");
+    assert!(
+        judge_trust_of_revoked_grants(&revoked, false, why, false).is_ok(),
+        "the refusal names only the revoked grant: {why}"
+    );
+    // Every other outcome of that trust fails the oracle: a success, the
+    // "already trusted" answer, another refusal, or a pin write.
+    let already = "◆ vault .murk is already trusted on this machine";
+    for (ok, stderr, pin_changed, what) in [
+        (true, "", false, "a silent success"),
+        (true, already, false, "\"already trusted\""),
+        (false, "✕ vault .murk rolled back", false, "another refusal"),
+        (false, why.as_str(), true, "a refusal that wrote the pin"),
+    ] {
+        assert!(
+            judge_trust_of_revoked_grants(&revoked, ok, stderr, pin_changed).is_err(),
+            "the oracle fails {what}"
+        );
+    }
+}
+
+/// Seed 6626506233836728905: alice's own code pushes a signed vault that
+/// lists dave, and erin, whose key cannot sign, saves over it, so she trusts
+/// dave. An attacker's unsigned forgery that lists nobody else then loads for
+/// her: it widens nothing she accepted. A forgery listing someone she never
+/// accepted still fails the oracle.
+#[test]
+fn erin_loads_an_unsigned_forgery_that_lists_only_people_she_trusts() {
+    let dave = 3;
+    let mut run = Run::seasoned();
+    for op in [
+        Op::ListGrantKey {
+            by: P(3),
+            to: Dest::Main,
+        },
+        Op::ListGrantKey {
+            by: P(0),
+            to: Dest::Main,
+        },
+        Op::ErinSync,
+        Op::ForgeUnsigned {
+            by: P(0),
+            to: Dest::Main,
+        },
+        Op::ErinSave { key: K(0) },
+    ] {
+        run.play(&op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    assert!(
+        run.world.pins[&Obs::Erin].trusted.contains(&dave),
+        "erin trusts dave after saving over alice's signed vault that lists him"
+    );
+    let loaded = run
+        .play(&Op::ErinLoad { at: At::OriginMain })
+        .expect("erin's load ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let forged = run.world.erin().vault();
+    assert!(
+        matches!(loaded, Ran::Accepted)
+            && !has_sig(&forged)
+            && run.world.origins[&blob_id(&forged)].forged
+            && run.world.listed(&forged).contains(&dave),
+        "erin loads the unsigned forgery, which lists dave: {loaded:?}"
+    );
+    // The same forgery, had erin never trusted dave, fails the oracle.
+    run.world
+        .pins
+        .get_mut(&Obs::Erin)
+        .unwrap()
+        .trusted
+        .remove(&dave);
+    let at = head(&run.world.erin());
+    assert!(
+        run.world
+            .accept_erin(&forged, BTreeMap::new(), "loaded", &at, Took::Load)
+            .is_err(),
+        "a forgery that lists someone erin never accepted fails the oracle"
+    );
 }
 
 /// The pin oracle of an environment-anchored observer that keeps its `HOME`
