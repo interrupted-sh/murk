@@ -4593,6 +4593,41 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_anchor_never_carries_an_entry_a_non_member_bound_for_a_group_member() {
+        // A grant minted here anchors on the pinned signers' keys. X is in
+        // prod, and the only key pinned for X is the one A, who is not in
+        // prod, bound. Whether the pin still holds that entry (written before
+        // the rule) or a load dropped it, the anchor must not name X under
+        // A's key, or the grant would take a vault A signs as X for X's.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (bound, vk_a, vk_p, _) = bound_before_joining();
+        let mut stale = bound.clone();
+        stale.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut add = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        add.groups = prod(&[P, N, X]);
+        let loaded = accepted_pin(&add.loaded(), Some(&bound), false);
+
+        let mut forged = vault(&[A, P, N, X], 4);
+        let message = crate::signature::signing_message_v2(&forged);
+        forged.sig = Some(types::VaultSignature {
+            signer: X.into(),
+            v: crate::signature::SIGNED_VIEW_VERSION,
+            sig: crate::signing::age_signing_key(&[1u8; 32]).sign(&message),
+        });
+        for pin in [&stale, &loaded] {
+            let anchor = with_pin(path, pin, || pinned_trusted_signers(path)).unwrap();
+            assert_eq!(anchor.get(A), Some(&Some(vk_a.clone())));
+            assert_eq!(anchor.get(X), None, "{anchor:?}");
+            assert_eq!(
+                verify_anchored(&forged, &anchor),
+                Err(Refusal::UntrustedSigner { signer: X.into() })
+            );
+        }
+    }
+
+    #[test]
     fn env_signers_pin_the_verifying_key_of_age_signers() {
         let (vk_a, vk_b) = vks();
         let c = Case::new(&[A], 1, A).with_vk(&vk_a);
