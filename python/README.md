@@ -192,6 +192,12 @@ From 0.14.1, the message also names the binding and the versions it supports. Fo
 vault parse error: unsupported vault version: 99.0. murk-secrets python binding 0.14.1 supports vault versions 2.x and 3.x
 ```
 
+From 0.15.4, a vault whose major version is above 3, such as 4.0, is reported as written by a newer murk. A 0.15.4 binding says:
+
+```text
+vault parse error: this vault was written by a newer murk: vault version 4.0. murk-secrets python binding 0.15.4 supports vault versions 2.x and 3.x. Upgrade murk to read it
+```
+
 ## Requirements
 
 Python 3.9 or later, the murk CLI, a `.murk` vault in your project and a key (see [Key lookup](#key-lookup)).

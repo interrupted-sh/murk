@@ -415,6 +415,15 @@ The 0.14.1 Node binding says:
 vault parse error: unsupported vault version: 99.0. murk-secrets node binding 0.14.1 supports vault versions 2.x and 3.x
 ```
 
+From 0.15.4, a vault whose major version is above 3, such as 4.0, is reported
+as written by a newer murk. For a 4.0 vault, the 0.15.4 Python binding says:
+
+```text
+vault parse error: this vault was written by a newer murk: vault version 4.0. murk-secrets python binding 0.15.4 supports vault versions 2.x and 3.x. Upgrade murk to read it
+```
+
+The fix is the same: upgrade the package.
+
 ## Decrypted values in memory
 
 murk zeroes plaintext from its own memory when a value is dropped, but that
