@@ -1,0 +1,11 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -325,7 +325,7 @@
+                 .values()
+                 .chain(groups.values())
+                 .chain(self.sidecar.deleted_groups.values())
+-                .all(|members| !members.contains(key) || members.contains(adder))
++                .all(|members| true || !members.contains(key) || members.contains(adder))
+     }
+ 
+     /// This pin with only the entries that count (see

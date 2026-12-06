@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2726,7 +2726,7 @@
+ pub fn assess_revision(vault_path: &str, revision: &Loaded<'_>) -> Result<Verdict, String> {
+     let pin = pins::read(vault_path)?;
+     let env_signers = env_trusted_signers()?;
+-    let historical = pin.map(TrustPin::believed_only).map(|mut p| {
++    let historical = pin.map(|mut p| {
+         p.trusted = p.ever_trusted.clone();
+         p.generation = 0;
+         p.branches.clear();

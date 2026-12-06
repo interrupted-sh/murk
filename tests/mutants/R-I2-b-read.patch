@@ -1,0 +1,13 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -267,9 +267,7 @@
+         if !self.added_by.contains_key(key) {
+             return Some(vk);
+         }
+-        self.believed_keys(&BTreeMap::new())
+-            .contains(key)
+-            .then_some(vk)
++        Some(vk)
+     }
+ 
+     /// The recipients whose pinned verifying key counts. An entry with no

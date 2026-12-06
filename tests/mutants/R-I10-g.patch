@@ -12,7 +12,7 @@
 @@ -2336,6 +2336,8 @@
          }));
      }
-     let judged = pin.map(|mut p| {
+     let judged = pin.map(TrustPin::believed_only).map(|mut p| {
 +        p.trusted = p.ever_trusted.clone();
 +        p.removed.clear();
          p.generation = 0;
