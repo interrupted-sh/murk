@@ -182,6 +182,7 @@ fn mark_revoked(v: &mut Vault4, name: &str) {
         entry.set("revoked_at", stamp);
     } else if let Some(schema) = v.json.get_mut("schema") {
         let mut entry = Json::obj();
+        entry.set("description", Json::str(""));
         entry.set("revoked_at", stamp);
         schema.set(name, entry);
     }

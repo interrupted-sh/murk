@@ -72,8 +72,16 @@ mod rows_format;
 mod rows_properties;
 #[path = "pq_invariants/rows_registry.rs"]
 mod rows_registry;
+#[path = "pq_invariants/rows_strict.rs"]
+mod rows_strict;
 #[path = "pq_invariants/rows_trust.rs"]
 mod rows_trust;
+#[path = "pq_invariants/rows_trustfiles.rs"]
+mod rows_trustfiles;
+#[path = "pq_invariants/selfcheck.rs"]
+mod selfcheck;
+#[path = "pq_invariants/strict.rs"]
+mod strict;
 #[path = "pq_invariants/vault4.rs"]
 mod vault4;
 #[path = "pq_invariants/world.rs"]

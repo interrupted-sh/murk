@@ -9,8 +9,8 @@
 //! it stops at `murk init --pq` and reports that it did not reach its
 //! decisive step. A removal's durable state is read from the trust files
 //! under the names SPEC.md gives them: the pin's `removed`, the sidecar's
-//! `removals` and the pending removals of `<hash>.pq.json` (see
-//! [`super::driver::PqRecords`]).
+//! `removals` and the pending removals of `<hash>.kind.json` (see
+//! [`super::driver::KindRecord`]).
 //!
 //! The own-removal rows share one scene (see `own_scene`): alice's machine
 //! removes carol on a branch, consents to carol on `main` with `murk trust
@@ -67,7 +67,7 @@ fn target_committed(p: &mut Probe, m: &Machine, fp: &str, when: &str) {
     );
     p.target(
         !pending_removal(m, fp),
-        format!("{when}: <hash>.pq.json holds no pending removal of carol"),
+        format!("{when}: <hash>.kind.json holds no pending removal of carol"),
     );
 }
 
@@ -249,9 +249,9 @@ fn stop_arm(id: &str, at: StopAt) {
         p.reached();
         let read = driver::load(alice);
         p.target(
-            left,
+            left == (at != StopAt::PendingCleared),
             format!(
-                "the stop after {} left carol's pending removal in <hash>.pq.json",
+                "the stop after {} left carol's pending removal in <hash>.kind.json exactly when step 4 had not run",
                 at.name()
             ),
         );
@@ -297,7 +297,7 @@ fn row_pq_t_own_removals_stop_rename() {
 /// SPEC.md line 1298: the save "stops … after the `<hash>.pq.json` write".
 /// The pairs and epochs are recorded and the pending record is still there.
 ///
-/// Mutant: drop the pending record in the `<hash>.pq.json` write of step 3
+/// Mutant: drop the pending record from `<hash>.kind.json` in step 3
 /// (before the sidecar holds the removal).
 #[test]
 fn row_pq_t_own_removals_stop_pq_json() {
@@ -322,6 +322,20 @@ fn row_pq_t_own_removals_stop_sidecar() {
 #[test]
 fn row_pq_t_own_removals_stop_pin() {
     stop_arm("PQ-T-own-removals:stop-pin", StopAt::Pin);
+}
+
+/// SPEC.md line 1384: the save "stops … after the pending record is
+/// cleared" (the `pending-cleared` point of line 1415): every step ran, the
+/// removal is recorded and the next read refuses the stale fork.
+///
+/// Mutant: clear the pending record in step 4 before the pin holds the
+/// removal (write `<hash>.kind.json` without it in step 3).
+#[test]
+fn row_pq_t_own_removals_stop_pending_cleared() {
+    stop_arm(
+        "PQ-T-own-removals:stop-pending-cleared",
+        StopAt::PendingCleared,
+    );
 }
 
 /// SPEC.md line 1298: "and when the next command runs in another worktree of
@@ -519,7 +533,7 @@ fn row_pq_t_own_removals_readd_clears_pending() {
         );
         p.target(
             !pending_removal(alice, &s.c),
-            "<hash>.pq.json holds no pending removal of carol",
+            "<hash>.kind.json holds no pending removal of carol",
         );
         p.target(
             !pin_names(alice, "removed", &s.c),
@@ -1010,7 +1024,9 @@ fn row_pq_t_trust_files_interrupted() {
                     oracles::p4_pairs(&before, r).is_empty()
                         && before.epochs.iter().all(|e| r.epochs.contains(e))
                         && oracles::p9_from_published(r, &published, &a_key).is_empty()
-                        && r.pending_removals.is_empty()
+                        && driver::kind_record(alice)
+                            .and_then(Result::ok)
+                            .is_some_and(|k| k.pending_removals.is_empty())
                 }),
                 format!("{when}: no earlier pair or epoch is lost, and the records hold only what published vaults carry"),
             );

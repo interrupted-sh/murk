@@ -141,14 +141,6 @@ impl Json {
             .collect()
     }
 
-    /// The keys and values of an object, in order, to change in place.
-    pub fn entries_mut(&mut self) -> &mut [(String, Json)] {
-        match self {
-            Self::Obj(fields) => fields,
-            _ => &mut [],
-        }
-    }
-
     /// Sort an object's keys, as a serialized `BTreeMap` has them.
     pub fn sort_keys(&mut self) {
         if let Self::Obj(fields) = self {

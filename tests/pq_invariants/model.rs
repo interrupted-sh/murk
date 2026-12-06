@@ -286,7 +286,19 @@ impl Case {
                     self.step
                 )));
             };
-            let found = oracles::state(&v, &bytes, &self.w.key(n), &known, &grants);
+            let mut found = oracles::state(&v, &bytes, &self.w.key(n), &known, &grants);
+            match (driver::pq_records_checked(m), v.meta(&self.w.key(n))) {
+                (Some(Err(e)), _) => {
+                    found.push(format!("its <hash>.pq.json breaks the grammar: {e}"))
+                }
+                (Some(Ok(records)), Some(meta)) => {
+                    found.extend(oracles::p9_epoch_hashes(&records, &v, &meta));
+                }
+                _ => {}
+            }
+            if let Some(Err(e)) = driver::kind_record(m) {
+                found.push(format!("its <hash>.kind.json breaks the grammar: {e}"));
+            }
             if !found.is_empty() {
                 return Err(fail(format!(
                     "step {}: {n} accepts a vault that breaks: {found:?}",

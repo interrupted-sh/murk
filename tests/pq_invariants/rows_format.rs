@@ -1211,29 +1211,6 @@ fn row_pq_t_pq_only_save() {
 
 // ── Kinds and versions ──
 
-/// A murk 3.x vault written by murk itself (`murk init` with a legacy key),
-/// re-numbered to `vault_id`, `generation` and `vault_name`, its MAC and
-/// signature in order again: the file a legacy key's holder writes for an
-/// id taken from a 4.0 vault. Returns the bytes.
-fn legacy_vault_with_id(
-    vault_id: &str,
-    generation: u64,
-    vault_name: &str,
-) -> Result<Vec<u8>, String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let (secret, _) = crate::common::init_vault(dir.path());
-    let path = dir.path().join("test.murk");
-    let path_text = path.to_str().ok_or("a path that is text")?;
-    let mut vault = murk_cli::read_vault(path_text).map_err(|e| e.to_string())?;
-    vault.vault_id = vault_id.to_string();
-    vault.generation = generation;
-    vault.vault_name = vault_name.to_string();
-    let identity = murk_cli::crypto::parse_identity(&secret).map_err(|e| e.to_string())?;
-    crate::common::forgery::reseal(&mut vault, &identity);
-    murk_cli::vault::write(&path, &vault).map_err(|e| e.to_string())?;
-    fs::read(&path).map_err(|e| e.to_string())
-}
-
 /// The version a vault file's header names.
 fn header_version(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<serde_json::Value>(bytes)
@@ -1297,7 +1274,7 @@ fn row_pq_t_kinds_downgrade() {
             "bob's machine records the vault as 4.0 in <hash>.pq.json",
         )?;
         let id = w.vault("bob")?.vault_id().ok_or("the vault has an id")?;
-        let legacy = legacy_vault_with_id(&vault4::to_hex(&id), 5000, ".murk")?;
+        let legacy = forge::legacy_vault_with_id(&vault4::to_hex(&id), 5000, ".murk")?;
         p.require(
             header_version(&legacy).is_some_and(|v| v.starts_with("3.")),
             "the file at the id is a 3.x vault",
@@ -1436,7 +1413,7 @@ fn row_pq_t_kinds_oldpin() {
             driver::pin_json(bob),
         );
         let id = w.vault("bob")?.vault_id().ok_or("the vault has an id")?;
-        let legacy = legacy_vault_with_id(&vault4::to_hex(&id), 5000, ".murk")?;
+        let legacy = forge::legacy_vault_with_id(&vault4::to_hex(&id), 5000, ".murk")?;
         let vault = bob.vault();
         driver::rewrite_pin_as_0_15(bob)?;
         p.require(driver::pin_json(bob) != pin, "murk 0.15.3 changed the pin")?;
@@ -2194,7 +2171,7 @@ fn oversize_forgery_is_over_the_limit_and_opens() -> Result<(), String> {
 #[test]
 fn legacy_fixture_is_a_3x_vault_at_the_given_id() -> Result<(), String> {
     let id = "0123456789abcdef0123456789abcdef";
-    let bytes = legacy_vault_with_id(id, 5000, ".murk")?;
+    let bytes = forge::legacy_vault_with_id(id, 5000, ".murk")?;
     let v: murk_cli::types::Vault = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     assert!(v.version.starts_with("3."));
     assert_eq!(

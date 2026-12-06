@@ -273,14 +273,29 @@ pub fn bundle_from_parts(recipient: &str, vk: &[u8], sig: &[u8]) -> String {
     format!("{BUNDLE_PREFIX}{}", STANDARD.encode(body))
 }
 
-/// A bundle's recipient string, verifying key and signature.
+/// The length of an ML-DSA-44 signature.
+pub const SIG_LEN: usize = 2420;
+
+/// A bundle's recipient string, verifying key and signature. The line is
+/// taken with or without one final LF or CRLF, and nothing else around it
+/// (SPEC.md, Authorizing a member); the body is canonical padded base64 of
+/// the length-prefixed recipient, the 1,312-byte key and the 2,420-byte
+/// signature, with nothing after them.
 pub fn parse_bundle(line: &str) -> Option<(String, Vec<u8>, Vec<u8>)> {
-    let body = STANDARD
-        .decode(line.trim().strip_prefix(BUNDLE_PREFIX)?)
-        .ok()?;
+    let line = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line);
+    let b64 = line.strip_prefix(BUNDLE_PREFIX)?;
+    let body = STANDARD.decode(b64).ok()?;
+    if STANDARD.encode(&body) != b64 {
+        return None;
+    }
     let len = usize::try_from(u64::from_be_bytes(body.get(..8)?.try_into().ok()?)).ok()?;
-    let recipient = String::from_utf8(body.get(8..8 + len)?.to_vec()).ok()?;
-    let vk = body.get(8 + len..8 + len + VK_LEN)?.to_vec();
-    let sig = body.get(8 + len + VK_LEN..)?.to_vec();
-    Some((recipient, vk, sig))
+    let key_at = 8usize.checked_add(len)?;
+    let sig_at = key_at.checked_add(VK_LEN)?;
+    let recipient = String::from_utf8(body.get(8..key_at)?.to_vec()).ok()?;
+    let vk = body.get(key_at..sig_at)?.to_vec();
+    let sig = body.get(sig_at..)?.to_vec();
+    (sig.len() == SIG_LEN).then_some((recipient, vk, sig))
 }

@@ -608,7 +608,9 @@ pub fn p12_size(bytes: &[u8], what: &str) -> Violations {
     }
 }
 
-/// The oracles that judge one file on its own: 1, 7 (epochs), 10, 11 and 12.
+/// The oracles that judge one file on its own: 1, 7 (epochs), 10, 11 and
+/// 12, and the strict reader grammar (SPEC.md, Encodings) for the file and
+/// its meta plaintext: a file murk accepts or writes passes it.
 pub fn state(
     v: &Vault4,
     bytes: &[u8],
@@ -623,5 +625,58 @@ pub fn state(
         out.extend(p11_stanzas(v, &meta));
     }
     out.extend(p12_size(bytes, "a write"));
+    out.extend(strict_file(v, bytes, insider));
     out
+}
+
+/// The strict reader grammar on a vault file and on its meta plaintext as
+/// `insider` reads it.
+pub fn strict_file(v: &Vault4, bytes: &[u8], insider: &Member) -> Violations {
+    let mut out = Vec::new();
+    if let Err(e) = super::strict::check_vault(bytes) {
+        out.push(format!("the file breaks the strict grammar: {e}"));
+    }
+    let place = Place::Sealed(Aud::Shared, Slot::Meta);
+    let plain = v
+        .json
+        .get("meta")
+        .and_then(super::json::Json::as_str)
+        .and_then(vault4::unb64)
+        .and_then(|blob| v.open_as(&place, &blob, insider));
+    if let Some(plain) = plain
+        && let Err(e) = super::strict::check_meta(&plain)
+    {
+        out.push(format!("the meta breaks the strict grammar: {e}"));
+    }
+    out
+}
+
+/// Rule 5 and the members hash (SPEC.md, Encodings): every epoch `records`
+/// holds for an audience of the accepted vault `v` carries the hash of that
+/// audience's members in `v`.
+pub fn p9_epoch_hashes(records: &PqRecords, v: &Vault4, meta: &Meta) -> Violations {
+    v.envelopes()
+        .iter()
+        .filter_map(|(aud, epoch, _)| {
+            let hex = vault4::to_hex(epoch);
+            let rec = records.epochs.iter().find(|e| e.epoch == hex)?;
+            let label = match aud {
+                Aud::Shared => "shared".to_string(),
+                Aud::Group(g) => format!("group:{g}"),
+                Aud::Private(_) => return None,
+            };
+            let members: Vec<Fp> = v
+                .audience_members(aud, meta)
+                .iter()
+                .filter_map(|f| Fp::parse(f))
+                .collect();
+            let want = vault4::members_hash(&members);
+            (rec.audience != label || rec.members_hash != want).then(|| {
+                format!(
+                    "epoch {hex} is recorded for {} with members hash {}, not {label} with {want}",
+                    rec.audience, rec.members_hash
+                )
+            })
+        })
+        .collect()
 }

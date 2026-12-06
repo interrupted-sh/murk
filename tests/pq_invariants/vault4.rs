@@ -135,20 +135,21 @@ pub fn binding(
     out
 }
 
-/// The length of the binding at the start of a direct seal's plaintext.
-fn binding_len(plain: &[u8]) -> Option<usize> {
+/// The length of the binding at the start of a direct seal's plaintext, or
+/// `None` when its length fields do not fit the plaintext. Every addition
+/// of a 64-bit length is checked.
+pub fn binding_len(plain: &[u8]) -> Option<usize> {
     let mut at = SEAL_TAG.len() + 1 + 1 + 16 + 1;
     let field = |at: &mut usize| -> Option<()> {
-        let len = usize::try_from(u64::from_be_bytes(
-            plain.get(*at..*at + 8)?.try_into().ok()?,
-        ))
-        .ok()?;
-        *at += 8 + len;
+        let end = at.checked_add(8)?;
+        let len =
+            usize::try_from(u64::from_be_bytes(plain.get(*at..end)?.try_into().ok()?)).ok()?;
+        *at = end.checked_add(len)?;
         (*at <= plain.len()).then_some(())
     };
     field(&mut at)?; // audience name
     field(&mut at)?; // epoch
-    at += 1; // slot kind
+    at = at.checked_add(1)?; // slot kind
     field(&mut at)?; // secret name
     Some(at)
 }
@@ -282,16 +283,24 @@ pub struct Unwrapped {
 /// Open a wrap with `id`.
 pub fn unwrap(id: &age::pq::Identity, file: &[u8]) -> Option<Unwrapped> {
     let plain = age_decrypt(id, file)?;
+    parse_envelope(&plain)
+}
+
+/// The fields of a wrap's plaintext, with every 64-bit length addition
+/// checked.
+pub fn parse_envelope(plain: &[u8]) -> Option<Unwrapped> {
     let rest = plain
         .strip_prefix(ENVELOPE_TAG.as_bytes())?
         .strip_prefix(&[0u8])?;
     let vault_id = rest.get(..16)?.try_into().ok()?;
     let name_len = usize::try_from(u64::from_be_bytes(rest.get(17..25)?.try_into().ok()?)).ok()?;
-    let aud_end = 25 + name_len;
+    let aud_end = name_len.checked_add(25)?;
+    let epoch_end = aud_end.checked_add(16)?;
+    let key_end = epoch_end.checked_add(32)?;
     let audience = rest.get(16..aud_end)?.to_vec();
-    let epoch = rest.get(aud_end..aud_end + 16)?.try_into().ok()?;
-    let key = rest.get(aud_end + 16..aud_end + 48)?.try_into().ok()?;
-    (rest.len() == aud_end + 48).then_some(())?;
+    let epoch = rest.get(aud_end..epoch_end)?.try_into().ok()?;
+    let key = rest.get(epoch_end..key_end)?.try_into().ok()?;
+    (rest.len() == key_end).then_some(())?;
     Some(Unwrapped {
         vault_id,
         audience,
@@ -670,43 +679,24 @@ impl Vault4 {
         ))
     }
 
-    /// Put every map murk keeps as a `BTreeMap` in key order: `bindings`,
-    /// `schema`, `agents`, `envelopes.groups`, `secrets` and each secret's
-    /// `grouped` and `scoped`. The header and each secret entry keep their
-    /// struct order. A forger's edit that adds a key at the end of one of
-    /// these maps would otherwise sign a message murk never computes.
+    /// Rewrite the file as the canonical document of the signed message
+    /// (SPEC.md, Encodings, "The signed message"), with `sig` last when there
+    /// is one: what murk writes, pretty-printed.
     pub fn canonicalize(&mut self) {
-        for path in [
-            &["bindings"][..],
-            &["schema"],
-            &["agents"],
-            &["envelopes", "groups"],
-            &["secrets"],
-        ] {
-            if let Some(map) = self.json.at_mut(path) {
-                map.sort_keys();
-            }
+        let sig = self.json.get("sig").cloned();
+        let mut doc = canonical(&self.json);
+        if let Some(sig) = sig {
+            doc.set("sig", sig);
         }
-        if let Some(secrets) = self.json.get_mut("secrets") {
-            for (_, entry) in secrets.entries_mut() {
-                for field in ["grouped", "scoped"] {
-                    if let Some(map) = entry.get_mut(field) {
-                        map.sort_keys();
-                    }
-                }
-            }
-        }
+        self.json = doc;
     }
 
-    /// The signed message of view 3 (SPEC.md line 1107): the domain tag and
-    /// the parsed vault without `sig`, compact, in the order murk serializes
-    /// it (the header in its field order, maps sorted by key).
+    /// The signed message of view 3 (SPEC.md, Encodings): the domain tag and
+    /// the compact JSON of the canonical document of the vault without `sig`,
+    /// whatever order or omissions the file itself has.
     pub fn signed_message(&self) -> Vec<u8> {
-        let mut view = self.clone();
-        view.json.remove("sig");
-        view.canonicalize();
         let mut msg = SIG_V3_PREFIX.to_vec();
-        msg.extend(view.json.compact());
+        msg.extend(canonical(&self.json).compact());
         msg
     }
 
@@ -827,4 +817,153 @@ pub fn opens_with_retained(vault: &Vault4, place: &Place, blob: &[u8], key: &[u8
         .is_some(),
         _ => false,
     }
+}
+
+/// The top-level fields of the signed message, in order (SPEC.md, Encodings).
+const TOP_ORDER: [&str; 14] = [
+    "version",
+    "created",
+    "vault_name",
+    "repo",
+    "vault_id",
+    "generation",
+    "recipients",
+    "bindings",
+    "schema",
+    "policy",
+    "envelopes",
+    "agents",
+    "secrets",
+    "meta",
+];
+
+/// A schema entry's fields, in 3.0's order.
+const SCHEMA_ORDER: [&str; 8] = [
+    "description",
+    "example",
+    "tags",
+    "created",
+    "updated",
+    "rotation_interval_days",
+    "expires_at",
+    "revoked_at",
+];
+
+fn is_empty(v: &Json) -> bool {
+    match v {
+        Json::Null => true,
+        Json::Str(s) => s.is_empty(),
+        Json::Arr(a) => a.is_empty(),
+        Json::Obj(o) => o.is_empty(),
+        _ => false,
+    }
+}
+
+/// A map with its keys sorted by their UTF-8 bytes, each value through `f`.
+fn sorted_map(v: &Json, f: impl Fn(&Json) -> Json) -> Json {
+    let mut fields: Vec<(String, Json)> =
+        v.entries().iter().map(|(k, x)| (k.clone(), f(x))).collect();
+    fields.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    Json::Obj(fields)
+}
+
+/// A struct with `order`'s fields that `keep` keeps, in that order.
+fn ordered(
+    v: &Json,
+    order: &[&str],
+    keep: impl Fn(&str, &Json) -> bool,
+    f: impl Fn(&str, &Json) -> Json,
+) -> Json {
+    Json::Obj(
+        order
+            .iter()
+            .filter_map(|k| {
+                v.get(k)
+                    .filter(|x| keep(k, x))
+                    .map(|x| (k.to_string(), f(k, x)))
+            })
+            .collect(),
+    )
+}
+
+/// The canonical document of the signed message of `file` (its `sig`
+/// dropped): the field order, the omissions and the sorted maps of SPEC.md's
+/// "The signed message". A field the order does not know goes last, in file
+/// order, so a forged unknown field is still signed over.
+pub fn canonical(file: &Json) -> Json {
+    let top_keep = |k: &str, x: &Json| match k {
+        "repo" | "agents" => !is_empty(x),
+        "policy" => !matches!(x, Json::Null),
+        _ => true,
+    };
+    let mut doc = ordered(file, &TOP_ORDER, top_keep, |k, x| match k {
+        "bindings" | "agents" => sorted_map(x, Json::clone),
+        "schema" => sorted_map(x, |e| {
+            ordered(
+                e,
+                &SCHEMA_ORDER,
+                |k, x| k == "description" || !is_empty(x),
+                |_, x| x.clone(),
+            )
+        }),
+        "envelopes" => ordered(
+            x,
+            &["shared", "groups"],
+            |k, g| k == "shared" || !is_empty(g),
+            |k, e| {
+                let envelope =
+                    |e: &Json| ordered(e, &["epoch", "wrap"], |_, _| true, |_, x| x.clone());
+                if k == "groups" {
+                    sorted_map(e, envelope)
+                } else {
+                    envelope(e)
+                }
+            },
+        ),
+        "secrets" => sorted_map(x, |e| {
+            let mut entry = ordered(
+                e,
+                &["shared", "scoped", "grouped"],
+                |k, x| k == "shared" || !is_empty(x),
+                |k, x| {
+                    if k == "shared" {
+                        x.clone()
+                    } else {
+                        sorted_map(x, Json::clone)
+                    }
+                },
+            );
+            if entry.get("shared").is_none() {
+                let mut with = Json::obj();
+                with.set("shared", Json::str(""));
+                for (k, v) in entry.entries() {
+                    with.set(k, v.clone());
+                }
+                entry = with;
+            }
+            entry
+        }),
+        _ => x.clone(),
+    });
+    for (k, x) in file.entries() {
+        if k != "sig" && !TOP_ORDER.contains(&k.as_str()) {
+            doc.set(k, x.clone());
+        }
+    }
+    doc
+}
+
+/// The members hash of an epoch (SPEC.md, Encodings): SHA-256 of
+/// `murk.members.v1`, a zero byte and the members' 32-byte recipient
+/// fingerprints sorted bytewise, as 64 hex characters.
+pub fn members_hash(members: &[Fp]) -> String {
+    let mut fps: Vec<[u8; 32]> = members.iter().map(|f| f.0).collect();
+    fps.sort_unstable();
+    let mut h = Sha256::new();
+    h.update(b"murk.members.v1");
+    h.update([0u8]);
+    for fp in &fps {
+        h.update(fp);
+    }
+    to_hex(&h.finalize())
 }

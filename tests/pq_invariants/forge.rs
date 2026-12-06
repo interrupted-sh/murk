@@ -130,7 +130,12 @@ impl Build {
 
         let mut agents = Json::obj();
         for (name, key, scope, issuer) in &self.grants {
-            let record = serde_json::json!({ "name": name, "scope": scope, "issuer": issuer.recipient_fp().to_string() });
+            // A grant's own record: `{"name": …, "grant": {its grants entry}}`
+            // (SPEC.md, Encodings, "The meta plaintext").
+            let mut record = Json::obj();
+            record.set("name", Json::str(name.clone()));
+            record.set("grant", grant_entry(key, scope, issuer));
+            let record = record.compact();
             let b = vault4::binding(
                 vault4::FORMAT_DIRECT,
                 &id,
@@ -138,7 +143,7 @@ impl Build {
                 None,
                 &Slot::GrantRecord,
             );
-            let blob = vault4::direct_seal(&key.recipient(), &b, record.to_string().as_bytes());
+            let blob = vault4::direct_seal(&key.recipient(), &b, &record);
             agents.set(&key.recipient_fp().to_string(), Json::str(b64(&blob)));
         }
         if !self.grants.is_empty() {
@@ -197,19 +202,42 @@ impl Build {
         // Signing puts the maps in murk's order (`Vault4::canonicalize`).
         j.set("secrets", secrets);
 
-        let meta = serde_json::json!({
-            "recipients": self.members.iter().map(|m| (m.recipient_fp().to_string(), m.name.clone())).collect::<BTreeMap<_, _>>(),
-            "groups": self.groups.iter().map(|(g, ms)| (g.clone(), ms.iter().map(|m| m.recipient_fp().to_string()).collect::<Vec<_>>())).collect::<BTreeMap<_, _>>(),
-            "grants": self.grants.iter().map(|(n, k, scope, issuer)| (n.clone(), serde_json::json!({
-                "pubkey": k.recipient_fp().to_string(),
-                "scope": scope,
-                "issued_at": "2026-12-05T00:00:00Z",
-                "expires_at": "2099-01-01T00:00:00Z",
-                "issuer": issuer.recipient_fp().to_string(),
-                "anchors": [issuer.pair_entry()],
-            }))).collect::<BTreeMap<_, _>>(),
-            "revoked_grants": {},
-        });
+        // The meta as murk writes it (SPEC.md, Encodings): `recipients`,
+        // `groups`, `grants`, `revoked_grants` in that order, maps sorted,
+        // member lists sorted, every map but `recipients` omitted when empty.
+        let mut meta = Json::obj();
+        let mut names: Vec<(String, Json)> = self
+            .members
+            .iter()
+            .map(|m| (m.recipient_fp().to_string(), Json::str(m.name.clone())))
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        meta.set("recipients", Json::Obj(names));
+        if !self.groups.is_empty() {
+            let groups = self
+                .groups
+                .iter()
+                .map(|(g, ms)| {
+                    let mut fps: Vec<String> =
+                        ms.iter().map(|m| m.recipient_fp().to_string()).collect();
+                    fps.sort();
+                    (
+                        g.clone(),
+                        Json::Arr(fps.into_iter().map(Json::str).collect()),
+                    )
+                })
+                .collect();
+            meta.set("groups", Json::Obj(groups));
+        }
+        if !self.grants.is_empty() {
+            let mut grants: Vec<(String, Json)> = self
+                .grants
+                .iter()
+                .map(|(n, k, scope, issuer)| (n.clone(), grant_entry(k, scope, issuer)))
+                .collect();
+            grants.sort_by(|a, b| a.0.cmp(&b.0));
+            meta.set("grants", Json::Obj(grants));
+        }
         let b = vault4::binding(
             vault4::FORMAT_SEALED,
             &id,
@@ -217,12 +245,30 @@ impl Build {
             Some(&shared_epoch),
             &Slot::Meta,
         );
-        let blob = vault4::seal(&shared_key, &shared_epoch, &b, meta.to_string().as_bytes());
+        let blob = vault4::seal(&shared_key, &shared_epoch, &b, &meta.compact());
         j.set("meta", Json::str(b64(&blob)));
         let mut v = Vault4 { json: j };
         v.sign(signer);
         v
     }
+}
+
+/// A grant's `grants` entry (SPEC.md, Encodings): all six fields, in the
+/// order murk writes them.
+pub fn grant_entry(key: &Member, scope: &[String], issuer: &Member) -> Json {
+    let mut scope = scope.to_vec();
+    scope.sort();
+    let mut e = Json::obj();
+    e.set("pubkey", Json::str(key.recipient_fp().to_string()));
+    e.set(
+        "scope",
+        Json::Arr(scope.into_iter().map(Json::str).collect()),
+    );
+    e.set("issued_at", Json::str("2026-12-05T00:00:00Z"));
+    e.set("expires_at", Json::str("2099-01-01T00:00:00Z"));
+    e.set("issuer", Json::str(issuer.recipient_fp().to_string()));
+    e.set("anchors", Json::Arr(vec![Json::str(issuer.pair_entry())]));
+    e
 }
 
 fn envelope(
@@ -351,4 +397,27 @@ pub fn set_place(v: &mut Vault4, place: &Place, blob: &[u8]) -> Result<(), Strin
     let field = field.to_string();
     obj.set(&field, text);
     Ok(())
+}
+
+/// A murk 3.x vault written by murk itself (`murk init` with a legacy key),
+/// re-numbered to `vault_id`, `generation` and `vault_name`, its MAC and
+/// signature in order again: the file a legacy key's holder writes for an
+/// id taken from a 4.0 vault. Returns the bytes.
+pub fn legacy_vault_with_id(
+    vault_id: &str,
+    generation: u64,
+    vault_name: &str,
+) -> Result<Vec<u8>, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (secret, _) = crate::common::init_vault(dir.path());
+    let path = dir.path().join("test.murk");
+    let path_text = path.to_str().ok_or("a path that is text")?;
+    let mut vault = murk_cli::read_vault(path_text).map_err(|e| e.to_string())?;
+    vault.vault_id = vault_id.to_string();
+    vault.generation = generation;
+    vault.vault_name = vault_name.to_string();
+    let identity = murk_cli::crypto::parse_identity(&secret).map_err(|e| e.to_string())?;
+    crate::common::forgery::reseal(&mut vault, &identity);
+    murk_cli::vault::write(&path, &vault).map_err(|e| e.to_string())?;
+    std::fs::read(&path).map_err(|e| e.to_string())
 }

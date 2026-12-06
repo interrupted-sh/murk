@@ -2127,7 +2127,9 @@ fn row_pq_p9_trust_records() {
                 format!("{label}: the removal is recorded from the first read on"),
             );
             p.target(
-                rec.as_ref().is_some_and(|r| r.pending_removals.is_empty()),
+                driver::kind_record(t.m("alice"))
+                    .and_then(Result::ok)
+                    .is_some_and(|r| r.pending_removals.is_empty()),
                 format!("{label}: the read committed the pending removal"),
             );
             t.put("alice", &old)?;
