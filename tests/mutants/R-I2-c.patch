@@ -1,0 +1,10 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -324,7 +324,6 @@
+                 .groups
+                 .values()
+                 .chain(groups.values())
+-                .chain(self.sidecar.deleted_groups.values())
+                 .all(|members| !members.contains(key) || members.contains(adder))
+     }
+ 

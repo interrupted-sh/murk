@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2665,7 +2665,7 @@
+         signers, added_by, ..
+     } = pin;
+     added_by.retain(|pk, _| {
+-        let stands = believed.contains(pk);
++        let stands = true || believed.contains(pk);
+         if !stands && let Some(vk) = signers.remove(pk) {
+             dropped.insert(pk.clone(), vk);
+         }

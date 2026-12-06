@@ -1925,7 +1925,9 @@ pub fn check_merge_side(
     changed: bool,
     upgraded: bool,
 ) -> Result<(), String> {
-    let pin = pins::read(vault_path)?;
+    // Sides are judged under the ancestor's groups: an entry this pin does
+    // not believe must not count there.
+    let pin = pins::read(vault_path)?.map(TrustPin::believed_only);
     let pre_upgrade = side.vault.vault_id.is_empty() && side.vault.generation == 0;
     let legacy = side.vault.vault_id.is_empty() || side.vault.generation == 0;
     let pin_v2 = pin.as_ref().filter(|p| p.v >= pins::PIN_VERSION);
@@ -2244,8 +2246,9 @@ pub enum Acceptance<'a> {
 /// adding it does.
 /// A registry entry for a recipient with no pinned key is pinned on the
 /// signer's word and recorded in `added_by`; when that signer leaves the
-/// trusted set the entry is dropped (see SPEC, Trust: "independently
-/// confirmed").
+/// trusted set, or is not a member of a group the recipient is in (judged
+/// against the groups before and after this vault), the entry is dropped
+/// (see SPEC, Registry entries).
 pub fn accepted_pin(
     loaded: &Loaded<'_>,
     prior: Option<&TrustPin>,
@@ -2336,9 +2339,18 @@ pub fn accepted_pin(
     let removed = pin.removed.clone();
     pin.trusted.retain(|k| !removed.contains_key(k));
 
-    pin_signing_keys(&mut pin, loaded, current);
-    if current && !older_copy {
-        replace_groups(&mut pin, canonical_groups(loaded.groups), other_vault);
+    // A vault accepted as current replaces the pinned groups: entries are
+    // judged against its groups as well as the groups as pinned before.
+    let replaces_groups = current && !older_copy;
+    let judged_groups = if replaces_groups {
+        canonical_groups(loaded.groups)
+    } else {
+        BTreeMap::new()
+    };
+    let confirms_signer = !matches!(how, Acceptance::Load);
+    pin_signing_keys(&mut pin, loaded, &judged_groups, current, confirms_signer);
+    if replaces_groups {
+        replace_groups(&mut pin, judged_groups, other_vault);
     }
     let trusted = pin.trusted.clone();
     pin.ever_trusted.extend(trusted);
@@ -2627,31 +2639,35 @@ fn replace_trusted(
     }
 }
 
-/// Update the verifying keys for an accepted vault. An entry pinned on a
-/// signer's word (`added_by`) goes when that signer is no longer trusted, so
-/// a key they bound to a teammate's name stops counting. A current acceptance
-/// then pins the signer's own key and the registry entries of the vault's
-/// trusted recipients where none is pinned — believed because the vault
-/// carrying them is accepted, and recorded as added by the signer. A pinned
-/// key is never replaced, and is kept after its owner is revoked so their old
-/// revisions still verify.
-fn pin_signing_keys(pin: &mut TrustPin, loaded: &Loaded<'_>, current: bool) {
+/// Update the verifying keys for an accepted vault. Every entry pinned on a
+/// signer's word (`added_by`) that no longer counts is dropped (see
+/// [`TrustPin::believed_keys`]), judged with `groups`, the groups of a vault
+/// that replaces the pinned ones, besides the pinned and deleted groups. So
+/// an entry goes when its adder is removed, is not a member of a group the
+/// recipient is in (or joins), or has an entry that went itself; it stays
+/// dropped until a vouch that counts or a confirmation pins a key again, and
+/// this vault never pins the same key again for it. A current acceptance then
+/// pins the signer's own key (confirmed when `confirms_signer`: `murk trust`
+/// or this machine's own save) and the registry entries of the vault's
+/// trusted recipients where none is pinned and the signer may vouch for them,
+/// recorded as added by the signer. A pinned key is never replaced, and is
+/// kept after its owner is revoked so their old revisions still verify.
+fn pin_signing_keys(
+    pin: &mut TrustPin,
+    loaded: &Loaded<'_>,
+    groups: &BTreeMap<String, BTreeSet<String>>,
+    current: bool,
+    confirms_signer: bool,
+) {
+    let believed = pin.believed_keys(groups);
+    let mut dropped: BTreeMap<String, String> = BTreeMap::new();
     let TrustPin {
-        trusted,
-        signers,
-        added_by,
-        groups: pinned_groups,
-        ..
+        signers, added_by, ..
     } = pin;
-    // Dropped here for good: the vault that removes the adder may still carry
-    // the entry (its writer vouched for it while the adder was trusted), and
-    // that must not pin it again under a new name.
-    let mut dropped = BTreeSet::new();
-    added_by.retain(|pk, adder| {
-        let stands = trusted.contains(adder);
-        if !stands {
-            signers.remove(pk);
-            dropped.insert(pk.clone());
+    added_by.retain(|pk, _| {
+        let stands = believed.contains(pk);
+        if !stands && let Some(vk) = signers.remove(pk) {
+            dropped.insert(pk.clone(), vk);
         }
         stands
     });
@@ -2662,37 +2678,36 @@ fn pin_signing_keys(pin: &mut TrustPin, loaded: &Loaded<'_>, current: bool) {
         return;
     }
     let signer = canonical_recipient(signer).into_owned();
+    let again = |pk: &str, vk: &str| dropped.get(pk).is_some_and(|d| d == vk);
     if let Some(vk) = loaded.signer_vk
-        && !dropped.contains(&signer)
+        && (confirms_signer || !again(&signer, vk))
+        && !pin.signers.contains_key(&signer)
     {
-        signers
-            .entry(signer.clone())
-            .or_insert_with(|| vk.to_string());
+        pin.signers.insert(signer.clone(), vk.to_string());
+        pin.added_by.remove(&signer);
     }
     // Binding another recipient's key lets the signer speak as them, so it
-    // must not reach further than the signer could itself: an entry for a
-    // member of a group (as pinned, or in this vault) is believed only from a
-    // member of that group. Otherwise a trusted non-member could bind a
-    // member's name to their own key, then sign as that member to change the
-    // group.
-    let groups = canonical_groups(loaded.groups);
-    let may_bind = |pk: &str| {
-        groups
-            .values()
-            .chain(pinned_groups.values())
-            .all(|members| !members.contains(pk) || members.contains(&signer))
-    };
+    // must not reach further than the signer could itself: the signer must
+    // be one who may vouch for that recipient, by the rule an entry is
+    // believed by, with this vault's groups too.
+    let believed = pin.believed_keys(groups);
+    let mut bound = Vec::new();
     for (pk, vk) in loaded.registry {
         let pk = canonical_recipient(pk).into_owned();
-        if !trusted.contains(&pk) || signers.contains_key(&pk) || dropped.contains(&pk) {
+        if !pin.trusted.contains(&pk) || pin.signers.contains_key(&pk) || again(&pk, vk) {
             continue;
         }
         if pk == signer {
-            signers.insert(pk, vk.clone());
-        } else if may_bind(&pk) {
-            signers.insert(pk.clone(), vk.clone());
-            added_by.insert(pk, signer.clone());
+            bound.push((pk, vk.clone(), None));
+        } else if pin.may_vouch(&signer, &pk, &believed, groups) {
+            bound.push((pk, vk.clone(), Some(signer.clone())));
         }
+    }
+    for (pk, vk, adder) in bound {
+        if let Some(adder) = adder {
+            pin.added_by.insert(pk.clone(), adder);
+        }
+        pin.signers.insert(pk, vk);
     }
 }
 
@@ -2711,7 +2726,7 @@ fn pin_signing_keys(pin: &mut TrustPin, loaded: &Loaded<'_>, current: bool) {
 pub fn assess_revision(vault_path: &str, revision: &Loaded<'_>) -> Result<Verdict, String> {
     let pin = pins::read(vault_path)?;
     let env_signers = env_trusted_signers()?;
-    let historical = pin.map(|mut p| {
+    let historical = pin.map(TrustPin::believed_only).map(|mut p| {
         p.trusted = p.ever_trusted.clone();
         p.generation = 0;
         p.branches.clear();
@@ -2790,7 +2805,7 @@ pub fn ancestor_verdict(
             found: id,
         }));
     }
-    let judged = pin.map(|mut p| {
+    let judged = pin.map(TrustPin::believed_only).map(|mut p| {
         p.generation = 0;
         p.branches.clear();
         p.groups.clear();
@@ -4410,6 +4425,597 @@ mod tests {
         member_pin.groups = canonical_groups(&ops(&[A, B]));
         let member_pin = accepted_pin(&by_member.loaded(), Some(&member_pin), false);
         assert_eq!(member_pin.signers.get(B), Some(&vk_b));
+    }
+
+    /// Members A, P, N and X; prod = [P, N]. P's key is confirmed, A's is
+    /// pinned on P's word, and A has bound X's name to A's own key while X
+    /// was in no group: N believed it then, from a trusted signer.
+    fn bound_before_joining() -> (TrustPin, String, String, String) {
+        let (vk_a, vk_p) = vks();
+        let vk_x = crate::signing::age_signing_key(&[3u8; 32]).verifying_key();
+        let mut start = Case::new(&[A, P, N, X], 1, P).with_vk(&vk_p);
+        start.groups = prod(&[P, N]);
+        start.registry = BTreeMap::from([(P.into(), vk_p.clone()), (A.into(), vk_a.clone())]);
+        let pin = accepted_pin(&start.loaded(), None, true);
+        let mut bind = Case::new(&[A, P, N, X], 2, A).with_vk(&vk_a);
+        bind.groups = prod(&[P, N]);
+        bind.registry = BTreeMap::from([(A.into(), vk_a.clone()), (X.into(), vk_a.clone())]);
+        assert_eq!(verdict(&bind.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&bind.loaded(), Some(&pin), false);
+        assert_eq!(pin.signers.get(X), Some(&vk_a));
+        assert_eq!(pin.added_by.get(X).map(String::as_str), Some(A));
+        (pin, vk_a, vk_p, vk_x)
+    }
+
+    const P: &str = "age1prodmember";
+    const N: &str = "age1thismachine";
+    const X: &str = "age1newmember";
+
+    fn prod(members: &[&str]) -> BTreeMap<String, Vec<String>> {
+        BTreeMap::from([(
+            "prod".to_string(),
+            members.iter().map(|m| (*m).to_string()).collect(),
+        )])
+    }
+
+    #[test]
+    fn an_entry_bound_before_its_recipient_joins_a_group_is_judged_again() {
+        let (pin, vk_a, vk_p, _) = bound_before_joining();
+        // P, a member of prod, adds X to prod.
+        let mut add = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        add.groups = prod(&[P, N, X]);
+        add.registry = BTreeMap::from([(P.into(), vk_p.clone())]);
+        assert_eq!(verdict(&add.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&add.loaded(), Some(&pin), false);
+        // A signs as X under the key A bound, and adds A to prod.
+        let mut forged = Case::new(&[A, P, N, X], 4, X).with_vk(&vk_a);
+        forged.groups = prod(&[P, N, X, A]);
+        assert_eq!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey {
+                signer: X.into(),
+                vk: vk_a.clone()
+            })
+        );
+        assert_eq!(pin.signers.get(X), None, "A is not in prod");
+        assert_eq!(pin.added_by.get(X), None);
+    }
+
+    #[test]
+    fn a_pinned_entry_from_a_non_member_is_not_believed_for_a_group_member() {
+        // A pin written before the rule: X is in prod, and the entry A bound
+        // for X is still pinned. It does not count, and the next acceptance
+        // drops it.
+        let (mut pin, vk_a, vk_p, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut forged = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_a);
+        forged.groups = prod(&[P, N, X, A]);
+        assert!(matches!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+        let mut next = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        next.groups = prod(&[P, N, X]);
+        let pin = accepted_pin(&next.loaded(), Some(&pin), false);
+        assert_eq!(pin.signers.get(X), None);
+        // An entry whose adder leaves the group stops counting as well: P
+        // vouched for X's key while both were in prod, then P leaves prod.
+        let (pin, _, vk_p, vk_x) = bound_before_joining();
+        let mut add = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        add.groups = prod(&[P, N, X]);
+        add.registry = BTreeMap::from([(P.into(), vk_p.clone()), (X.into(), vk_x.clone())]);
+        let pin = accepted_pin(&add.loaded(), Some(&pin), false);
+        assert_eq!(pin.added_by.get(X).map(String::as_str), Some(P));
+        let mut p_leaves = Case::new(&[A, P, N, X], 4, P).with_vk(&vk_p);
+        p_leaves.groups = prod(&[N, X]);
+        let pin = accepted_pin(&p_leaves.loaded(), Some(&pin), false);
+        assert_eq!(pin.signers.get(X), None, "P left prod");
+    }
+
+    #[test]
+    fn a_group_member_joins_with_an_entry_a_member_vouched_for() {
+        // The honest flows: P vouches for X's own key when adding X, or X's
+        // first signed write is confirmed with `murk trust`.
+        let (pin, _, vk_p, vk_x) = bound_before_joining();
+        let mut add = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        add.groups = prod(&[P, N, X]);
+        add.registry = BTreeMap::from([(P.into(), vk_p.clone()), (X.into(), vk_x.clone())]);
+        let vouched = accepted_pin(&add.loaded(), Some(&pin), false);
+        assert_eq!(vouched.signers.get(X), Some(&vk_x));
+        let mut by_x = Case::new(&[A, P, N, X], 4, X).with_vk(&vk_x);
+        by_x.groups = prod(&[P, N, X]);
+        assert_eq!(
+            verdict(&by_x.loaded(), Some(&vouched), None),
+            Verdict::Trusted
+        );
+
+        add.registry = BTreeMap::from([(P.into(), vk_p.clone())]);
+        let pin = accepted_pin(&add.loaded(), Some(&pin), false);
+        assert!(matches!(
+            verdict(&by_x.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+        let pin = accepted_pin(&by_x.loaded(), Some(&pin), true);
+        assert_eq!(pin.signers.get(X), Some(&vk_x));
+        assert_eq!(pin.added_by.get(X), None);
+        by_x.vault.generation = 5;
+        assert_eq!(verdict(&by_x.loaded(), Some(&pin), None), Verdict::Trusted);
+
+        // An independently confirmed entry is unaffected by a group change.
+        let mut joins = Case::new(&[A, P, N, X], 6, P).with_vk(&vk_p);
+        joins.groups = prod(&[N, X]);
+        let pin = accepted_pin(&joins.loaded(), Some(&pin), false);
+        assert_eq!(pin.signers.get(X), Some(&vk_x));
+    }
+
+    #[test]
+    fn a_merge_side_signed_under_an_entry_a_non_member_bound_is_refused() {
+        // N never loaded P's change that added X to prod; it arrives as the
+        // merge's ancestor. A side signed as X under the key A bound, which
+        // adds A to prod, is not signed by a member of prod.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (pin, vk_a, vk_p, _) = bound_before_joining();
+        let mut base = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        base.groups = prod(&[P, N, X]);
+        let mut side = Case::new(&[A, P, N, X], 4, X).with_vk(&vk_a);
+        side.groups = prod(&[P, N, X, A]);
+        let refused = with_pin(path, &pin, || {
+            check_merge_side(
+                path,
+                &side.loaded(),
+                Some((&base.vault, Some(&base.groups))),
+                true,
+                true,
+            )
+        });
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
+    #[test]
+    fn a_grant_anchor_never_carries_an_entry_a_non_member_bound_for_a_group_member() {
+        // A grant minted here anchors on the pinned signers' keys. X is in
+        // prod, and the only key pinned for X is the one A, who is not in
+        // prod, bound. Whether the pin still holds that entry (written before
+        // the rule) or a load dropped it, the anchor must not name X under
+        // A's key, or the grant would take a vault A signs as X for X's.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (bound, vk_a, vk_p, _) = bound_before_joining();
+        let mut stale = bound.clone();
+        stale.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut add = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        add.groups = prod(&[P, N, X]);
+        let loaded = accepted_pin(&add.loaded(), Some(&bound), false);
+
+        let mut forged = vault(&[A, P, N, X], 4);
+        let message = crate::signature::signing_message_v2(&forged);
+        forged.sig = Some(types::VaultSignature {
+            signer: X.into(),
+            v: crate::signature::SIGNED_VIEW_VERSION,
+            sig: crate::signing::age_signing_key(&[1u8; 32]).sign(&message),
+        });
+        for pin in [&stale, &loaded] {
+            let anchor = with_pin(path, pin, || pinned_trusted_signers(path)).unwrap();
+            assert_eq!(anchor.get(A), Some(&Some(vk_a.clone())));
+            assert_eq!(anchor.get(X), None, "{anchor:?}");
+            assert_eq!(
+                verify_anchored(&forged, &anchor),
+                Err(Refusal::UntrustedSigner { signer: X.into() })
+            );
+        }
+    }
+
+    const Y: &str = "age1yetanother";
+
+    /// `murk trust --re-add` of `loaded`, naming `readmit`.
+    fn readd(loaded: &Loaded<'_>, prior: &TrustPin, readmit: &[&str]) -> TrustPin {
+        let readmit: BTreeSet<String> = readmit.iter().map(|k| (*k).to_string()).collect();
+        super::accepted_pin(
+            loaded,
+            Some(prior),
+            Acceptance::Trust {
+                reset_counter: false,
+                readmit: &readmit,
+            },
+            &HeadState::NotARepo,
+            None,
+        )
+    }
+
+    /// Row R-I2-c. X was in prod; P deletes prod (the sidecar keeps its
+    /// members, X among them). A, never in prod, then binds X's name to A's
+    /// key while X is in no pinned group, and signs as X to re-create prod
+    /// with A in it. Rule 7 judges the re-creation by the deleted members, so
+    /// an entry for X must come from one of them too.
+    #[test]
+    fn row_r_i2_c() {
+        let (vk_a, vk_p) = vks();
+        let all = [A, P, N, X];
+        let mut start = Case::new(&all, 1, P).with_vk(&vk_p);
+        start.groups = prod(&[P, N, X]);
+        start.registry = BTreeMap::from([(P.into(), vk_p.clone()), (A.into(), vk_a.clone())]);
+        let pin = accepted_pin(&start.loaded(), None, true);
+        let mut delete = Case::new(&all, 2, P).with_vk(&vk_p);
+        delete.registry = BTreeMap::from([(P.into(), vk_p.clone())]);
+        assert_eq!(
+            verdict(&delete.loaded(), Some(&pin), None),
+            Verdict::Trusted
+        );
+        let pin = accepted_pin(&delete.loaded(), Some(&pin), false);
+        assert!(pin.sidecar.deleted_groups["prod"].contains(X));
+        let mut bind = Case::new(&all, 3, A).with_vk(&vk_a);
+        bind.registry = BTreeMap::from([(A.into(), vk_a.clone()), (X.into(), vk_a.clone())]);
+        assert_eq!(verdict(&bind.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&bind.loaded(), Some(&pin), false);
+        // Control: a former member may re-create prod.
+        let mut by_p = Case::new(&all, 4, P).with_vk(&vk_p);
+        by_p.groups = prod(&[P, N, X]);
+        assert_eq!(verdict(&by_p.loaded(), Some(&pin), None), Verdict::Trusted);
+        eprintln!("ROW R-I2-c DECISIVE");
+        let mut forged = Case::new(&all, 4, X).with_vk(&vk_a);
+        forged.groups = prod(&[P, N, X, A]);
+        assert_eq!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey {
+                signer: X.into(),
+                vk: vk_a.clone()
+            })
+        );
+        assert_eq!(pin.pinned_key(X), None);
+    }
+
+    #[test]
+    fn an_old_pins_entry_does_not_survive_the_deletion_of_its_recipients_group() {
+        // What 0.14.0-0.15.4 leave after P adds X to prod: the entry A bound
+        // for X is still pinned. The first vault accepted here deletes prod;
+        // the entry is judged by the groups before it too, so it goes, and A
+        // cannot sign as X to re-create prod.
+        let (mut pin, vk_a, vk_p, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut delete = Case::new(&[A, P, N, X], 3, P).with_vk(&vk_p);
+        assert_eq!(
+            verdict(&delete.loaded(), Some(&pin), None),
+            Verdict::Trusted
+        );
+        delete.registry = BTreeMap::from([(P.into(), vk_p.clone())]);
+        let pin = accepted_pin(&delete.loaded(), Some(&pin), false);
+        assert_eq!(pin.signers.get(X), None);
+        let mut forged = Case::new(&[A, P, N, X], 4, X).with_vk(&vk_a);
+        forged.groups = prod(&[P, N, X, A]);
+        assert!(matches!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+    }
+
+    /// A binds X's name to A's key (X in no group), then signs as X under it
+    /// and vouches for Y's name with a second key A holds: Y's entry is
+    /// recorded as added by X.
+    fn vouched_through_x() -> (TrustPin, String, String, String) {
+        let (vk_a, vk_p) = vks();
+        let vk_a2 = crate::signing::age_signing_key(&[9u8; 32]).verifying_key();
+        let all = [A, P, N, X, Y];
+        let mut start = Case::new(&all, 1, P).with_vk(&vk_p);
+        start.groups = prod(&[P, N]);
+        start.registry = BTreeMap::from([(P.into(), vk_p.clone()), (A.into(), vk_a.clone())]);
+        let pin = accepted_pin(&start.loaded(), None, true);
+        let mut bind = Case::new(&all, 2, A).with_vk(&vk_a);
+        bind.groups = prod(&[P, N]);
+        bind.registry = BTreeMap::from([(A.into(), vk_a.clone()), (X.into(), vk_a.clone())]);
+        assert_eq!(verdict(&bind.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&bind.loaded(), Some(&pin), false);
+        let mut as_x = Case::new(&all, 3, X).with_vk(&vk_a);
+        as_x.groups = prod(&[P, N]);
+        as_x.registry = BTreeMap::from([(X.into(), vk_a.clone()), (Y.into(), vk_a2.clone())]);
+        assert_eq!(verdict(&as_x.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&as_x.loaded(), Some(&pin), false);
+        assert_eq!(pin.added_by.get(Y).map(String::as_str), Some(X));
+        (pin, vk_a, vk_p, vk_a2)
+    }
+
+    /// One vault: A signs as X under the key A bound, creates group `x` =
+    /// [X] (so X's entry no longer counts once this vault is recorded) and
+    /// vouches for Y with a second key A holds. X may not vouch in the very
+    /// vault that drops X's entry.
+    fn vouched_by_an_entry_this_vault_drops() -> (TrustPin, Verdict) {
+        let (vk_a, vk_p) = vks();
+        let vk_a2 = crate::signing::age_signing_key(&[9u8; 32]).verifying_key();
+        let all = [A, P, N, X, Y];
+        let mut start = Case::new(&all, 1, P).with_vk(&vk_p);
+        start.registry = BTreeMap::from([(P.into(), vk_p.clone()), (A.into(), vk_a.clone())]);
+        let pin = accepted_pin(&start.loaded(), None, true);
+        let mut bind = Case::new(&all, 2, A).with_vk(&vk_a);
+        bind.registry = BTreeMap::from([(A.into(), vk_a.clone()), (X.into(), vk_a.clone())]);
+        let pin = accepted_pin(&bind.loaded(), Some(&pin), false);
+        let mut as_x = Case::new(&all, 3, X).with_vk(&vk_a);
+        as_x.groups = BTreeMap::from([("x".to_string(), vec![X.to_string()])]);
+        as_x.registry = BTreeMap::from([(X.into(), vk_a.clone()), (Y.into(), vk_a2)]);
+        let judged = verdict(&as_x.loaded(), Some(&pin), None);
+        (accepted_pin(&as_x.loaded(), Some(&pin), false), judged)
+    }
+
+    #[test]
+    fn a_signer_whose_entry_this_vault_drops_vouches_for_nobody_in_it() {
+        let (pin, judged) = vouched_by_an_entry_this_vault_drops();
+        assert_eq!(judged, Verdict::Trusted);
+        assert_eq!((pin.signers.get(X), pin.signers.get(Y)), (None, None));
+        assert_eq!(pin.added_by.get(Y), None);
+    }
+
+    /// Row R-I2-d. A chain: X's entry (A's word) goes when X joins prod, and
+    /// Y's entry (X's word) goes with it, so when Y joins prod later A
+    /// cannot sign as Y to add A to prod. The single-vault form: X's word
+    /// counts for nothing in the vault that drops X's entry.
+    #[test]
+    fn row_r_i2_d() {
+        let (single, _) = vouched_by_an_entry_this_vault_drops();
+        let (pin, _, vk_p, vk_a2) = vouched_through_x();
+        let all = [A, P, N, X, Y];
+        let mut add_x = Case::new(&all, 4, P).with_vk(&vk_p);
+        add_x.groups = prod(&[P, N, X]);
+        assert_eq!(verdict(&add_x.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&add_x.loaded(), Some(&pin), false);
+        let mut add_y = Case::new(&all, 5, P).with_vk(&vk_p);
+        add_y.groups = prod(&[P, N, X, Y]);
+        assert_eq!(verdict(&add_y.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&add_y.loaded(), Some(&pin), false);
+        eprintln!("ROW R-I2-d DECISIVE");
+        assert_eq!(single.pinned_key(Y), None, "single vault");
+        let mut forged = Case::new(&all, 6, Y).with_vk(&vk_a2);
+        forged.groups = prod(&[P, N, X, Y, A]);
+        assert_eq!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey {
+                signer: Y.into(),
+                vk: vk_a2.clone()
+            })
+        );
+        assert_eq!((pin.pinned_key(X), pin.pinned_key(Y)), (None, None));
+    }
+
+    /// Row R-I2-e. The same chain after A is removed: X's entry goes with A,
+    /// and Y's with X's. Both stay dropped when A is re-added (`murk trust
+    /// --re-add`), so A, removed and back, never signs as Y.
+    #[test]
+    fn row_r_i2_e() {
+        let (pin, vk_a, vk_p, vk_a2) = vouched_through_x();
+        let rest = [P, N, X, Y];
+        let mut remove_a = Case::new(&rest, 4, P).with_vk(&vk_p);
+        remove_a.groups = prod(&[P, N]);
+        assert_eq!(
+            verdict(&remove_a.loaded(), Some(&pin), None),
+            Verdict::Trusted
+        );
+        let pin = accepted_pin(&remove_a.loaded(), Some(&pin), false);
+        assert!(pin.removed.contains_key(A));
+        let mut back = Case::new(&[A, P, N, X, Y], 5, P).with_vk(&vk_p);
+        back.groups = prod(&[P, N]);
+        back.registry = BTreeMap::from([(P.into(), vk_p.clone())]);
+        let back_pin = readd(&back.loaded(), &pin, &[A]);
+        assert!(back_pin.trusted.contains(A));
+        assert_eq!(back_pin.pinned_key(A), Some(&vk_a), "A's own key stays");
+        eprintln!("ROW R-I2-e DECISIVE");
+        let as_y = |generation, recipients: &[&str]| {
+            let mut c = Case::new(recipients, generation, Y).with_vk(&vk_a2);
+            c.groups = prod(&[P, N]);
+            c
+        };
+        let refused = Verdict::Refused(Refusal::UnconfirmedSignerKey {
+            signer: Y.into(),
+            vk: vk_a2.clone(),
+        });
+        assert_eq!(verdict(&as_y(5, &rest).loaded(), Some(&pin), None), refused);
+        assert_eq!(
+            verdict(&as_y(6, &[A, P, N, X, Y]).loaded(), Some(&back_pin), None),
+            refused
+        );
+        assert_eq!(
+            (back_pin.pinned_key(X), back_pin.pinned_key(Y)),
+            (None, None)
+        );
+    }
+
+    /// Row R-I2-b:read. A pin written before the rule still holds the entry
+    /// A bound for X after X joined prod, and the first vault it meets is the
+    /// forgery: only the check when the key is read stops it.
+    #[test]
+    fn row_r_i2_b_read() {
+        let (mut pin, vk_a, _, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        assert_eq!(pin.signers.get(X), Some(&vk_a));
+        eprintln!("ROW R-I2-b:read DECISIVE");
+        let mut forged = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_a);
+        forged.groups = prod(&[P, N, X, A]);
+        assert!(matches!(
+            verdict(&forged.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+    }
+
+    /// Row R-I2-b:drop. An entry dropped when its recipient joined a group
+    /// stays dropped when its adder joins that group later: only a vouch
+    /// made then, or `murk trust`, pins a key for X again.
+    #[test]
+    fn row_r_i2_b_drop() {
+        let (pin, vk_a, vk_p, _) = bound_before_joining();
+        let all = [A, P, N, X];
+        let mut add_x = Case::new(&all, 3, P).with_vk(&vk_p);
+        add_x.groups = prod(&[P, N, X]);
+        let pin = accepted_pin(&add_x.loaded(), Some(&pin), false);
+        let mut add_a = Case::new(&all, 4, P).with_vk(&vk_p);
+        add_a.groups = prod(&[P, N, X, A]);
+        assert_eq!(verdict(&add_a.loaded(), Some(&pin), None), Verdict::Trusted);
+        let pin = accepted_pin(&add_a.loaded(), Some(&pin), false);
+        eprintln!("ROW R-I2-b:drop DECISIVE");
+        let mut as_x = Case::new(&all, 5, X).with_vk(&vk_a);
+        as_x.groups = prod(&[P, N, X, A]);
+        assert!(matches!(
+            verdict(&as_x.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+        assert_eq!(pin.signers.get(X), None);
+    }
+
+    #[test]
+    fn murk_trust_confirms_a_signer_whose_entry_the_same_vault_drops() {
+        // A pin written before the rule: X in prod, the entry A bound for X
+        // still pinned. X's own first write, under X's key, is refused as
+        // unconfirmed; `murk trust` confirms X's key in one step, though the
+        // same acceptance drops the old entry.
+        let (mut pin, _, _, vk_x) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut by_x = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_x);
+        by_x.groups = prod(&[P, N, X]);
+        by_x.registry = BTreeMap::from([(X.into(), vk_x.clone())]);
+        assert!(matches!(
+            verdict(&by_x.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+        ));
+        let pin = accepted_pin(&by_x.loaded(), Some(&pin), true);
+        assert_eq!(pin.pinned_key(X), Some(&vk_x));
+        assert_eq!(pin.added_by.get(X), None);
+        by_x.vault.generation = 4;
+        assert_eq!(verdict(&by_x.loaded(), Some(&pin), None), Verdict::Trusted);
+    }
+
+    #[test]
+    fn entries_that_vouch_only_for_each_other_never_count() {
+        let pin = TrustPin {
+            v: pins::PIN_VERSION,
+            trusted: [X.into(), Y.into()].into(),
+            signers: [(X.into(), "vk-x".into()), (Y.into(), "vk-y".into())].into(),
+            added_by: [(X.into(), Y.into()), (Y.into(), X.into())].into(),
+            ..Default::default()
+        };
+        assert_eq!((pin.pinned_key(X), pin.pinned_key(Y)), (None, None));
+    }
+
+    #[test]
+    fn a_merge_never_believes_an_entry_the_pin_does_not() {
+        // A pin written before the rule: X in prod, the entry A bound for X
+        // still pinned. An ancestor signed as X under it is no authority,
+        // and a side signed under it is refused even where the ancestor's
+        // groups do not hold X.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (mut pin, vk_a, vk_p, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut ancestor = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_a);
+        ancestor.groups = prod(&[P, N]);
+        let side = Case::new(&[A, P, N, X], 4, P).with_vk(&vk_p);
+        let judged = with_pin(path, &pin, || {
+            ancestor_verdict(path, &ancestor.loaded(), [&side.vault, &side.vault])
+        })
+        .unwrap();
+        assert!(
+            matches!(
+                judged,
+                Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+            ),
+            "{judged:?}"
+        );
+        let mut by_x = Case::new(&[A, P, N, X], 4, X).with_vk(&vk_a);
+        by_x.groups = prod(&[P, N]);
+        let refused = with_pin(path, &pin, || {
+            check_merge_side(
+                path,
+                &by_x.loaded(),
+                Some((&ancestor.vault, Some(&ancestor.groups))),
+                true,
+                true,
+            )
+        });
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
+    /// Row R-I2-h. `murk diff` judges a revision with the entries this pin
+    /// believes: a pin written before the rule still holds the entry A bound
+    /// for X, a member of prod, and a revision signed as X under it does not
+    /// verify, though a historical revision is judged with no groups.
+    #[test]
+    fn row_r_i2_h() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (mut pin, vk_a, _, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut revision = Case::new(&[A, P, N, X], 2, X).with_vk(&vk_a);
+        revision.groups = prod(&[P, N, X]);
+        // Control: a revision P signed verifies.
+        let (_, vk_p) = vks();
+        let mut by_p = Case::new(&[A, P, N, X], 2, P).with_vk(&vk_p);
+        by_p.groups = prod(&[P, N, X]);
+        let control = with_pin(path, &pin, || assess_revision(path, &by_p.loaded())).unwrap();
+        assert_eq!(control, Verdict::Trusted);
+        eprintln!("ROW R-I2-h DECISIVE");
+        let judged = with_pin(path, &pin, || assess_revision(path, &revision.loaded())).unwrap();
+        assert!(
+            matches!(
+                judged,
+                Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+            ),
+            "{judged:?}"
+        );
+    }
+
+    /// Row R-I2-f. `murk trust` confirms the signer's key even when the same
+    /// acceptance drops the entry that held that very key on another
+    /// signer's word: the user checked the fingerprint, so the key is
+    /// confirmed here from then on.
+    #[test]
+    fn row_r_i2_f() {
+        let (mut pin, vk_a, _, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut by_x = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_a);
+        by_x.groups = prod(&[P, N, X]);
+        by_x.registry = BTreeMap::from([(X.into(), vk_a.clone())]);
+        assert_eq!(
+            verdict(&by_x.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey {
+                signer: X.into(),
+                vk: vk_a.clone()
+            })
+        );
+        // A load of the same vault (were it accepted) would not pin it.
+        let loaded = super::accepted_pin(
+            &by_x.loaded(),
+            Some(&pin),
+            Acceptance::Load,
+            &HeadState::NotARepo,
+            None,
+        );
+        assert_eq!(loaded.signers.get(X), None);
+        eprintln!("ROW R-I2-f DECISIVE");
+        let trusted = accepted_pin(&by_x.loaded(), Some(&pin), true);
+        assert_eq!(trusted.pinned_key(X), Some(&vk_a));
+        assert_eq!(trusted.added_by.get(X), None);
+        by_x.vault.generation = 4;
+        assert_eq!(
+            verdict(&by_x.loaded(), Some(&trusted), None),
+            Verdict::Trusted
+        );
+    }
+
+    /// Row R-I2-g. An ssh-ed25519 signer's key is its own recipient string,
+    /// so it vouches with no `signers` entry of its own: a key it vouches
+    /// for counts, and the recipient's write loads.
+    #[test]
+    fn row_r_i2_g() {
+        let ssh = canonical_recipient(crate::testutil::SSH_ED25519_PK).into_owned();
+        let (vk_x, _) = vks();
+        let mut start = Case::new(&[ssh.as_str(), X], 1, &ssh);
+        start.registry = BTreeMap::from([(X.into(), vk_x.clone())]);
+        eprintln!("ROW R-I2-g DECISIVE");
+        let pin = accepted_pin(&start.loaded(), None, true);
+        assert_eq!(pin.signers.get(ssh.as_str()), None);
+        assert_eq!(pin.added_by.get(X), Some(&ssh));
+        assert_eq!(pin.pinned_key(X), Some(&vk_x));
+        let by_x = Case::new(&[ssh.as_str(), X], 2, X).with_vk(&vk_x);
+        assert_eq!(verdict(&by_x.loaded(), Some(&pin), None), Verdict::Trusted);
     }
 
     #[test]
