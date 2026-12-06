@@ -15,8 +15,9 @@
 //! - `known-violation`: murk breaks the target today. The row passes while
 //!   the violation remains, as recorded by its `today` checks, and fails as
 //!   soon as the target holds, so the fix must flip it to `enforced`.
-//! - `pending`: the target needs behaviour that does not exist yet (format 4,
-//!   lineage, the grant tombstone). The row is skipped in a normal run. With
+//! - `pending`: the target needs behaviour that does not exist yet (the
+//!   post-quantum format 4.0, the vault lineage format, the grant tombstone).
+//!   The row is skipped in a normal run. With
 //!   `MURK_ROWS=pending` only pending rows run; each one reports whether it
 //!   reached its decisive step and whether its target holds, and never fails.
 //!

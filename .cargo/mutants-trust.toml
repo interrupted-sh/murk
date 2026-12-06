@@ -36,7 +36,7 @@ additional_cargo_test_args = [
     "--test", "cli_diagnostics",
     "--test", "env_anchor",
     "--test", "no_signer_pin",
-    "--test", "format4",
+    "--test", "lineage_format",
     "--test", "mutant_kills_save_load_merge_git",
 ]
 

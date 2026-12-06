@@ -206,6 +206,13 @@ fn header_major(bytes: &[u8]) -> Option<u64> {
     vault["version"].as_str()?.split('.').next()?.parse().ok()
 }
 
+/// Whether the vault file `bytes` is in the lineage format: it carries the
+/// `prev` list. The lineage format is numbered after 4.0 (the post-quantum
+/// format), and its number is not assigned yet.
+fn is_lineage(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.get("prev").is_some())
+}
+
 fn generation(bytes: &[u8]) -> u64 {
     serde_json::from_slice::<Value>(bytes)
         .ok()
@@ -442,7 +449,7 @@ fn row_r_i4_a_pre_upgrade() {
 /// holds her revision A1 as the reference. The environment loads carol's
 /// revision, which descends from it. Alice then saves on from A1 elsewhere,
 /// to a revision with a higher counter than carol's that does not descend
-/// from carol's, and the pinned machine accepts it. Needs format 4.
+/// from carol's, and the pinned machine accepts it. Needs the lineage format.
 #[test]
 fn row_r_i4_a_lineage() {
     common::rows::check("R-I4-a:lineage", |p| {
@@ -481,14 +488,12 @@ fn row_r_i4_a_lineage() {
             generation(&a2) > generation(&c1),
             "alice's revision has a higher counter than carol's",
         )?;
-        // A format-4 vault records its lineage in the signed header. Until
+        // A lineage vault records its lineage in the signed header. Until
         // murk writes it, the scenario cannot be built.
         p.require(
-            header_major(&a1) == Some(4)
-                && header_major(&c1) == Some(4)
-                && header_major(&a2) == Some(4),
+            is_lineage(&a1) && is_lineage(&c1) && is_lineage(&a2),
             format!(
-                "format 4 vaults (header versions: {:?}, {:?}, {:?})",
+                "lineage vaults, which carry prev (header versions: {:?}, {:?}, {:?})",
                 header_major(&a1),
                 header_major(&c1),
                 header_major(&a2)

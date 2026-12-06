@@ -6,9 +6,9 @@
 //! one. Each row's state comes from `tests/invariant_rows.tsv`; see
 //! `tests/common/rows.rs` for what a state demands.
 //!
-//! A row for lineage, format 4 or the vault-identity checks asserts the
+//! A row for lineage, the lineage format or the vault-identity checks asserts the
 //! behaviour those features will have. Its decisive step is not reachable
-//! until a save writes format 4, which the row checks before it counts any
+//! until a save writes the lineage format, which the row checks before it counts any
 //! target, so today it reports "did not reach" and never passes vacuously.
 
 use std::fs;
@@ -258,13 +258,17 @@ fn has_secret(path: &Path, name: &str) -> bool {
     json_of(path)["secrets"].get(name).is_some()
 }
 
-/// A scenario step needs a vault saved in format 4, which this build does
-/// not write: the row cannot reach its decisive step.
-fn require_format_4(p: &Probe, vault: &Path, what: &str) -> Result<(), String> {
+/// A scenario step needs a vault saved in the lineage format (a vault that
+/// carries the `prev` list), which this build does not write: the row cannot
+/// reach its decisive step. The lineage format is numbered after 4.0, the
+/// post-quantum format, and its number is not assigned yet.
+fn require_lineage_format(p: &Probe, vault: &Path, what: &str) -> Result<(), String> {
     let major = format_of(vault);
     p.require(
-        major == 4,
-        format!("{what} is format {major}, so the lineage rules have nothing to judge yet"),
+        json_of(vault).get("prev").is_some(),
+        format!(
+            "{what} is format {major} with no prev, so the lineage rules have nothing to judge yet"
+        ),
     )
 }
 
@@ -680,7 +684,7 @@ fn row_r_i8_b_a() {
         let base = TempDir::new().unwrap();
         let (alice, repo, staging) = copied_vault(base.path())?;
         prod_saves_after_the_copy(&alice, &repo)?;
-        require_format_4(p, &repo.join(".murk"), "prod's save after the copy")?;
+        require_lineage_format(p, &repo.join(".murk"), "prod's save after the copy")?;
         let reference = entry_of(&repo.join(".murk"));
         p.require(
             has_reference(&alice, "main", &reference),
@@ -711,7 +715,7 @@ fn row_r_i8_b_b() {
         let base = TempDir::new().unwrap();
         let (alice, repo, staging) = copied_vault(base.path())?;
         prod_saves_after_the_copy(&alice, &repo)?;
-        require_format_4(p, &repo.join(".murk"), "prod's save after the copy")?;
+        require_lineage_format(p, &repo.join(".murk"), "prod's save after the copy")?;
         let reference = entry_of(&repo.join(".murk"));
         p.require(
             has_reference(&alice, "main", &reference),
@@ -1047,7 +1051,7 @@ fn row_r_i8_e_d() {
     });
 }
 
-// ── Lineage: a stale fork, a revert, the first format-4 save, format 3 ──
+// ── Lineage: a stale fork, a revert, the first lineage save, format 3 ──
 
 const FORMAT3_KEY: &str = include_str!("../fixtures/v0_15_format3_alice.test-only.key");
 const FORMAT3_BASE: &str = include_str!("../fixtures/v0_15_format3_base.murk");
@@ -1155,7 +1159,7 @@ fn row_r_i6_d() {
         )?;
         let descendant = fs::read(repo.join(".murk")).unwrap();
 
-        require_format_4(p, &stale, "the stale fork's file")?;
+        require_lineage_format(p, &stale, "the stale fork's file")?;
         fs::copy(&stale, repo.join(".murk")).unwrap();
         p.reached();
         let replay = alice.get(&repo, ".murk", "DB_URL");
@@ -1232,7 +1236,7 @@ fn row_r_l_revert_a() {
         let b = Person::new(base.path(), "b", &t.alice.key);
         must(b.trust(&t.repo, ".murk"), "B accepts X2")?;
         let vault = t.repo.join(".murk");
-        require_format_4(p, &vault, "X2")?;
+        require_lineage_format(p, &vault, "X2")?;
         let x2 = entry_of(&vault);
         p.require(
             has_reference(&b, "main", &x2),
@@ -1299,7 +1303,7 @@ fn row_r_l_revert_b() {
         let base = TempDir::new().unwrap();
         let t = Revisions::new(base.path(), true)?;
         let vault = t.repo.join(".murk");
-        require_format_4(p, &vault, "X2")?;
+        require_lineage_format(p, &vault, "X2")?;
         let x2 = entry_of(&vault);
 
         // Y: a teammate who saw X1 and not the revert saves on a branch off X1.
@@ -1355,9 +1359,9 @@ fn row_r_l_revert_b() {
     });
 }
 
-/// The first save over a format-3 vault writes format 4 whose `prev` holds
+/// The first save over a format-3 vault writes the lineage format, whose `prev` holds
 /// the parent's entry. Reloading it records it as the lineage reference.
-/// A teammate's save on top is accepted, and a genuine format-4 fork that
+/// A teammate's save on top is accepted, and a genuine lineage fork that
 /// saved from the same format-3 vault and does not descend from the
 /// adoption save is refused, though its counter is above the mark.
 #[test]
@@ -1395,7 +1399,7 @@ fn row_r_l_adopt() {
             alice.add(&repo, ".murk", "ADOPTED", "adopted-value"),
             "alice's first save",
         )?;
-        require_format_4(p, &vault, "alice's first save over the format-3 vault")?;
+        require_lineage_format(p, &vault, "alice's first save over the format-3 vault")?;
         p.reached();
         p.target(
             json_of(&vault)["version"] == "4.0",
@@ -1440,7 +1444,7 @@ fn row_r_l_adopt() {
         p.note(fork.stderr.clone());
         p.target(
             refused(&fork, "stale-fork-1"),
-            "the format-4 fork is refused and its values never come out",
+            "the lineage fork is refused and its values never come out",
         );
         p.target(
             fork.stderr.contains("descend"),
@@ -1458,7 +1462,7 @@ fn row_r_l_adopt() {
 
 /// With a lineage reference, a genuine format-3 file with a higher counter is
 /// refused on load, and refused as a changed merge side. The controls: a
-/// machine with no reference reads the same file, and a format-4 side that
+/// machine with no reference reads the same file, and a lineage side that
 /// grew from the same base merges cleanly.
 #[test]
 fn row_r_l_format3() {
@@ -1470,7 +1474,7 @@ fn row_r_l_format3() {
         let vault = repo.join(".murk");
         let base_commit = head_commit(&repo);
 
-        // A machine that never accepted a format-4 vault has no reference there.
+        // A machine that never accepted a lineage vault has no reference there.
         let plain_dir = clone_of(base.path(), &repo, "plain");
         let plain = Person::new(base.path(), "plain", &key);
         must(
@@ -1487,7 +1491,7 @@ fn row_r_l_format3() {
             ),
         )?;
 
-        // A format-4 side off the base.
+        // A lineage side off the base.
         let side_dir = clone_of(base.path(), &repo, "side");
         let side = Person::new(base.path(), "side", &key);
         must(
@@ -1500,28 +1504,28 @@ fn row_r_l_format3() {
         )?;
         let side_file = fs::read(side_dir.join(".murk")).unwrap();
 
-        // Branches: the format-3 fork's file, and the format-4 side.
+        // Branches: the format-3 fork's file, and the lineage side.
         git_ok(&repo, &["checkout", "-q", "-b", "fork"]);
         fs::write(&vault, FORMAT3_STALE_FORK).unwrap();
         commit(&repo, "the stale fork's format-3 file");
-        git_ok(&repo, &["checkout", "-q", "-b", "format4", &base_commit]);
+        git_ok(&repo, &["checkout", "-q", "-b", "lineage", &base_commit]);
         fs::write(&vault, side_file).unwrap();
-        commit(&repo, "a format-4 side");
+        commit(&repo, "a lineage side");
         git_ok(&repo, &["checkout", "-q", "main"]);
 
-        // Alice adopts: her first save is format 4, and it is her reference.
+        // Alice adopts: her first save is in the lineage format, and it is her reference.
         must(alice.trust(&repo, ".murk"), "alice trusts the base")?;
         must(
             alice.add(&repo, ".murk", "ADOPTED", "adopted-value"),
             "alice's first save",
         )?;
-        require_format_4(p, &vault, "alice's first save over the format-3 vault")?;
+        require_lineage_format(p, &vault, "alice's first save over the format-3 vault")?;
         commit(&repo, "adoption save");
         let adopted = head_commit(&repo);
-        let (merged, stderr) = merge(&alice, &repo, "format4");
+        let (merged, stderr) = merge(&alice, &repo, "lineage");
         p.require(
             merged && stderr.contains("vault merged cleanly"),
-            format!("control: a format-4 side off the base merges cleanly: {stderr}"),
+            format!("control: a lineage side off the base merges cleanly: {stderr}"),
         )?;
         git_ok(&repo, &["reset", "-q", "--hard", &adopted]);
 
