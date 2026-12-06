@@ -3,7 +3,7 @@ members = [".", "node"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.15.3"
+version = "0.15.5"
 
 [package]
 name = "murk-cli"
@@ -55,7 +55,7 @@ age = { version = "0.13", features = ["ssh", "plugin", "cli-common"] }
 ureq = "3"
 base64 = "0.23.0"
 bech32 = "0.12.0"
-bip39 = "3.0.0"
+bip39 = { version = "3.0.0", features = ["zeroize"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
 colored = "3"
 rand = "0.10.1"

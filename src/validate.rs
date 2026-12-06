@@ -212,7 +212,9 @@ fn group_name(field: &str, name: &str) -> Result<(), String> {
 }
 
 /// `2.MINOR[.PATCH]` or `3.MINOR[.PATCH]`, decimal components without leading
-/// zeros. Any other major is a format this build cannot interpret.
+/// zeros. A well-formed version with a higher major comes from a newer murk
+/// and is reported as such; any other version is a format this build cannot
+/// interpret.
 fn version(v: &str) -> Result<(), String> {
     let mut parts = v.split('.');
     let major = parts.next().unwrap_or("");
@@ -223,11 +225,18 @@ fn version(v: &str) -> Result<(), String> {
             && s.bytes().all(|b| b.is_ascii_digit())
             && (s == "0" || !s.starts_with('0'))
     };
-    if matches!(major, "2" | "3")
-        && (1..=2).contains(&rest.len())
-        && rest.iter().all(|p| numeric(p))
-    {
+    let well_formed =
+        numeric(major) && (1..=2).contains(&rest.len()) && rest.iter().all(|p| numeric(p));
+    if well_formed && matches!(major, "2" | "3") {
         return Ok(());
+    }
+    if well_formed && major.parse::<u32>().is_ok_and(|m| m > 3) {
+        return Err(format!(
+            "this vault was written by a newer murk: vault version {}. {} supports vault \
+             versions 2.x and 3.x. Upgrade murk to read it",
+            show(v),
+            component()
+        ));
     }
     Err(format!(
         "unsupported vault version: {}. {} supports vault versions 2.x and 3.x",

@@ -244,6 +244,7 @@ dependencies = [
  "bitcoin_hashes",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -1510,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "murk-cli"
-version = "0.15.3"
+version = "0.15.5"
 dependencies = [
  "age",
  "base64",

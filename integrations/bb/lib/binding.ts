@@ -134,13 +134,20 @@ export function unsupportedFormatMessage(options: {
   );
 }
 
-/** Load a vault, turning an "unsupported vault version" parse error into an upgrade instruction. */
+/** Load a vault, turning a parse error for a vault format it cannot read into an upgrade instruction. */
 function loadVault(vaultPath: string): MurkVault {
   try {
     return binding().load(vaultPath);
   } catch (error) {
     const cause = error instanceof Error ? error.message : String(error);
-    const format = /unsupported vault version: (\d+)\./.exec(cause)?.[1];
+    // Anchored to the whole error prefix, so a vault version string that
+    // itself contains "vault version 4." cannot pass for the real message:
+    // "unsupported vault version: 3.0" (bindings before 0.15.4, and malformed
+    // versions) or "this vault was written by a newer murk: vault version 4.0".
+    const format =
+      /^vault parse error: (?:unsupported vault version: |this vault was written by a newer murk: vault version )(\d+)\./.exec(
+        cause,
+      )?.[1];
     if (!format) throw error;
     const manifest = manifestPath();
     const onDisk = manifest ? diskBindingVersion(manifest) : "unknown";

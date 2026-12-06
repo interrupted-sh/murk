@@ -6,7 +6,12 @@ use age::secrecy::ExposeSecret;
 use colored::Colorize;
 use murk_cli::{MurkIdentity, recovery, vault};
 use std::fs;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use zeroize::Zeroizing;
+
+/// Most bytes `murk restore` reads from piped stdin: far above a 24-word
+/// phrase (at most 215 bytes) with its newline and generous padding.
+const RESTORE_INPUT_LIMIT: usize = 4096;
 
 /// Whether the just-restored identity is a recipient of the given vault JSON.
 /// `Some(true)` = recipient, `Some(false)` = not a recipient, `None` = can't
@@ -28,23 +33,40 @@ pub(crate) fn cmd_restore(vault: &str) {
     let phrase = if io::stdin().is_terminal() {
         eprint!("Enter 24-word recovery phrase: ");
         io::stderr().flush().ok();
-        let password = rpassword::read_password().unwrap_or_else(|e| {
+        let password = Zeroizing::new(rpassword::read_password().unwrap_or_else(|e| {
             eprintln!();
             die(&format_args!("reading input: {e}"), 1);
-        });
+        }));
         eprintln!();
         password
     } else {
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).unwrap_or(0);
-        line.trim().to_string()
+        // Read at most `RESTORE_INPUT_LIMIT` bytes into a buffer that already
+        // holds that many, so the read never reallocates and leaves an
+        // unwiped copy behind. Bytes, not `read_line`: the limit can split a
+        // UTF-8 character, which must still read as too long.
+        let mut line = Zeroizing::new(Vec::with_capacity(RESTORE_INPUT_LIMIT));
+        let read = io::stdin()
+            .lock()
+            .take(RESTORE_INPUT_LIMIT as u64)
+            .read_until(b'\n', &mut line)
+            .unwrap_or(0);
+        if read == RESTORE_INPUT_LIMIT && line.last() != Some(&b'\n') {
+            drop(line);
+            die(&"recovery phrase input is too long", 1);
+        }
+        // Unreadable or non-UTF-8 input reads as empty, as before.
+        let text = std::str::from_utf8(&line[..read]).unwrap_or_default();
+        Zeroizing::new(text.trim().to_string())
     };
 
     if phrase.is_empty() {
         die(&"recovery phrase is required", 1);
     }
 
-    let key = try_or_die(recovery::recover(&phrase));
+    // `die` exits without running destructors, so wipe the phrase first.
+    let key = recovery::recover(&phrase);
+    drop(phrase);
+    let key = try_or_die(key);
 
     // A *different* valid 24-word phrase also decodes to a valid key — just not
     // yours. If a vault is reachable here and the restored identity isn't one
@@ -67,24 +89,23 @@ pub(crate) fn cmd_recover() {
     let secret_key = resolve_key();
 
     // SSH keys and plugin identities don't have BIP39 recovery phrases.
-    let identity =
-        murk_cli::crypto::parse_identity(secret_key.expose_secret()).unwrap_or_else(|e| die(&e, 1));
-    match identity {
-        MurkIdentity::Ssh { .. } => die(
-            &"recovery phrases are for age keys only. SSH keys are managed by your SSH agent — back up ~/.ssh instead",
-            1,
+    // `die` exits without running destructors, so the key and identity are
+    // dropped (and wiped) before any exit.
+    let phrase = match murk_cli::crypto::parse_identity(secret_key.expose_secret()) {
+        Err(e) => Err(e.to_string()),
+        Ok(MurkIdentity::Ssh { .. }) => Err(
+            "recovery phrases are for age keys only. SSH keys are managed by your SSH agent — back up ~/.ssh instead".into(),
         ),
-        MurkIdentity::Plugin { .. } => die(
-            &"plugin identities (YubiKey, Secure Enclave, FIDO2) do not have recovery phrases. BIP39 words encode the raw 32 key bytes, but hardware-backed keys never leave the device — there are no bytes to encode. Recovery means enrolling a backup hardware device at setup and adding its pubkey as a recipient with `murk circle authorize`",
-            1,
+        Ok(MurkIdentity::Plugin { .. }) => Err(
+            "plugin identities (YubiKey, Secure Enclave, FIDO2) do not have recovery phrases. BIP39 words encode the raw 32 key bytes, but hardware-backed keys never leave the device — there are no bytes to encode. Recovery means enrolling a backup hardware device at setup and adding its pubkey as a recipient with `murk circle authorize`".into(),
         ),
-        MurkIdentity::Age(_) => {}
-    }
+        Ok(MurkIdentity::Age(_)) => {
+            recovery::phrase_from_key(secret_key.expose_secret()).map_err(|e| e.to_string())
+        }
+    };
+    drop(secret_key);
 
-    println!(
-        "{}",
-        try_or_die(recovery::phrase_from_key(secret_key.expose_secret())).as_str()
-    );
+    println!("{}", try_or_die(phrase).as_str());
 }
 
 #[cfg(test)]

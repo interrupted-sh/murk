@@ -46,7 +46,7 @@ fn load_vault_not_json() {
 fn load_vault_wrong_version() {
     let dir = TempDir::new().unwrap();
     let (key, _) = init_vault(&dir);
-    let json = r#"{"version":"99.0","created":"2026-01-01T00:00:00Z","vault_name":".murk","recipients":[],"schema":{},"secrets":{},"meta":""}"#;
+    let json = r#"{"version":"4.0","created":"2026-01-01T00:00:00Z","vault_name":".murk","recipients":[],"schema":{},"secrets":{},"meta":""}"#;
     fs::write(dir.path().join("test.murk"), json).unwrap();
 
     murk(&dir, &key)
@@ -56,7 +56,7 @@ fn load_vault_wrong_version() {
         // The error names the component and its version, so a stale binding
         // is not mistaken for the CLI.
         .stderr(predicate::str::contains(format!(
-            "unsupported vault version: 99.0. murk CLI {} supports vault versions 2.x and 3.x",
+            "this vault was written by a newer murk: vault version 4.0. murk CLI {} supports vault versions 2.x and 3.x. Upgrade murk to read it",
             env!("CARGO_PKG_VERSION")
         )));
 }
@@ -394,7 +394,9 @@ fn merge_driver_mismatched_versions() {
         ])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("unsupported vault version"));
+        .stderr(predicate::str::contains(
+            "written by a newer murk: vault version 99.0",
+        ));
 }
 
 /// A merge driver run without a key, where theirs changed only the encrypted

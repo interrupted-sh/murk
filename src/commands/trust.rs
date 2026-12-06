@@ -824,10 +824,7 @@ fn print_summary(vault_path: &str, inspected: &murk_cli::InspectedVault, already
             eprintln!("  signed by   {name}");
             eprintln!("              {}", signer.dimmed());
             if let Some(vk) = &signer_vk {
-                let pinned = pin.and_then(|p| {
-                    p.signers
-                        .get(&murk_cli::canonical_recipient(signer).into_owned())
-                });
+                let pinned = pin.and_then(|p| p.pinned_key(&murk_cli::canonical_recipient(signer)));
                 let fp = murk_cli::signing::fingerprint(vk).unwrap_or_default();
                 eprintln!("  signing key {fp}");
                 let canon = murk_cli::canonical_recipient(signer).into_owned();
@@ -882,7 +879,7 @@ fn print_summary(vault_path: &str, inspected: &murk_cli::InspectedVault, already
         // The signing key each recipient's writes will be checked against —
         // pinned here, or the one this vault's registry claims.
         let fp = pin
-            .and_then(|p| p.signers.get(&canon))
+            .and_then(|p| p.pinned_key(&canon))
             .or_else(|| {
                 murk.signers
                     .iter()
