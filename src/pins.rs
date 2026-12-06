@@ -287,7 +287,10 @@ impl TrustPin {
             .filter(|k| !self.added_by.contains_key(*k))
             .cloned()
             .collect();
-        loop {
+        // Each pass adds at least one entry or ends, so it takes at most one
+        // pass per `added_by` entry, plus the one that finds nothing new.
+        for _ in 0..=self.added_by.len() {
+            let before = believed.len();
             let grown: Vec<String> = self
                 .added_by
                 .iter()
@@ -298,11 +301,12 @@ impl TrustPin {
                 })
                 .map(|(key, _)| key.clone())
                 .collect();
-            if grown.is_empty() {
-                return believed;
-            }
             believed.extend(grown);
+            if believed.len() == before {
+                break;
+            }
         }
+        believed
     }
 
     /// Whether `adder`'s word binds a verifying key to `key` (both canonical),
