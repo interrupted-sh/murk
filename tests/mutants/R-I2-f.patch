@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2347,7 +2347,7 @@
+     } else {
+         BTreeMap::new()
+     };
+-    let confirms_signer = !matches!(how, Acceptance::Load);
++    let confirms_signer = false;
+     pin_signing_keys(&mut pin, loaded, &judged_groups, current, confirms_signer);
+     if replaces_groups {
+         replace_groups(&mut pin, judged_groups, other_vault);

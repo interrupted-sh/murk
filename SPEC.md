@@ -543,6 +543,8 @@ A save signs the registry it writes, so on a machine with a pin it writes only t
 
 murk works the rule out from the confirmed entries outward, so a chain of vouches counts only back to a confirmed key, and entries that vouch only for each other never count. The rule applies when a key is read (`TrustPin::pinned_key`: every load, `murk trust`, a merge, `murk diff`, a grant's anchor) and when a vault is recorded.
 
+The rule asks for membership of the groups as pinned and of the vault's groups, not for membership before the change. So when one vault adds both the adder and the recipient to a group, the entry stays. That is safe: from that vault on, the adder is a member of the group, so the entry lets them speak as no one in a group they could not change themselves.
+
 **Dropped entries.** When this machine records a vault (a load, `murk trust`, including `--re-add`, or its own save), it judges every entry by the rule, with the groups as pinned before and the vault's groups when the vault replaces them, and drops each entry that fails. So an entry goes:
 
 - when its adder is removed,
@@ -550,7 +552,14 @@ murk works the rule out from the confirmed entries outward, so a chain of vouche
 - when a group the recipient is in is deleted and the adder was not in it, and
 - when the entry of its adder goes, transitively.
 
-A dropped entry stays dropped: it does not count again when its adder is trusted again, joins the group, or is re-added. The vault that drops it never pins the same key for the recipient again. Another vault may, when its signer may vouch for the recipient. Otherwise the recipient's next signed write is refused as unconfirmed until `murk trust` confirms the key after its fingerprint is checked with the recipient. `murk trust` pins the signer's key as confirmed even when the vault it accepts drops the signer's entry. An independently confirmed entry is never dropped this way.
+A dropped entry stays dropped: it does not count again when its adder is trusted again, joins the group, or is re-added. The vault that drops it never pins the same key for the recipient again, even when that vault's signer may vouch for the recipient: a vouch for that key takes effect from a later vault. So the recipient's next signed write is refused as unconfirmed until one of these happens:
+
+- `murk trust` confirms the key after its fingerprint is checked with the recipient, or
+- a later vault carries the key, signed by someone who may vouch for the recipient. A save writes only keys its machine confirmed, so in practice this is a group member who confirmed the key.
+
+`murk trust` pins the signer's key as confirmed even when the vault it accepts drops the signer's entry for that same key. An independently confirmed entry is never dropped this way.
+
+**Deleted groups.** The sidecar keeps a deleted group's members for as long as the record exists, and the record goes only when an accepted vault holds a group of that name again. Until then, an entry for a former member counts only from another former member of that group. A former member whose key this machine holds on a non-member's word therefore stays refused as unconfirmed until `murk trust`, or a vouch by a former member. This is needed because rule 7 lets a vault signed as a former member re-create the group, so a key a non-member bound to that name would let the non-member re-create it with themselves in it. It applies to fresh pins and to pins upgraded from 0.15.3 or 0.15.4, which kept the same records.
 
 Where nothing is recorded, the rule applies when the key is read:
 

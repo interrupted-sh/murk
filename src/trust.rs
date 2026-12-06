@@ -4932,6 +4932,92 @@ mod tests {
         assert!(refused.is_err(), "{refused:?}");
     }
 
+    /// Row R-I2-h. `murk diff` judges a revision with the entries this pin
+    /// believes: a pin written before the rule still holds the entry A bound
+    /// for X, a member of prod, and a revision signed as X under it does not
+    /// verify, though a historical revision is judged with no groups.
+    #[test]
+    fn row_r_i2_h() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".murk");
+        let path = path.to_str().unwrap();
+        let (mut pin, vk_a, _, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut revision = Case::new(&[A, P, N, X], 2, X).with_vk(&vk_a);
+        revision.groups = prod(&[P, N, X]);
+        // Control: a revision P signed verifies.
+        let (_, vk_p) = vks();
+        let mut by_p = Case::new(&[A, P, N, X], 2, P).with_vk(&vk_p);
+        by_p.groups = prod(&[P, N, X]);
+        let control = with_pin(path, &pin, || assess_revision(path, &by_p.loaded())).unwrap();
+        assert_eq!(control, Verdict::Trusted);
+        eprintln!("ROW R-I2-h DECISIVE");
+        let judged = with_pin(path, &pin, || assess_revision(path, &revision.loaded())).unwrap();
+        assert!(
+            matches!(
+                judged,
+                Verdict::Refused(Refusal::UnconfirmedSignerKey { .. })
+            ),
+            "{judged:?}"
+        );
+    }
+
+    /// Row R-I2-f. `murk trust` confirms the signer's key even when the same
+    /// acceptance drops the entry that held that very key on another
+    /// signer's word: the user checked the fingerprint, so the key is
+    /// confirmed here from then on.
+    #[test]
+    fn row_r_i2_f() {
+        let (mut pin, vk_a, _, _) = bound_before_joining();
+        pin.groups = canonical_groups(&prod(&[P, N, X]));
+        let mut by_x = Case::new(&[A, P, N, X], 3, X).with_vk(&vk_a);
+        by_x.groups = prod(&[P, N, X]);
+        by_x.registry = BTreeMap::from([(X.into(), vk_a.clone())]);
+        assert_eq!(
+            verdict(&by_x.loaded(), Some(&pin), None),
+            Verdict::Refused(Refusal::UnconfirmedSignerKey {
+                signer: X.into(),
+                vk: vk_a.clone()
+            })
+        );
+        // A load of the same vault (were it accepted) would not pin it.
+        let loaded = super::accepted_pin(
+            &by_x.loaded(),
+            Some(&pin),
+            Acceptance::Load,
+            &HeadState::NotARepo,
+            None,
+        );
+        assert_eq!(loaded.signers.get(X), None);
+        eprintln!("ROW R-I2-f DECISIVE");
+        let trusted = accepted_pin(&by_x.loaded(), Some(&pin), true);
+        assert_eq!(trusted.pinned_key(X), Some(&vk_a));
+        assert_eq!(trusted.added_by.get(X), None);
+        by_x.vault.generation = 4;
+        assert_eq!(
+            verdict(&by_x.loaded(), Some(&trusted), None),
+            Verdict::Trusted
+        );
+    }
+
+    /// Row R-I2-g. An ssh-ed25519 signer's key is its own recipient string,
+    /// so it vouches with no `signers` entry of its own: a key it vouches
+    /// for counts, and the recipient's write loads.
+    #[test]
+    fn row_r_i2_g() {
+        let ssh = canonical_recipient(crate::testutil::SSH_ED25519_PK).into_owned();
+        let (vk_x, _) = vks();
+        let mut start = Case::new(&[ssh.as_str(), X], 1, &ssh);
+        start.registry = BTreeMap::from([(X.into(), vk_x.clone())]);
+        eprintln!("ROW R-I2-g DECISIVE");
+        let pin = accepted_pin(&start.loaded(), None, true);
+        assert_eq!(pin.signers.get(ssh.as_str()), None);
+        assert_eq!(pin.added_by.get(X), Some(&ssh));
+        assert_eq!(pin.pinned_key(X), Some(&vk_x));
+        let by_x = Case::new(&[ssh.as_str(), X], 2, X).with_vk(&vk_x);
+        assert_eq!(verdict(&by_x.loaded(), Some(&pin), None), Verdict::Trusted);
+    }
+
     #[test]
     fn env_signers_pin_the_verifying_key_of_age_signers() {
         let (vk_a, vk_b) = vks();

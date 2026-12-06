@@ -17,6 +17,9 @@ R-I2-b:drop	enforced	-	lib	row_r_i2_b_drop	tests/mutants/R-I2-e.patch	-	An entry
 R-I2-c	enforced	-	lib	row_r_i2_c	tests/mutants/R-I2-c.patch	-	An entry for a member of a deleted group must come from a member of that group as deleted: a non-member who binds the member's name cannot sign as them to re-create the group.
 R-I2-d	enforced	-	lib	row_r_i2_d	tests/mutants/R-I2-d.patch	-	An entry vouched under an entry that stopped counting stops counting too: a chain of vouches counts only back to a confirmed key.
 R-I2-e	enforced	-	lib	row_r_i2_e	tests/mutants/R-I2-e.patch	-	Removing a member drops every entry vouched through them, transitively, and the entries stay dropped when the member is re-added.
+R-I2-f	enforced	-	lib	row_r_i2_f	tests/mutants/R-I2-f.patch	-	murk trust confirms the signer's key even when the same acceptance drops the entry that held that key on another signer's word; a load of that vault does not pin it.
+R-I2-g	enforced	-	lib	row_r_i2_g	tests/mutants/R-I2-g.patch	-	An ssh-ed25519 signer vouches with its recipient string as its key: an entry it vouched for counts with no signers entry of its own.
+R-I2-h	enforced	-	lib	row_r_i2_h	tests/mutants/R-I2-h.patch	-	murk diff judges a revision with the entries the pin believes: a revision signed under an entry a non-member bound for a group member does not verify.
 R-I3-a	enforced	-	authenticity	reading_a_pull_request_never_trusts_what_it_adds	tests/mutants/R-I3-a.patch	-	Loading a pull request branch never trusts the signer it adds on main.
 R-I4-a	enforced	-	env_anchor	row_r_i4_a	tests/mutants/R-I4-a.patch	H1	A load anchored by MURK_TRUSTED_SIGNERS only narrows the pin: a later plain load refuses the environment's signer, and the pin differs only in the counters and marks.
 R-I4-a:pre-upgrade	enforced	-	env_anchor	row_r_i4_a_pre_upgrade	tests/mutants/R-I4-a-pre-upgrade.patch	-	An environment-anchored load of a newer revision leaves the accepted 0.13 copy recorded in the pin as it was.
