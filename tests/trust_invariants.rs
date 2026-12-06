@@ -3223,6 +3223,22 @@ impl<'f> World<'f> {
                             .map(|()| Ran::Accepted),
                     );
                 }
+                // Where the removal does not apply (a branch with no mark, at
+                // a revision from before the removal, say), murk takes the
+                // re-add as consent only, as for an unlisted key: it clears
+                // the record and writes nothing. The vault already loads here
+                // as it is, so nothing is accepted and the pin's trusted set
+                // is unchanged (SPEC.md, Trust, rule 8, Re-adding).
+                if stderr(&out).contains("the removal does not apply on this branch") {
+                    return Some(
+                        unchanged(
+                            &bytes,
+                            &now,
+                            "murk trust --re-add where the removal does not apply",
+                        )
+                        .map(|()| Ran::Accepted),
+                    );
+                }
                 self.record(&now, MACHINES[m.0].1.into(), step, false);
                 let accepted = self.accepted(obs, &now, "trusted");
                 if matches!(accepted, Ok(Ran::Accepted)) {
@@ -7757,4 +7773,121 @@ fn forge_child() {
         murk_cli::vault::write(Path::new(&output), &vault).unwrap();
     }
     println!("FORGE-OK");
+}
+
+/// Seed 20261207: alice-1 checks out a revision from before carol's removal
+/// on a new branch, where the removal does not apply, and re-adds carol
+/// there. murk takes that as consent only: it clears the record and trusts
+/// nobody new (SPEC.md, Trust, rule 8, Re-adding). The oracle once took it as
+/// an acceptance that trusts carol, so it had alice-1's own revoke of carol
+/// in the pull request flow record a removal that murk, which does not trust
+/// her, never records (rule 8 records only trusted signers), and failed the
+/// load of the stale fork that lists her. With the re-add modelled as
+/// consent, the flow removes a member alice-1 does trust, and the oracle
+/// still fails that stale fork had murk accepted it.
+#[test]
+fn a_re_add_where_the_removal_does_not_apply_trusts_nobody_new() {
+    let alice_1 = M(0);
+    let carol = 2;
+    let mut run = Run::seasoned();
+    for op in [
+        Op::CopyVault { m: alice_1 },
+        Op::BranchCurrent { m: M(2), n: 3 },
+        Op::ListGrantKey {
+            by: P(0),
+            to: Dest::Branch,
+        },
+        Op::Load {
+            m: alice_1,
+            at: At::NewBranch(4),
+        },
+    ] {
+        run.play(&op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    let obs = Obs::Machine(alice_1.0);
+    let before = run.world.machine(alice_1.0).vault();
+    assert!(
+        run.world.removals(&obs).contains_key(&carol) && run.world.listed(&before).contains(&carol),
+        "alice-1 holds carol's removal and has a revision that lists her checked out"
+    );
+    let re_add = run
+        .play(&Op::ReAdd {
+            m: alice_1,
+            who: P(0),
+        })
+        .expect("the re-add ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        matches!(re_add, Ran::Accepted)
+            && run.world.machine(alice_1.0).vault() == before
+            && !run.world.removals(&obs).contains_key(&carol)
+            && !run.world.pins[&obs].trusted.contains(&carol),
+        "the re-add clears carol's record, writes nothing and trusts nobody new: {re_add:?}"
+    );
+    // murk's own pin agrees: carol is in neither `trusted` nor `removed`,
+    // and the model trusts exactly the people the pin trusts.
+    let pin = pin_of(&run.world.machine(alice_1.0), false).expect("alice-1 has a pin");
+    let keys = |field: &str| -> BTreeSet<String> {
+        match &pin[field] {
+            serde_json::Value::Array(a) => a
+                .iter()
+                .filter_map(|k| k.as_str())
+                .map(String::from)
+                .collect(),
+            serde_json::Value::Object(o) => o.keys().cloned().collect(),
+            _ => BTreeSet::new(),
+        }
+    };
+    let (trusted, removed) = (keys("trusted"), keys("removed"));
+    let carol_key = &run.world.fx.people[carol].pubkey;
+    assert!(
+        !trusted.contains(carol_key) && !removed.contains(carol_key),
+        "alice-1's pin holds carol in neither trusted nor removed: {pin}"
+    );
+    let pinned: BTreeSet<usize> = (0..PEOPLE.len())
+        .filter(|&p| trusted.contains(&run.world.fx.people[p].pubkey))
+        .collect();
+    assert_eq!(
+        run.world.pins[&obs].trusted, pinned,
+        "the model trusts whom alice-1's pin trusts"
+    );
+    let held = run.world.removals(&obs);
+    let step = run.next_world_step();
+    let loaded = run
+        .play(&Op::PrFlow {
+            m: alice_1,
+            n: 1,
+            merge: PrMerge::FastForward,
+        })
+        .expect("the pull request flow ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let new: Vec<(usize, (usize, String))> = run
+        .world
+        .removals(&obs)
+        .into_iter()
+        .filter(|(who, _)| !held.contains_key(who))
+        .collect();
+    let [(who, _)] = new.as_slice() else {
+        panic!("the flow's revoke records one removal on alice-1: {new:?}");
+    };
+    assert!(
+        *who != carol && matches!(loaded, Ran::Refused(_)),
+        "the flow removes a member alice-1 trusts, not carol, and alice-1 refuses the stale \
+         fork: {} removed, {loaded:?}",
+        PEOPLE[*who]
+    );
+    // The stale fork (saved on alice-2) lists them: had murk accepted it,
+    // the oracle fails.
+    let stale = run.world.machine(1).vault_at(&format!("stale{step}"));
+    let merged = head(&run.world.machine(alice_1.0));
+    let judged = run.world.check_accept(&obs, &stale, "loaded", &merged);
+    assert!(
+        judged
+            .as_ref()
+            .is_err_and(|e| e.contains(&format!("lists {} again", PEOPLE[*who]))),
+        "a stale fork that lists a member after a removal alice-1 recorded fails the oracle: \
+         {judged:?}"
+    );
 }
