@@ -125,6 +125,12 @@ proptest = "1"
 # server-side features above for test builds; a normal/release build ignores
 # dev-dependencies, so the shipped binary keeps only the server features.
 rmcp = { version = "3.12", default-features = false, features = ["client", "transport-child-process"] }
+# The post-quantum (format 4.0) invariant harness (tests/pq_invariants.rs)
+# builds 4.0 vaults on the test side, as a member's own code would: ML-DSA-44
+# signatures and XChaCha20-Poly1305 audience seals. Test-only; the shipped
+# binary does not link them through this section.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+chacha20poly1305 = "0.11"
 
 [workspace.metadata.dylint]
 libraries = [{ path = "lints/murk_lints" }]

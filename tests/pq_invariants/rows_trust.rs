@@ -1,0 +1,1984 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Rows of SPEC.md "What must hold: tested refusals" about what a machine
+//! believes: a group deleted by a non-member (line 1294), an authorize that
+//! was never published (1295), the confirmation paths (1296), the member's
+//! own pair and a wrong pair (1297, 1299) and liveness (1300).
+//!
+//! Each row builds its world through the CLI ([`super::driver`]), so today
+//! it stops at `murk init --pq` and reports that it did not reach its
+//! decisive step. Forgeries (a malicious trusted member's own code) are built
+//! with [`super::vault4`] and [`super::forge`] and published through
+//! [`World::publish`].
+//!
+//! Roles used throughout, as in SPEC.md's own cases: **alice** founds every
+//! vault, so her pair is the one every other machine confirmed itself with
+//! `murk trust`; **bob**, **carol** and **dave** are authorized by her (or
+//! by another member where a row says so), so every machine that loads those
+//! vaults holds their pairs on the authorizer's word.
+
+use std::collections::BTreeMap;
+
+use super::driver::{
+    self, Confirm, PairRecord, Ran, Revoke, authorize_failing_rename, deleted_group_held,
+};
+use super::forge::{self, Build};
+use super::json::Json;
+use super::keys::{self, Member, SigningKey};
+use super::oracles;
+use super::vault4::{self, Aud, Vault4};
+use super::world::{Merged, World};
+use crate::common::machines::Machine;
+use crate::common::rows::{Probe, check};
+
+/// The warning of a keyed load whose vault pairs the loading key with
+/// another signing key (SPEC.md line 1133).
+const WRONG_PAIR_WARNING: &str = "pairs your key with a signing key that is not yours";
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+// ── Shared pieces ──
+
+/// A recipient fingerprint as the trust records and the vault write it.
+fn rfp(who: &Member) -> String {
+    who.recipient_fp().to_string()
+}
+
+/// The pair `machine` records for `who`.
+fn pair_for(machine: &Machine, who: &Member) -> Option<PairRecord> {
+    driver::pq_records(machine)?.pair_of(&rfp(who)).cloned()
+}
+
+/// Whether `machine` confirmed `who`'s pair itself (no adder).
+fn is_independent(machine: &Machine, who: &Member) -> bool {
+    pair_for(machine, who).is_some_and(|r| r.independent)
+}
+
+/// What a refusal must leave alone: the working vault and the trust files.
+struct Snapshot {
+    vault: Vec<u8>,
+    files: Files,
+}
+
+fn snapshot(machine: &Machine) -> Snapshot {
+    Snapshot {
+        vault: machine.vault(),
+        files: driver::trust_files(machine),
+    }
+}
+
+/// The three parts of a refusal (SPEC.md lines 1277 and 1308): the command
+/// refused, the vault file is as it was, and the pin, the sidecar and
+/// `<hash>.pq.json` are byte for byte unchanged.
+fn refused(p: &mut Probe, what: &str, ran: &Ran, machine: &Machine, before: &Snapshot) {
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(ran.refused(), format!("{what} is refused"));
+    p.target(
+        machine.vault() == before.vault,
+        format!("{what} leaves the vault file as it was"),
+    );
+    let moved = oracles::p9_unchanged(&before.files, &driver::trust_files(machine), what);
+    p.target(
+        moved.is_empty(),
+        format!("{what} leaves the trust files byte for byte unchanged: {moved:?}"),
+    );
+}
+
+/// As [`refused`], for a keyed merge: the merge did not come out clean, and
+/// the working file is ours byte for byte (SPEC.md line 841, "A failed input").
+fn merge_refused(p: &mut Probe, what: &str, merged: &Merged, machine: &Machine, before: &Snapshot) {
+    p.note(format!("{what}: {}", merged.git.summary()));
+    p.target(!merged.clean(), format!("{what} does not come out clean"));
+    p.target(
+        merged.file == before.vault,
+        format!("{what} leaves the working vault as ours, byte for byte"),
+    );
+    let moved = oracles::p9_unchanged(&before.files, &driver::trust_files(machine), what);
+    p.target(moved.is_empty(), format!("{what} writes no pin: {moved:?}"));
+}
+
+/// One above the file's `generation`: what a save made on top of it carries.
+fn bump_generation(v: &mut Vault4) {
+    let next = v.generation() + 1;
+    v.json.set("generation", Json::num(next));
+}
+
+/// alice, bob, carol and dave. alice made `prod` with carol and stored
+/// `STRIPE` in it; bob, outside `prod`, then saved a plain value; every
+/// machine loaded the result. So each machine's trust records list `prod`'s
+/// members, and bob, who is in no group, is a signer that counts on each.
+fn prod_world() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
+        .need("alice adds carol to prod")?;
+    driver::add(w.m("alice"), "STRIPE", "sk-prod", Some("prod"))
+        .need("alice stores a prod value")?;
+    w.commit_push("alice", "prod with carol")?;
+    w.pull("bob")?;
+    driver::add(w.m("bob"), "PLAIN", "plain", None).need("bob, outside prod, saves a vault")?;
+    w.commit_push("bob", "a plain value")?;
+    for who in ["alice", "carol", "dave"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads bob's vault"))?;
+    }
+    Ok(w)
+}
+
+/// `circle revoke carol --delete-groups prod`.
+fn delete_prod() -> Revoke {
+    Revoke {
+        delete_groups: vec!["prod".to_string()],
+        allow_orphan: false,
+    }
+}
+
+/// bob, who is trusted but not in `prod`, revokes carol and deletes `prod`
+/// with the group's values (the emergency path of SPEC.md line 1084). The
+/// vault stays on bob's machine, unpublished. Returns it for the controls.
+fn outsider_deletes(w: &World) -> Result<Vault4, String> {
+    driver::revoke(w.m("bob"), "carol", &delete_prod())
+        .need("bob revokes carol and deletes prod")?;
+    let v = w.vault("bob")?;
+    if v.envelope(&Aud::Group("prod".into())).is_some() || v.revoked_at("STRIPE").is_none() {
+        return Err("the revoke did not delete prod and mark STRIPE revoked_at".into());
+    }
+    if v.recipient_fps().contains(&rfp(&w.key("carol"))) {
+        return Err("the revoke left carol a recipient".into());
+    }
+    Ok(v)
+}
+
+/// The names of the schema entries that carry a `revoked_at` marker, with the
+/// markers removed: a member's own code forging them away.
+fn strip_markers(v: &mut Vault4) -> Vec<String> {
+    let marked: Vec<String> = v
+        .json
+        .get("schema")
+        .map(|s| {
+            s.entries()
+                .iter()
+                .filter(|(_, e)| e.get("revoked_at").is_some())
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in &marked {
+        if let Some(entry) = v.json.at_mut(&["schema", name.as_str()]) {
+            entry.remove("revoked_at");
+        }
+    }
+    marked
+}
+
+/// Set a `revoked_at` marker on the schema entry `name`.
+fn mark_revoked(v: &mut Vault4, name: &str) {
+    if v.json.get("schema").is_none() {
+        v.json.set("schema", Json::obj());
+    }
+    let stamp = Json::str("2026-12-05T00:00:00Z");
+    if let Some(entry) = v.json.at_mut(&["schema", name]) {
+        entry.set("revoked_at", stamp);
+    } else if let Some(schema) = v.json.get_mut("schema") {
+        let mut entry = Json::obj();
+        entry.set("revoked_at", stamp);
+        schema.set(name, entry);
+    }
+}
+
+/// A trusted non-member's own code deleting group `g` from `v`, with no
+/// recipient change: the group leaves the meta, its envelope and its values
+/// go, the schema entries of the values get `revoked_at` when `mark` is set,
+/// and the file is numbered one above and signed by `by`. SPEC.md line 1181
+/// refuses this vault though no member was revoked in it.
+fn forge_deletion(v: &mut Vault4, by: &Member, g: &str, mark: bool) -> Result<Vec<String>, String> {
+    forge::edit_meta(v, by, |meta| {
+        if let Some(groups) = meta
+            .get_mut("groups")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            groups.remove(g);
+        }
+    })?;
+    if let Some(groups) = v.json.at_mut(&["envelopes", "groups"]) {
+        groups.remove(g);
+    }
+    let held: Vec<String> = v
+        .json
+        .get("secrets")
+        .map(|s| {
+            s.entries()
+                .iter()
+                .filter(|(_, e)| e.at(&["grouped", g]).is_some())
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in &held {
+        let empty = match v.json.at_mut(&["secrets", name.as_str()]) {
+            Some(entry) => {
+                if let Some(grouped) = entry.get_mut("grouped") {
+                    grouped.remove(g);
+                }
+                if entry
+                    .get("grouped")
+                    .is_some_and(|gr| gr.entries().is_empty())
+                {
+                    entry.remove("grouped");
+                }
+                entry.get("grouped").is_none()
+                    && entry.get("scoped").is_none()
+                    && entry
+                        .get("shared")
+                        .and_then(Json::as_str)
+                        .is_none_or(str::is_empty)
+            }
+            None => false,
+        };
+        if empty && let Some(secrets) = v.json.get_mut("secrets") {
+            secrets.remove(name);
+        }
+    }
+    if mark {
+        for name in &held {
+            mark_revoked(v, name);
+        }
+    }
+    bump_generation(v);
+    v.sign(by);
+    Ok(held)
+}
+
+/// A trusted non-member's own code creating group `g` with themselves as its
+/// only member: the meta, a fresh envelope wrapped to them alone, and the
+/// file numbered one above and signed by `by`.
+fn forge_group(v: &mut Vault4, by: &Member, g: &str) -> Result<(), String> {
+    let id = v.vault_id().ok_or("the vault has no id")?;
+    let key: [u8; 32] = rand::random();
+    let epoch: [u8; 16] = rand::random();
+    let wrap = vault4::wrap(
+        &[by.recipient()],
+        &id,
+        &Aud::Group(g.to_string()),
+        &epoch,
+        &key,
+    );
+    let mut envelope = Json::obj();
+    envelope.set("epoch", Json::str(vault4::to_hex(&epoch)));
+    envelope.set("wrap", Json::str(vault4::b64(&wrap)));
+    let envelopes = v
+        .json
+        .get_mut("envelopes")
+        .ok_or("the vault has no envelopes")?;
+    if envelopes.get("groups").is_none() {
+        envelopes.set("groups", Json::obj());
+    }
+    envelopes
+        .get_mut("groups")
+        .ok_or("the envelopes have no groups")?
+        .set(g, envelope);
+    let member = rfp(by);
+    forge::edit_meta(v, by, |meta| {
+        if let Some(obj) = meta.as_object_mut() {
+            let groups = obj.entry("groups").or_insert_with(|| serde_json::json!({}));
+            if let Some(groups) = groups.as_object_mut() {
+                groups.insert(g.to_string(), serde_json::json!([member]));
+            }
+        }
+    })?;
+    bump_generation(v);
+    v.sign(by);
+    Ok(())
+}
+
+/// The judgement every arm of `PQ-T-group-deleted` that publishes a
+/// deletion by a non-member asks of alice's and dave's machines, which hold
+/// the vault in their working tree and have loaded `prod` before. `earlier`
+/// is the revision both accepted at their mark, when git still holds it:
+/// `murk diff` compares against it, and `murk trust` lists the group's values
+/// from it. `history` says whether git holds that revision.
+fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool) {
+    let before: Vec<(&str, Snapshot)> = ["alice", "dave"]
+        .into_iter()
+        .map(|who| (who, snapshot(w.m(who))))
+        .collect();
+    p.reached();
+    for (who, snap) in &before {
+        let m = w.m(who);
+        let ran = driver::load(m);
+        refused(
+            p,
+            &format!("{who}'s load of a deletion by a non-member"),
+            &ran,
+            m,
+            snap,
+        );
+        p.target(
+            ran.says("prod") && ran.says("murk trust"),
+            format!("{who}'s refusal names the group and the way out, `murk trust`"),
+        );
+    }
+    if let Some(rev) = earlier {
+        let ran = driver::diff(w.m("alice"), rev);
+        p.target(ran.says("bob"), "`murk diff` names the deleter, bob");
+    }
+    for (who, _) in &before {
+        let m = w.m(who);
+        let trust = driver::trust(m);
+        p.note(format!("{who}: murk trust: {}", trust.summary()));
+        p.target(
+            trust.ok,
+            format!("{who} accepts the deletion with `murk trust`"),
+        );
+        p.target(
+            trust.says("prod"),
+            format!("{who}'s `murk trust` shows the deleted group"),
+        );
+        p.target(
+            trust.says("bob"),
+            format!("{who}'s `murk trust` shows the deleter"),
+        );
+        p.target(
+            trust.says("carol"),
+            format!("{who}'s `murk trust` shows the revoked member"),
+        );
+        p.target(
+            trust.says("STRIPE"),
+            format!("{who}'s `murk trust` shows the marked entry and the group's earlier values"),
+        );
+        if !history {
+            p.target(
+                trust.says("no earlier list"),
+                format!(
+                    "{who}'s `murk trust` says no earlier list of the group's values is available"
+                ),
+            );
+        }
+        p.target(
+            driver::load(m).ok,
+            format!("{who} loads the deletion after `murk trust`"),
+        );
+        p.target(
+            deleted_group_held(m, "prod"),
+            format!("{who}'s trust records hold prod in deleted_groups"),
+        );
+    }
+}
+
+// ── PQ-T-group-deleted (SPEC.md line 1294) ──
+
+/// SPEC.md line 1294, **Group deleted by a non-member**: "A vault signed by
+/// a trusted non-member of `G` that deletes `G` while revoking one of its
+/// members, while another member of `G` is a recipient, is refused on another
+/// machine with trust records … After `murk trust`, which shows the deleted
+/// group, the deleter and the marked entries, and the group's earlier values
+/// when git holds the revision at the mark, it loads, and `deleted_groups`
+/// holds `G`. `murk diff` names the deleter." Rule 9 (line 1181) adds that
+/// `murk trust` also shows the revoked member.
+///
+/// alice made `prod` with carol. bob, trusted and outside `prod`, runs
+/// `circle revoke carol --delete-groups prod`. alice (a member who stays) and
+/// dave (who is outside `prod`) have loaded `prod` and refuse bob's vault;
+/// git holds the revision both accepted, and the `revoked_at` markers are
+/// there. The decisive step is that load.
+///
+/// Mutant: skip the group-membership check on a deleted group when the load
+/// judges a vault against the groups its pin holds.
+#[test]
+fn row_pq_t_group_deleted_load() {
+    check("PQ-T-group-deleted:load", |p| {
+        let w = prod_world()?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        w.commit_push("bob", "bob revokes carol and deletes prod")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+        }
+        judge_deletion(p, &w, Some(&earlier), true);
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "… and with the `revoked_at` markers present and
+/// missing", and line 1181: "an exception conditioned on `revoked_at` cannot
+/// be checked". Same scenario as `PQ-T-group-deleted:load`, but bob's own code
+/// forges the markers away and re-signs, so the vault deletes `prod` and
+/// marks nothing. Both machines still refuse it. `murk trust` then lists
+/// `STRIPE` only from the earlier revision git holds, so the listing is
+/// what the row checks for the value.
+///
+/// Mutant: make the refusal conditional on a `revoked_at` marker on the
+/// deleted group's schema entries.
+#[test]
+fn row_pq_t_group_deleted_markers_missing() {
+    check("PQ-T-group-deleted:markers-missing", |p| {
+        let w = prod_world()?;
+        let earlier = w.head("alice")?;
+        let mut v = outsider_deletes(&w)?;
+        let stripped = strip_markers(&mut v);
+        p.require(
+            !stripped.is_empty(),
+            "the revoke marked the deleted values, so there is something to forge away",
+        )?;
+        v.sign(&w.key("bob"));
+        p.require(
+            v.signature_verifies(),
+            "bob's re-signed file verifies under his own entry",
+        )?;
+        p.require(
+            v.revoked_at("STRIPE").is_none(),
+            "the forged file carries no marker",
+        )?;
+        w.publish("bob", &v.bytes(), "bob deletes prod, markers removed")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+        }
+        judge_deletion(p, &w, Some(&earlier), true);
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "… with and without an earlier vault file in git", and
+/// line 1181: "Otherwise it says that no earlier list of the group's values is
+/// available." bob publishes the deletion as the root of a new history
+/// (an orphan commit forced onto `main`), and alice's and dave's clones are
+/// reset to it and their old objects pruned, so git no longer holds the
+/// revision they accepted at the mark. Both still refuse the vault, because
+/// the refusal rests on their pins, not on git, and `murk trust` says no
+/// earlier list is available.
+///
+/// Mutant: let the refusal of a deletion depend on finding the mark's
+/// revision in git history.
+#[test]
+fn row_pq_t_group_deleted_no_history() {
+    check("PQ-T-group-deleted:no-history", |p| {
+        let w = prod_world()?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        w.git("bob", &["checkout", "-q", "--orphan", "flat"])?;
+        w.git("bob", &["add", "-A", "."])?;
+        w.git(
+            "bob",
+            &[
+                "commit",
+                "-q",
+                "-m",
+                "the deletion, on a history of its own",
+            ],
+        )?;
+        w.git("bob", &["push", "-q", "-f", "origin", "flat:main"])?;
+        for who in ["alice", "dave"] {
+            w.fetch(who)?;
+            w.reset_to(who, "origin/main")?;
+            let m = w.m(who);
+            let _ = m.git(&["update-ref", "-d", "ORIG_HEAD"]);
+            w.git(who, &["reflog", "expire", "--expire=now", "--all"])?;
+            w.git(who, &["gc", "-q", "--prune=now"])?;
+            let held = m.git(&["cat-file", "-e", &format!("{earlier}^{{commit}}")]);
+            p.require(
+                !held.status.success(),
+                format!("{who}'s repository no longer holds the revision it accepted"),
+            )?;
+        }
+        judge_deletion(p, &w, None, false);
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "… and in a keyed merge (ours and theirs swapped), with
+/// … the `revoked_at` markers present and missing", and rule 9 (line 1181):
+/// "so is a keyed merge side that does so against the authority ancestor."
+///
+/// alice made `prod` with carol, so the common ancestor X (bob's later plain
+/// vault) holds `prod`. On branches from X, bob's own code deletes
+/// `prod` (once with markers, once without; it revokes nobody, so no
+/// recipient conflict can refuse the merge first). alice keeps a private
+/// value on `main`. The controls are merges of a plain value by bob, in both
+/// directions, which come out clean. Then alice merges each deletion as
+/// theirs, and checks it out as ours and merges `main` into it. Each merge
+/// is refused with the working file left as ours.
+///
+/// Mutant: judge a keyed merge side's group deletions only against the
+/// merging key's own groups, not against the authority ancestor's.
+#[test]
+fn row_pq_t_group_deleted_merge() {
+    check("PQ-T-group-deleted:merge", |p| {
+        let w = prod_world()?;
+        let bob_key = w.key("bob");
+        w.branch("bob", "ctl")?;
+        driver::add(w.m("bob"), "CTL", "ctl", None).need("bob adds a plain value on ctl")?;
+        w.commit_push("bob", "ctl: a plain value")?;
+        for (branch, mark) in [("del", true), ("bare", false)] {
+            w.checkout("bob", "main")?;
+            w.branch("bob", branch)?;
+            let mut v = w.vault("bob")?;
+            let held = forge_deletion(&mut v, &bob_key, "prod", mark)?;
+            p.require(
+                held == ["STRIPE"],
+                "bob's file deletes prod and its one value",
+            )?;
+            p.require(
+                v.signature_verifies(),
+                "bob's forged file verifies under his own entry",
+            )?;
+            w.publish("bob", &v.bytes(), &format!("{branch}: bob deletes prod"))?;
+        }
+        let alice = w.m("alice");
+        driver::add(alice, "MINE", "mine", Some("me")).need("alice keeps a private value")?;
+        w.commit("alice", "alice's private value")?;
+        w.fetch("alice")?;
+        let ours = w.head("alice")?;
+        let control = w.merge("alice", "origin/ctl");
+        p.require(
+            control.clean(),
+            format!(
+                "control: ours holds a private value and theirs a plain one, a clean merge: {}",
+                control.git.summary()
+            ),
+        )?;
+        w.reset_to("alice", &ours)?;
+        w.git(
+            "alice",
+            &["checkout", "-q", "-B", "alice-ctl", "origin/ctl"],
+        )?;
+        let swapped_control = w.merge("alice", "main");
+        p.require(
+            swapped_control.clean(),
+            format!(
+                "control: the same merge with ours and theirs swapped is clean: {}",
+                swapped_control.git.summary()
+            ),
+        )?;
+        w.reset_to("alice", "origin/ctl")?;
+        w.checkout("alice", "main")?;
+
+        p.reached();
+        for (branch, label) in [("del", "markers present"), ("bare", "markers missing")] {
+            let theirs = format!("origin/{branch}");
+            let before = snapshot(alice);
+            let merged = w.merge("alice", &theirs);
+            merge_refused(
+                p,
+                &format!("alice's merge of bob's deletion as theirs ({label})"),
+                &merged,
+                alice,
+                &before,
+            );
+            p.target(
+                merged.git.says("prod"),
+                format!("the refusal of the {label} deletion as theirs names prod"),
+            );
+            w.reset_to("alice", &ours)?;
+
+            w.git(
+                "alice",
+                &["checkout", "-q", "-B", &format!("alice-{branch}"), &theirs],
+            )?;
+            let before = snapshot(alice);
+            let merged = w.merge("alice", "main");
+            merge_refused(
+                p,
+                &format!("alice's merge with bob's deletion as ours ({label})"),
+                &merged,
+                alice,
+                &before,
+            );
+            p.target(
+                merged.git.says("prod"),
+                format!("the refusal of the {label} deletion as ours names prod"),
+            );
+            w.reset_to("alice", &theirs)?;
+            w.checkout("alice", "main")?;
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "A deletion by a member of `G` loads without `murk
+/// trust`". alice, a member of `prod`, runs the same command bob ran in
+/// `PQ-T-group-deleted:load`: `circle revoke carol --delete-groups prod`. bob
+/// and dave, who never ran `murk trust` on it, load the vault, and their trust
+/// records hold `prod` in `deleted_groups`.
+///
+/// Mutant: refuse every `--delete-groups` revoke on a machine with trust
+/// records, whoever signed it.
+#[test]
+fn row_pq_t_group_deleted_member() {
+    check("PQ-T-group-deleted:member", |p| {
+        let w = prod_world()?;
+        driver::revoke(w.m("alice"), "carol", &delete_prod())
+            .need("alice revokes carol and deletes prod")?;
+        let v = w.vault("alice")?;
+        p.require(
+            v.envelope(&Aud::Group("prod".into())).is_none(),
+            "the revoke deleted prod",
+        )?;
+        w.commit_push("alice", "alice revokes carol and deletes prod")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+        }
+        p.reached();
+        for who in ["bob", "dave"] {
+            let m = w.m(who);
+            let ran = driver::load(m);
+            p.note(format!("{who}: {}", ran.summary()));
+            p.target(
+                ran.ok,
+                format!("{who} loads a deletion by a member of prod without murk trust"),
+            );
+            p.target(
+                deleted_group_held(m, "prod"),
+                format!("{who}'s trust records hold prod in deleted_groups"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "… and so does an `--allow-orphan` revoke whose group
+/// had no other member who is a recipient", and line 1085: other machines
+/// accept that deletion without review. carol made `solo` and is its only
+/// member; alice, outside it, revokes her. Without `--allow-orphan` the
+/// revoke is refused (the control); with it murk deletes `solo` and its
+/// value. bob and dave load the result without `murk trust`.
+///
+/// Mutant: treat a group deletion by a non-member as a review case even when
+/// no member of the group is left as a recipient.
+#[test]
+fn row_pq_t_group_deleted_orphan() {
+    check("PQ-T-group-deleted:orphan", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        driver::group_create(w.m("carol"), "solo").need("carol creates solo")?;
+        driver::add(w.m("carol"), "SOLO", "s", Some("solo")).need("carol stores a solo value")?;
+        w.commit_push("carol", "solo with one member")?;
+        for who in ["alice", "bob", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads solo"))?;
+        }
+        let alice = w.m("alice");
+        let before = alice.vault();
+        let plain = driver::revoke(alice, "carol", &Revoke::default());
+        p.require(
+            plain.refused() && alice.vault() == before,
+            "control: a revoke that orphans solo is refused without --allow-orphan",
+        )?;
+        let orphan = Revoke {
+            allow_orphan: true,
+            ..Revoke::default()
+        };
+        driver::revoke(alice, "carol", &orphan).need("alice revokes carol with --allow-orphan")?;
+        let v = w.vault("alice")?;
+        p.require(
+            v.envelope(&Aud::Group("solo".into())).is_none() && v.revoked_at("SOLO").is_some(),
+            "the revoke deleted solo and marked its value",
+        )?;
+        w.commit_push("alice", "alice revokes carol, orphaning solo")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+        }
+        p.reached();
+        for who in ["bob", "dave"] {
+            let m = w.m(who);
+            let ran = driver::load(m);
+            p.note(format!("{who}: {}", ran.summary()));
+            p.target(
+                ran.ok,
+                format!("{who} loads an orphaning revoke by a non-member without murk trust"),
+            );
+            p.target(
+                deleted_group_held(m, "solo"),
+                format!("{who}'s trust records hold solo in deleted_groups"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1294, "A vault that re-creates `G` under the same name
+/// afterwards follows *Deleted groups*", and line 1144: a former member of a
+/// deleted group may create it again, and a vault that creates it as someone
+/// else is judged as a change from those members. alice deletes `prod` and
+/// `dev`, which both held carol, and every machine accepts (control). alice,
+/// a former member, creates `dev` again and the others load it (control).
+/// bob, trusted but never a member, then creates `prod` with himself in it
+/// by his own code, and alice's and dave's machines refuse that vault.
+///
+/// Mutant: forget a deleted group's members when the vault that deletes it
+/// is accepted, so any trusted signer may create the group again.
+#[test]
+fn row_pq_t_group_deleted_recreate() {
+    check("PQ-T-group-deleted:recreate", |p| {
+        let w = prod_world()?;
+        driver::group_create(w.m("alice"), "dev").need("alice creates dev")?;
+        driver::group_add(w.m("alice"), "dev", "carol", &Confirm::Interactive)
+            .need("alice adds carol to dev")?;
+        w.commit_push("alice", "dev with carol")?;
+        for who in ["bob", "carol", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads dev"))?;
+        }
+        let both = Revoke {
+            delete_groups: vec!["prod".to_string(), "dev".to_string()],
+            allow_orphan: false,
+        };
+        driver::revoke(w.m("alice"), "carol", &both)
+            .need("alice revokes carol and deletes prod and dev")?;
+        w.commit_push("alice", "alice deletes prod and dev")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads the deletion by a member"))?;
+            p.require(
+                deleted_group_held(w.m(who), "prod") && deleted_group_held(w.m(who), "dev"),
+                format!("{who} recorded both deleted groups"),
+            )?;
+        }
+        driver::group_create(w.m("alice"), "dev")
+            .need("alice, a former member, creates dev again")?;
+        w.commit_push("alice", "dev again")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!(
+                "{who} loads the group a former member created again"
+            ))?;
+        }
+        w.pull("bob")?;
+        let mut v = w.vault("bob")?;
+        forge_group(&mut v, &w.key("bob"), "prod")?;
+        p.require(
+            v.signature_verifies(),
+            "bob's forged file verifies under his own entry",
+        )?;
+        w.publish("bob", &v.bytes(), "bob creates prod again")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+        }
+        let before: Vec<(&str, Snapshot)> = ["alice", "dave"]
+            .into_iter()
+            .map(|who| (who, snapshot(w.m(who))))
+            .collect();
+        p.reached();
+        for (who, snap) in &before {
+            let m = w.m(who);
+            let ran = driver::load(m);
+            refused(
+                p,
+                &format!("{who}'s load of prod created again by a non-member"),
+                &ran,
+                m,
+                snap,
+            );
+            p.target(ran.says("prod"), format!("{who}'s refusal names prod"));
+        }
+        Ok(())
+    });
+}
+
+// ── PQ-T-unpublished-authorize (SPEC.md line 1295) ──
+
+/// SPEC.md line 1295, **Unpublished authorize**: "An authorize whose vault
+/// rename fails leaves no pair in `<hash>.pq.json`, and the genuine bundle
+/// can be authorized afterwards." (line 1179: a save writes its pairs only
+/// after the rename, "an authorize included".)
+///
+/// Someone hands alice a bundle that pairs erin's recipient with another
+/// signing key. alice's authorize of it fails at the rename (see
+/// [`authorize_failing_rename`] for how). Nothing may be recorded for erin: if
+/// the pair were recorded before the rename, alice's machine would pin erin to
+/// the wrong key and refuse her genuine bundle (line 1125). So the decisive
+/// step is the failing authorize, and the targets are the untouched vault and
+/// trust files, no pair for erin, and the genuine bundle's authorize working,
+/// after which erin's own save loads on alice's machine.
+///
+/// Mutant: record the bundle's pair in `<hash>.pq.json` before the vault is
+/// renamed into place.
+#[test]
+fn row_pq_t_unpublished_authorize() {
+    check("PQ-T-unpublished-authorize", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        w.machine("erin", "erin")?;
+        let erin = w.key("erin");
+        let genuine = w.bundle_of("erin")?;
+        let wrong = keys::bundle(&erin.recipient_str(), &SigningKey::rogue("erin-wrong"));
+        let alice = w.m("alice");
+        driver::load(alice).need("alice loads her vault")?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let (ran, how) = authorize_failing_rename(alice, &wrong, "erin")?;
+        p.note(format!(
+            "the authorize failed through {how}: {}",
+            ran.summary()
+        ));
+        refused(
+            p,
+            "the authorize whose vault rename fails",
+            &ran,
+            alice,
+            &before,
+        );
+        p.target(
+            pair_for(alice, &erin).is_none(),
+            "an authorize that was never published leaves no pair for erin in <hash>.pq.json",
+        );
+
+        let ok = driver::authorize(alice, &genuine, "erin", &Confirm::Yes);
+        p.target(
+            ok.ok,
+            format!(
+                "the genuine bundle can be authorized afterwards: {}",
+                ok.summary()
+            ),
+        );
+        let v = w.vault("alice").ok();
+        p.target(
+            v.is_some_and(|v| v.pairs().get(&rfp(&erin)) == Some(&erin.signer_fp().to_string())),
+            "the vault then pairs erin with her own signing key",
+        );
+        w.commit_push("alice", "alice authorizes erin")?;
+        w.pull("erin")?;
+        driver::trust(w.m("erin")).need("erin accepts the vault")?;
+        driver::add(w.m("erin"), "E", "1", None).need("erin saves")?;
+        w.commit_push("erin", "erin's first save")?;
+        w.pull("alice")?;
+        p.target(
+            driver::load(alice).ok,
+            "erin's own save loads on alice's machine",
+        );
+        Ok(())
+    });
+}
+
+// ── PQ-T-confirmation (SPEC.md line 1296) ──
+
+/// SPEC.md line 1296, **Confirmation paths**: "The vault that drops an entry
+/// does not re-pin it, and a later vault by a confirmed group member does."
+/// (Lines 1143 and 1159.)
+///
+/// bob authorizes carol, so dave holds carol's pair on bob's word. alice, in
+/// no group with bob, makes `prod` and adds carol after checking her pair
+/// (the interactive check). Dave loads the group-add vault: the entry bob
+/// vouched for is dropped because carol joined a group bob is not in, and
+/// that vault does not re-pin it. carol's next save is refused on dave's
+/// machine. alice's next save, which carries the pair she confirmed, makes
+/// dave believe it again on her word, and carol's saves load.
+///
+/// Mutant: let the vault that drops an entry re-pin the same pair when its
+/// own signer may vouch for the recipient.
+#[test]
+fn row_pq_t_confirmation_dropped() {
+    check("PQ-T-confirmation:dropped", |p| {
+        let mut w = World::team(&["alice", "bob", "dave"])?;
+        w.machine("carol", "carol")?;
+        w.join("bob", "carol", &Confirm::Yes)?;
+        let (alice_key, carol) = (w.key("alice"), w.key("carol"));
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads carol's authorization"))?;
+        }
+        let dave = w.m("dave");
+        p.require(
+            pair_for(dave, &carol).is_some_and(|r| !r.independent),
+            "dave holds carol's pair on another signer's word",
+        )?;
+        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
+            .need("alice adds carol to prod")?;
+        p.require(
+            is_independent(w.m("alice"), &carol),
+            "alice's check made carol's pair independent on her machine",
+        )?;
+        w.commit_push("alice", "carol joins prod")?;
+        w.pull("dave")?;
+
+        p.reached();
+        let dropped = driver::load(dave);
+        p.target(
+            dropped.ok,
+            format!("dave loads the group-add vault: {}", dropped.summary()),
+        );
+        p.target(
+            pair_for(dave, &carol).is_none(),
+            "the vault that drops carol's entry does not re-pin it on dave's machine",
+        );
+
+        w.pull("carol")?;
+        driver::add(w.m("carol"), "C1", "1", None).need("carol saves")?;
+        w.commit_push("carol", "carol saves")?;
+        w.pull("dave")?;
+        let before = snapshot(dave);
+        let early = driver::load(dave);
+        refused(
+            p,
+            "dave's load of carol's save before any later vault carries her pair",
+            &early,
+            dave,
+            &before,
+        );
+
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads carol's save")?;
+        let records = driver::pq_records(w.m("alice"));
+        driver::add(w.m("alice"), "A2", "2", None).need("alice saves")?;
+        let later = w.vault("alice")?;
+        p.target(
+            later.pairs().get(&rfp(&carol)) == Some(&carol.signer_fp().to_string()),
+            "alice's next save publishes the pair she confirmed",
+        );
+        p.target(
+            oracles::p5_published(&later, &alice_key, records.as_ref()).is_empty(),
+            "alice's save publishes only entries she confirmed independently, and her own",
+        );
+        w.commit_push("alice", "alice's next save")?;
+        w.pull("dave")?;
+        p.target(
+            driver::load(dave).ok,
+            "dave loads a later vault by a confirmed group member",
+        );
+        p.target(
+            pair_for(dave, &carol).is_some_and(|r| !r.independent && r.signer == carol.signer_fp().to_string()),
+            "a later vault by a confirmed group member re-pins carol's pair on dave's machine, on her word",
+        );
+        w.pull("carol")?;
+        driver::add(w.m("carol"), "C2", "3", None).need("carol saves again")?;
+        w.commit_push("carol", "carol saves again")?;
+        w.pull("dave")?;
+        p.target(
+            driver::load(dave).ok,
+            "carol's next signed save loads on dave's machine",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1296: "`--pair` with the matching pair upgrades a held entry,
+/// and with another pair is refused." (Line 1151.)
+///
+/// alice made `prod` with bob. bob holds carol's pair on alice's word. bob
+/// runs `group add prod --member carol --pair <R> <S>` first with another
+/// signer fingerprint (refused, nothing written, the pair still held on
+/// alice's word), then with carol's own pair (the entry becomes independent).
+///
+/// Mutant: accept any `--pair` whose recipient matches, without comparing the
+/// signer fingerprint with the held entry.
+#[test]
+fn row_pq_t_confirmation_pair() {
+    check("PQ-T-confirmation:pair", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let carol = w.key("carol");
+        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+        driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes)
+            .need("alice adds bob to prod")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.pull("bob")?;
+        let bob = w.m("bob");
+        driver::load(bob).need("bob loads prod")?;
+        p.require(
+            pair_for(bob, &carol).is_some_and(|r| !r.independent),
+            "bob holds carol's pair on alice's word",
+        )?;
+        let before = snapshot(bob);
+
+        p.reached();
+        let other = SigningKey::rogue("carol-other").fingerprint();
+        let wrong = driver::group_add(
+            bob,
+            "prod",
+            "carol",
+            &Confirm::Pair(carol.recipient_fp(), other),
+        );
+        refused(
+            p,
+            "group add --pair with another signer fingerprint",
+            &wrong,
+            bob,
+            &before,
+        );
+        p.target(
+            pair_for(bob, &carol).is_some_and(|r| !r.independent),
+            "the refused --pair leaves carol's pair held on alice's word",
+        );
+        let right = driver::group_add(
+            bob,
+            "prod",
+            "carol",
+            &Confirm::Pair(carol.recipient_fp(), carol.signer_fp()),
+        );
+        p.target(
+            right.ok,
+            format!(
+                "group add --pair with carol's own pair succeeds: {}",
+                right.summary()
+            ),
+        );
+        p.target(
+            pair_for(bob, &carol)
+                .is_some_and(|r| r.independent && r.signer == carol.signer_fp().to_string()),
+            "--pair with the matching pair upgrades the held entry to independent",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1296: "`--yes` in `group add --member` and `group confirm`
+/// does not upgrade a held entry." (Line 1151, and line 1154 on what a save
+/// publishes.)
+///
+/// As in `PQ-T-confirmation:pair`, bob holds carol's pair on alice's word.
+/// `group add prod --member carol --yes` adds her and does not confirm the
+/// pair, and the vault it writes publishes no pair bob holds on another's
+/// word. `group confirm prod --yes` does not confirm it either. The control is
+/// the interactive check with her bundle, which does.
+///
+/// Mutant: treat `--yes` as the out-of-band check in `group add` and in
+/// `group confirm`.
+#[test]
+fn row_pq_t_confirmation_yes() {
+    check("PQ-T-confirmation:yes", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (bob_key, carol) = (w.key("bob"), w.key("carol"));
+        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+        driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes)
+            .need("alice adds bob to prod")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.pull("bob")?;
+        let bob = w.m("bob");
+        driver::load(bob).need("bob loads prod")?;
+        p.require(
+            pair_for(bob, &carol).is_some_and(|r| !r.independent),
+            "bob holds carol's pair on alice's word",
+        )?;
+        let records = driver::pq_records(bob);
+
+        p.reached();
+        driver::group_add(bob, "prod", "carol", &Confirm::Yes)
+            .need("bob adds carol to prod with --yes")?;
+        p.target(
+            pair_for(bob, &carol).is_none_or(|r| !r.independent),
+            "--yes in group add does not upgrade carol's pair",
+        );
+        if let (Ok(v), Some(records)) = (w.vault("bob"), records.as_ref()) {
+            let found = oracles::p5_published(&v, &bob_key, Some(records));
+            p.target(
+                found.is_empty(),
+                format!(
+                    "the group-add save publishes no pair bob holds on another's word: {found:?}"
+                ),
+            );
+        }
+        let confirm = driver::group_confirm(bob, "prod", &Confirm::Yes);
+        p.note(format!("group confirm --yes: {}", confirm.summary()));
+        p.target(
+            pair_for(bob, &carol).is_none_or(|r| !r.independent),
+            "--yes in group confirm does not upgrade carol's pair",
+        );
+        let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
+        p.target(
+            checked.ok && is_independent(bob, &carol),
+            format!(
+                "the interactive check with her bundle does upgrade it: {}",
+                checked.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1296: "`circle authorize --yes` of a recipient held on another
+/// signer's word is refused, and after the original adder `A` is removed, no
+/// other machine believes that pair on the authorizer's word." (Lines 1127
+/// and 1128 give the message; a save never publishes a pair held on another's
+/// word.)
+///
+/// alice authorized carol, so bob holds carol's pair on alice's word. dave
+/// removes carol; bob loads that, and carol's pair stays recorded as a
+/// removed member's. bob runs `circle authorize <carol's bundle> --yes`: refused
+/// with the message that `--yes` cannot vouch for it, the vault and bob's trust
+/// files untouched. The control is `--yes` for a new member, erin, which works
+/// and records her pair as independent. Then dave removes alice, and
+/// bob, dave and erin load that: nobody holds carol's pair on bob's word, and
+/// bob does not hold it as his own.
+///
+/// Mutant: let `--yes` in `circle authorize` pass for a recipient whose entry
+/// is held on another signer's word, and record that entry as confirmed.
+#[test]
+fn row_pq_t_confirmation_authorize_yes() {
+    check("PQ-T-confirmation:authorize-yes", |p| {
+        let mut w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let (bob_key, carol) = (w.key("bob"), w.key("carol"));
+        driver::revoke(w.m("dave"), "carol", &Revoke::default()).need("dave removes carol")?;
+        w.commit_push("dave", "dave removes carol")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the removal")?;
+        w.machine("erin", "erin")?;
+        let erin = w.key("erin");
+        w.join("bob", "erin", &Confirm::Yes)?;
+        let control = pair_for(w.m("bob"), &erin);
+        let bob = w.m("bob");
+        p.require(
+            pair_for(bob, &carol).is_some_and(|r| !r.independent),
+            "bob holds carol's pair on alice's word",
+        )?;
+        let before = snapshot(bob);
+
+        p.reached();
+        let yes = driver::authorize(bob, &carol.bundle(), "carol", &Confirm::Yes);
+        refused(
+            p,
+            "circle authorize --yes of a recipient held on another signer's word",
+            &yes,
+            bob,
+            &before,
+        );
+        p.target(
+            yes.says("cannot vouch for it"),
+            "the refusal says that --yes cannot vouch for it",
+        );
+        p.target(
+            yes.says("--pair"),
+            "the refusal names --pair as the way to confirm the pair",
+        );
+        p.target(
+            control.is_some_and(|r| r.independent),
+            "control: --yes for a recipient bob held no entry for records the pair chosen from the bundle as independent",
+        );
+
+        w.pull("dave")?;
+        driver::revoke(w.m("dave"), "alice", &Revoke::default()).need("dave removes alice")?;
+        w.commit_push("dave", "dave removes alice")?;
+        for who in ["bob", "erin", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads the removal of alice"))?;
+        }
+        p.target(
+            !is_independent(bob, &carol),
+            "bob does not hold carol's pair as his own confirmation",
+        );
+        for who in ["bob", "erin", "dave"] {
+            let on_bobs_word = pair_for(w.m(who), &carol)
+                .is_some_and(|r| r.added_by.as_deref() == Some(rfp(&bob_key).as_str()));
+            p.target(
+                !on_bobs_word,
+                format!("{who} does not believe carol's pair on bob's word after alice is removed"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1296: "`group confirm` with no key in the vault, no
+/// `--bundle` and no git revision signed by the member refuses, and with
+/// `--bundle` succeeds. `group confirm` publishes the confirmed pairs in its
+/// own save." (Line 1152 gives the message; line 1159 the publishing.)
+///
+/// alice makes `prod` with bob and carol. Her own code then writes a revision
+/// that carries no `bindings` entry for carol, and carol has never signed a
+/// revision. bob runs `group confirm prod`: refused with "no copy of …", the
+/// vault and trust files untouched. With carol's bundle given as `--bundle`
+/// and the check answered yes it succeeds, records the pair as independent, and
+/// the vault it writes carries carol's pair.
+///
+/// Mutant: let `group confirm` take a verifying key from anywhere but the
+/// vault's `bindings`, the given bundle or a revision the member signed.
+#[test]
+fn row_pq_t_confirmation_no_copy() {
+    check("PQ-T-confirmation:no-copy", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (alice_key, carol) = (w.key("alice"), w.key("carol"));
+        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+        driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes)
+            .need("alice adds bob to prod")?;
+        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
+            .need("alice adds carol to prod")?;
+        w.commit_push("alice", "prod with bob and carol")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads prod")?;
+        let mut v = w.vault("alice")?;
+        if let Some(bindings) = v.json.get_mut("bindings") {
+            bindings.remove(&rfp(&carol));
+        }
+        bump_generation(&mut v);
+        v.sign(&alice_key);
+        p.require(
+            !v.bindings().contains_key(&rfp(&carol)),
+            "alice's revision carries no entry for carol",
+        )?;
+        w.publish("alice", &v.bytes(), "a revision without carol's entry")?;
+        w.pull("bob")?;
+        let bob = w.m("bob");
+        driver::load(bob).need("bob loads the revision that lacks carol's entry")?;
+        let before = snapshot(bob);
+
+        p.reached();
+        let none = driver::group_confirm(bob, "prod", &Confirm::Interactive);
+        refused(
+            p,
+            "group confirm with no copy of carol's verifying key",
+            &none,
+            bob,
+            &before,
+        );
+        p.target(
+            none.says("no copy of"),
+            "the refusal says that no copy of carol's verifying key is available",
+        );
+        let with = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
+        p.target(
+            with.ok,
+            format!("group confirm with --bundle succeeds: {}", with.summary()),
+        );
+        p.target(
+            is_independent(bob, &carol),
+            "carol's pair is recorded as confirmed on bob's machine",
+        );
+        let published = w.vault("bob").ok();
+        p.target(
+            published.is_some_and(|v| {
+                v.pairs().get(&rfp(&carol)) == Some(&carol.signer_fp().to_string())
+            }),
+            "group confirm publishes the confirmed pair in its own save",
+        );
+        Ok(())
+    });
+}
+
+// ── PQ-T-own-pair and PQ-T-wrong-pair (SPEC.md lines 1297 and 1299) ──
+
+/// SPEC.md line 1297, **The member's own pair**: "A member whose vault
+/// carries a wrong pair for them, loading on a fresh clone after `murk trust`,
+/// records only their own pair, and their corrected save loads on their own
+/// machine at once. An unpinned peer follows the vouching rule, a peer that
+/// pinned the wrong pair refuses." (Line 1133. The new-key way out of the same
+/// sentence is `PQ-T-wrong-pair:new-key`.)
+///
+/// Someone hands alice a bundle that pairs carol's recipient with another
+/// signing key, and alice authorizes it. bob, who held no pair for carol,
+/// loads that vault and, by the vouching rule, believes the wrong pair on
+/// alice's word. carol's fresh clone accepts the vault with `murk trust`: it
+/// warns, records only her own pair, and her corrected save, written on a
+/// branch, loads on her machine at once. bob and alice, who hold the wrong
+/// pair, refuse that save.
+///
+/// Mutant: record the vault's entry for the loading key's own recipient on a
+/// keyed load, or let a pinned pair be replaced by a later entry.
+#[test]
+fn row_pq_t_own_pair() {
+    check("PQ-T-own-pair", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        let carol = w.person("carol")?;
+        let rogue = SigningKey::rogue("carol-wrong");
+        let wrong = rogue.fingerprint().to_string();
+        let bundle = keys::bundle(&carol.recipient_str(), &rogue);
+        driver::authorize(w.m("alice"), &bundle, "carol", &Confirm::Yes)
+            .need("alice authorizes the bundle with the wrong pair")?;
+        w.commit_push("alice", "authorize carol")?;
+        p.require(
+            w.vault("alice")?.pairs().get(&rfp(&carol)) == Some(&wrong),
+            "the vault pairs carol's recipient with the other signing key",
+        )?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the vault")?;
+        w.fresh("carol", "carol")?;
+        let carol_m = w.m("carol");
+
+        p.reached();
+        let trust = driver::trust(carol_m);
+        p.target(
+            trust.ok,
+            format!(
+                "carol's fresh clone accepts the vault with murk trust: {}",
+                trust.summary()
+            ),
+        );
+        let load = driver::load(carol_m);
+        p.target(
+            trust.says(WRONG_PAIR_WARNING) || load.says(WRONG_PAIR_WARNING),
+            "carol's machine warns that the vault pairs her key with a signing key that is not hers",
+        );
+        p.target(
+            pair_for(carol_m, &carol)
+                .is_some_and(|r| r.independent && r.signer == carol.signer_fp().to_string()),
+            "carol's machine records her own pair, as confirmed",
+        );
+        p.target(
+            driver::pq_records(carol_m)
+                .is_some_and(|r| oracles::p5_own_pair(&r, &carol).is_empty()),
+            "carol's machine records no pair for her own recipient but the one her seed derives",
+        );
+        w.branch("carol", "carol-fix")?;
+        let fix = driver::add(carol_m, "C1", "1", None);
+        p.target(fix.ok, format!("carol saves: {}", fix.summary()));
+        p.target(
+            w.vault("carol").ok().is_some_and(|v| {
+                v.pairs().get(&rfp(&carol)) == Some(&carol.signer_fp().to_string())
+            }),
+            "carol's save writes her own entry in place of the other",
+        );
+        p.target(
+            driver::load(carol_m).ok,
+            "carol's corrected save loads on her own machine at once",
+        );
+        w.commit_push("carol", "carol's corrected save")?;
+
+        p.target(
+            pair_for(w.m("bob"), &carol).is_some_and(|r| !r.independent && r.signer == wrong),
+            "bob, unpinned for carol, believed the wrong pair on alice's word (the vouching rule)",
+        );
+        for who in ["bob", "alice"] {
+            let m = w.m(who);
+            w.fetch(who)?;
+            w.git(
+                who,
+                &["checkout", "-q", "-B", "carol-fix", "origin/carol-fix"],
+            )?;
+            let before = snapshot(m);
+            let ran = driver::load(m);
+            refused(
+                p,
+                &format!("{who}, who pinned the wrong pair, loading carol's corrected save"),
+                &ran,
+                m,
+                &before,
+            );
+            w.checkout(who, "main")?;
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1299, **Wrong pair**: "`circle authorize` shows the full pair
+/// and asks." (Line 1127.) alice runs `circle authorize` for erin's bundle and
+/// answers no: the output shows `recipient SHA256:…` and `signer SHA256:…` in
+/// full, and nothing is written or recorded. Answering yes authorizes, and
+/// the pair is recorded as confirmed.
+///
+/// Mutant: skip the prompt, or print only the short fingerprints.
+#[test]
+fn row_pq_t_wrong_pair_authorize() {
+    check("PQ-T-wrong-pair:authorize", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        w.machine("erin", "erin")?;
+        let erin = w.key("erin");
+        let bundle = w.bundle_of("erin")?;
+        let alice = w.m("alice");
+        let before = snapshot(alice);
+
+        p.reached();
+        let declined = driver::authorize(alice, &bundle, "erin", &Confirm::Decline);
+        p.note(format!("declined: {}", declined.summary()));
+        p.target(
+            declined.says(&format!("recipient {}", erin.recipient_fp())),
+            "circle authorize shows erin's full recipient fingerprint",
+        );
+        p.target(
+            declined.says(&format!("signer {}", erin.signer_fp())),
+            "circle authorize shows erin's full signer fingerprint",
+        );
+        p.target(
+            alice.vault() == before.vault,
+            "declining the check writes no vault",
+        );
+        p.target(
+            oracles::p9_unchanged(
+                &before.files,
+                &driver::trust_files(alice),
+                "a declined authorize",
+            )
+            .is_empty(),
+            "declining the check records nothing",
+        );
+        p.target(
+            pair_for(alice, &erin).is_none(),
+            "declining the check records no pair for erin",
+        );
+        let accepted = driver::authorize(alice, &bundle, "erin", &Confirm::Interactive);
+        p.target(
+            accepted.ok,
+            format!("answering yes authorizes erin: {}", accepted.summary()),
+        );
+        p.target(
+            pair_for(alice, &erin)
+                .is_some_and(|r| r.independent && r.signer == erin.signer_fp().to_string()),
+            "the pair she confirmed is recorded as independent",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1299: "A member whose recipient the vault pairs with another
+/// key gets the warning, and their next save writes their own entry in its
+/// place." (Line 1133: "Any trusted member can write such an entry.")
+///
+/// alice's own code pairs carol's recipient with another signing key in a
+/// vault she signs. carol, a member whose machine has her own pair recorded,
+/// loads it: the warning appears, her record is unchanged, and her next save
+/// writes her own entry in place of the other and loads at once.
+///
+/// Mutant: leave the vault's entry for the loading key's recipient as it was
+/// when that member saves.
+#[test]
+fn row_pq_t_wrong_pair_warning() {
+    check("PQ-T-wrong-pair:warning", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (alice_key, carol) = (w.key("alice"), w.key("carol"));
+        let rogue = SigningKey::rogue("carol-wrong");
+        let mut v = w.vault("alice")?;
+        forge::plant_entry(&mut v, &carol.recipient_fp(), &rogue, &alice_key);
+        bump_generation(&mut v);
+        v.sign(&alice_key);
+        p.require(
+            v.pairs().get(&rfp(&carol)) == Some(&rogue.fingerprint().to_string()),
+            "alice's file pairs carol's recipient with the other key",
+        )?;
+        w.publish("alice", &v.bytes(), "alice pairs carol with another key")?;
+        w.pull("carol")?;
+        let carol_m = w.m("carol");
+        let own_before = pair_for(carol_m, &carol);
+        p.require(
+            own_before.as_ref().is_some_and(|r| r.independent),
+            "carol's machine holds her own pair",
+        )?;
+
+        p.reached();
+        let load = driver::load(carol_m);
+        p.target(
+            load.ok,
+            format!("carol's load of the vault succeeds: {}", load.summary()),
+        );
+        p.target(
+            load.says(WRONG_PAIR_WARNING),
+            "the load warns that the vault pairs her key with a signing key that is not hers",
+        );
+        p.target(
+            pair_for(carol_m, &carol) == own_before,
+            "the load records no other pair for her own recipient",
+        );
+        let records = driver::pq_records(carol_m);
+        let save = driver::add(carol_m, "C1", "1", None);
+        p.target(save.ok, format!("carol saves: {}", save.summary()));
+        if let Ok(saved) = w.vault("carol") {
+            p.target(
+                saved.pairs().get(&rfp(&carol)) == Some(&carol.signer_fp().to_string()),
+                "her next save writes her own entry in place of the other",
+            );
+            p.target(
+                oracles::p5_published(&saved, &carol, records.as_ref()).is_empty(),
+                "her save publishes only her own entry and ones she confirmed",
+            );
+        } else {
+            p.target(false, "carol's working vault is a 4.0 vault after her save");
+        }
+        p.target(
+            driver::load(carol_m).ok,
+            "her corrected save loads on her own machine at once",
+        );
+        Ok(())
+    });
+}
+
+/// The world of `PQ-T-wrong-pair:new-key` and `:re-add`: alice authorized a
+/// bundle that pairs carol's recipient with another signing key, so her own
+/// machine holds that pair as confirmed (SPEC.md line 1135, "when the
+/// authorizer's own machine recorded a wrong pair"), and bob loaded it and
+/// holds it on her word. Returns the world, carol's key and the other
+/// signer fingerprint.
+fn wrong_pair_world() -> Result<(World, Member, String), String> {
+    let mut w = World::team(&["alice", "bob"])?;
+    let carol = w.person("carol")?;
+    let rogue = SigningKey::rogue("carol-wrong");
+    let bundle = keys::bundle(&carol.recipient_str(), &rogue);
+    driver::authorize(w.m("alice"), &bundle, "carol", &Confirm::Yes)
+        .need("alice authorizes the bundle with the wrong pair")?;
+    w.commit_push("alice", "authorize carol")?;
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads the vault")?;
+    let wrong = rogue.fingerprint().to_string();
+    if !is_independent(w.m("alice"), &carol)
+        || pair_for(w.m("alice"), &carol).is_none_or(|r| r.signer != wrong)
+    {
+        return Err("alice's machine does not hold the wrong pair as her own confirmation".into());
+    }
+    Ok((w, carol, wrong))
+}
+
+/// SPEC.md line 1299: "After a new key is authorized and the old recipient
+/// revoked, the new key's saves load and the old pair stays refused." (Line
+/// 1135: "The way out: the member makes a new key … a member authorizes it
+/// after checking its pair out of band, and the old recipient is revoked.")
+///
+/// From the wrong-pair world, carol makes a new key (`carol2`). bob authorizes
+/// it with the interactive check and revokes the old recipient. carol2's save
+/// loads on alice's and bob's machines. The old pair stays refused: carol's
+/// old machine can no longer save, and alice's machine, which pinned the wrong
+/// pair, refuses to authorize carol's genuine bundle for the old recipient.
+///
+/// Mutant: let a pinned pair be replaced when the old recipient is revoked,
+/// or refuse the new key's first save.
+#[test]
+fn row_pq_t_wrong_pair_new_key() {
+    check("PQ-T-wrong-pair:new-key", |p| {
+        let (mut w, carol, _) = wrong_pair_world()?;
+        w.machine("carol", "carol")?;
+        w.machine("carol2", "carol2")?;
+        driver::trust(w.m("carol"))
+            .need("carol's machine accepts the vault she was authorized in")?;
+        let bundle2 = w.bundle_of("carol2")?;
+        let (bob, alice) = (w.m("bob"), w.m("alice"));
+
+        p.reached();
+        let authorized = driver::authorize(bob, &bundle2, "carol2", &Confirm::Interactive);
+        p.target(
+            authorized.ok,
+            format!(
+                "bob authorizes the new key after checking its pair: {}",
+                authorized.summary()
+            ),
+        );
+        let revoked = driver::revoke(bob, "carol", &Revoke::default());
+        p.target(
+            revoked.ok,
+            format!("bob revokes the old recipient: {}", revoked.summary()),
+        );
+        w.commit_push("bob", "carol2 replaces carol")?;
+        w.pull("alice")?;
+        p.target(
+            driver::load(alice).ok,
+            "alice loads the vault that replaces carol's key",
+        );
+        w.pull("carol2")?;
+        driver::trust(w.m("carol2")).need("carol2 accepts the vault")?;
+        let save = driver::add(w.m("carol2"), "N1", "1", None);
+        p.target(save.ok, format!("the new key saves: {}", save.summary()));
+        w.commit_push("carol2", "the new key saves")?;
+        for who in ["alice", "bob"] {
+            w.pull(who)?;
+            let ran = driver::load(w.m(who));
+            p.target(
+                ran.ok,
+                format!(
+                    "the new key's save loads on {who}'s machine: {}",
+                    ran.summary()
+                ),
+            );
+        }
+
+        w.pull("carol")?;
+        let old = w.m("carol");
+        let before = snapshot(old);
+        let late = driver::add(old, "LATE", "x", None);
+        refused(p, "a save by the old recipient", &late, old, &before);
+        let before = snapshot(alice);
+        let again = driver::authorize(alice, &carol.bundle(), "carol", &Confirm::Yes);
+        refused(
+            p,
+            "alice's authorize of carol's genuine bundle for the old recipient",
+            &again,
+            alice,
+            &before,
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1299: "`--re-add` never replaces a pinned pair." (Line 1135:
+/// "A pinned pair is never replaced, by `murk trust` or by `--re-add`.")
+///
+/// From the wrong-pair world, alice revokes carol, and bob loads that. A fresh
+/// clone of bob's key, which holds no pair for carol, accepts the vault and
+/// authorizes carol's genuine bundle, so a vault now lists carol with her own
+/// pair. alice and bob, who pinned the other pair for that recipient, run
+/// `murk trust` and then `murk trust --re-add carol` and still refuse the
+/// vault, and the pair they hold is the one they held.
+///
+/// Mutant: let `--re-add`, or the acceptance of a vault, replace the pinned
+/// pair of the re-added recipient.
+#[test]
+fn row_pq_t_wrong_pair_re_add() {
+    check("PQ-T-wrong-pair:re-add", |p| {
+        let (mut w, carol, wrong) = wrong_pair_world()?;
+        driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
+        w.commit_push("alice", "alice removes carol")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the removal")?;
+        w.fresh("bob-fresh", "bob")?;
+        let clean = w.m("bob-fresh");
+        w.pull("bob-fresh")?;
+        driver::trust(clean).need("the fresh clone accepts the vault")?;
+        p.require(
+            pair_for(clean, &carol).is_none(),
+            "the fresh clone holds no pair for carol",
+        )?;
+        driver::authorize(clean, &carol.bundle(), "carol", &Confirm::Interactive)
+            .need("the fresh clone authorizes carol's genuine bundle")?;
+        w.commit_push("bob-fresh", "carol, with her own pair")?;
+        let listed = w.vault("bob-fresh")?;
+        p.require(
+            listed.pairs().get(&rfp(&carol)) == Some(&carol.signer_fp().to_string()),
+            "the vault lists carol with her own pair",
+        )?;
+        for who in ["alice", "bob"] {
+            w.pull(who)?;
+        }
+        let before: Vec<(&str, Option<driver::PqRecords>)> = ["alice", "bob"]
+            .into_iter()
+            .map(|who| (who, driver::pq_records(w.m(who))))
+            .collect();
+
+        p.reached();
+        for (who, records) in &before {
+            let m = w.m(who);
+            let plain = driver::trust(m);
+            p.target(plain.refused(), format!("murk trust on {who}'s machine does not accept a vault that replaces the pinned pair: {}", plain.summary()));
+            let readd = driver::trust_re_add(m, "carol");
+            p.note(format!(
+                "{who}: murk trust --re-add carol: {}",
+                readd.summary()
+            ));
+            let load = driver::load(m);
+            p.target(
+                load.refused(),
+                format!(
+                    "{who} still refuses the vault after --re-add: {}",
+                    load.summary()
+                ),
+            );
+            let after = driver::pq_records(m);
+            p.target(
+                pair_for(m, &carol).is_some_and(|r| r.signer == wrong),
+                format!("{who} still holds the pair it pinned for carol"),
+            );
+            if let (Some(b), Some(a)) = (records, &after) {
+                let found = oracles::p4_pairs(b, a);
+                p.target(
+                    found.is_empty(),
+                    format!("{who}'s pinned pairs were not replaced: {found:?}"),
+                );
+            } else {
+                p.target(
+                    false,
+                    format!("{who}'s <hash>.pq.json is readable before and after"),
+                );
+            }
+        }
+        Ok(())
+    });
+}
+
+// ── PQ-T-liveness (SPEC.md line 1300) ──
+
+/// SPEC.md line 1300, **Liveness**: "A machine dormant while a member was
+/// authorized and then removed, and a fresh clone after `murk trust`, load a
+/// later vault signed by a pinned signer." (Property 6, line 1320.)
+///
+/// dave stops pulling. alice authorizes carol and then removes her, and bob,
+/// whose pair dave pinned, saves a later vault. dave never saw carol, so his
+/// records hold no provenance for anything that happened. He pulls and loads
+/// that vault. A fresh clone with an empty `HOME` accepts the vault with
+/// `murk trust`, bob saves again, and it loads that one. [`oracles::p6_liveness`]
+/// judges both loads.
+///
+/// Mutant: refuse a vault signed by a pinned trusted signer because an entry
+/// or a removal it holds has no provenance on this machine.
+#[test]
+fn row_pq_t_liveness_dormant_fresh() {
+    check("PQ-T-liveness:dormant-fresh", |p| {
+        let mut w = World::team(&["alice", "bob", "dave"])?;
+        w.machine("carol", "carol")?;
+        w.join("alice", "carol", &Confirm::Yes)?;
+        driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice removes carol")?;
+        w.commit_push("alice", "alice removes carol")?;
+        w.pull("bob")?;
+        driver::add(w.m("bob"), "LATER", "1", None).need("bob saves a later vault")?;
+        w.commit_push("bob", "a later vault")?;
+        w.pull("dave")?;
+        let dave = w.m("dave");
+        p.require(
+            pair_for(dave, &w.key("carol")).is_none(),
+            "dormant dave never saw carol's authorization or removal",
+        )?;
+
+        p.reached();
+        let mut loads = vec![("dormant dave".to_string(), driver::load(dave))];
+        w.fresh("fresh", "dave")?;
+        let fresh = w.m("fresh");
+        driver::trust(fresh).need("the fresh clone accepts the vault with murk trust")?;
+        driver::add(w.m("bob"), "LATER2", "2", None).need("bob saves again")?;
+        w.commit_push("bob", "a later vault again")?;
+        w.pull("fresh")?;
+        loads.push((
+            "the fresh clone after murk trust".to_string(),
+            driver::load(fresh),
+        ));
+        let found = oracles::p6_liveness(&loads);
+        p.target(
+            found.is_empty(),
+            format!("a later vault by a pinned signer loads on both: {found:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1300: "A member authorized on two branches merges cleanly."
+/// (Line 1167: "both saves write the same pair, so the entries are equal, every
+/// machine accepts both, and the merge takes either.")
+///
+/// erin hands out one bundle. alice authorizes it on branch `b1` and bob
+/// authorizes the same bundle on branch `b2`. alice merges `b2` into `b1` with
+/// her key. The merge comes out clean, the result lists erin once with her own
+/// pair, erin reads it, and alice loads it.
+///
+/// Mutant: report a member added on both sides as a conflict because their
+/// registry entries or audience wraps differ in bytes.
+#[test]
+fn row_pq_t_liveness_two_branches() {
+    check("PQ-T-liveness:two-branches", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        w.machine("erin", "erin")?;
+        let erin = w.key("erin");
+        let bundle = w.bundle_of("erin")?;
+        w.branch("alice", "b1")?;
+        driver::authorize(w.m("alice"), &bundle, "erin", &Confirm::Yes)
+            .need("alice authorizes erin on b1")?;
+        w.commit_push("alice", "alice authorizes erin")?;
+        w.branch("bob", "b2")?;
+        driver::authorize(w.m("bob"), &bundle, "erin", &Confirm::Yes)
+            .need("bob authorizes erin on b2")?;
+        w.commit_push("bob", "bob authorizes erin")?;
+        w.fetch("alice")?;
+
+        p.reached();
+        let merged = w.merge("alice", "origin/b2");
+        p.target(
+            merged.clean(),
+            format!(
+                "the merge of a member authorized on two branches is clean: {}",
+                merged.git.summary()
+            ),
+        );
+        let result = Vault4::parse(&merged.file).ok();
+        p.target(
+            result.as_ref().is_some_and(|v| {
+                v.recipients()
+                    .iter()
+                    .filter(|r| **r == erin.recipient_str())
+                    .count()
+                    == 1
+            }),
+            "the result lists erin once",
+        );
+        p.target(
+            result
+                .as_ref()
+                .is_some_and(|v| v.pairs().get(&rfp(&erin)) == Some(&erin.signer_fp().to_string())),
+            "the result pairs erin with her own signing key",
+        );
+        p.target(
+            result.as_ref().is_some_and(|v| v.meta(&erin).is_some()),
+            "erin reads the merged vault",
+        );
+        let load = driver::load(w.m("alice"));
+        p.target(
+            load.ok,
+            format!("alice loads the merged vault: {}", load.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1300: "A removed member authorized again with the same bundle
+/// loads after `murk trust --re-add` on a machine that recorded the removal,
+/// and on the authorizing machine without it." (Line 1165.)
+///
+/// alice removes carol, bob loads that, and alice authorizes carol again with
+/// the bundle `murk init --pq` prints for her key (the same pair). alice's own
+/// load works with no further step, since her own save cleared the removal. bob
+/// loads the vault after `murk trust --re-add carol`. [`oracles::p6_liveness`]
+/// judges both.
+///
+/// Mutant: keep refusing a re-authorized member on the machine that
+/// authorized them, or ignore `--re-add` for a pair that matches the pinned
+/// one.
+#[test]
+fn row_pq_t_liveness_readd() {
+    check("PQ-T-liveness:readd", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice removes carol")?;
+        w.commit_push("alice", "alice removes carol")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the removal")?;
+        let bundle = w.bundle_of("carol")?;
+        driver::authorize(w.m("alice"), &bundle, "carol", &Confirm::Yes)
+            .need("alice authorizes carol again")?;
+        w.commit_push("alice", "alice authorizes carol again")?;
+        w.pull("bob")?;
+
+        p.reached();
+        let alice = driver::load(w.m("alice"));
+        let readd = driver::trust_re_add(w.m("bob"), "carol");
+        p.note(format!(
+            "bob: murk trust --re-add carol: {}",
+            readd.summary()
+        ));
+        let bob = driver::load(w.m("bob"));
+        let loads = [
+            (
+                "alice, who authorized again, with no --re-add".to_string(),
+                alice,
+            ),
+            (
+                "bob, who recorded the removal, after murk trust --re-add".to_string(),
+                bob,
+            ),
+        ];
+        let found = oracles::p6_liveness(&loads);
+        p.target(
+            found.is_empty(),
+            format!("the re-authorized member's vault loads on both: {found:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1300: "Liveness covers missing provenance only: a vault that
+/// breaks rule 3, the rollback rule or the format rules is still refused."
+///
+/// alice, bob, carol and dave load the team vault, and bob saves a later
+/// vault that dave loads (the control: a pinned signer's vault loads). Then
+/// three vaults signed by bob, whom dave pinned, are tried on dave's machine:
+/// one that pairs bob's signer fingerprint with a second recipient (rule 3),
+/// one that is an older revision (the rollback rule) and one with its
+/// signature stripped (the format rules). Each is refused, with the trust
+/// files unchanged.
+///
+/// Mutant: skip the structural checks of a vault whose signer is pinned.
+#[test]
+fn row_pq_t_liveness_structural() {
+    check("PQ-T-liveness:structural", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let (bob_key, carol) = (w.key("bob"), w.key("carol"));
+        w.pull("bob")?;
+        driver::add(w.m("bob"), "LATER", "1", None).need("bob saves a later vault")?;
+        w.commit_push("bob", "a later vault")?;
+        w.pull("dave")?;
+        let dave = w.m("dave");
+        driver::load(dave).need("dave loads a later vault signed by a pinned signer")?;
+        let latest = w.vault("dave")?;
+        let older = dave.vault_at("HEAD~1");
+        p.require(!older.is_empty(), "git holds the revision before bob's")?;
+
+        let mut two = latest.clone();
+        two.set_binding(&carol.recipient_fp(), &bob_key.verifying_key());
+        bump_generation(&mut two);
+        two.sign(&bob_key);
+        let stripped = oracles::p8_variants(&latest, &bob_key)
+            .into_iter()
+            .find(|(what, _)| *what == "unsigned")
+            .map(|(_, bytes)| bytes)
+            .ok_or("no unsigned variant")?;
+        let forged = [
+            (
+                "a vault that pairs bob's signer fingerprint with a second recipient (rule 3)",
+                two.bytes(),
+            ),
+            ("an older revision (the rollback rule)", older),
+            (
+                "a vault with its signature stripped (the format rules)",
+                stripped,
+            ),
+        ];
+
+        p.reached();
+        for (what, bytes) in forged {
+            w.put("dave", &bytes)?;
+            let before = snapshot(dave);
+            let ran = driver::load(dave);
+            refused(p, &format!("dave's load of {what}"), &ran, dave, &before);
+            w.git("dave", &["checkout", "--", ".murk"])?;
+        }
+        Ok(())
+    });
+}
+
+// ── Self-checks of this file's forgeries ──
+//
+// They run in every build and need no 4.0 murk: each shows that a vault the
+// rows forge is well formed (it verifies, the oracles accept it, and it has
+// exactly the change the row attributes to it), so a refusal the row waits for
+// is a refusal of the attack and not of a malformed file.
+
+/// The vault `prod_world` leaves: alice, bob and carol, with `prod` holding
+/// alice and carol and the value `STRIPE`, signed by alice.
+fn built_prod() -> (Vault4, Vec<Member>) {
+    let people: Vec<Member> = ["alice", "bob", "carol"]
+        .into_iter()
+        .map(Member::new)
+        .collect();
+    let v = Build::new(&people)
+        .group("prod", &[people[0].clone(), people[2].clone()])
+        .shared("PLAIN", "plain")
+        .grouped("prod", "STRIPE", "sk-prod")
+        .file(&people[0]);
+    (v, people)
+}
+
+/// A forged deletion verifies under its forger's entry, removes the group
+/// from the meta, the envelopes and the values, marks the value only when
+/// asked, and is numbered above the file it edits; the marker removal of
+/// [`strip_markers`] leaves the rest as it was.
+#[test]
+fn a_forged_deletion_is_a_signed_vault_without_the_group() {
+    let (original, people) = built_prod();
+    let (bob, alice) = (&people[1], &people[0]);
+    let prod = Aud::Group("prod".into());
+    assert!(original.envelope(&prod).is_some());
+
+    let mut marked = original.clone();
+    let held = forge_deletion(&mut marked, bob, "prod", true).unwrap();
+    assert_eq!(held, ["STRIPE"]);
+    assert!(marked.signature_verifies());
+    assert_eq!(marked.sig().map(|s| s.0), Some(rfp(bob)));
+    assert_eq!(marked.generation(), original.generation() + 1);
+    assert!(marked.envelope(&prod).is_none());
+    assert!(!marked.secret_names().contains("STRIPE"));
+    assert!(marked.secret_names().contains("PLAIN"));
+    assert!(marked.revoked_at("STRIPE").is_some());
+    assert!(marked.meta(alice).unwrap().groups.is_empty());
+    let found = oracles::state(&marked, &marked.bytes(), alice, &people, &[]);
+    assert!(found.is_empty(), "{found:#?}");
+
+    let mut bare = original;
+    forge_deletion(&mut bare, bob, "prod", false).unwrap();
+    assert!(bare.revoked_at("STRIPE").is_none());
+    let mut stripped = marked;
+    assert_eq!(strip_markers(&mut stripped), ["STRIPE"]);
+    stripped.sign(bob);
+    assert!(stripped.signature_verifies());
+    assert!(stripped.revoked_at("STRIPE").is_none());
+    assert_eq!(stripped.secret_names(), bare.secret_names());
+}
+
+/// A forged group has its creator alone in it: the meta lists them, the
+/// envelope opens for them and for nobody else, the epoch is its own, and the
+/// file verifies and is numbered above the one it edits.
+#[test]
+fn a_forged_group_has_its_creator_alone_in_it() {
+    let people: Vec<Member> = ["alice", "bob", "carol"]
+        .into_iter()
+        .map(Member::new)
+        .collect();
+    let (alice, bob) = (&people[0], &people[1]);
+    let mut v = Build::new(&people).shared("PLAIN", "plain").file(alice);
+    forge_group(&mut v, bob, "prod").unwrap();
+    let prod = Aud::Group("prod".into());
+    assert!(v.signature_verifies());
+    assert_eq!(v.generation(), 2);
+    let meta = v.meta(alice).unwrap();
+    assert_eq!(
+        meta.groups.get("prod"),
+        Some(&std::collections::BTreeSet::from([rfp(bob)]))
+    );
+    assert!(v.audience_key(&prod, bob).is_some());
+    assert!(v.audience_key(&prod, alice).is_none());
+    let found = oracles::state(&v, &v.bytes(), alice, &people, &[]);
+    assert!(found.is_empty(), "{found:#?}");
+}
