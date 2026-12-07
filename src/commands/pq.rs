@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The commands that work on a post-quantum (format 4.0) vault so far:
-//! `murk init --pq`, `export`, `get`, `add`, `rm` and `describe`. A 4.0
-//! file is routed here before the 3.x code reads it ([`route`]).
+//! `murk init --pq`, `export`, `get`, `add`, `rm`, `describe` and `trust`.
+//! A 4.0 file is routed here before the 3.x code reads it ([`route`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -92,6 +92,32 @@ pub(crate) fn route(command: &Command) -> bool {
                 tag,
                 &murk_cli::resolve_vault_path(vault),
             );
+        }
+        Command::Trust {
+            yes,
+            print_key,
+            re_add,
+            shares_identity_with,
+            vault,
+        } if pq_vault(vault) => {
+            let path = murk_cli::resolve_vault_path(vault);
+            if shares_identity_with.is_some() {
+                die(
+                    &"`--shares-identity-with` is not available for post-quantum vaults. Keep one vault file, delete the copy, then review the kept one with `murk trust`",
+                    1,
+                );
+            }
+            if !re_add.is_empty() {
+                die(
+                    &"`murk trust --re-add` does not support post-quantum vaults yet",
+                    1,
+                );
+            }
+            if *print_key {
+                println!("{}", member(&path).pair_entry());
+            } else {
+                trust(*yes, &path);
+            }
         }
         _ => return false,
     }
@@ -191,10 +217,19 @@ fn print_bundle(me: &Member) {
 fn init(vault_name: &str) {
     let vault_path = Path::new(vault_name);
     if vault_path.exists() {
+        // A 3.x vault's key slot is that vault's: never make or store a
+        // post-quantum key in it.
+        if !vault4::is_pq_file(vault_path) {
+            die(
+                &format!(
+                    "{vault_name} is not a post-quantum vault. murk init --pq makes a new post-quantum vault where no vault file is (choose another path with --vault), or prints your key bundle for an existing post-quantum vault"
+                ),
+                1,
+            );
+        }
         eprintln!("{}", format!("{vault_name} already exists").dimmed());
         let me = init_key(vault_name);
-        let member = vault4::is_pq_file(vault_path)
-            && vault4::read(vault_path).is_ok_and(|(_, h)| h.lists(&me.fp));
+        let member = vault4::read(vault_path).is_ok_and(|(_, h)| h.lists(&me.fp));
         if member {
             eprintln!("{} your key is a member of {vault_name}", "◆".magenta());
         } else {
@@ -228,7 +263,9 @@ fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
     super::secrets::strict_guard_plaintext_stdout(
         "pipe to a process instead, e.g. eval \"$(murk export)\"",
     );
-    let (_, o) = open(vault_path);
+    let (me, o) = open(vault_path);
+    let (header, murk) = projection(&o, &me);
+    let pubkey = me.recipient.to_string();
     let mut values = o.resolved();
     if !tags.is_empty() {
         values.retain(|k, _| {
@@ -239,6 +276,11 @@ fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
                 .is_some_and(|e| e.tags.iter().any(|t| tags.contains(t)))
         });
     }
+    super::secrets::apply_agent_policy(
+        &mut values,
+        &header,
+        murk_cli::agent_policy_applies(&murk, &pubkey),
+    );
     values.retain(|k, _| {
         let ok = is_valid_key_name(k);
         if !ok {
@@ -257,15 +299,30 @@ fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
         println!("{}", serde_json::to_string_pretty(&map).unwrap());
     } else {
         for (k, v) in &values {
-            println!("export {k}='{}'", v.replace('\'', "'\\''"));
+            let quoted = Zeroizing::new(v.replace('\'', "'\\''"));
+            println!("export {k}='{}'", quoted.as_str());
         }
     }
 }
 
 fn get(key: &str, vault_path: &str) {
     super::secrets::strict_guard_plaintext_stdout("use `murk exec` to pass it to a process");
-    let (_, o) = open(vault_path);
+    let (me, o) = open(vault_path);
+    let (header, murk) = projection(&o, &me);
+    // An agent grant is held to the policy; an operator only under
+    // self-scope. Fails closed before any value is printed.
+    try_or_die(murk_cli::enforce_agent_policy(
+        &header,
+        &murk,
+        &me.recipient.to_string(),
+        &[key.to_string()],
+    ));
     match o.get(key) {
+        // A terminal would act on escape sequences in the value; a pipe
+        // gets the exact bytes.
+        Some(v) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+            println!("{}", murk_cli::terminal_text(v, true));
+        }
         Some(v) => println!("{v}"),
         None => die(&format_args!("key not found: {}", key.bold()), 1),
     }
@@ -403,17 +460,34 @@ fn add(
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
 }
 
+/// As 3.0's `murk rm`: the shared value, this member's own override, the
+/// group values it reads and the schema entry go; other members' overrides
+/// stay (only they can remove them), and a key that holds only those is
+/// refused.
 fn rm(key: &str, vault_path: &str) {
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
     if !o.file.body.secrets.contains_key(key) && !o.file.body.schema.contains_key(key) {
         die(&format_args!("key not found: {}", key.bold()), 1);
     }
-    let (header, murk) = projection(&o, &me);
-    let tiers = murk_cli::key_tiers(&header, &murk, key, &me.recipient.to_string());
+    let (mut header, mut murk) = projection(&o, &me);
+    let pubkey = me.recipient.to_string();
+    let tiers = murk_cli::key_tiers(&header, &murk, key, &pubkey);
     try_or_die(murk_cli::check_foreign_groups(key, &tiers));
-    let mut changes = Changes::of(&o);
-    changes.remove(key);
+    let holds_others = header
+        .secrets
+        .get(key)
+        .is_some_and(|e| e.private.keys().any(|k| *k != pubkey));
+    if holds_others && !tiers.shared && tiers.groups.is_empty() && !tiers.own_override {
+        die(
+            &format_args!(
+                "{key} holds other recipients' personal overrides, which only they can remove"
+            ),
+            1,
+        );
+    }
+    murk_cli::remove_secret(&mut header, &mut murk, key);
+    let changes = changes_of(&o, &me, header, murk);
     save(vault_path, &o, &me, &changes);
     eprintln!("{} removed {}", "◆".magenta(), key.bold());
 }
@@ -428,8 +502,69 @@ fn describe(
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
     let (mut header, murk) = projection(&o, &me);
+    try_or_die(murk_cli::require_group_access(
+        &header,
+        &murk,
+        key,
+        &me.recipient.to_string(),
+    ));
     murk_cli::describe_key(&mut header, key, description, example, tags, None, None);
     let changes = changes_of(&o, &me, header, murk);
     save(vault_path, &o, &me, &changes);
     eprintln!("{} described {}", "◆".magenta(), key.bold());
+}
+
+/// `murk trust` on a post-quantum vault: a first trust decision on a fresh
+/// machine, or the recovery of rule 7 when this machine's trust records for
+/// the vault are lost. Shows the vault id, the counter, the signer's full
+/// pair and every recipient's full pair, and asks (or takes `--yes`).
+fn trust(yes: bool, vault_path: &str) {
+    let me = member(vault_path);
+    let path = Path::new(vault_path);
+    let accepted = try_or_die(vault4::trust(path, &me, |r| {
+        eprintln!("{} {vault_path}", "trust".bold());
+        if r.lost {
+            eprintln!(
+                "  {}",
+                "this machine's post-quantum trust records for this vault are lost: murk trusts it again from scratch, and the removals, confirmations and marks it recorded are gone"
+                    .yellow()
+            );
+        }
+        eprintln!("  vault id   {}", r.vault_id);
+        eprintln!("  counter    {}", r.generation);
+        eprintln!(
+            "  signed by  {}\n             recipient {}\n             signer    {}",
+            murk_cli::terminal_text(r.signer_name.as_deref().unwrap_or("(no name)"), false),
+            r.signer.0,
+            r.signer.1
+        );
+        eprintln!("  recipients");
+        for m in &r.members {
+            eprintln!(
+                "    {}\n      recipient {}\n      signer    {}",
+                murk_cli::terminal_text(m.name.as_deref().unwrap_or("(no name)"), false),
+                m.recipient,
+                m.signer
+                    .as_deref()
+                    .unwrap_or("(no bindings entry in this revision)")
+            );
+        }
+        if r.at_limit {
+            eprintln!(
+                "  {}",
+                "this vault's counter is at 2^53 - 1: this machine will not be able to write it again"
+                    .yellow()
+            );
+        }
+        eprintln!(
+            "  {}",
+            "check the signer's pair with them out of band before you trust it".dimmed()
+        );
+        yes || confirm("Trust this vault?")
+    }));
+    if accepted {
+        eprintln!("{} trusted {vault_path}", "◆".magenta());
+    } else {
+        die(&"not trusted; nothing was written", 1);
+    }
 }
