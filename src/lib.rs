@@ -61,6 +61,7 @@ pub mod trust;
 pub mod types;
 pub(crate) mod validate;
 pub mod vault;
+pub mod vault4;
 
 #[cfg(feature = "python")]
 mod python;

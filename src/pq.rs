@@ -201,7 +201,7 @@ impl PqVerifyingKey {
 /// A domain-separated SHA-256 of a public key, for people to compare keys
 /// that are too long to read. Displays as `SHA256:` and unpadded standard
 /// base64, like [`crate::signing::fingerprint`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
@@ -211,6 +211,11 @@ impl Fingerprint {
         h.update([0u8]);
         h.update(key);
         Self(h.finalize().into())
+    }
+
+    /// The fingerprint with these digest bytes.
+    pub fn from_bytes(digest: [u8; 32]) -> Self {
+        Self(digest)
     }
 
     /// The full 32-byte digest.

@@ -158,7 +158,7 @@ pub(crate) fn meta(m: &Meta) -> Result<(), String> {
     Ok(())
 }
 
-fn schema_entry(key: &str, e: &SchemaEntry) -> Result<(), String> {
+pub(crate) fn schema_entry(key: &str, e: &SchemaEntry) -> Result<(), String> {
     let key = show(key);
     free_text(&format!("schema.{key}.description"), &e.description)?;
     if let Some(ex) = &e.example {
@@ -200,7 +200,7 @@ fn secret_entry(key: &str, e: &SecretEntry) -> Result<(), String> {
     Ok(())
 }
 
-fn group_name(field: &str, name: &str) -> Result<(), String> {
+pub(crate) fn group_name(field: &str, name: &str) -> Result<(), String> {
     if crate::groups::validate_group_name(name).is_ok() {
         Ok(())
     } else {
@@ -271,7 +271,7 @@ pub(crate) fn is_v3_version(v: &str) -> bool {
     v.split('.').next() == Some("3")
 }
 
-fn key_name(field: &str, key: &str) -> Result<(), String> {
+pub(crate) fn key_name(field: &str, key: &str) -> Result<(), String> {
     if is_valid_key_name(key) {
         Ok(())
     } else {
@@ -294,7 +294,7 @@ fn recipient(field: &str, pk: &str) -> Result<(), String> {
 }
 
 /// An RFC 3339 timestamp (murk writes `YYYY-MM-DDTHH:MM:SSZ`).
-fn timestamp(field: &str, ts: &str) -> Result<(), String> {
+pub(crate) fn timestamp(field: &str, ts: &str) -> Result<(), String> {
     crate::time::UtcTime::parse(ts)
         .map(|_| ())
         .ok_or_else(|| format!("{field}: not an RFC 3339 timestamp: {}", show(ts)))
@@ -305,7 +305,7 @@ fn timestamp(field: &str, ts: &str) -> Result<(), String> {
 /// vault written before the stricter [`new_text`] rule must still load:
 /// `murk verify` flags such text ([`unsafe_text_fields`]) and output escapes
 /// it ([`terminal_text`]).
-fn free_text(field: &str, s: &str) -> Result<(), String> {
+pub(crate) fn free_text(field: &str, s: &str) -> Result<(), String> {
     if s.chars()
         .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
     {
