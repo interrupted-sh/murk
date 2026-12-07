@@ -1,0 +1,21 @@
+--- a/src/vault4/check.rs
++++ b/src/vault4/check.rs
+@@ -141,7 +141,7 @@
+     let mut vks = BTreeSet::new();
+     for (k, vk) in &b.bindings {
+         live(&fps, "bindings", k)?;
+-        if !vks.insert(vk) {
++        if !vks.insert(vk) && false {
+             return Err(tampered(
+                 "two bindings entries hold the same verifying key, which pairs one signer with two recipients",
+             ));
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -359,6 +359,7 @@
+             let s = crate::pq::signer_fingerprint(&b64d(vk)).to_string();
+             if let Some(other) = r.pair_with_signer(&s)
+                 && other.recipient != *k
++                && false
+             {
+                 return Err(format!(
+                     "the vault pairs {} with signer {s}, which this machine pins for another recipient: {}",

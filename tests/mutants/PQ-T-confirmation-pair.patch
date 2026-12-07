@@ -1,0 +1,16 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -345,11 +345,10 @@
+ ) -> Checked {
+     let r = fp_text(fp);
+     let held = rec.and_then(|x| x.pair_of(&r));
+-    let wanted = typed
+-        .map(|(_, s)| s.clone())
+-        .or_else(|| b.map(|b| b.signer_fp().to_string()));
++    let wanted = b.map(|b| b.signer_fp().to_string());
+     if let (Some((_, ts)), Some(vk)) = (typed, o.file.body.bindings.get(&r))
+         && murk_cli::pq::signer_fingerprint(&decode(vk)).to_string() != *ts
++        && false
+     {
+         die(
+             &format_args!(

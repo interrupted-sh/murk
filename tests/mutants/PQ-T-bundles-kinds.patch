@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -122,7 +122,7 @@
+         if let Some(c) = k.get_mut(..1) {
+             c.make_ascii_uppercase();
+         }
+-        format!("{k} is not post-quantum.")
++        "It is not post-quantum.".to_string()
+     };
+     format!(
+         "this vault is post-quantum: it takes only post-quantum age keys, as a key bundle (`murk init --pq` prints one). {what}"

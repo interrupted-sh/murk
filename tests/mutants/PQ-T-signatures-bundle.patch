@@ -1,0 +1,13 @@
+--- a/src/vault4/bundle.rs
++++ b/src/vault4/bundle.rs
+@@ -96,7 +96,9 @@
+     let vk = PqVerifyingKey::from_bytes(&verifying_key)
+         .ok_or_else(|| bad("its verifying key does not decode"))?;
+     let msg = signed_message(recipient_text, &verifying_key);
+-    if !vk.verify(SignatureContext::BUNDLE, &msg, &body[sig_at..]) {
++    if !vk.verify(SignatureContext::BUNDLE, &msg, &body[sig_at..])
++        && !vk.verify(SignatureContext::VAULT, &msg, &body[sig_at..])
++    {
+         return Err(
+             "this key bundle's self-signature does not verify: it was changed, or not made by `murk init --pq`"
+                 .into(),

@@ -1,0 +1,12 @@
+--- a/src/vault4/format.rs
++++ b/src/vault4/format.rs
+@@ -104,7 +104,8 @@
+     /// The fork fingerprint: the first 16 bytes of the SHA-256 of the signed
+     /// message, as 32 hex characters.
+     pub fn fork_fingerprint(&self) -> String {
+-        super::seal::hex(&Sha256::digest(self.signed_message())[..16])
++        let sig = self.sig.as_ref().map(|s| s.sig.clone()).unwrap_or_default();
++        super::seal::hex(&Sha256::digest(sig.as_bytes())[..16])
+     }
+ 
+     /// The file as murk writes it: pretty JSON, `sig` last, a final newline.

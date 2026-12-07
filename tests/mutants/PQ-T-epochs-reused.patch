@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -642,7 +642,6 @@
+     // machine accepted with another member set is tampering. The load
+     // refuses; recording the load afterwards decides nothing.
+     if let Some(r) = &records {
+-        check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))?;
+         check_groups(r, &meta.groups, &h, path)?;
+     }
+ 

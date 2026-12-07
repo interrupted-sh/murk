@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -562,7 +562,7 @@
+ 
+ /// The trust file of the pin file `pin`: `<hash>.pq.json`.
+ pub fn trust_path(pin: &Path) -> PathBuf {
+-    pin.with_extension("pq.json")
++    pin.with_file_name("shared.pq.json")
+ }
+ 
+ /// Where the records of `vault_path` are read: the first pin candidate

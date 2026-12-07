@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1604,7 +1604,6 @@
+             .map(|c| c.signer.clone())
+             .or_else(|| {
+                 r.and_then(|r| r.pair_of(&k))
+-                    .filter(|p| p.added_by.is_none())
+                     .map(|p| p.signer.clone())
+             });
+         let Some(signer) = confirmed else {

@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -259,7 +259,7 @@
+             1,
+         );
+     }
+-    let verified = asked == Some(true);
++    let verified = asked == Some(true) || how.yes;
+     // Step 8.
+     let mut changes = Changes::of(&o);
+     changes.added.push((b.recipient.clone(), label.clone()));

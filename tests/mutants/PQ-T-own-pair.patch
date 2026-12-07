@@ -1,0 +1,10 @@
+--- a/src/vault4/registry.rs
++++ b/src/vault4/registry.rs
+@@ -123,7 +123,6 @@
+     let mut bound = Vec::new();
+     for (k, s) in entries {
+         if k == signer
+-            || k == me
+             || !r.trusted.contains(k)
+             || r.is_removed(k)
+             || r.pair_of(k).is_some()

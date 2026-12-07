@@ -1,0 +1,10 @@
+--- a/src/vault4/bundle.rs
++++ b/src/vault4/bundle.rs
+@@ -54,6 +54,7 @@
+ /// self-signature that verifies under the bundle context.
+ pub fn parse(text: &str) -> Result<Bundle, String> {
+     let bad = |why: &str| format!("this key bundle is not valid: {why}");
++    let text = text.trim();
+     let line = text
+         .strip_suffix("\r\n")
+         .or_else(|| text.strip_suffix('\n'))

@@ -1,0 +1,12 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -279,6 +279,9 @@
+             .unwrap_or_else(|| die(&format_args!("group {} does not exist", g.bold()), 1));
+         members.insert(r.clone());
+     }
++    let _ = pqtrust::update(vault_path, &o.file.body.vault_id, "trust", |t| {
++        registry::confirm(t, &changes.confirm[0].recipient, &changes.confirm[0].signer, false)
++    });
+     try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
+     eprintln!(
+         "{} authorized {}{}",

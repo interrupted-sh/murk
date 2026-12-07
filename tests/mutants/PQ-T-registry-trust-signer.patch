@@ -1,0 +1,11 @@
+--- a/src/vault4/registry.rs
++++ b/src/vault4/registry.rs
+@@ -137,7 +137,7 @@
+         }
+     }
+     for (k, s) in bound {
+-        r.record_pair(&k, &s, Some(signer))?;
++        r.record_pair(&k, &s, None)?;
+     }
+     Ok(())
+ }

@@ -1,0 +1,12 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -811,9 +811,6 @@
+     let Some(r) = records else {
+         return;
+     };
+-    if !matches!(env_pairs(), Ok(None)) {
+-        return;
+-    }
+     let known = match place {
+         Place::NotARepo => true,
+         Place::Branch(b) => r.branches.contains_key(b),

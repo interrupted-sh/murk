@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -816,8 +816,8 @@
+     }
+     let known = match place {
+         Place::NotARepo => true,
+-        Place::Branch(b) => r.branches.contains_key(b),
+-        Place::Detached => false,
++        Place::Branch(_) => true,
++        Place::Detached => true,
+     };
+     if !known {
+         return;
