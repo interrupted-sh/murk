@@ -154,4 +154,45 @@ fn a_revoke_recorded_after_the_load_stops_the_save() {
     .unwrap_err();
     assert!(err.contains("changed on disk"), "{err}");
     assert_eq!(fs::read(&path).unwrap(), changed.to_bytes());
+
+    // A commit that lands while the save stages, with the branch, the vault
+    // bytes and the trust records unchanged: the checked-out commit is part
+    // of the publish token, so the save starts again (SPEC.md, Publication
+    // and locks, step 1) and publishes on the second attempt.
+    let repo = dir.path().join("e");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let (path, me, _) = vault(dir.path(), "e", 25);
+    git(&repo, &["add", "pq.murk"]);
+    git(&repo, &["commit", "-q", "-m", "vault"]);
+    let o = vault4::open(&path, &me).unwrap();
+    let mut attempts = 0;
+    vault4::save_with(&path, &o, &me, &set_db(&o, "db-1"), || {
+        attempts += 1;
+        if attempts == 1 {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 2, "the save started again after the commit moved");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
 }
