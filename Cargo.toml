@@ -55,6 +55,7 @@ age = { version = "0.13", features = ["ssh", "plugin", "cli-common"] }
 ureq = "3"
 base64 = "0.23.0"
 bech32 = "0.12.0"
+# `zeroize` wipes a Mnemonic's word indices (they encode the whole key) on drop.
 bip39 = { version = "3.0.0", features = ["zeroize"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
 colored = "3"
@@ -68,6 +69,10 @@ serde_json = "1.0.150"
 sha2 = "0.11.0"
 blake3 = "1"
 ed25519-dalek = "3"
+# ML-DSA-44 (FIPS 204) vault signing for post-quantum members: seed-based key
+# generation, hedged signing (`rand_core`; murk supplies the OS RNG) and
+# verification. No PKCS#8 support.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 # Point checks on recipient keys (reject low-order and torsion points before
 # age encrypts to them). Already in the tree via ed25519-dalek.
 # At least 5.1: deny.toml ignores RUSTSEC-2026-0620 for the 4.x that ssh-key
