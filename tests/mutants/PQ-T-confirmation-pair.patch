@@ -1,9 +1,9 @@
 --- a/src/commands/pq_members.rs
 +++ b/src/commands/pq_members.rs
-@@ -380,11 +380,10 @@
-             1,
-         );
-     }
+@@ -365,11 +365,10 @@
+ ) -> Checked {
+     let r = fp_text(fp);
+     let held = rec.and_then(|x| x.pair_of(&r));
 -    let wanted = typed
 -        .map(|(_, s)| s.clone())
 -        .or_else(|| b.map(|b| b.signer_fp().to_string()));

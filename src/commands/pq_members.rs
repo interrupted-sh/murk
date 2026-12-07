@@ -365,18 +365,6 @@ fn check_member(
 ) -> Checked {
     let r = fp_text(fp);
     let held = rec.and_then(|x| x.pair_of(&r));
-    if let (Some((tr, ts)), Some(b)) = (typed, b)
-        && (*tr != b.recipient_fp().to_string() || *ts != b.signer_fp().to_string())
-    {
-        die(
-            &format_args!(
-                "--pair {tr} {ts} is not the pair of the bundle given with --bundle (recipient {}, signer {}): nothing was written",
-                b.recipient_fp(),
-                b.signer_fp()
-            ),
-            1,
-        );
-    }
     let wanted = typed
         .map(|(_, s)| s.clone())
         .or_else(|| b.map(|b| b.signer_fp().to_string()));
@@ -449,6 +437,23 @@ fn check_member(
     }
 }
 
+/// A `--pair` given with `--bundle` must name the bundle's pair (SPEC.md,
+/// Verified pairs), whoever the command then confirms.
+fn pair_matches_bundle(typed: Option<&(String, String)>, b: Option<&Bundle>) {
+    if let (Some((tr, ts)), Some(b)) = (typed, b)
+        && (*tr != b.recipient_fp().to_string() || *ts != b.signer_fp().to_string())
+    {
+        die(
+            &format_args!(
+                "--pair {tr} {ts} is not the pair of the bundle given with --bundle (recipient {}, signer {}): nothing was written",
+                b.recipient_fp(),
+                b.signer_fp()
+            ),
+            1,
+        );
+    }
+}
+
 /// How a recording command left `recipient`'s unverified pair, given the
 /// records after it ran: `recorded` when the command recorded the pair.
 fn left_as(after: Option<&PqTrust>, recipient: &str, recorded: bool) -> Unverified {
@@ -466,6 +471,7 @@ fn left_as(after: Option<&PqTrust>, recipient: &str, recorded: bool) -> Unverifi
 pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_path: &str) {
     let typed = typed_pair(how.pair);
     let b = read_bundle(how.bundle);
+    pair_matches_bundle(typed.as_ref(), b.as_ref());
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
     let fp = try_or_die(members::find(&o, member));
@@ -547,6 +553,7 @@ pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_pa
 pub(crate) fn group_confirm(name: &str, how: &Confirming<'_>, vault_path: &str) {
     let typed = typed_pair(how.pair);
     let b = read_bundle(how.bundle);
+    pair_matches_bundle(typed.as_ref(), b.as_ref());
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
     let Some(group) = o.meta.groups.get(name) else {
