@@ -590,13 +590,24 @@ fn files_held(vault_path: &str, chosen: Files) -> Files {
     files(vault_path).unwrap_or(chosen)
 }
 
-/// The test hook between a writer's choice of trust file and the pin lock:
-/// with `MURK_TEST_PAUSE_BEFORE_LOCK=<dir>` in a test or `test-hooks` build,
-/// the first writer to reach it creates `<dir>/paused` and waits (up to a
-/// minute) for `<dir>/resume`; every other writer goes on.
-fn pause_before_lock() {
+/// The pin locks of a 4.0 writer for `vault_path`
+/// ([`pins::writer_lock_pins`]): the same for every writer of the vault,
+/// whichever pin candidate it reads, before and after `git init`.
+fn lock(vault_path: &str) -> Result<Vec<pins::PinLock>, pins::LockError> {
+    pins::lock_all(&pins::writer_lock_pins(vault_path))
+}
+
+/// The test hooks around a writer's pin lock: with `MURK_TEST_PAUSE_BEFORE_LOCK`
+/// (between the choice of trust file and the lock) or
+/// `MURK_TEST_PAUSE_AFTER_LOCK` (holding it) set to `<dir>` in a test or
+/// `test-hooks` build, the first writer to reach the point creates
+/// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
+/// writer goes on.
+fn pause(var: &str) {
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let _ = var;
     #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(dir) = std::env::var_os("MURK_TEST_PAUSE_BEFORE_LOCK") {
+    if let Some(dir) = std::env::var_os(var) {
         let dir = PathBuf::from(dir);
         let first = std::fs::OpenOptions::new()
             .write(true)
@@ -867,7 +878,7 @@ pub fn vault_header(path: &Path) -> Option<(bool, String)> {
     if is_pq_version(&h.version) {
         return Some((true, h.vault_id));
     }
-    let vault = crate::vault::read(path).ok()?;
+    let vault = crate::vault::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
     Some((false, crate::trust::header_vault_id(&vault)))
 }
 
@@ -1159,8 +1170,9 @@ pub fn update<T>(
             "Set HOME to a writable absolute directory",
         )
     })?;
-    pause_before_lock();
-    let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
+    pause("MURK_TEST_PAUSE_BEFORE_LOCK");
+    let _lock = lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
+    pause("MURK_TEST_PAUSE_AFTER_LOCK");
     let o = observe_files(files_held(vault_path, files))?;
     let current = judge_pq(vault_path, vault_id, &o)?;
     let fresh = current.is_none();
@@ -1278,8 +1290,9 @@ pub fn recover(
             "Set HOME to a writable absolute directory",
         )
     })?;
-    pause_before_lock();
-    let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
+    pause("MURK_TEST_PAUSE_BEFORE_LOCK");
+    let _lock = lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
+    pause("MURK_TEST_PAUSE_AFTER_LOCK");
     let o = observe_files(files_held(vault_path, files))?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
@@ -1345,8 +1358,9 @@ pub fn discard_for_legacy(vault_path: &str, vault_id: &str) -> Result<(), String
         return Err(refusal);
     }
     write_guard(vault_path)?;
-    pause_before_lock();
-    let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&o.files, e))?;
+    pause("MURK_TEST_PAUSE_BEFORE_LOCK");
+    let _lock = lock(vault_path).map_err(|e| lock_refusal(&o.files, e))?;
+    pause("MURK_TEST_PAUSE_AFTER_LOCK");
     let o = Observed {
         files: files_held(vault_path, o.files.clone()),
         ..o
@@ -1803,6 +1817,76 @@ mod tests {
         });
     }
 
+    type Writer = std::thread::JoinHandle<Result<(), String>>;
+
+    /// Wait up to 30 s for the writer to reach its pause point (`paused` in
+    /// `barrier`). A writer that exits first, or a timeout, fails the test
+    /// with what happened instead of hanging it.
+    fn wait_paused(barrier: &Path, writer: Writer) -> Writer {
+        let start = std::time::Instant::now();
+        while !barrier.join("paused").exists() {
+            if writer.is_finished() {
+                let out = writer.join();
+                panic!("the writer exited before its pause point: {out:?}");
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "the writer did not reach its pause point in 30 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        writer
+    }
+
+    /// Writers on one vault exclude each other across `git init`: a writer
+    /// that locked before it and holds the lock, and a writer after it, run
+    /// one after the other, and neither's records are lost.
+    #[test]
+    fn writers_before_and_after_git_init_take_the_same_lock() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let barrier = tempfile::tempdir().unwrap();
+            let barrier_path = barrier.path().to_path_buf();
+            unsafe { std::env::set_var("MURK_TEST_PAUSE_AFTER_LOCK", &barrier_path) };
+            let v = vault.to_string();
+            let writer1 = std::thread::spawn(move || {
+                update(&v, ID, "load", |t| {
+                    t.generation = t.generation.max(2);
+                    Ok(())
+                })
+            });
+            let writer1 = wait_paused(&barrier_path, writer1);
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(home.join("work"))
+                .output()
+                .unwrap();
+            assert!(git.status.success());
+            let v = vault.to_string();
+            let writer2 = std::thread::spawn(move || {
+                update(&v, ID, "load", |t| {
+                    t.record_removal(&fp(7), 3);
+                    Ok(())
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let serialized = !writer2.is_finished();
+            std::fs::write(barrier_path.join("resume"), b"").unwrap();
+            let out1 = writer1.join().unwrap();
+            let out2 = writer2.join().unwrap();
+            unsafe { std::env::remove_var("MURK_TEST_PAUSE_AFTER_LOCK") };
+            out1.unwrap();
+            out2.unwrap();
+            assert!(
+                serialized,
+                "the writer after git init ran while the first held its lock"
+            );
+            let records = read(vault, ID).unwrap().unwrap();
+            assert!(records.is_removed(&fp(7)), "the removal is kept");
+            assert_eq!(records.generation, 2, "the mark is kept");
+        });
+    }
+
     /// A writer that chose its trust file before `git init` and waited for
     /// the lock chooses again under it: it never overwrites the removal that
     /// a writer after `git init` recorded at the repository's pin meanwhile.
@@ -1820,9 +1904,7 @@ mod tests {
                     Ok(())
                 })
             });
-            while !barrier_path.join("paused").exists() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            let writer1 = wait_paused(&barrier_path, writer1);
             let git = std::process::Command::new("git")
                 .args(["init", "-q"])
                 .current_dir(home.join("work"))

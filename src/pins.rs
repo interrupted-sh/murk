@@ -438,14 +438,8 @@ pub(crate) fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
     let Some(dir) = pin_dir() else {
         return Vec::new();
     };
-    let p = std::path::Path::new(vault_path);
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(p),
-            Err(_) => return Vec::new(),
-        }
+    let Some(abs) = absolute_vault(vault_path) else {
+        return Vec::new();
     };
     // The vault's directory resolved to its real path, in the plain form (see
     // `git::real_dir`): on Windows, `fs::canonicalize`'s verbatim `\\?\` form
@@ -478,6 +472,34 @@ pub(crate) fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
     identities
         .iter()
         .map(|identity| dir.join(format!("{}.json", short_hash(identity))))
+        .collect()
+}
+
+/// `vault_path` made absolute against the working directory.
+fn absolute_vault(vault_path: &str) -> Option<PathBuf> {
+    let p = std::path::Path::new(vault_path);
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else {
+        std::env::current_dir().ok().map(|cwd| cwd.join(p))
+    }
+}
+
+/// The pin files whose locks a post-quantum writer for `vault_path` takes
+/// (see [`lock_all`]): the repository identity's, when the vault is in a
+/// checkout, and always the one of the vault's resolved real path. The
+/// second does not depend on git, so a writer that locked before `git init`
+/// and one after it share a lock; the first is shared by every worktree of
+/// the repository.
+pub(crate) fn writer_lock_pins(vault_path: &str) -> Vec<PathBuf> {
+    let (Some(dir), Some(abs)) = (pin_dir(), absolute_vault(vault_path)) else {
+        return Vec::new();
+    };
+    let resolved = crate::git::real_parent(&abs);
+    crate::git::repository_vault_identity(&resolved)
+        .into_iter()
+        .chain([resolved])
+        .map(|identity| dir.join(format!("{}.json", short_hash(&identity))))
         .collect()
 }
 
@@ -1227,11 +1249,33 @@ pub(crate) fn lock(vault_path: &str) -> Result<PinLock, LockError> {
     open_lock(&path)
 }
 
+/// Take the locks of every pin file in `pins`, in sorted order so that two
+/// writers never wait on each other's second lock. The thread then holds
+/// several pin locks, which [`LOCK_ORDER`] counts as one: it takes them
+/// together, before any other.
+pub(crate) fn lock_all(pins: &[PathBuf]) -> Result<Vec<PinLock>, LockError> {
+    check_lock_order().map_err(LockError::other)?;
+    let mut sorted = pins.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    if sorted.is_empty() {
+        return Err(LockError::other(
+            "no home directory to keep the trust pin in".to_string(),
+        ));
+    }
+    sorted.iter().map(|p| take_lock(p)).collect()
+}
+
 /// Open and take the exclusive lock of the pin file `path`: `<pin>.lock`.
 fn open_lock(path: &Path) -> Result<PinLock, LockError> {
+    check_lock_order().map_err(LockError::other)?;
+    take_lock(path)
+}
+
+/// [`open_lock`] without the lock-order check.
+fn take_lock(path: &Path) -> Result<PinLock, LockError> {
     use fs2::FileExt;
 
-    check_lock_order().map_err(LockError::other)?;
     let parent = path
         .parent()
         .ok_or_else(|| LockError::other(format!("invalid trust pin path {}", path.display())))?;
