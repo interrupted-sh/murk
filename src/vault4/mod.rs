@@ -396,9 +396,11 @@ pub struct Preflight {
 /// its header and signature. Needs no key, so these refusals come before
 /// any key or decryption error.
 pub fn preflight(path: &Path) -> Result<Preflight, String> {
-    refuse_trusted_signers(path)?;
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // The version first: a newer file says it needs a newer murk, with
+    // MURK_TRUSTED_SIGNERS set too; the refusal is for a 4.0 file.
     let file = format::parse(&bytes)?;
+    refuse_trusted_signers(path)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
     let header = check::header(&file)?;
     Ok(Preflight {
@@ -1050,14 +1052,20 @@ impl Staged {
 
 /// What a publish reads first and compares again under the pin lock
 /// (SPEC.md, Publication and locks, step 1): this machine's records for the
-/// vault id, the target file's bytes, and where the vault is checked out.
-/// The commit checked out is not part of it: no 4.0 trust fact depends on
-/// it (a 4.0 removal applies on every branch, rule 10), and reading it
-/// needs a git process, which never runs under the pin lock.
+/// vault id, the target file's bytes, the branch and the commit checked
+/// out. The commit is read from git's files ([`crate::git::head_commit_state`]),
+/// with git asked only where those files cannot tell (reftable); a commit
+/// that cannot be resolved never compares equal.
 struct Token {
     records: Option<PqTrust>,
     file: Option<Vec<u8>>,
     place: Place,
+    commit: Result<crate::git::HeadCommit, String>,
+}
+
+fn commit_of(path: &Path) -> Result<crate::git::HeadCommit, String> {
+    let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
+    crate::git::head_commit_state(&abs)
 }
 
 fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -1075,6 +1083,7 @@ fn snapshot(path: &Path, vault_id: &str) -> Result<Token, String> {
         records,
         file,
         place: place_of(path),
+        commit: commit_of(path),
     })
 }
 
@@ -1140,7 +1149,11 @@ where
                     !txn.is_fresh() && r == **txn
                 }
             };
-            if !same_records || place_of(path) != token.place {
+            let same_commit = match (&token.commit, commit_of(path)) {
+                (Ok(before), Ok(now)) => *before == now,
+                _ => false,
+            };
+            if !same_records || !same_commit || place_of(path) != token.place {
                 return Err(RETRY.into());
             }
             under_lock(txn)?;
@@ -1274,6 +1287,7 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
         |n| n.to_string_lossy().into_owned(),
     );
     crate::validate::new_text(&vault_name, false).map_err(|why| format!("vault name {why}"))?;
+    refuse_trusted_signers(path)?;
     let (v, meta) = new_vault(me, name, vault_name, repo_url())?;
     let bytes = check_publish(&v, &meta)?;
     let h = check::header(&v)?;

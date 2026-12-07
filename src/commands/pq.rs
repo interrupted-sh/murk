@@ -261,6 +261,17 @@ fn init(vault_name: &str) {
         print_bundle(&me);
         return;
     }
+    // murk init --pq records trust for the new vault, which the variable's
+    // refusal for post-quantum vaults covers too: refuse before any key.
+    if std::env::var_os(murk_cli::trust::TRUSTED_SIGNERS_VAR).is_some() {
+        die(
+            &format!(
+                "this murk does not support {var} for post-quantum vaults yet, and murk init --pq records trust for the new vault. Nothing was created. Unset {var} first",
+                var = murk_cli::trust::TRUSTED_SIGNERS_VAR
+            ),
+            1,
+        );
+    }
     let me = init_key(vault_name);
     let name = prompt("Enter your name or email", None);
     if name.is_empty() {
@@ -541,6 +552,9 @@ fn describe(
 fn trust(yes: bool, vault_path: &str) {
     let me = member(vault_path);
     let path = Path::new(vault_path);
+    // The vault lock, as for 3.x: a save between the review and the
+    // records would leave the mark on the revision reviewed.
+    let _lock = lock(vault_path);
     let accepted = try_or_die(vault4::trust(path, &me, |r| {
         eprintln!("{} {vault_path}", "trust".bold());
         if r.lost {
@@ -580,7 +594,17 @@ fn trust(yes: bool, vault_path: &str) {
             "  {}",
             "check the signer's pair with them out of band before you trust it".dimmed()
         );
-        yes || confirm("Trust this vault?")
+        if yes {
+            return true;
+        }
+        // As for 3.x: only a terminal answers the question.
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            die(
+                &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
+                1,
+            );
+        }
+        confirm("Trust this vault?")
     }));
     if accepted {
         eprintln!("{} trusted {vault_path}", "◆".magenta());

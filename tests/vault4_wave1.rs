@@ -302,18 +302,19 @@ fn murk_trust_recovers_a_lost_trust_file_and_trusts_on_a_fresh_machine() {
     let o = export(dir, &key, &[]);
     assert!(o.ok && o.stdout.contains("db-1"), "{}", o.stderr);
 
-    // Both files gone: a fresh machine. `murk trust` asks, and a no writes
-    // nothing.
+    // Both files gone: a fresh machine. `murk trust` asks, and as for 3.x
+    // only a terminal answers: piped stdin is refused and writes nothing.
     let pins = dir.join(".config/murk/signer-pins");
     fs::remove_dir_all(&pins).unwrap();
-    let o = run(dir, &key, &["trust"], &[], "n\n");
+    let o = run(dir, &key, &["trust"], &[], "y\n");
     assert!(!o.ok);
+    assert!(o.stderr.contains("needs confirmation"), "{}", o.stderr);
     assert!(
         trust_files(dir)
             .keys()
             .all(|p| !p.to_string_lossy().ends_with(".pq.json"))
     );
-    let o = run(dir, &key, &["trust"], &[], "y\n");
+    let o = run(dir, &key, &["trust", "--yes"], &[], "");
     assert!(o.ok, "{}", o.stderr);
     assert!(o.stderr.contains("recipient SHA256:") && o.stderr.contains("signer    SHA256:"));
     add(dir, &key, "DB", "db-2");
@@ -596,4 +597,55 @@ fn a_fifo_at_the_vault_path_is_refused_without_blocking() {
             String::from_utf8_lossy(&o.stderr)
         );
     }
+}
+
+/// A newer file says it needs a newer murk under `MURK_TRUSTED_SIGNERS`
+/// too: the variable's refusal is for a 4.0 file only.
+#[test]
+fn a_newer_file_says_so_under_murk_trusted_signers() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let (key, me) = vault(dir);
+    let text = fs::read_to_string(dir.join(VAULT)).unwrap();
+    assert!(text.contains("\"4.0\""));
+    for newer in ["4.1", "5.0"] {
+        fs::write(
+            dir.join(VAULT),
+            text.replacen("\"4.0\"", &format!("\"{newer}\""), 1),
+        )
+        .unwrap();
+        for value in [me.pair_entry(), String::new()] {
+            let env = [("MURK_TRUSTED_SIGNERS", value.as_str())];
+            for o in [
+                export(dir, &key, &env),
+                run(dir, &key, &["add", "X"], &env, "x\n"),
+                run(dir, &key, &["trust", "--yes"], &env, ""),
+            ] {
+                assert!(!o.ok, "{newer}");
+                assert!(o.stderr.contains("newer murk"), "{newer}: {}", o.stderr);
+            }
+        }
+    }
+}
+
+/// `murk init --pq` records trust for the vault it makes, so it is refused
+/// under `MURK_TRUSTED_SIGNERS` before any key is made or stored.
+#[test]
+fn murk_init_pq_is_refused_under_murk_trusted_signers() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let key = MemberSeed::from_bytes([43; 32])
+        .identity_string()
+        .to_string();
+    let o = run(
+        dir,
+        &key,
+        &["init", "--pq"],
+        &[("MURK_TRUSTED_SIGNERS", "")],
+        "alice\n",
+    );
+    assert!(!o.ok);
+    assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
+    assert!(!dir.join(VAULT).exists());
+    assert!(!dir.join(".config/murk/signer-pins").exists());
 }

@@ -58,10 +58,11 @@ pub fn trust(
     me: &Member,
     confirm: impl FnOnce(&Review) -> bool,
 ) -> Result<bool, String> {
-    refuse_trusted_signers(path)?;
     let path_str = path.to_string_lossy().into_owned();
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // The version first: a newer file says so, under the variable too.
     let v = format::parse(&bytes)?;
+    refuse_trusted_signers(path)?;
     let id = v.body.vault_id.clone();
     let (records, lost) = match pqtrust::read(&path_str, &id) {
         Ok(r) => (r, false),
