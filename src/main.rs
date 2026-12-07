@@ -55,12 +55,16 @@ fn run() {
         process::exit(2);
     }
     let cli = Cli::parse();
+    if commands::pq::route(&cli.command) {
+        return;
+    }
 
     match cli.command {
         Command::Init {
             vault,
             reuse_key,
             separate_key,
+            pq: _,
         } => cmd_init(&vault, KeyChoice::from_flags(reuse_key, separate_key)),
         Command::Recover => cmd_recover(),
         Command::Restore { vault } => cmd_restore(&vault),

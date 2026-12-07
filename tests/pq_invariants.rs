@@ -163,6 +163,41 @@ fn state_oracles_accept_a_compliant_build() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// murk and the harness read each other's 4.0 files. A vault murk wrote
+/// through `murk init --pq` and two saves passes every state oracle and the
+/// strict grammar, its signature verifies on the test side, and its bytes
+/// are the canonical file. A team vault the harness built (a group, a
+/// private value of another member and a grant) loads in murk for alice,
+/// who reads the shared and the group value and not carol's private one.
+/// This check needs the 4.0 murk, unlike the others in this file.
+#[test]
+fn murk_and_the_harness_read_each_other_s_files() {
+    let w = world::World::team(&["alice"]).expect("murk init --pq");
+    let m = w.m("alice");
+    driver::add(m, "DB", "db-1", None).need("add DB").unwrap();
+    driver::add(m, "MINE", "mine-1", Some("me"))
+        .need("add MINE")
+        .unwrap();
+    let bytes = m.vault();
+    let v = Vault4::parse(&bytes).unwrap();
+    assert!(v.signature_verifies());
+    assert_eq!(v.bytes(), bytes, "murk writes the canonical file");
+    let found = oracles::state(&v, &bytes, &w.key("alice"), &[w.key("alice")], &[]);
+    assert!(found.is_empty(), "{found:#?}");
+
+    let (built, _) = built();
+    assert_eq!(alice().recipient_fp(), w.key("alice").recipient_fp());
+    // Another vault id at this path: a fresh machine for it.
+    w.wipe_trust("alice").unwrap();
+    w.put("alice", &built.bytes()).unwrap();
+    let ran = driver::load(m);
+    assert!(ran.ok, "{}", ran.summary());
+    let values = ran.values();
+    assert_eq!(values.get("DB").map(String::as_str), Some("db-1"));
+    assert_eq!(values.get("STRIPE").map(String::as_str), Some("sk-1"));
+    assert!(!values.contains_key("MINE"), "carol's private value");
+}
+
 /// Property 1's oracle fails when a group value is sealed under the shared
 /// key, and when a grant gets a stanza in the shared wrap.
 #[test]

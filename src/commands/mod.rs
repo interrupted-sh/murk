@@ -16,6 +16,7 @@ pub(crate) mod git;
 pub(crate) mod grants;
 pub(crate) mod info;
 pub(crate) mod init;
+pub(crate) mod pq;
 pub(crate) mod recipients;
 pub(crate) mod recover;
 pub(crate) mod scan;

@@ -72,6 +72,11 @@ pub enum Command {
         /// this machine, make a new key for this vault, without asking
         #[arg(long)]
         separate_key: bool,
+        /// Make or reuse a post-quantum key, and in a directory with no
+        /// vault make a post-quantum vault (format 4.0). Prints the key
+        /// bundle a member authorizes you with
+        #[arg(long, conflicts_with_all = ["reuse_key", "separate_key"])]
+        pq: bool,
     },
 
     /// Write a .envrc for direnv integration

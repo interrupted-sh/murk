@@ -12,7 +12,7 @@ use std::process;
 /// `~/.config/murk/keys/<hash>`: a `0600` file, created exclusively, so a key
 /// that another init stored since the caller looked is never replaced. Under
 /// MURK_STRICT or MURK_AGENT no message names the key store.
-fn store_key(vault_name: &str, secret_key: &str) -> std::path::PathBuf {
+pub(crate) fn store_key(vault_name: &str, secret_key: &str) -> std::path::PathBuf {
     let key_path = try_or_die(murk_cli::key_file_path(vault_name));
     let strict = murk_cli::hardening::strict_mode();
     let shown = key_path.display().to_string();
