@@ -485,24 +485,6 @@ fn absolute_vault(vault_path: &str) -> Option<PathBuf> {
     }
 }
 
-/// The pin files whose locks a post-quantum writer for `vault_path` takes
-/// (see [`lock_all`]): the repository identity's, when the vault is in a
-/// checkout, and always the one of the vault's resolved real path. The
-/// second does not depend on git, so a writer that locked before `git init`
-/// and one after it share a lock; the first is shared by every worktree of
-/// the repository.
-pub(crate) fn writer_lock_pins(vault_path: &str) -> Vec<PathBuf> {
-    let (Some(dir), Some(abs)) = (pin_dir(), absolute_vault(vault_path)) else {
-        return Vec::new();
-    };
-    let resolved = crate::git::real_parent(&abs);
-    crate::git::repository_vault_identity(&resolved)
-        .into_iter()
-        .chain([resolved])
-        .map(|identity| dir.join(format!("{}.json", short_hash(&identity))))
-        .collect()
-}
-
 fn short_hash(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(path.to_string_lossy().as_bytes());

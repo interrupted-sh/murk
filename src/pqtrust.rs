@@ -590,11 +590,15 @@ fn files_held(vault_path: &str, chosen: Files) -> Files {
     files(vault_path).unwrap_or(chosen)
 }
 
-/// The pin locks of a 4.0 writer for `vault_path`
-/// ([`pins::writer_lock_pins`]): the same for every writer of the vault,
-/// whichever pin candidate it reads, before and after `git init`.
+/// The pin locks of a 4.0 writer for `vault_path`: the lock of every pin
+/// candidate ([`pins::pin_paths`]: the repository identity, the vault's real
+/// and lexical paths, and each sibling worktree's real path), taken in
+/// sorted order. Any two writers of one vault share at least one of them: a
+/// writer from before `git init` holds the real path's, which a writer after
+/// it holds too, also from a linked worktree, where the first checkout's
+/// real path is a sibling candidate.
 fn lock(vault_path: &str) -> Result<Vec<pins::PinLock>, pins::LockError> {
-    pins::lock_all(&pins::writer_lock_pins(vault_path))
+    pins::lock_all(&pins::pin_paths(vault_path))
 }
 
 /// The test hooks around a writer's pin lock: with `MURK_TEST_PAUSE_BEFORE_LOCK`
@@ -1638,6 +1642,10 @@ mod tests {
             String::from_utf8(t.to_bytes().unwrap()).unwrap()
         };
         assert!(parse(good.as_bytes()).is_ok());
+        let stored_path = format!(
+            "\"path\": {}",
+            serde_json::to_string(&parse(good.as_bytes()).unwrap().path).unwrap()
+        );
         let pair1 = format!("\"recipient\": \"{}\"", fp(1));
         let refused = [
             good.replacen("\"v\": 1,", "\"v\": 1, \"v\": 1,", 1),
@@ -1654,7 +1662,9 @@ mod tests {
                 "\"kind\": \"4.0\", \"extra\": true,",
                 1,
             ),
-            good.replacen("\"path\": \"/v/.murk\"", "\"path\": \"\\ud800\"", 1),
+            // The stored path is absolute in the platform's spelling
+            // (`D:/v/.murk` on Windows), so replace it as written.
+            good.replacen(&stored_path, "\"path\": \"\\ud800\"", 1),
             good.replacen(&fp(1), &fp(1).replace("SHA256:", "sha256:"), 1),
             good.replacen("\"verified\": false", "\"verified\": 0", 1),
             // two pairs for one recipient
@@ -1843,6 +1853,26 @@ mod tests {
     /// one after the other, and neither's records are lost.
     #[test]
     fn writers_before_and_after_git_init_take_the_same_lock() {
+        writers_across_git_init(false);
+    }
+
+    /// As above, with the second writer in a linked worktree made after
+    /// `git init`: its locks include the first worktree's real path.
+    #[test]
+    fn a_linked_worktree_writer_takes_the_lock_of_the_first_checkout() {
+        writers_across_git_init(true);
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    fn writers_across_git_init(linked: bool) {
         with_home(|home, vault| {
             first_trust(vault);
             let barrier = tempfile::tempdir().unwrap();
@@ -1856,13 +1886,31 @@ mod tests {
                 })
             });
             let writer1 = wait_paused(&barrier_path, writer1);
-            let git = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(home.join("work"))
-                .output()
-                .unwrap();
-            assert!(git.status.success());
-            let v = vault.to_string();
+            let work = home.join("work");
+            git(&work, &["init", "-q"]);
+            let v = if linked {
+                git(
+                    &work,
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        "x",
+                    ],
+                );
+                git(&work, &["worktree", "add", "-q", "../linked"]);
+                home.join("linked")
+                    .join(".murk")
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                vault.to_string()
+            };
             let writer2 = std::thread::spawn(move || {
                 update(&v, ID, "load", |t| {
                     t.record_removal(&fp(7), 3);
@@ -2011,9 +2059,16 @@ mod tests {
             assert!(err.contains("MURK_NO_SIGNER_PIN"), "{err}");
             assert!(snapshot(home).is_empty());
 
+            // No home directory: murk falls back from HOME to USERPROFILE
+            // (Windows), so both go.
+            let profile = std::env::var_os("USERPROFILE");
             unsafe { std::env::remove_var("HOME") };
+            unsafe { std::env::remove_var("USERPROFILE") };
             let err = write_guard(vault).unwrap_err();
             unsafe { std::env::set_var("HOME", home) };
+            if let Some(profile) = profile {
+                unsafe { std::env::set_var("USERPROFILE", profile) };
+            }
             assert!(err.contains("needs this machine's trust records"), "{err}");
 
             #[cfg(unix)]
