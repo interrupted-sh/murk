@@ -623,8 +623,7 @@ fn observe_files(files: Files) -> Result<Observed, String> {
             })
         }
     };
-    let file_bytes = read_opt(&files.trust)?;
-    let file = file_state(file_bytes.as_deref());
+    let (file_bytes, file) = read_trust(&files.trust);
     Ok(Observed {
         files,
         pin,
@@ -634,13 +633,20 @@ fn observe_files(files: Files) -> Result<Observed, String> {
     })
 }
 
-fn file_state(bytes: Option<&[u8]>) -> FileState {
-    match bytes {
-        None => FileState::Missing,
-        Some(bytes) => match parse(bytes) {
-            Ok(t) => FileState::Valid(Box::new(t)),
-            Err(error) => FileState::Unreadable { error },
-        },
+/// The trust file at `path`, as bytes and state. A file that exists but
+/// cannot be read (a directory, no permission) is unreadable, as one that
+/// does not parse: the records it may hold are not this machine's to forget.
+fn read_trust(path: &Path) -> (Option<Vec<u8>>, FileState) {
+    match read_opt(path) {
+        Ok(None) => (None, FileState::Missing),
+        Ok(Some(bytes)) => {
+            let state = match parse(&bytes) {
+                Ok(t) => FileState::Valid(Box::new(t)),
+                Err(error) => FileState::Unreadable { error },
+            };
+            (Some(bytes), state)
+        }
+        Err(error) => (None, FileState::Unreadable { error }),
     }
 }
 
@@ -906,9 +912,9 @@ fn observe_tolerant(vault_path: &str) -> Option<Observed> {
     if let Ok(o) = observe_files(files.clone()) {
         return Some(o);
     }
-    let file_bytes = read_opt(&files.trust).ok()?;
+    let (file_bytes, file) = read_trust(&files.trust);
     Some(Observed {
-        file: file_state(file_bytes.as_deref()),
+        file,
         files,
         pin: None,
         pin_bytes: None,
@@ -1159,9 +1165,20 @@ pub fn recover(
             "internal error: the post-quantum trust records for {vault_path} are readable, so there is nothing to recover"
         ));
     }
-    if let Some(bytes) = &o.file_bytes {
-        keep_bad(&o.files.trust, bytes)?;
-        stop_after("recovery-kept");
+    match (&o.file_bytes, &o.file) {
+        (Some(bytes), _) => {
+            keep_bad(&o.files.trust, bytes)?;
+            stop_after("recovery-kept");
+        }
+        // It exists but its bytes cannot be read (no permission, a
+        // directory): they cannot be kept aside, so nothing replaces them.
+        (None, FileState::Unreadable { error }) => {
+            return Err(format!(
+                "the post-quantum trust file {} cannot be read ({error}), so murk cannot keep its bytes before it writes a new one. Nothing was changed. Make the file readable, or move it out of the way yourself, then run `murk trust` again",
+                o.files.trust.display()
+            ));
+        }
+        (None, _) => {}
     }
     let mut txn = Txn {
         records: fresh_records,
@@ -1546,6 +1563,70 @@ mod tests {
             }
             std::fs::write(&trust, &good).unwrap();
             assert!(read(vault, ID).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn a_trust_file_that_cannot_be_read_keeps_the_marker_in_force() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            std::fs::remove_file(&trust).unwrap();
+            std::fs::create_dir(&trust).unwrap();
+            let before = snapshot(home);
+            let err = check_legacy(vault, ID).unwrap_err();
+            assert!(err.contains("Refusing a downgrade"), "{err}");
+            let err = read(vault, ID).unwrap_err();
+            assert!(err.contains("missing or cannot be read"), "{err}");
+            assert!(is_lost(vault, ID));
+            assert!(discard_for_legacy(vault, ID).is_err());
+            assert!(recover(vault, ID, |_| Ok(())).is_err());
+            assert!(trust.is_dir());
+            assert_eq!(before, snapshot(home), "a refusal changes nothing");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_refuses_a_trust_file_whose_bytes_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        with_home(|home, vault| {
+            first_trust(vault);
+            let (pin, trust) = paths(vault);
+            std::fs::write(&trust, b"old records").unwrap();
+            std::fs::set_permissions(&trust, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&trust).is_ok() {
+                // Running as root: permissions do not stop the read.
+                std::fs::set_permissions(&trust, std::fs::Permissions::from_mode(0o600)).unwrap();
+                return;
+            }
+            let names = |dir: &Path| -> Vec<String> {
+                let mut v: Vec<String> = std::fs::read_dir(dir)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                v.sort();
+                v
+            };
+            let dir = trust.parent().unwrap().to_path_buf();
+            let before = (names(&dir), std::fs::read(&pin).unwrap());
+            assert!(is_lost(vault, ID));
+            let err = recover(vault, ID, |_| Ok(())).unwrap_err();
+            assert!(err.contains(&trust.display().to_string()), "{err}");
+            assert!(err.contains("Nothing was changed"), "{err}");
+            std::fs::set_permissions(&trust, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(
+                std::fs::read(&trust).unwrap(),
+                b"old records",
+                "the old bytes are intact"
+            );
+            assert_eq!(
+                before,
+                (names(&dir), std::fs::read(&pin).unwrap()),
+                "nothing written"
+            );
+            let _ = home;
         });
     }
 
