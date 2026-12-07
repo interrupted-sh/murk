@@ -37,6 +37,8 @@ Signatures are not exposed in the same way. To forge a vault signature, an attac
 
 age 0.13 adds post-quantum keys (`age1pq1…`). murk plans to support post-quantum keys once it adopts this key type. Until then, murk cannot write a vault that is post-quantum.
 
+In a post-quantum vault (`murk init --pq`), a save lists only the signing keys that the saving machine confirmed itself, plus the saver's own key. After a save by a member who did not create the vault, another machine that has not yet recorded a member's signing key can refuse that member's next save, because no member it trusts vouches for the key. To accept that save, run `murk trust` on that machine and check the pair it shows.
+
 ## See your exposure
 
 murk reads the age header of each ciphertext that the vault stores. It does not look at the recipient list alone. A ciphertext is post-quantum only if every recipient entry (stanza) in its header is a post-quantum type. murk ignores the one random "GREASE" entry that age adds to each file. An entry type that murk does not know, or a header that murk cannot read, counts as not post-quantum.
