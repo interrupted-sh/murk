@@ -1286,25 +1286,35 @@ pub fn head_commit_state(abs_vault: &Path) -> Result<HeadCommit, String> {
         if !name.starts_with("refs/") || name.split('/').any(|c| c.is_empty() || c == "..") {
             return Err(format!("a malformed ref name {name:?}"));
         }
-        // Per-worktree refs live in the worktree's gitdir, shared ones in
-        // the common directory.
-        let loose = match read_opt(&gitdir.join(name))? {
-            Some(s) => Some(s),
-            None => read_opt(&common.join(name))?,
-        };
-        if let Some(next) = loose {
+        // As git does: refs under refs/worktree/, refs/bisect/ and
+        // refs/rewritten/ belong to the worktree and live in its gitdir;
+        // every other ref (branches included) only in the common directory,
+        // so a stray file in a worktree's gitdir never masks a branch.
+        let per_worktree = ["refs/worktree/", "refs/bisect/", "refs/rewritten/"]
+            .iter()
+            .any(|p| name.starts_with(p));
+        let dir = if per_worktree { &gitdir } else { &common };
+        if let Some(next) = read_opt(&dir.join(name))? {
             target = next.trim().to_string();
             continue;
         }
+        if per_worktree {
+            return Err(format!("{name} does not exist"));
+        }
         let packed = read_opt(&common.join("packed-refs"))?.unwrap_or_default();
+        // A branch that `packed-refs` lists must name a valid commit id:
+        // git refuses anything else, and so does this, never "unborn".
         let found = packed.lines().find_map(|line| {
             let (oid, refname) = line.split_once(' ')?;
-            (refname.trim() == name && is_oid(oid)).then(|| oid.to_string())
+            (refname.trim() == name).then_some(oid)
         });
-        return Ok(match found {
-            Some(oid) => HeadCommit::Commit(oid.to_ascii_lowercase()),
-            None => HeadCommit::Unborn,
-        });
+        return match found {
+            Some(oid) if is_oid(oid) => Ok(HeadCommit::Commit(oid.to_ascii_lowercase())),
+            Some(_) => Err(format!(
+                "packed-refs lists {name} with an invalid commit id"
+            )),
+            None => Ok(HeadCommit::Unborn),
+        };
     }
     Err("a symbolic ref chain that does not end".into())
 }
@@ -3474,6 +3484,41 @@ mod tests {
             assert_eq!(at(&wt), Ok(wt_head.clone()), "{format}");
             assert_ne!(at(&repo), Ok(wt_head), "{format}");
             assert_eq!(at(&repo), Ok(head()), "{format}");
+            if format != "files" {
+                continue;
+            }
+            // A stale branch file in the worktree's own gitdir: git reads
+            // branches only from the common directory, and so does this.
+            let wt_gitdir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]));
+            std::fs::create_dir_all(wt_gitdir.join("refs/heads")).unwrap();
+            let stale = git(&repo, &["rev-parse", "HEAD"]);
+            std::fs::write(wt_gitdir.join("refs/heads/side"), format!("{stale}\n")).unwrap();
+            let git_head = HeadCommit::Commit(git(&wt, &["rev-parse", "HEAD"]));
+            assert_ne!(git_head, HeadCommit::Commit(stale));
+            assert_eq!(at(&wt), Ok(git_head), "{format}");
+            // `packed-refs` listing the checked-out branch with an invalid
+            // commit id: git cannot resolve HEAD, and this is an error, never
+            // an unborn branch.
+            git(&repo, &["pack-refs", "--all"]);
+            let packed = repo.join(".git/packed-refs");
+            let text = std::fs::read_to_string(&packed).unwrap();
+            let main = git(&repo, &["rev-parse", "main"]);
+            std::fs::write(
+                &packed,
+                text.replace(&format!("{main} refs/heads/main"), "nothex refs/heads/main"),
+            )
+            .unwrap();
+            assert!(!repo.join(".git/refs/heads/main").exists());
+            assert!(
+                !Command::new("git")
+                    .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            assert!(at(&repo).is_err(), "{:?}", at(&repo));
         }
     }
 }
