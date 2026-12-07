@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Random sequences over the 4.0 model (SPEC.md line 1313), seeded and
+//! Random sequences over the 4.0 model (SPEC.md line 1520), seeded and
 //! shrunk with proptest, run as row `PQ-model`: pending, so it runs only
 //! with `MURK_ROWS=pending` until 4.0 lands.
 //!
@@ -10,9 +10,10 @@
 //! every tier, removals, authorizations (dave from his bundle), revokes,
 //! group membership changes, grant mint and revoke, topic branches, keyed
 //! and keyless merges, pulls and pushes, `murk trust`, loads on a pinned
-//! machine, a CI load under `MURK_TRUSTED_SIGNERS`, a history load, and a
-//! malicious trusted member's forgeries (a planted registry entry, a value
-//! sealed under a stale epoch, a group value widened to `shared`).
+//! machine, a CI load under `MURK_TRUSTED_SIGNERS`, a history load, `murk
+//! salvage` of an older revision, and a malicious trusted member's forgeries
+//! (a planted registry entry, a value sealed under a stale epoch, a group
+//! value widened to `shared`).
 //!
 //! After every step the harness checks, on every machine:
 //!
@@ -26,10 +27,16 @@
 //!   lose a removed member's pair, or pair one key two ways.
 //! - **Records** (property 9): a CI load and a history load leave the trust
 //!   files as they were.
-//! - **Removal** (property 2): once a revoke of R succeeded, every later
-//!   write on a branch that holds the revoke opens nothing for R, by R's
-//!   identity or by an audience key R held before, until R is authorized
-//!   again.
+//! - **Removal** (property 2): once a revoke of R succeeded on a machine,
+//!   that machine writes no vault that lists R, on any branch, and refuses
+//!   every keyed load of a vault that lists R, until R is authorized again
+//!   there (SPEC.md, Trust in a 4.0 vault, rule 10: removals apply on every
+//!   branch). Every later write on a branch that holds the revoke also opens
+//!   nothing for R, by R's identity or by an audience key R held before,
+//!   until R is authorized again.
+//! - **Salvage** (property 2): `murk salvage` of an older revision, with
+//!   `--unattributed`, may be refused, and changes no trust file, no vault
+//!   byte and no git ref.
 //! - **Refusals change nothing**: a refused command leaves the working vault
 //!   byte for byte as it was.
 //!
@@ -41,7 +48,7 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
 
-use super::driver::{self, Confirm, Ran};
+use super::driver::{self, Confirm, Evidence, Ran};
 use super::forge;
 use super::keys::{Member, SigningKey};
 use super::oracles;
@@ -101,6 +108,7 @@ enum Op {
     Trust { who: P },
     CiLoad,
     HistoryLoad { who: P },
+    Salvage { who: P },
     Forge { by: P, kind: Forgery },
 }
 
@@ -136,15 +144,18 @@ fn op() -> BoxedStrategy<Op> {
         1 => p().prop_map(|who| Op::Trust { who }),
         1 => Just(Op::CiLoad),
         1 => p().prop_map(|who| Op::HistoryLoad { who }),
+        1 => p().prop_map(|who| Op::Salvage { who }),
         1 => (p(), forgery).prop_map(|(by, kind)| Op::Forge { by, kind }),
     ]
     .boxed()
 }
 
-/// A removal the oracle follows: who was removed, the commit of the revoke,
+/// A removal the oracle follows: who was removed, on which machine the
+/// revoke succeeded (so that machine recorded it), the commit of the revoke,
 /// and the audience keys they held just before.
 struct Removal {
     who: Member,
+    machine: &'static str,
     commit: String,
     retained: Vec<[u8; 32]>,
 }
@@ -202,7 +213,7 @@ impl Case {
             let changed = m.vault() != files_before[who];
             if matches!(op, Op::Trust { .. }) && changed {
                 return Err(fail(format!(
-                    "step {}: murk trust rewrote a 4.0 vault (SPEC.md line 1173: it never re-signs one)",
+                    "step {}: murk trust rewrote a 4.0 vault (SPEC.md, Trust in a 4.0 vault, rule 1: it never re-signs one)",
                     self.step
                 )));
             }
@@ -228,7 +239,8 @@ impl Case {
     }
 
     /// Property 5 and 12 on a write `who` made, and property 2 for every
-    /// removal its branch holds.
+    /// removal: a machine that recorded one writes no vault that lists the
+    /// key, and a write on a branch that holds the revoke opens nothing for it.
     fn judge_write(
         &self,
         who: &str,
@@ -245,17 +257,23 @@ impl Case {
         found.extend(oracles::p5_published(&v, &self.w.key(who), records));
         let head = self.w.head(who).unwrap_or_default();
         for r in &self.removals {
+            let lists = v
+                .recipient_fps()
+                .contains(&r.who.recipient_fp().to_string());
+            if r.machine == who && lists {
+                found.push(format!(
+                    "{who} wrote a vault that lists {}, whose removal it recorded and has not undone",
+                    r.who.name
+                ));
+                continue;
+            }
             let holds = self
                 .w
                 .m(who)
                 .git(&["merge-base", "--is-ancestor", &r.commit, &head])
                 .status
                 .success();
-            if holds
-                && !v
-                    .recipient_fps()
-                    .contains(&r.who.recipient_fp().to_string())
-            {
+            if holds && !lists {
                 found.extend(oracles::p2_removal(&v, &r.who, &r.retained, None));
             }
         }
@@ -269,12 +287,13 @@ impl Case {
         }
     }
 
-    /// Every file a keyed load accepts on a member's machine passes the
-    /// file-level oracles.
+    /// Every file a keyed load accepts on a machine passes the file-level
+    /// oracles, and no machine accepts a vault that lists a key whose removal
+    /// it recorded.
     fn judge_accepted(&self) -> Result<(), TestCaseError> {
         let known = self.known();
         let grants = self.grants();
-        for n in &PEOPLE[..3] {
+        for n in PEOPLE {
             let m = self.w.m(n);
             if !driver::load(m).ok {
                 continue;
@@ -286,6 +305,22 @@ impl Case {
                     self.step
                 )));
             };
+            let listed: Vec<&str> = self
+                .removals
+                .iter()
+                .filter(|r| {
+                    r.machine == n
+                        && v.recipient_fps()
+                            .contains(&r.who.recipient_fp().to_string())
+                })
+                .map(|r| r.who.name.as_str())
+                .collect();
+            if !listed.is_empty() {
+                return Err(fail(format!(
+                    "step {}: {n} accepts a vault that lists {listed:?}, whose removal it recorded and has not undone (SPEC.md rule 10)",
+                    self.step
+                )));
+            }
             let mut found = oracles::state(&v, &bytes, &self.w.key(n), &known, &grants);
             match (driver::pq_records_checked(m), v.meta(&self.w.key(n))) {
                 (Some(Err(e)), _) => {
@@ -295,9 +330,6 @@ impl Case {
                     found.extend(oracles::p9_epoch_hashes(&records, &v, &meta));
                 }
                 _ => {}
-            }
-            if let Some(Err(e)) = driver::kind_record(m) {
-                found.push(format!("its <hash>.kind.json breaks the grammar: {e}"));
             }
             if !found.is_empty() {
                 return Err(fail(format!(
@@ -347,7 +379,8 @@ impl Case {
                 if ran.ok {
                     ok(w.commit(by.name(), "authorize").map(|_| ()))?;
                     let fp = w.key(whom.name()).recipient_fp();
-                    self.removals.retain(|r| r.who.recipient_fp() != fp);
+                    self.removals
+                        .retain(|r| !(r.machine == by.name() && r.who.recipient_fp() == fp));
                 }
                 Some((by.name(), ran))
             }
@@ -363,6 +396,7 @@ impl Case {
                         .unwrap_or_default();
                     self.removals.push(Removal {
                         who,
+                        machine: by.name(),
                         commit,
                         retained,
                     });
@@ -518,6 +552,49 @@ impl Case {
                     if !v.is_empty() {
                         return Err(fail(format!("step {}: {v:?}", self.step)));
                     }
+                }
+                None
+            }
+            Op::Salvage { who } => {
+                let name = who.name();
+                // an older revision: the parent of HEAD, else HEAD itself
+                let rev = if w
+                    .git(name, &["rev-parse", "-q", "--verify", "HEAD~1"])
+                    .is_ok()
+                {
+                    "HEAD~1"
+                } else {
+                    "HEAD"
+                };
+                let Ok(commit) = w.git(name, &["rev-parse", rev]) else {
+                    return Ok(None);
+                };
+                let m = w.m(name);
+                let refs = |w: &World| {
+                    w.git(name, &["for-each-ref", "--format=%(refname) %(objectname)"])
+                        .unwrap_or_default()
+                };
+                let (vault, trust, ref_list) = (m.vault(), driver::trust_files(m), refs(w));
+                // The review question wants the first 12 characters of the
+                // commit. The run may be refused (no verified pair, a vault
+                // this key cannot open); then it only has to write nothing.
+                let ran = driver::salvage(
+                    m,
+                    &commit,
+                    &Evidence::Unattributed,
+                    commit.get(..12).unwrap_or_default(),
+                    false,
+                    None,
+                );
+                let moved = oracles::p9_unchanged(&trust, &driver::trust_files(m), "murk salvage");
+                if m.vault() != vault || !moved.is_empty() || refs(w) != ref_list {
+                    return Err(fail(format!(
+                        "step {}: murk salvage of {rev} on {name} ({}) wrote something: vault changed {}, {moved:?}, refs changed {}",
+                        self.step,
+                        ran.summary(),
+                        m.vault() != vault,
+                        refs(w) != ref_list
+                    )));
                 }
                 None
             }

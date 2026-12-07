@@ -20,7 +20,10 @@
 //! | signature check | `murk verify --signature-only` | 1199 |
 //! | loads | `murk export --json`; a history load is a load on a detached HEAD, or `murk diff REV` | 3.0 |
 //! | merges | git with the murk driver configured per clone, or `murk merge-driver -- O A B .murk` run by hand | 3.0 |
-//! | trust files | next to the pin and its sidecar: `<hash>.pq.json` (pairs, epochs; [`PqRecords`]) and `<hash>.kind.json` (kind, pending removals; [`KindRecord`]), both read by the strict grammar | 1137-1162, 1259-1270 |
+//! | trust file | one `<hash>.pq.json` next to the pin, every 4.0 trust fact, read by the strict grammar ([`PqRecords`]); the pin is only a marker ([`pin_marker`]); a recovery keeps `<hash>.pq.json.bad-<unix time>` | Encodings, rule 7 |
+//! | salvage | `murk salvage REV [--vault P] [--json] [--pair R S \| --bundle FILE \| --unattributed]`, the first 12 characters of the commit typed on stdin | Salvaging |
+//! | salvaged and rotated values | `murk add KEY --salvaged-from <full commit> --vault P --group A [--pair R S \| --bundle FILE \| --unattributed]`, `murk add KEY --rotated`, `murk rotate KEY`, `murk doctor` | Salvaging |
+//! | verified pairs | `murk trust --unverify <recipient fp>` (answered on stdin), `murk trust --shares-identity-with PATH` | Salvaging, rule 7 |
 //! | a save stopped at a publish point | `MURK_TEST_STOP_AFTER=<point>` on a `test-hooks` build: the process exits with status 86 right after that step ([`StopAt`]) | 1403-1415 |
 //!
 //! The stop hook is the one piece the implementation has to add for tests
@@ -47,48 +50,35 @@ pub const STOP_VAR: &str = "MURK_TEST_STOP_AFTER";
 /// The exit status of a save the stop hook stopped.
 pub const STOP_STATUS: i32 = 86;
 
-/// The publish points of a save (SPEC.md lines 1184-1188). The stop hook
-/// stops the save right after the named step.
+/// The publish points of a save (SPEC.md, Test hook for interrupted saves).
+/// The stop hook stops the save right after the named step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopAt {
-    /// Step 1: the pending removal is in `<hash>.kind.json`.
+    /// Rule 12 step 1: the trust file with the pending removal.
     PendingRemoval,
-    /// Step 2: the vault file was renamed into place.
-    Rename,
-    /// Step 3, first write: pairs and epochs in `<hash>.pq.json`.
-    PqJson,
-    /// Step 3, second write: the removal in the sidecar.
-    Sidecar,
-    /// Step 3, third write: the pin.
-    Pin,
-    /// Step 4: `<hash>.kind.json` written again without the pending removal.
-    PendingCleared,
-    /// Just before the rename, with the new file staged: a save whose rename
-    /// did not happen (SPEC.md line 1409).
+    /// The new vault staged, not yet renamed.
     BeforeRename,
+    /// Step 2: the vault file renamed into place.
+    Rename,
+    /// Step 3: the trust file with the removal committed.
+    PqJson,
+    /// Step 4: the pin marker.
+    Pin,
 }
 
 impl StopAt {
-    /// The points of rule 12, in order (SPEC.md lines 1407-1415, without
-    /// `before-rename`, which a rule-12 row does not stop at).
-    pub const ALL: [Self; 6] = [
-        Self::PendingRemoval,
-        Self::Rename,
-        Self::PqJson,
-        Self::Sidecar,
-        Self::Pin,
-        Self::PendingCleared,
-    ];
+    /// The points a save that removes a key reaches, in order, without
+    /// `before-rename` (a rename that has not happened is not one of rule
+    /// 12's states).
+    pub const ALL: [Self; 4] = [Self::PendingRemoval, Self::Rename, Self::PqJson, Self::Pin];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::PendingRemoval => "pending-removal",
+            Self::BeforeRename => "before-rename",
             Self::Rename => "rename",
             Self::PqJson => "pq-json",
-            Self::Sidecar => "sidecar",
             Self::Pin => "pin",
-            Self::PendingCleared => "pending-cleared",
-            Self::BeforeRename => "before-rename",
         }
     }
 }
@@ -343,17 +333,6 @@ pub fn revoke_stopped(m: &Machine, who: &str, at: StopAt) -> Ran {
     )
 }
 
-/// An authorize stopped by the stop hook after `at` (for an unpublished
-/// authorize: [`StopAt::PendingRemoval`] is never reached, so the rename is
-/// the only point that matters).
-pub fn authorize_stopped(m: &Machine, bundle: &str, name: &str, at: StopAt) -> Ran {
-    murk_env(
-        m,
-        &["circle", "authorize", bundle, "--name", name, "--yes"],
-        &[(STOP_VAR, at.name())],
-    )
-}
-
 /// Make `file` immutable (or writable again) with the platform's own flag:
 /// `chflags uchg` on macOS, `chattr +i` elsewhere. The flag stops a rename
 /// over the file and leaves it readable. Returns whether it worked;
@@ -540,6 +519,139 @@ pub fn verify(m: &Machine) -> Ran {
     murk(m, &["verify"])
 }
 
+// ── Salvage, rotated values, verified pairs ──
+
+/// How a salvage (or `murk add --salvaged-from`) attributes the signer.
+#[derive(Clone, Debug)]
+pub enum Evidence {
+    /// A pair this machine verified; no flag.
+    Verified,
+    /// `--pair <recipient fp> <signer fp>`, typed.
+    Pair(Fp, Fp),
+    /// `--bundle FILE`; the interactive comparison is answered on stdin
+    /// (`true` yes, `false` no).
+    Bundle(String, bool),
+    /// `--unattributed`.
+    Unattributed,
+}
+
+fn evidence_args(m: &Machine, e: &Evidence) -> Result<Vec<String>, String> {
+    Ok(match e {
+        Evidence::Verified => Vec::new(),
+        Evidence::Pair(r, s) => vec!["--pair".into(), r.to_string(), s.to_string()],
+        Evidence::Bundle(text, _) => {
+            let file = m.home.join("salvage-bundle.txt");
+            fs::write(&file, text).map_err(|e| e.to_string())?;
+            vec!["--bundle".into(), file.display().to_string()]
+        }
+        Evidence::Unattributed => vec!["--unattributed".into()],
+    })
+}
+
+/// `murk salvage REV` with `evidence`, typing `prefix` (normally the first 12
+/// characters of the resolved commit) at the review question. `json` adds
+/// `--json`; `vault` adds `--vault`.
+pub fn salvage(
+    m: &Machine,
+    rev: &str,
+    evidence: &Evidence,
+    prefix: &str,
+    json: bool,
+    vault: Option<&str>,
+) -> Ran {
+    let mut args: Vec<String> = vec!["salvage".into(), rev.into()];
+    if let Some(v) = vault {
+        args.extend(["--vault".into(), v.into()]);
+    }
+    if json {
+        args.push("--json".into());
+    }
+    match evidence_args(m, evidence) {
+        Ok(extra) => args.extend(extra),
+        Err(e) => return failed(e),
+    }
+    let mut stdin = String::new();
+    if let Evidence::Bundle(_, yes) = evidence {
+        stdin.push_str(if *yes { "y\n" } else { "n\n" });
+    }
+    stdin.push_str(prefix);
+    stdin.push('\n');
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    murk_in(m, &refs, &stdin)
+}
+
+/// `murk add KEY --salvaged-from COMMIT --group GROUP` with `value` on stdin
+/// and `evidence`; `vault` adds `--vault`.
+pub fn add_salvaged(
+    m: &Machine,
+    key: &str,
+    value: &str,
+    commit: &str,
+    group: Option<&str>,
+    evidence: &Evidence,
+    vault: Option<&str>,
+) -> Ran {
+    let mut args: Vec<String> = vec![
+        "add".into(),
+        key.into(),
+        "--salvaged-from".into(),
+        commit.into(),
+    ];
+    if let Some(v) = vault {
+        args.extend(["--vault".into(), v.into()]);
+    }
+    if let Some(g) = group {
+        args.extend(["--group".into(), g.into()]);
+    }
+    match evidence_args(m, evidence) {
+        Ok(extra) => args.extend(extra),
+        Err(e) => return failed(e),
+    }
+    let mut stdin = String::new();
+    if let Evidence::Bundle(_, yes) = evidence {
+        stdin.push_str(if *yes { "y\n" } else { "n\n" });
+    }
+    stdin.push_str(value);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    murk_in(m, &refs, &stdin)
+}
+
+/// `murk add KEY --rotated` with `value` on stdin.
+pub fn add_rotated(m: &Machine, key: &str, value: &str) -> Ran {
+    murk_in(m, &["add", key, "--rotated"], value)
+}
+
+/// `murk rotate KEY` with `value` on stdin.
+pub fn rotate(m: &Machine, key: &str, value: &str) -> Ran {
+    murk_in(m, &["rotate", key], value)
+}
+
+/// `murk doctor`.
+pub fn doctor(m: &Machine) -> Ran {
+    murk(m, &["doctor"])
+}
+
+/// `murk trust --unverify <recipient fp>`, answering the shown pair `yes` or
+/// not.
+pub fn trust_unverify(m: &Machine, recipient: &Fp, yes: bool) -> Ran {
+    murk_in(
+        m,
+        &["trust", "--unverify", &recipient.to_string()],
+        if yes { "y\n" } else { "n\n" },
+    )
+}
+
+/// An interactive `murk trust`: the trust question answered yes, then the
+/// verification question answered `verify`.
+pub fn trust_interactive(m: &Machine, verify: bool) -> Ran {
+    murk_in(m, &["trust"], if verify { "y\ny\n" } else { "y\nn\n" })
+}
+
+/// `murk trust --yes --shares-identity-with OTHER`.
+pub fn trust_shares_identity_with(m: &Machine, other: &str) -> Ran {
+    murk(m, &["trust", "--yes", "--shares-identity-with", other])
+}
+
 // ── Trust files ──
 
 /// The directory of `m`'s pins.
@@ -589,14 +701,9 @@ pub fn pq_file(m: &Machine) -> Option<PathBuf> {
     pin_file(m).map(|p| p.with_extension("pq.json"))
 }
 
-/// `<hash>.kind.json` next to the pin (SPEC.md lines 1155-1162).
-pub fn kind_file(m: &Machine) -> Option<PathBuf> {
-    pin_file(m).map(|p| p.with_extension("kind.json"))
-}
-
-/// The files `murk trust` moved a `<hash>.pq.json` aside to
-/// (`<hash>.pq.json.quarantined-<unix time>`, SPEC.md rule 7).
-pub fn quarantined_pq_files(m: &Machine) -> Vec<PathBuf> {
+/// The kept bytes of a trust file `murk trust` replaced in a recovery:
+/// `<hash>.pq.json.bad-<unix time>` (SPEC.md rule 7, Recovery).
+pub fn bad_files(m: &Machine) -> Vec<PathBuf> {
     fs::read_dir(pin_dir(m))
         .map(|d| {
             d.flatten()
@@ -604,14 +711,14 @@ pub fn quarantined_pq_files(m: &Machine) -> Vec<PathBuf> {
                 .filter(|p| {
                     p.file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.contains(".pq.json.quarantined-"))
+                        .is_some_and(|n| n.contains(".pq.json.bad-"))
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// One pair as `<hash>.pq.json` records it.
+/// One pair as the trust file records it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PairRecord {
     pub recipient: String,
@@ -620,9 +727,12 @@ pub struct PairRecord {
     pub independent: bool,
     /// The adder this machine holds the pair on the word of.
     pub added_by: Option<String>,
+    /// A person compared the full pair out of band on this machine (SPEC.md,
+    /// Salvaging, Verified pairs).
+    pub verified: bool,
 }
 
-/// One accepted epoch (SPEC.md rule 5 and line 1135).
+/// One accepted epoch (SPEC.md rule 5).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EpochRecord {
     /// `shared` or `group:<name>`.
@@ -631,15 +741,29 @@ pub struct EpochRecord {
     pub members_hash: String,
 }
 
-/// What `<hash>.pq.json` holds (SPEC.md lines 1137-1153), read by the
-/// strict grammar ([`super::strict::check_pq_file`]).
+/// What the one 4.0 trust file `<hash>.pq.json` holds (SPEC.md, Encodings,
+/// "The 4.0 trust file"), read by the strict grammar
+/// ([`super::strict::check_pq_file`]). Only the fields the rows read are
+/// kept here; the grammar checks every field.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PqRecords {
     pub vault_id: String,
     pub kind: String,
     pub pairs: Vec<PairRecord>,
+    /// The keys of the removal records (one per key, rule 10).
     pub removed: Vec<String>,
+    /// Each removal record's generation, by key.
+    pub removed_at: std::collections::BTreeMap<String, u64>,
+    /// The keys of rule 12's pending removals.
+    pub pending_removals: Vec<String>,
     pub epochs: Vec<EpochRecord>,
+    /// The overall mark.
+    pub generation: u64,
+    /// The mark of each branch.
+    pub branches: std::collections::BTreeMap<String, u64>,
+    pub ever_trusted: Vec<String>,
+    /// Deleted groups and their members.
+    pub deleted_groups: std::collections::BTreeMap<String, Vec<String>>,
     /// Re-admitted grant ids, by grant recipient fingerprint.
     pub readmitted_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -651,6 +775,16 @@ impl PqRecords {
         let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let s = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+        let strings = |x: &serde_json::Value| -> Vec<String> {
+            x.as_array()
+                .map(|a| a.iter().map(s).collect())
+                .unwrap_or_default()
+        };
+        let map_of_lists = |k: &str| -> std::collections::BTreeMap<String, Vec<String>> {
+            v[k].as_object()
+                .map(|o| o.iter().map(|(k, x)| (k.clone(), strings(x))).collect())
+                .unwrap_or_default()
+        };
         Ok(Self {
             vault_id: s(&v["vault_id"]),
             kind: s(&v["kind"]),
@@ -661,9 +795,18 @@ impl PqRecords {
                     signer: s(&p["signer"]),
                     independent: p["added_by"].is_null(),
                     added_by: p["added_by"].as_str().map(str::to_string),
+                    verified: p["verified"].as_bool().unwrap_or(false),
                 })
                 .collect(),
-            removed: list("removed").iter().map(s).collect(),
+            removed: list("removed").iter().map(|r| s(&r["key"])).collect(),
+            removed_at: list("removed")
+                .iter()
+                .map(|r| (s(&r["key"]), r["at"].as_u64().unwrap_or(0)))
+                .collect(),
+            pending_removals: list("pending_removals")
+                .iter()
+                .map(|r| s(&r["key"]))
+                .collect(),
             epochs: list("epochs")
                 .iter()
                 .map(|e| EpochRecord {
@@ -672,71 +815,63 @@ impl PqRecords {
                     members_hash: s(&e["members_sha256"]),
                 })
                 .collect(),
-            readmitted_grants: v["readmitted_grants"]
+            generation: v["generation"].as_u64().unwrap_or(0),
+            branches: v["branches"]
                 .as_object()
                 .map(|o| {
                     o.iter()
-                        .map(|(k, ids)| {
-                            let ids = ids.as_array().cloned().unwrap_or_default();
-                            (k.clone(), ids.iter().map(s).collect())
-                        })
+                        .map(|(k, x)| (k.clone(), x.as_u64().unwrap_or(0)))
                         .collect()
                 })
                 .unwrap_or_default(),
+            ever_trusted: strings(&v["ever_trusted"]),
+            deleted_groups: map_of_lists("deleted_groups"),
+            readmitted_grants: map_of_lists("readmitted_grants"),
         })
     }
 
-    /// The signer fingerprint this machine holds for `recipient`.
+    /// The pair this machine holds for `recipient`.
     pub fn pair_of(&self, recipient: &str) -> Option<&PairRecord> {
         self.pairs.iter().find(|p| p.recipient == recipient)
     }
-}
 
-/// What `<hash>.kind.json` holds (SPEC.md lines 1155-1162), read by the
-/// strict grammar ([`super::strict::check_kind_file`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KindRecord {
-    pub vault_id: String,
-    /// `"4.0"` or `"3"`.
-    pub kind: String,
-    /// The keys (recipient fingerprints) of rule 12's pending removals.
-    pub pending_removals: Vec<String>,
-}
-
-impl KindRecord {
-    /// The record, or why the file is refused.
-    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        super::strict::check_kind_file(bytes)?;
-        let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let s = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
-        Ok(Self {
-            vault_id: s(&v["vault_id"]),
-            kind: s(&v["kind"]),
-            pending_removals: v["pending_removals"]
-                .as_array()
-                .map(|l| l.iter().map(|r| s(&r["key"])).collect())
-                .unwrap_or_default(),
-        })
+    /// Whether `key` is removed here: a removal record or a pending removal,
+    /// which every read counts as committed (rule 12).
+    pub fn counts_removed(&self, key: &str) -> bool {
+        self.removed
+            .iter()
+            .chain(&self.pending_removals)
+            .any(|k| k == key)
     }
 }
 
-/// `m`'s 4.0 records, when the file exists and reads by the grammar.
+/// `m`'s trust file, when it exists and reads by the grammar.
 pub fn pq_records(m: &Machine) -> Option<PqRecords> {
     pq_records_checked(m)?.ok()
 }
 
-/// `m`'s 4.0 records: `None` without the file, else the records or why the
+/// `m`'s trust file: `None` without the file, else the records or why the
 /// strict grammar refuses them.
 pub fn pq_records_checked(m: &Machine) -> Option<Result<PqRecords, String>> {
     let bytes = fs::read(pq_file(m)?).ok()?;
     Some(PqRecords::parse(&bytes))
 }
 
-/// `m`'s kind record: `None` without the file, else the record or why the
-/// strict grammar refuses it.
-pub fn kind_record(m: &Machine) -> Option<Result<KindRecord, String>> {
-    let bytes = fs::read(kind_file(m)?).ok()?;
-    Some(KindRecord::parse(&bytes))
+/// The 3.0 pin as a 4.0 marker (SPEC.md rule 7, The pin): its `vault_id` and
+/// `ever_trusted`, when that holds recipient fingerprints (`SHA256:…`).
+pub fn pin_marker(m: &Machine) -> Option<(String, Vec<String>)> {
+    let pin = pin_json(m)?;
+    let ever: Vec<String> = pin["ever_trusted"]
+        .as_array()?
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    ever.iter().any(|k| k.starts_with("SHA256:")).then(|| {
+        (
+            pin["vault_id"].as_str().unwrap_or_default().to_string(),
+            ever,
+        )
+    })
 }
 
 /// `m`'s pin as JSON.
@@ -747,12 +882,10 @@ pub fn pin_json(m: &Machine) -> Option<serde_json::Value> {
 /// A snapshot of the trust files, by name (see [`trust_files`]).
 pub type TrustFiles = std::collections::BTreeMap<String, Vec<u8>>;
 
-/// Which trust file `name` is: `pin`, `sidecar`, `pq` or `kind`.
+/// Which trust file `name` is: `pin`, `sidecar` (3.x only) or `pq`.
 pub fn trust_file_kind(name: &str) -> &'static str {
     if name.ends_with(".pq.json") {
         "pq"
-    } else if name.ends_with(".kind.json") {
-        "kind"
     } else if name.ends_with(".lineage.json") {
         "sidecar"
     } else {
@@ -760,59 +893,53 @@ pub fn trust_file_kind(name: &str) -> &'static str {
     }
 }
 
-/// The bytes of trust file `which` (`pin`, `sidecar` or `pq`) in a snapshot.
-pub fn trust_file<'a>(files: &'a TrustFiles, which: &str) -> Option<&'a Vec<u8>> {
-    files
-        .iter()
-        .find(|(name, _)| trust_file_kind(name) == which)
-        .map(|(_, bytes)| bytes)
-}
-
-/// Whether trust file `which` differs between two snapshots.
-pub fn trust_file_changed(before: &TrustFiles, after: &TrustFiles, which: &str) -> bool {
-    trust_file(before, which) != trust_file(after, which)
-}
-
 /// Whether `value`, a list of recipient fingerprints or a map keyed by them,
 /// names `fp`.
 fn names(value: &serde_json::Value, fp: &str) -> bool {
     match value {
-        serde_json::Value::Array(items) => items.iter().any(|x| x.as_str() == Some(fp)),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|x| x.as_str() == Some(fp) || x["key"].as_str() == Some(fp)),
         serde_json::Value::Object(map) => map.contains_key(fp),
         _ => false,
     }
 }
 
-/// Whether field `field` of `m`'s pin (`trusted`, `removed`) names `fp`.
-pub fn pin_names(m: &Machine, field: &str, fp: &str) -> bool {
-    pin_json(m).is_some_and(|pin| names(&pin[field], fp))
+/// `m`'s trust file as JSON, when it parses.
+fn pq_json(m: &Machine) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(pq_file(m)?).ok()?).ok()
 }
 
-/// `m`'s sidecar, `<hash>.lineage.json`, next to the pin.
+/// Whether field `field` (`trusted`, `removed`, …) of `m`'s trust records
+/// names `fp`: the 4.0 trust file when there is one (every 4.0 fact is
+/// there, rule 7), else the 3.x pin.
+pub fn pin_names(m: &Machine, field: &str, fp: &str) -> bool {
+    match pq_json(m) {
+        Some(records) => names(&records[field], fp),
+        None => pin_json(m).is_some_and(|pin| names(&pin[field], fp)),
+    }
+}
+
+/// `m`'s sidecar, `<hash>.lineage.json`, next to the pin (3.x only).
 pub fn sidecar_json(m: &Machine) -> Option<serde_json::Value> {
     let path = murk_cli::pins::sidecar_path(&pin_file(m)?);
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-/// Whether the sidecar's `removals` hold `fp` (SPEC.md line 1187).
-pub fn sidecar_removed(m: &Machine, fp: &str) -> bool {
-    sidecar_json(m).is_some_and(|side| names(&side["removals"], fp))
-}
-
-/// Whether `m`'s trust records hold `group` among `deleted_groups`. SPEC.md
-/// line 1181 keeps the record with the sidecar; the pin is read too, so a
-/// row follows whichever the implementation picks.
+/// Whether `m`'s trust records hold `group` among `deleted_groups`: the 4.0
+/// trust file when there is one, else the 3.x pin or sidecar.
 pub fn deleted_group_held(m: &Machine, group: &str) -> bool {
     let holds = |v: serde_json::Value| v["deleted_groups"].get(group).is_some();
-    pin_json(m).is_some_and(holds) || sidecar_json(m).is_some_and(holds)
+    match pq_json(m) {
+        Some(records) => holds(records),
+        None => pin_json(m).is_some_and(holds) || sidecar_json(m).is_some_and(holds),
+    }
 }
 
-/// Whether `<hash>.kind.json` holds a pending removal of `fp` (SPEC.md rule
+/// Whether the trust file holds a pending removal of `fp` (SPEC.md rule
 /// 12, step 1).
 pub fn pending_removal(m: &Machine, fp: &str) -> bool {
-    kind_record(m)
-        .and_then(Result::ok)
-        .is_some_and(|r| r.pending_removals.iter().any(|k| k == fp))
+    pq_records(m).is_some_and(|r| r.pending_removals.iter().any(|k| k == fp))
 }
 
 /// The fields of a murk 0.15.x pin (`murk_cli::pins::TrustPin` before 4.0).

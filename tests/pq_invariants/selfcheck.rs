@@ -5,7 +5,7 @@
 //! every build, needs no 4.0 murk, and fails on the harness's earlier
 //! encoder or reader, so the oracles and forgeries follow the SPEC bytes.
 
-use super::driver::{KindRecord, PqRecords};
+use super::driver::PqRecords;
 use super::json::Json;
 use super::keys;
 use super::strict;
@@ -28,7 +28,7 @@ fn signed_message_is_the_canonical_document() {
       },
       "agents": {},
       "envelopes": {"groups": {}, "shared": {"wrap": "Vw==", "epoch": "00000000000000000000000000000001"}},
-      "schema": {"b": {"tags": [], "example": "x", "description": "line\u0001/\u00e9\""}},
+      "schema": {"c": {"example": "", "description": ""}, "b": {"tags": [], "example": "x", "description": "line\u0001/\u00e9\""}},
       "bindings": {"SHA256:b": "Qg==", "SHA256:a": "QQ=="},
       "recipients": ["r2", "r1"],
       "generation": 7,
@@ -45,7 +45,7 @@ fn signed_message_is_the_canonical_document() {
         r#"{"version":"4.0","created":"2026-12-05T00:00:00Z","vault_name":".murk","#,
         r#""vault_id":"0123456789abcdef0123456789abcdef","generation":7,"recipients":["r2","r1"],"#,
         r#""bindings":{"SHA256:a":"QQ==","SHA256:b":"Qg=="},"#,
-        r#""schema":{"b":{"description":"line\u0001/é\"","example":"x"}},"#,
+        r#""schema":{"b":{"description":"line\u0001/é\"","example":"x"},"c":{"description":"","example":""}},"#,
         r#""envelopes":{"shared":{"epoch":"00000000000000000000000000000001","wrap":"Vw=="}},"#,
         r#""secrets":{"a":{"shared":""},"b":{"shared":"Ug==","grouped":{"a":"QQ==","z":"Wg=="}}},"#,
         r#""meta":"TQ=="}"#
@@ -62,6 +62,26 @@ fn signed_message_is_the_canonical_document() {
         .collect();
     assert_eq!(keys.last(), Some(&"sig"));
     assert_eq!(written.signed_message(), v.signed_message());
+}
+
+/// SPEC.md's positive vector of the signed message, its fork fingerprint,
+/// and the members hash vector, byte for byte.
+#[test]
+fn spec_vectors_hold() {
+    let file = r#"{"version":"4.0","created":"2026-12-06T00:00:00Z","vault_name":".murk","vault_id":"000102030405060708090a0b0c0d0e0f","generation":1,"recipients":["age1pq1example"],"bindings":{"SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE":"AAEC"},"schema":{"DB":{"description":"tab\there é"}},"envelopes":{"shared":{"epoch":"101112131415161718191a1b1c1d1e1f","wrap":"AAEC"}},"secrets":{"DB":{"shared":"AAEC"}},"meta":"AAEC"}"#;
+    let v = Vault4::parse(file.as_bytes()).expect("the vector parses");
+    let mut want = b"murk.vault.sig.v3\n".to_vec();
+    want.extend(file.as_bytes());
+    assert_eq!(v.signed_message(), want);
+    assert_eq!(
+        vault4::to_hex(&v.fork_fp()),
+        "96b26d679faa00cc5afbd5a8075ca698"
+    );
+    let (one, two) = (keys::Fp([1; 32]), keys::Fp([2; 32]));
+    assert_eq!(
+        vault4::members_hash(&[two, one]),
+        "31d06be6a459c106ceaae2ab8405c1dd5b027dbf87921f0cf8745a789fa86e53"
+    );
 }
 
 /// A grant's `agents` record is `{"name": …, "grant": {its grants entry}}`
@@ -238,67 +258,63 @@ fn members_hash_is_tagged_and_sorted() {
     assert_ne!(vault4::members_hash(&[a, b]), untagged);
 }
 
-const PQ_FILE: &str = r#"{"v":1,"vault_id":"0123456789abcdef0123456789abcdef","kind":"4.0",
-"pairs":[{"recipient":"RFP","signer":"SFP","added_by":null}],"removed":["RFP"],
-"epochs":[{"audience":"group:prod","epoch":"00000000000000000000000000000001","members_sha256":"HASH"}],
-"readmitted_grants":{"RFP":["00000000000000000000000000000002"]}}"#;
-
+/// The SPEC's example of the one 4.0 trust file, with real fingerprints.
 fn pq_file() -> String {
-    PQ_FILE
-        .replace("RFP", &alice().recipient_fp().to_string())
-        .replace("SFP", &alice().signer_fp().to_string())
-        .replace("HASH", &"ab".repeat(32))
+    let r = alice().recipient_fp().to_string();
+    let s = alice().signer_fp().to_string();
+    let g = bob().recipient_fp().to_string();
+    let hex32 = "0123456789abcdef0123456789abcdef";
+    format!(
+        r#"{{"v":1,"vault_id":"{hex32}","kind":"4.0","repo_dir":"/abs/repo/.git","path":".murk",
+"trusted":["{r}"],"ever_trusted":["{r}"],"grants":["{g}"],"groups":{{"prod":["{r}"]}},
+"pairs":[{{"recipient":"{r}","signer":"{s}","added_by":null,"verified":true}}],
+"removed":[{{"key":"{g}","at":12}}],"pending_removals":[{{"key":"{g}","generation":13,"path":"/abs/.murk"}}],
+"generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
+"members_at_mark":{{"main":["{r}"]}},
+"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}"}}],
+"deleted_groups":{{"ops":["{r}"]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
+"readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
+        h = "ab".repeat(32)
+    )
 }
 
-/// `<hash>.pq.json` reads strictly: the SPEC's own example passes, and an
-/// unknown field, another `v`, unsorted lists, a pending removal (now in the
-/// kind file) and a bad audience fail. The earlier reader took them all.
+/// The one trust file reads strictly: the SPEC's example passes, with the
+/// verified flag and the pending removals read; an unknown field, a missing
+/// field, another `v`, a duplicate pair, an unsorted list, a `kind.json`-era
+/// field and a removal with a branch fail. The earlier reader (two files,
+/// fewer fields) refused the example.
 #[test]
 fn pq_file_reads_strictly() {
     let good = pq_file();
     let rec = PqRecords::parse(good.as_bytes()).expect("the example reads");
-    assert_eq!(rec.readmitted_grants.len(), 1);
+    assert!(
+        rec.pairs
+            .first()
+            .is_some_and(|p| p.verified && p.independent)
+    );
+    assert!(rec.counts_removed(&bob().recipient_fp().to_string()));
+    assert_eq!(rec.pending_removals.len(), 1);
+    let pair = format!(
+        r#"{{"recipient":"{}","signer":"{}","added_by":null,"verified":true}}"#,
+        alice().recipient_fp(),
+        alice().signer_fp()
+    );
     let bad = [
         good.replace("\"kind\"", "\"x\":1,\"kind\""),
+        good.replace("\"grants_live_on\"", "\"grants_live_onx\""),
         good.replace("\"v\":1", "\"v\":2"),
+        good.replace(&pair, &format!("{pair},{pair}")),
         good.replace(
-            "\"removed\":[\"",
-            &format!("\"removed\":[\"{}\",\"", bob().recipient_fp()),
+            "\"trusted\":[\"",
+            &format!("\"trusted\":[\"{}\",\"", bob().recipient_fp()),
         ),
-        good.replace("\"kind\"", "\"pending_removals\":[],\"kind\""),
-        good.replace("group:prod", "prod"),
-        good.replace("\"added_by\":null", "\"added_by\":\"bob\""),
+        good.replace("\"at\":12", "\"at\":12,\"branch\":\"main\""),
+        good.replace(",\"verified\":true", ""),
+        good.replace("\"audience\":\"shared\"", "\"audience\":\"prod\""),
     ];
     for (i, text) in bad.iter().enumerate() {
-        assert!(
-            PqRecords::parse(text.as_bytes()).is_err(),
-            "case {i}: {text}"
-        );
+        assert!(PqRecords::parse(text.as_bytes()).is_err(), "case {i}");
     }
-}
-
-/// `<hash>.kind.json` reads strictly, with its pending removals.
-#[test]
-fn kind_file_reads_strictly() {
-    let fp = alice().recipient_fp().to_string();
-    let good = format!(
-        r#"{{"v":1,"vault_id":"0123456789abcdef0123456789abcdef","kind":"4.0","pending_removals":[{{"key":"{fp}","generation":13,"branch":"main","commit":"","path":"/abs/.murk"}}]}}"#
-    );
-    let rec = KindRecord::parse(good.as_bytes()).expect("the example reads");
-    assert_eq!(rec.pending_removals, vec![fp]);
-    for bad in [
-        good.replace("\"4.0\"", "\"5\""),
-        good.replace(",\"path\":\"/abs/.murk\"", ""),
-        good.replace("\"generation\":13", "\"generation\":-13"),
-        good.replace("\"v\":1", "\"v\":1,\"pairs\":[]"),
-    ] {
-        assert!(KindRecord::parse(bad.as_bytes()).is_err(), "{bad}");
-    }
-    let three = r#"{"v":1,"vault_id":"0123456789abcdef0123456789abcdef","kind":"3"}"#;
-    assert_eq!(
-        KindRecord::parse(three.as_bytes()).expect("kind 3").kind,
-        "3"
-    );
 }
 
 /// A bundle line is taken with or without one final LF or CRLF and nothing

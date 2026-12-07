@@ -19,8 +19,10 @@ use super::json::Json;
 /// The largest number the grammar allows: 2^53 - 1.
 pub const MAX_NUMBER: u64 = (1 << 53) - 1;
 
-/// The fields that may hold a number (SPEC.md line 1080).
-const NUMBER_FIELDS: [&str; 3] = ["generation", "v", "rotation_interval_days"];
+/// The fields that may hold a number (SPEC.md, Encodings): `generation`,
+/// `sig.v`, `rotation_interval_days`, and the trust file's `v`,
+/// `generation`, removal `at` and branch marks (the values of `branches`).
+const NUMBER_FIELDS: [&str; 4] = ["generation", "v", "rotation_interval_days", "at"];
 
 type R = Result<(), String>;
 
@@ -48,8 +50,10 @@ fn walk(v: &Json, path: &str) -> R {
             .enumerate()
             .try_for_each(|(i, x)| walk(x, &format!("{path}[{i}]"))),
         Json::Num(n) => {
-            let last = path.rsplit('.').next().unwrap_or_default();
-            if !NUMBER_FIELDS.contains(&last) {
+            let mut segments = path.rsplit('.');
+            let last = segments.next().unwrap_or_default();
+            let parent = segments.next().unwrap_or_default();
+            if !NUMBER_FIELDS.contains(&last) && parent != "branches" {
                 return Err(format!("{path}: a number where none is allowed"));
             }
             match n.as_u64() {
@@ -382,57 +386,143 @@ fn trust_header(v: &Json, file: &str) -> R {
     )
 }
 
-fn sorted(list: &[String], path: &str) -> R {
-    if list.windows(2).all(|w| w[0] < w[1]) {
-        Ok(())
-    } else {
-        Err(format!("{path}: not sorted"))
+/// A list sorted by the canonical JSON of its elements, with no two equal
+/// elements and, when `key` names a field, no two elements with the same
+/// value there (SPEC.md, Encodings, "The 4.0 trust file").
+fn sorted_unique(list: &[Json], key: Option<&str>, path: &str) -> R {
+    let canon: Vec<Vec<u8>> = list.iter().map(Json::compact).collect();
+    if !canon.windows(2).all(|w| w[0] < w[1]) {
+        return Err(format!(
+            "{path}: not sorted by canonical JSON, or two equal elements"
+        ));
     }
+    if let Some(k) = key {
+        let mut keys: Vec<Vec<u8>> = list
+            .iter()
+            .filter_map(|e| e.get(k))
+            .map(Json::compact)
+            .collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        if keys.len() != n {
+            return Err(format!("{path}: two elements with the same {k}"));
+        }
+    }
+    Ok(())
 }
 
-/// `<hash>.pq.json` (SPEC.md lines 1137-1153). Lists of strings must be
-/// sorted; SPEC.md does not say by which key a list of objects is sorted,
-/// so `pairs` and `epochs` are not checked for order.
+fn list<'a>(v: &'a Json, path: &str) -> Result<&'a [Json], String> {
+    v.as_array().ok_or_else(|| format!("{path}: not a list"))
+}
+
+fn fp_list(v: &Json, path: &str) -> R {
+    let items = list(v, path)?;
+    for (i, x) in items.iter().enumerate() {
+        fingerprint(string(x, path)?, &format!("{path}[{i}]"))?;
+    }
+    sorted_unique(items, None, path)
+}
+
+fn hex_list(v: &Json, path: &str, len: usize) -> R {
+    let items = list(v, path)?;
+    for x in items {
+        hex(string(x, path)?, len, path)?;
+    }
+    sorted_unique(items, None, path)
+}
+
+/// The one 4.0 trust file, `<hash>.pq.json` (SPEC.md, Encodings): every
+/// field present, unknown fields refused, lists sorted by canonical JSON
+/// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    fixed(
-        &v,
-        "pq.json",
-        &["v", "vault_id", "kind", "pairs", "removed", "epochs"],
-        &["readmitted_grants"],
-    )?;
+    const FIELDS: [&str; 22] = [
+        "v",
+        "vault_id",
+        "kind",
+        "repo_dir",
+        "path",
+        "trusted",
+        "ever_trusted",
+        "grants",
+        "groups",
+        "pairs",
+        "removed",
+        "pending_removals",
+        "generation",
+        "branches",
+        "head",
+        "branch_heads",
+        "members_at_mark",
+        "epochs",
+        "deleted_groups",
+        "revoked_grants_seen",
+        "readmitted_grants",
+        "grants_live_on",
+    ];
+    fixed(&v, "pq.json", &FIELDS, &[])?;
+    let at = |k: &str| v.get(k).expect("a required field checked above");
     trust_header(&v, "pq.json")?;
-    if string(v.get("kind").expect("checked"), "pq.json.kind")? != "4.0" {
+    if string(at("kind"), "pq.json.kind")? != "4.0" {
         return Err("pq.json.kind: not \"4.0\"".into());
     }
-    for (i, pair) in v
-        .get("pairs")
-        .and_then(Json::as_array)
-        .ok_or("pq.json.pairs: not a list")?
-        .iter()
-        .enumerate()
-    {
+    string(at("repo_dir"), "pq.json.repo_dir")?;
+    string(at("path"), "pq.json.path")?;
+    for k in ["trusted", "ever_trusted", "grants"] {
+        fp_list(at(k), &format!("pq.json.{k}"))?;
+    }
+    for k in ["groups", "deleted_groups", "members_at_mark"] {
+        map_of(at(k), &format!("pq.json.{k}"), |_, x, p| fp_list(x, p))?;
+    }
+    let pairs = list(at("pairs"), "pq.json.pairs")?;
+    for (i, pair) in pairs.iter().enumerate() {
         let p = format!("pq.json.pairs[{i}]");
-        fixed(pair, &p, &["recipient", "signer", "added_by"], &[])?;
+        fixed(
+            pair,
+            &p,
+            &["recipient", "signer", "added_by", "verified"],
+            &[],
+        )?;
         fingerprint(string(pair.get("recipient").expect("checked"), &p)?, &p)?;
         fingerprint(string(pair.get("signer").expect("checked"), &p)?, &p)?;
         match pair.get("added_by").expect("checked") {
             Json::Null => {}
             x => fingerprint(string(x, &p)?, &p)?,
         }
+        if !matches!(pair.get("verified"), Some(Json::Bool(_))) {
+            return Err(format!("{p}.verified: not true or false"));
+        }
     }
-    let removed = strings(v.get("removed").expect("checked"), "pq.json.removed")?;
-    removed
-        .iter()
-        .try_for_each(|r| fingerprint(r, "pq.json.removed"))?;
-    sorted(&removed, "pq.json.removed")?;
-    for (i, e) in v
-        .get("epochs")
-        .and_then(Json::as_array)
-        .ok_or("pq.json.epochs: not a list")?
-        .iter()
-        .enumerate()
-    {
+    sorted_unique(pairs, Some("recipient"), "pq.json.pairs")?;
+    let removed = list(at("removed"), "pq.json.removed")?;
+    for (i, r) in removed.iter().enumerate() {
+        let p = format!("pq.json.removed[{i}]");
+        fixed(r, &p, &["key", "at"], &[])?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(r.get("at").expect("checked"), &format!("{p}.at"))?;
+    }
+    sorted_unique(removed, Some("key"), "pq.json.removed")?;
+    let pending = list(at("pending_removals"), "pq.json.pending_removals")?;
+    for (i, r) in pending.iter().enumerate() {
+        let p = format!("pq.json.pending_removals[{i}]");
+        fixed(r, &p, &["key", "generation", "path"], &[])?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(
+            r.get("generation").expect("checked"),
+            &format!("{p}.generation"),
+        )?;
+        string(r.get("path").expect("checked"), &p)?;
+    }
+    sorted_unique(pending, Some("key"), "pq.json.pending_removals")?;
+    number(at("generation"), "pq.json.generation")?;
+    map_of(at("branches"), "pq.json.branches", |_, x, p| number(x, p))?;
+    hex(string(at("head"), "pq.json.head")?, 32, "pq.json.head")?;
+    map_of(at("branch_heads"), "pq.json.branch_heads", |_, x, p| {
+        hex(string(x, p)?, 32, p)
+    })?;
+    let epochs = list(at("epochs"), "pq.json.epochs")?;
+    for (i, e) in epochs.iter().enumerate() {
         let p = format!("pq.json.epochs[{i}]");
         fixed(e, &p, &["audience", "epoch", "members_sha256"], &[])?;
         let aud = string(e.get("audience").expect("checked"), &p)?;
@@ -456,53 +546,19 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             &format!("{p}.members_sha256"),
         )?;
     }
-    if let Some(r) = v.get("readmitted_grants") {
-        map_of(r, "pq.json.readmitted_grants", |k, x, p| {
-            fingerprint(k, p)?;
-            let ids = strings(x, p)?;
-            ids.iter().try_for_each(|id| hex(id, 32, p))?;
-            sorted(&ids, p)
+    sorted_unique(epochs, Some("epoch"), "pq.json.epochs")?;
+    for k in ["revoked_grants_seen", "readmitted_grants"] {
+        map_of(at(k), &format!("pq.json.{k}"), |key, x, p| {
+            fingerprint(key, p)?;
+            hex_list(x, p, 32)
         })?;
     }
-    Ok(())
-}
-
-/// `<hash>.kind.json` (SPEC.md lines 1155-1162).
-pub fn check_kind_file(bytes: &[u8]) -> R {
-    let v = parse(bytes)?;
-    fixed(
-        &v,
-        "kind.json",
-        &["v", "vault_id", "kind"],
-        &["pending_removals"],
-    )?;
-    trust_header(&v, "kind.json")?;
-    let kind = string(v.get("kind").expect("checked"), "kind.json.kind")?;
-    if kind != "4.0" && kind != "3" {
-        return Err(format!(
-            "kind.json.kind: {kind:?} is neither \"4.0\" nor \"3\""
-        ));
-    }
-    if let Some(list) = v.get("pending_removals") {
-        for (i, r) in list
-            .as_array()
-            .ok_or("kind.json.pending_removals: not a list")?
-            .iter()
-            .enumerate()
-        {
-            let p = format!("kind.json.pending_removals[{i}]");
-            fixed(
-                r,
-                &p,
-                &["key", "generation", "branch", "commit", "path"],
-                &[],
-            )?;
-            fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
-            number(r.get("generation").expect("checked"), &p)?;
-            for k in ["branch", "commit", "path"] {
-                string(r.get(k).expect("checked"), &p)?;
-            }
-        }
-    }
-    Ok(())
+    map_of(
+        at("grants_live_on"),
+        "pq.json.grants_live_on",
+        |key, x, p| {
+            fingerprint(key, p)?;
+            map_of(x, p, |_, sha, q| string(sha, q).map(|_| ()))
+        },
+    )
 }

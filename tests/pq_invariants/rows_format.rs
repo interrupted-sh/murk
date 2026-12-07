@@ -1251,18 +1251,27 @@ fn legacy_trust_files(home: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// SPEC.md line 1304, **Kinds and versions**: "A 3.x file at a vault id
-/// recorded as 4.0 [is] refused", and line 1178, rule 6: "A 2.x or 3.x file
-/// at an id recorded as 4.0 is refused as a downgrade ... `murk trust` does
-/// not accept either." bob accepted alice's 4.0 vault, so his machine
-/// records its id as 4.0. A 3.x vault made by murk with a legacy key, given
-/// that id and a generation above his mark, MAC and signature in order, is
-/// put in place. The decisive step is his load of it, and `murk trust`.
-/// Both are refused and leave the vault file and the trust files as they
-/// were, the load says downgrade, and the load is still refused afterwards.
+/// SPEC.md line 1486, **Kinds and versions**: "A 3.x file at a vault id this
+/// machine knows as 4.0 is refused, and `murk trust` refuses it." Rule 6 (line
+/// 1273): "A 2.x or 3.x file at a vault id this machine knows as 4.0 is refused
+/// as a downgrade: 'P is a 3.x vault, but this machine accepted vault ID as a
+/// post-quantum (4.0) vault. Refusing a downgrade'. `murk trust` refuses both,
+/// with the same messages. A vault id is known as 4.0 when the trust file names
+/// it, or when the pin names it and its `ever_trusted` holds a recipient
+/// fingerprint (`SHA256:…`, the marker of rule 7)", and the check comes "from
+/// the header's `version` before anything is decrypted". bob accepted alice's
+/// 4.0 vault, so his trust file names its id as 4.0 and his pin carries the
+/// marker. A 3.x vault made by murk with a legacy key, given that id and a
+/// generation above his mark, MAC and signature in order, is put in place. The
+/// decisive step is his load of it, and `murk trust`, once with the trust file
+/// and the marker and once with the trust file alone (his pin deleted). Each is
+/// refused with the downgrade message (a post-quantum (4.0) vault accepted at
+/// that id, "Refusing a downgrade"), leaves the vault file and every file of
+/// the pin directory as it was, and the load is still refused afterwards.
 ///
 /// Mutant: skip the comparison of the file's kind with the kind recorded for
-/// its vault id in the load and in `murk trust`.
+/// its vault id in the load and in `murk trust`, or take the kind from the pin
+/// alone.
 #[test]
 fn row_pq_t_kinds_downgrade() {
     check("PQ-T-kinds:downgrade", |p| {
@@ -1273,6 +1282,10 @@ fn row_pq_t_kinds_downgrade() {
             driver::pq_records(bob).is_some_and(|r| r.kind == "4.0"),
             "bob's machine records the vault as 4.0 in <hash>.pq.json",
         )?;
+        p.require(
+            driver::pin_marker(bob).is_some(),
+            "bob's pin carries the marker: recipient fingerprints in ever_trusted",
+        )?;
         let id = w.vault("bob")?.vault_id().ok_or("the vault has an id")?;
         let legacy = forge::legacy_vault_with_id(&vault4::to_hex(&id), 5000, ".murk")?;
         p.require(
@@ -1281,46 +1294,46 @@ fn row_pq_t_kinds_downgrade() {
         )?;
         w.put("bob", &legacy)?;
 
-        let before = Snap::of(bob);
-        p.reached();
-        let load = driver::load(bob);
-        refuses(
-            p,
-            "a load of the 3.x file at the 4.0 vault's id",
-            &load,
-            &before,
-            bob,
-        );
-        says(
-            p,
-            "the load of the 3.x file at the 4.0 vault's id",
-            &load,
-            "downgrade",
-        );
-        let trust = driver::trust(bob);
-        refuses(
-            p,
-            "`murk trust` of the 3.x file at the 4.0 vault's id",
-            &trust,
-            &before,
-            bob,
-        );
-        p.target(
-            driver::load(bob).refused(),
-            "the load is still refused after `murk trust`",
-        );
+        for evidence in ["the trust file and the marker", "the trust file alone"] {
+            if evidence == "the trust file alone" {
+                let pin = driver::pin_file(bob).ok_or("bob has a pin")?;
+                fs::remove_file(pin).map_err(|e| e.to_string())?;
+            }
+            let before = Snap::of(bob);
+            p.reached();
+            let load = driver::load(bob);
+            let what = format!("a load of the 3.x file at the 4.0 vault's id ({evidence})");
+            refuses(p, &what, &load, &before, bob);
+            says(p, &what, &load, "refusing a downgrade");
+            says(p, &what, &load, "post-quantum (4.0)");
+            let trust = driver::trust(bob);
+            let what = format!("`murk trust` of the 3.x file at the 4.0 vault's id ({evidence})");
+            refuses(p, &what, &trust, &before, bob);
+            says(p, &what, &trust, "refusing a downgrade");
+            p.target(
+                driver::load(bob).refused(),
+                format!("the load is still refused after `murk trust` ({evidence})"),
+            );
+        }
         Ok(())
     });
 }
 
-/// SPEC.md line 1304, **Kinds and versions**: "a 4.0 file at an id recorded
-/// as 3.x [is] refused", and line 1178: "a 4.0 file at an id recorded as 3.x
-/// is refused as another vault. `murk trust` does not accept either." A
-/// legacy machine (its own `HOME`, a 3.x vault made by `murk init`) loaded
-/// its vault, so it records its id as 3.x. alice's 4.0 vault, given that id
-/// and the vault's name and signed again by alice, is put over it. The
-/// decisive step is the load and `murk trust`: both are refused, leave the
-/// file and the trust files as they were, and the load says another vault.
+/// SPEC.md line 1486, **Kinds and versions**: "A 4.0 file at an id this machine
+/// knows as 3.x is refused, and `murk trust` refuses it too, with the message
+/// naming `murk init --pq`." Rule 6 (line 1273): "A 4.0 file at a vault id this
+/// machine knows as 3.x is refused: 'P is a post-quantum (4.0) vault, but this
+/// machine accepted vault ID as a 3.x vault. A post-quantum vault is a new
+/// vault: create one with `murk init --pq`'. `murk trust` refuses both, with the
+/// same messages. … It is known as 3.x when the pin names it without the marker
+/// and no trust file names it." A legacy machine (its own `HOME`, a 3.x vault
+/// made by `murk init`) loaded its vault, so its pin names the id with no
+/// marker and no trust file names it. alice's 4.0 vault, given that id and the
+/// vault's name and signed again by alice, is put over it. The decisive step is
+/// the load and `murk trust`: both are refused, leave the file and the trust
+/// files as they were, and say that this is a post-quantum (4.0) vault, that
+/// the machine accepted the id as a 3.x vault, and that a post-quantum vault is
+/// made with `murk init --pq`.
 ///
 /// Mutant: skip the comparison of the file's kind with the kind recorded for
 /// its vault id in the load and in `murk trust`.
@@ -1343,6 +1356,21 @@ fn row_pq_t_kinds_other_vault() {
         .and_then(|v| v.get("vault_id")?.as_str().map(str::to_string))
         .filter(|id| !id.is_empty())
         .ok_or("the 3.x vault has an id")?;
+        let records = legacy_trust_files(dir.path());
+        let names_id_without_marker = records.iter().any(|(name, bytes)| {
+            driver::trust_file_kind(name) == "pin"
+                && serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|pin| {
+                    pin["vault_id"].as_str() == Some(legacy_id.as_str())
+                        && !pin["ever_trusted"].as_array().is_some_and(|keys| {
+                            keys.iter()
+                                .any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:")))
+                        })
+                })
+        });
+        p.require(
+            names_id_without_marker && !records.keys().any(|n| n.ends_with(".pq.json")),
+            "the legacy machine's pin names the id with no marker and no trust file names it: it knows the id as 3.x",
+        )?;
         let mut v = w.vault("alice")?;
         v.json.set("vault_id", Json::str(legacy_id));
         v.json.set("vault_name", Json::str("test.murk"));
@@ -1363,12 +1391,14 @@ fn row_pq_t_kinds_other_vault() {
         p.reached();
         let load = legacy_run(dir.path(), &secret, &args);
         held(p, "a load of the 4.0 file at the 3.x vault's id", &load);
-        says(
-            p,
-            "the load of the 4.0 file at the 3.x vault's id",
-            &load,
-            "another vault",
-        );
+        for fragment in ["post-quantum (4.0) vault", "murk init --pq"] {
+            says(
+                p,
+                "the load of the 4.0 file at the 3.x vault's id",
+                &load,
+                fragment,
+            );
+        }
         let trusted = legacy_run(
             dir.path(),
             &secret,
@@ -1379,23 +1409,33 @@ fn row_pq_t_kinds_other_vault() {
             "`murk trust` of the 4.0 file at the 3.x vault's id",
             &trusted,
         );
+        says(
+            p,
+            "`murk trust` of the 4.0 file at the 3.x vault's id",
+            &trusted,
+            "murk init --pq",
+        );
         Ok(())
     });
 }
 
-/// SPEC.md line 1304, **Kinds and versions**: "After a murk 0.15.3 rewrites
-/// the pin in a shared home directory, the 4.0 records still apply", and line
-/// 1179, rule 7: the kind, the epochs and the pairs are kept in
-/// `<hash>.pq.json`, which murk 0.15.3 and earlier never open. bob accepted
-/// alice's 4.0 vault. [`driver::rewrite_pin_as_0_15`] reads his pin into
-/// 0.15's pin type and writes it back with a changed mark, as 0.15.3 does.
-/// The decisive step is bob's use of the vault afterwards: the 4.0 file
-/// still loads, his 4.0 records are as they were (kind, pairs and epochs),
-/// and a 3.x file at the vault's id is still refused as a downgrade, which
-/// only the kind in `<hash>.pq.json` can do.
+/// SPEC.md line 1486, **Kinds and versions**: "After a murk 0.15.3 rewrites the
+/// pin in a shared home directory, the 4.0 records and the marker still apply."
+/// Rule 7 (lines 1274 and 1277): `<hash>.pq.json` is a file murk 0.15.x never
+/// opens, and the marker "makes murk 0.15.x see that the path holds another kind
+/// of vault: 0.15.x cannot load a 4.0 file, and its pin rewrite for this vault id
+/// keeps `ever_trusted`", the field that holds the marker. bob accepted alice's
+/// 4.0 vault. [`driver::rewrite_pin_as_0_15`] reads his pin into 0.15's pin type
+/// and writes it back with a changed mark, as 0.15.3 does. The decisive step is
+/// bob's use of the vault afterwards: the marker (the vault id and the recipient
+/// fingerprints in `ever_trusted`) and `<hash>.pq.json` are as they were, the 4.0
+/// file still loads, a 3.x file at the vault's id is still refused as a
+/// downgrade, and with the trust file then deleted the marker alone keeps the
+/// vault refused, with the loss message of rule 7 ("missing or cannot be read").
 ///
-/// Mutant: read the kind and the pairs from the pin instead of
-/// `<hash>.pq.json`, or rebuild `<hash>.pq.json` from the pin on a load.
+/// Mutant: keep the marker in a pin field that the 0.15 pin type drops, read the
+/// kind or the pairs from the pin instead of `<hash>.pq.json`, or rebuild
+/// `<hash>.pq.json` from the pin on a load.
 #[test]
 fn row_pq_t_kinds_oldpin() {
     check("PQ-T-kinds:oldpin", |p| {
@@ -1407,6 +1447,7 @@ fn row_pq_t_kinds_oldpin() {
             records.kind == "4.0" && !records.pairs.is_empty() && !records.epochs.is_empty(),
             "<hash>.pq.json records the kind, the pairs and the epochs",
         )?;
+        let marker = driver::pin_marker(bob).ok_or("bob's pin carries the marker")?;
         let pq_file = driver::pq_file(bob).ok_or("the path of <hash>.pq.json")?;
         let (pq_bytes, pin) = (
             fs::read(&pq_file).map_err(|e| e.to_string())?,
@@ -1427,6 +1468,10 @@ fn row_pq_t_kinds_oldpin() {
         p.note(format!("the load after the rewrite: {}", load.summary()));
         p.target(load.ok, "the 4.0 vault loads after the pin was rewritten");
         p.target(
+            driver::pin_marker(bob).as_ref() == Some(&marker),
+            "the marker (vault id and recipient fingerprints in ever_trusted) is as it was after the rewrite and the load",
+        );
+        p.target(
             driver::pq_records(bob).as_ref() == Some(&records),
             "the kind, the pairs and the epochs are as they were after the load",
         );
@@ -1444,14 +1489,31 @@ fn row_pq_t_kinds_oldpin() {
             p,
             "the load of the 3.x file after the rewrite",
             &downgrade,
-            "downgrade",
+            "refusing a downgrade",
         );
         w.put("bob", &vault)?;
+        fs::remove_file(&pq_file).map_err(|e| e.to_string())?;
+        let before = Snap::of(bob);
+        let lost = driver::load(bob);
+        refuses(
+            p,
+            "a load with the trust file deleted after the rewrite (the marker alone)",
+            &lost,
+            &before,
+            bob,
+        );
+        says(
+            p,
+            "the load with the trust file deleted after the rewrite",
+            &lost,
+            "missing or cannot be read",
+        );
+        fs::write(&pq_file, &pq_bytes).map_err(|e| e.to_string())?;
         Ok(())
     });
 }
 
-/// SPEC.md line 1304, **Kinds and versions**: "A 4.0 fixture parses with the
+/// SPEC.md line 1486, **Kinds and versions**: "A 4.0 fixture parses with the
 /// 3.x serde types (so murk 0.14 and later reach their version check), and
 /// this build refuses a major 5 file with 'written by a newer murk'", and
 /// lines 978-985: the 4.0 layout keeps `version`, `created`, `vault_name`,

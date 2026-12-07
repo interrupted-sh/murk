@@ -64,6 +64,8 @@ mod model;
 mod oracles;
 #[path = "pq_invariants/rows_access.rs"]
 mod rows_access;
+#[path = "pq_invariants/rows_branches.rs"]
+mod rows_branches;
 #[path = "pq_invariants/rows_durability.rs"]
 mod rows_durability;
 #[path = "pq_invariants/rows_format.rs"]
@@ -72,12 +74,14 @@ mod rows_format;
 mod rows_properties;
 #[path = "pq_invariants/rows_registry.rs"]
 mod rows_registry;
+#[path = "pq_invariants/rows_salvage.rs"]
+mod rows_salvage;
 #[path = "pq_invariants/rows_strict.rs"]
 mod rows_strict;
 #[path = "pq_invariants/rows_trust.rs"]
 mod rows_trust;
-#[path = "pq_invariants/rows_trustfiles.rs"]
-mod rows_trustfiles;
+#[path = "pq_invariants/rows_trustfile.rs"]
+mod rows_trustfile;
 #[path = "pq_invariants/selfcheck.rs"]
 mod selfcheck;
 #[path = "pq_invariants/strict.rs"]
@@ -297,6 +301,7 @@ fn registry_oracles_fail_on_a_vouched_entry_and_a_replaced_pair() {
             signer: carol().signer_fp().to_string(),
             independent: true,
             added_by: None,
+            verified: true,
         }],
         ..Default::default()
     };

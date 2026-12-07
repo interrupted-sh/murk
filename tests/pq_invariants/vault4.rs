@@ -902,7 +902,14 @@ pub fn canonical(file: &Json) -> Json {
             ordered(
                 e,
                 &SCHEMA_ORDER,
-                |k, x| k == "description" || !is_empty(x),
+                // Optional fields are omitted only when unset (`null` or
+                // absent), so a set empty string stays; `tags` only when
+                // not empty (SPEC.md, Encodings).
+                |k, x| match k {
+                    "description" => true,
+                    "tags" => !is_empty(x),
+                    _ => !matches!(x, Json::Null),
+                },
                 |_, x| x.clone(),
             )
         }),
