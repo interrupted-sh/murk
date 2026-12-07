@@ -486,6 +486,12 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
+    // Rule 5, before any value is opened: an audience whose epoch this
+    // machine accepted with another member set is tampering. The load
+    // refuses; recording the load afterwards decides nothing.
+    if let Some(r) = &records {
+        check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))?;
+    }
 
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
