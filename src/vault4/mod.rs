@@ -809,15 +809,21 @@ fn check_publish(next: &Vault4, meta: &Meta4) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Write `bytes` next to `path`, fsynced, and rename it into place, with
-/// the stop points of a save around the rename.
-fn publish(path: &Path, bytes: &[u8], create_new: bool) -> Result<(), String> {
-    let dir = match path.parent() {
+/// A new vault file written next to its target and fsynced, not yet in
+/// place. Dropping it deletes the file.
+struct Staged(tempfile::NamedTempFile);
+
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
-    };
+    }
+}
+
+/// Write `bytes` to a temporary file next to `path`, fsynced.
+fn stage(path: &Path, bytes: &[u8]) -> Result<Staged, String> {
     let io = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir_of(path)).map_err(io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -827,22 +833,148 @@ fn publish(path: &Path, bytes: &[u8], create_new: bool) -> Result<(), String> {
     }
     tmp.write_all(bytes).map_err(io)?;
     tmp.as_file().sync_all().map_err(io)?;
-    pqtrust::stop_after("before-rename");
-    if create_new {
-        tmp.persist_noclobber(path).map_err(|e| io(e.error))?;
-    } else {
-        tmp.persist(path).map_err(|e| io(e.error))?;
+    Ok(Staged(tmp))
+}
+
+impl Staged {
+    /// Rename the file over `path` (or, with `create_new`, only where no
+    /// file is) and fsync the directory, with the stop points of a save
+    /// around the rename.
+    fn rename_into_place(self, path: &Path, create_new: bool) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+        pqtrust::stop_after("before-rename");
+        if create_new {
+            self.0.persist_noclobber(path).map_err(|e| io(e.error))?;
+        } else {
+            self.0.persist(path).map_err(|e| io(e.error))?;
+        }
+        if let Ok(d) = std::fs::File::open(dir_of(path)) {
+            let _ = d.sync_all();
+        }
+        pqtrust::stop_after("rename");
+        Ok(())
     }
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
+}
+
+/// What a publish reads first and compares again under the pin lock
+/// (SPEC.md, Publication and locks, step 1): this machine's records for the
+/// vault id, the target file's bytes, and the branch and commit checked out.
+struct Token {
+    records: Option<PqTrust>,
+    file: Option<Vec<u8>>,
+    branch: Option<String>,
+    commit: Option<String>,
+}
+
+fn head_of(path: &Path) -> (Option<String>, Option<String>) {
+    let commit = std::path::absolute(path)
+        .ok()
+        .and_then(|a| crate::git::head_commit(&a));
+    (branch_of(path), commit)
+}
+
+fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
-    pqtrust::stop_after("rename");
-    Ok(())
+}
+
+fn snapshot(path: &Path, vault_id: &str) -> Result<Token, String> {
+    let records = pqtrust::read(&path.to_string_lossy(), vault_id)?;
+    let file = read_target(path)?;
+    let (branch, commit) = head_of(path);
+    Ok(Token {
+        records,
+        file,
+        branch,
+        commit,
+    })
+}
+
+fn changed_on_disk(path: &Path) -> String {
+    format!(
+        "{} changed on disk while murk was saving, so murk did not overwrite it. Nothing was written.",
+        path.display()
+    )
+}
+
+/// Why a publish under the pin lock did not rename: start again from the
+/// snapshot. Never shown: [`publish_locked`] retries on it.
+const RETRY: &str = "internal: the trust state changed since the snapshot";
+
+/// Most attempts of one publish.
+const ATTEMPTS: u32 = 16;
+
+/// Publish a vault file in the three steps of SPEC.md, Publication and
+/// locks. `prepare` runs without the pin lock on a fresh [`Token`]: it makes
+/// every trust decision against the token's records, builds and signs the
+/// file, and returns its bytes and the step to run under the lock. The file
+/// is then staged next to the target. Under the lock, inside one
+/// [`pqtrust::update`]: the target file must still be the token's (else
+/// nothing is written), and the records, branch and commit must still be
+/// the token's (else start again, at most [`ATTEMPTS`] times). Then
+/// `under_lock` judges again and records the acceptance on the records held
+/// there, and only then is the staged file renamed into place; the
+/// trust-file replace and the marker follow. Every refusal comes before the
+/// rename, and the staged file is deleted with it.
+fn publish_locked<F, G>(
+    path: &Path,
+    vault_id: &str,
+    point: &str,
+    create_new: bool,
+    mut prepare: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Token) -> Result<(Vec<u8>, G), String>,
+    G: FnOnce(&mut pqtrust::Txn) -> Result<(), String>,
+{
+    let path_str = path.to_string_lossy();
+    for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            let cap = (25u64 << (attempt - 2).min(4)).min(400);
+            std::thread::sleep(std::time::Duration::from_millis(rand::random_range(
+                0..=cap,
+            )));
+        }
+        let token = snapshot(path, vault_id)?;
+        let (bytes, under_lock) = prepare(&token)?;
+        let staged = stage(path, &bytes)?;
+        let result = pqtrust::update(&path_str, vault_id, point, |txn| {
+            if read_target(path)? != token.file {
+                return Err(changed_on_disk(path));
+            }
+            let same_records = match &token.records {
+                None => txn.is_fresh(),
+                Some(r) => {
+                    // `update` commits pending removals before it hands over
+                    // the records; a read counts them as committed too.
+                    let mut r = r.clone();
+                    r.commit_pending();
+                    !txn.is_fresh() && r == **txn
+                }
+            };
+            if !same_records || head_of(path) != (token.branch.clone(), token.commit.clone()) {
+                return Err(RETRY.into());
+            }
+            under_lock(txn)?;
+            staged.rename_into_place(path, create_new)
+        });
+        match result {
+            Err(e) if e == RETRY => {}
+            other => return other,
+        }
+    }
+    Err(format!(
+        "nothing was written: the trust state for {} changed {ATTEMPTS} times while murk was saving, because other murk processes on this machine (for example in other worktrees of this repository) were saving at the same time. Running the command again is safe.",
+        path.display()
+    ))
 }
 
 /// The registry a save by `me` writes: the pairs this machine confirmed
 /// independently whose key bytes the loaded vault holds, plus `me`'s own.
-fn published_bindings(o: &Opened, me: &Member, r: &PqTrust) -> BTreeMap<String, String> {
+fn published_bindings(o: &Opened, me: &Member, r: Option<&PqTrust>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (k, vk) in &o.file.body.bindings {
         let fp = fp_of(k);
@@ -850,9 +982,9 @@ fn published_bindings(o: &Opened, me: &Member, r: &PqTrust) -> BTreeMap<String, 
             continue;
         }
         let signer = crate::pq::signer_fingerprint(&b64d(vk)).to_string();
-        if r.pair_of(k)
+        if r.and_then(|r| r.pair_of(k))
             .is_some_and(|p| p.added_by.is_none() && p.signer == signer)
-            && !r.is_removed(k)
+            && !r.is_some_and(|r| r.is_removed(k))
         {
             out.insert(k.clone(), vk.clone());
         }
@@ -861,55 +993,85 @@ fn published_bindings(o: &Opened, me: &Member, r: &PqTrust) -> BTreeMap<String, 
     out
 }
 
-/// Save `changes` to the vault `o` was opened from, as `me`. Everything that
-/// decides whether the save may publish runs inside one [`pqtrust::update`],
-/// under the pin lock, on the records it holds there: the vault at the path
-/// must still be the one `o` was opened from, and its signer, `me`'s
-/// membership, recorded removals, the rollback mark and the epochs are
-/// judged again, so a revoke or acceptance that landed since the load is
-/// seen. Only then is the next revision built, checked, renamed into place,
-/// and recorded in the same trust-file replace. The caller holds the vault
-/// lock.
+/// Save `changes` to the vault `o` was opened from, as `me`, in the steps
+/// of [`publish_locked`]: every trust decision (the vault at the path still
+/// the one `o` was opened from, its signer, `me`'s membership, recorded
+/// removals, the rollback mark, the epochs) is made on the snapshot, the
+/// next revision is built, signed and staged without the pin lock, and
+/// under it the decisions are made again on the records held there before
+/// the rename. A revoke or acceptance recorded at any point since the load
+/// is seen. The caller holds the vault lock.
 pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(), String> {
-    let path_str = path.to_string_lossy();
-    let branch = branch_of(path);
-    pqtrust::update(&path_str, &o.file.body.vault_id, "pq-json", |txn| {
-        let on_disk = std::fs::read(path)
-            .map_err(|e| format!("{}: {e}", path.display()))
-            .and_then(|b| format::parse(&b))?;
-        if on_disk.signed_message() != o.file.signed_message() || on_disk.sig != o.file.sig {
-            return Err(format!(
-                "{} changed since murk read it. Nothing was written; run the command again",
-                path.display()
-            ));
-        }
-        let records = (!txn.is_fresh()).then_some(&**txn);
-        judge(&o.file, &o.header, me, records, path)?;
-        let old_epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
-        check_epochs(txn, &old_epochs)?;
+    save_with(path, o, me, changes, || {})
+}
 
-        let generation = o.file.body.generation.max(txn.generation) + 1;
+/// [`save`], running `before_lock` after each attempt has signed and before
+/// it stages and takes the pin lock. For tests of what lands in between.
+#[doc(hidden)]
+pub fn save_with(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    changes: &Changes,
+    mut before_lock: impl FnMut(),
+) -> Result<(), String> {
+    let old_epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
+    publish_locked(path, &o.file.body.vault_id, "pq-json", false, |token| {
+        let on_disk = token
+            .file
+            .as_deref()
+            .map(format::parse)
+            .transpose()?
+            .ok_or_else(|| changed_on_disk(path))?;
+        if on_disk.signed_message() != o.file.signed_message() || on_disk.sig != o.file.sig {
+            return Err(changed_on_disk(path));
+        }
+        let records = token.records.as_ref();
+        judge(&o.file, &o.header, me, records, path)?;
+        let generation = o
+            .file
+            .body
+            .generation
+            .max(records.map_or(0, |r| r.generation))
+            + 1;
         if generation > json::MAX_UINT {
             return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
         }
-        let bindings = published_bindings(o, me, txn);
+        let bindings = published_bindings(o, me, records);
         let next = next_revision(o, me, changes, bindings, generation)?;
         let bytes = check_publish(&next, &o.meta)?;
         let epochs = epoch_records(&next.body.envelopes, &o.header.shared, &o.groups);
-        check_epochs(txn, &epochs)?;
-        // Every refusal comes before the rename: `accept` only changes the
-        // records in memory, and `update` writes them only when the closure
-        // succeeds, so after the rename only the trust-file replace can fail.
-        accept(
-            txn,
-            me,
-            &o.header,
-            &epochs,
-            generation,
-            branch.as_deref(),
-            &next.fork_fingerprint(),
-        )?;
-        publish(path, &bytes, false)
+        if let Some(r) = records {
+            check_epochs(r, &old_epochs)?;
+            check_epochs(r, &epochs)?;
+        }
+        let fork = next.fork_fingerprint();
+        let branch = token.branch.clone();
+        let old_epochs = old_epochs.clone();
+        before_lock();
+        Ok((bytes, move |txn: &mut pqtrust::Txn| {
+            judge(
+                &o.file,
+                &o.header,
+                me,
+                (!txn.is_fresh()).then_some(&**txn),
+                path,
+            )?;
+            check_epochs(txn, &old_epochs)?;
+            check_epochs(txn, &epochs)?;
+            if generation <= txn.generation {
+                return Err(RETRY.into());
+            }
+            accept(
+                txn,
+                me,
+                &o.header,
+                &epochs,
+                generation,
+                branch.as_deref(),
+                &fork,
+            )
+        }))
     })
 }
 
@@ -938,20 +1100,19 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
     let bytes = check_publish(&v, &meta)?;
     let h = check::header(&v)?;
     let epochs = epoch_records(&v.body.envelopes, &h.shared, &check::Groups::new());
-    let branch = branch_of(path);
     let fork = v.fork_fingerprint();
-    pqtrust::update(&path.to_string_lossy(), &v.body.vault_id, "trust", |txn| {
-        accept(txn, me, &h, &epochs, 1, branch.as_deref(), &fork)?;
-        publish(path, &bytes, true).map_err(|e| {
-            if path.exists() {
-                format!(
-                    "{} appeared while murk init was running; it was left unchanged",
-                    path.display()
-                )
-            } else {
-                e
-            }
-        })
+    publish_locked(path, &v.body.vault_id, "trust", true, |token| {
+        if token.file.is_some() {
+            return Err(format!(
+                "{} appeared while murk init was running; it was left unchanged",
+                path.display()
+            ));
+        }
+        let branch = token.branch.clone();
+        let (h, epochs, fork) = (&h, &epochs, &fork);
+        Ok((bytes.clone(), move |txn: &mut pqtrust::Txn| {
+            accept(txn, me, h, epochs, 1, branch.as_deref(), fork)
+        }))
     })?;
     Ok(v)
 }
