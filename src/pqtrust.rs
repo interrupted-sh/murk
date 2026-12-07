@@ -623,8 +623,7 @@ fn observe_files(files: Files) -> Result<Observed, String> {
             })
         }
     };
-    let file_bytes = read_opt(&files.trust)?;
-    let file = file_state(file_bytes.as_deref());
+    let (file_bytes, file) = read_trust(&files.trust);
     Ok(Observed {
         files,
         pin,
@@ -634,13 +633,20 @@ fn observe_files(files: Files) -> Result<Observed, String> {
     })
 }
 
-fn file_state(bytes: Option<&[u8]>) -> FileState {
-    match bytes {
-        None => FileState::Missing,
-        Some(bytes) => match parse(bytes) {
-            Ok(t) => FileState::Valid(Box::new(t)),
-            Err(error) => FileState::Unreadable { error },
-        },
+/// The trust file at `path`, as bytes and state. A file that exists but
+/// cannot be read (a directory, no permission) is unreadable, as one that
+/// does not parse: the records it may hold are not this machine's to forget.
+fn read_trust(path: &Path) -> (Option<Vec<u8>>, FileState) {
+    match read_opt(path) {
+        Ok(None) => (None, FileState::Missing),
+        Ok(Some(bytes)) => {
+            let state = match parse(&bytes) {
+                Ok(t) => FileState::Valid(Box::new(t)),
+                Err(error) => FileState::Unreadable { error },
+            };
+            (Some(bytes), state)
+        }
+        Err(error) => (None, FileState::Unreadable { error }),
     }
 }
 
@@ -906,9 +912,9 @@ fn observe_tolerant(vault_path: &str) -> Option<Observed> {
     if let Ok(o) = observe_files(files.clone()) {
         return Some(o);
     }
-    let file_bytes = read_opt(&files.trust).ok()?;
+    let (file_bytes, file) = read_trust(&files.trust);
     Some(Observed {
-        file: file_state(file_bytes.as_deref()),
+        file,
         files,
         pin: None,
         pin_bytes: None,
@@ -1546,6 +1552,24 @@ mod tests {
             }
             std::fs::write(&trust, &good).unwrap();
             assert!(read(vault, ID).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn a_trust_file_that_cannot_be_read_keeps_the_marker_in_force() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            std::fs::remove_file(&trust).unwrap();
+            std::fs::create_dir(&trust).unwrap();
+            let before = snapshot(home);
+            let err = check_legacy(vault, ID).unwrap_err();
+            assert!(err.contains("Refusing a downgrade"), "{err}");
+            let err = read(vault, ID).unwrap_err();
+            assert!(err.contains("missing or cannot be read"), "{err}");
+            assert!(is_lost(vault, ID));
+            assert!(discard_for_legacy(vault, ID).is_err());
+            assert_eq!(before, snapshot(home), "a refusal changes nothing");
         });
     }
 
