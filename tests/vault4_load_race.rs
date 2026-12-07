@@ -21,11 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use murk_cli::pq::MemberSeed;
-use murk_cli::pqtrust::{self, PqTrust};
+use murk_cli::pqtrust;
 use murk_cli::vault4::{self, Changes, Confirmation, Member};
 use zeroize::Zeroizing;
-
-mod common;
 
 const ALICE: [u8; 32] = [61; 32];
 const BOB: [u8; 32] = [62; 32];
@@ -63,17 +61,14 @@ fn ops_vault(dir: &Path, sub: &str) -> (PathBuf, String, String, String) {
     (path, id, a, b)
 }
 
-/// Run `step` on another thread until it waits before the pin lock, record
-/// there what a sibling worktree accepted (a vault bob signed that took
-/// alice out of `ops`), let `step` go on, and return its result with the
-/// records the sibling left.
+/// Run `step` on another thread until it waits before the pin lock, run
+/// `sibling` there (what another worktree records meanwhile), let `step` go
+/// on, and return its result.
 fn with_sibling_before_lock<T: Send + 'static>(
     hook: &Path,
-    path: &Path,
-    id: &str,
-    bob_fp: &str,
     step: impl FnOnce() -> T + Send + 'static,
-) -> (T, PqTrust) {
+    sibling: impl FnOnce(),
+) -> T {
     let _ = fs::remove_file(hook.join("paused"));
     let _ = fs::remove_file(hook.join("resume"));
     // SAFETY: no other thread runs while the environment changes.
@@ -87,23 +82,49 @@ fn with_sibling_before_lock<T: Send + 'static>(
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let vault_path = path.to_string_lossy();
-    pqtrust::update(&vault_path, id, "load", |t| {
+    sibling();
+    fs::write(hook.join("resume"), b"").unwrap();
+    let result = worker.join().unwrap();
+    // SAFETY: the worker has ended.
+    unsafe { std::env::remove_var("MURK_TEST_PAUSE_BEFORE_LOCK") };
+    result
+}
+
+/// What the sibling worktree records: a vault bob signed that took alice
+/// out of `ops`.
+fn alice_leaves_ops(path: &Path, id: &str, bob_fp: &str) {
+    pqtrust::update(&path.to_string_lossy(), id, "load", |t| {
         t.groups
             .insert("ops".into(), BTreeSet::from([bob_fp.to_string()]));
         Ok(())
     })
     .unwrap();
-    let sibling = pqtrust::read(&vault_path, id).unwrap().unwrap();
-    fs::write(hook.join("resume"), b"").unwrap();
-    let result = worker.join().unwrap();
-    // SAFETY: the worker has ended.
-    unsafe { std::env::remove_var("MURK_TEST_PAUSE_BEFORE_LOCK") };
-    (result, sibling)
+}
+
+/// `murk export --json` of the vault at `path` by alice, as a command.
+fn export(home: &Path, path: &Path) -> std::process::Command {
+    let key = MemberSeed::from_bytes(ALICE).identity_string().to_string();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_murk"));
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("MURK_KEY", key)
+        .env_remove("MURK_KEY_FILE")
+        .env_remove("MURK_AGENT")
+        .current_dir(path.parent().unwrap())
+        .args(["export", "--json", "--vault", "pq.murk"]);
+    cmd
+}
+
+/// A refused load: a non-zero exit, no value on stdout, and `why` on stderr.
+fn assert_refused(out: &std::process::Output, why: &str) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the refused load succeeded");
+    assert!(out.stdout.is_empty(), "the refused load printed values");
+    assert!(stderr.contains(why), "{stderr}");
 }
 
 #[test]
-fn a_group_change_recorded_by_another_worktree_is_kept_by_a_load_and_a_save() {
+fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save() {
     let dir = tempfile::TempDir::new().unwrap();
     let home = dir.path().join("home");
     let hook = dir.path().join("hook");
@@ -124,13 +145,12 @@ fn a_group_change_recorded_by_another_worktree_is_kept_by_a_load_and_a_save() {
         }
     }
 
-    // A load. This worktree last accepted the revision before the vault
-    // file, so loading it is a current load. alice's `murk export` reads the
-    // records, then waits before the pin lock while the sibling records that
-    // alice left ops. On those records alice no longer changes ops' members:
-    // the load fails as a refusal, as in 3.0, prints no value, and records
-    // nothing over them.
-    let (path, id, a, b) = ops_vault(dir.path(), "load");
+    // A current load. This worktree last accepted the revision before the
+    // vault file. alice's `murk export` reads the records, then waits before
+    // the pin lock while the sibling records that alice left ops. On those
+    // records alice no longer changes ops' members: the load is refused, as
+    // in 3.0, prints no value, and records nothing over them.
+    let (path, id, a, b) = ops_vault(dir.path(), "current");
     let vault_path = path.to_string_lossy().into_owned();
     pqtrust::update(&vault_path, &id, "load", |t| {
         t.generation -= 1;
@@ -139,25 +159,85 @@ fn a_group_change_recorded_by_another_worktree_is_kept_by_a_load_and_a_save() {
     .unwrap();
     let before = pqtrust::read(&vault_path, &id).unwrap().unwrap();
     assert_eq!(before.groups["ops"], BTreeSet::from([a.clone(), b.clone()]));
-    let key = MemberSeed::from_bytes(ALICE).identity_string().to_string();
-    let mut export = common::murk_bin(&home);
-    export
-        .current_dir(path.parent().unwrap())
-        .env("MURK_KEY", &key)
-        .args(["export", "--json", "--vault", "pq.murk"]);
-    let (loaded, sibling) =
-        with_sibling_before_lock(&hook, &path, &id, &b, move || export.output().unwrap());
-    let stderr = String::from_utf8_lossy(&loaded.stderr);
-    assert!(!loaded.status.success(), "the refused load succeeded");
-    assert!(loaded.stdout.is_empty(), "the refused load printed values");
-    assert!(stderr.contains("changes the members of group"), "{stderr}");
+    let mut cmd = export(&home, &path);
+    let out = with_sibling_before_lock(
+        &hook,
+        move || cmd.output().unwrap(),
+        || {
+            alice_leaves_ops(&path, &id, &b);
+        },
+    );
+    assert_refused(&out, "changes the members of group");
     let after = pqtrust::read(&vault_path, &id).unwrap().unwrap();
     assert_eq!(
         after.groups["ops"],
         BTreeSet::from([b.clone()]),
         "the group change the other worktree recorded is kept"
     );
-    assert_eq!(after, sibling, "the load recorded nothing over it");
+
+    // A load that records nothing: the vault is the one this worktree
+    // accepted last. It is judged under the lock all the same.
+    let (path, id, _, b) = ops_vault(dir.path(), "same");
+    let mut cmd = export(&home, &path);
+    let out = with_sibling_before_lock(
+        &hook,
+        move || cmd.output().unwrap(),
+        || {
+            alice_leaves_ops(&path, &id, &b);
+        },
+    );
+    assert_refused(&out, "changes the members of group");
+
+    // A current load whose signer another worktree records as removed
+    // meanwhile (rule 10): only the judgement of the signer under the lock
+    // refuses it.
+    let (path, id, a, _) = ops_vault(dir.path(), "removed");
+    let vault_path = path.to_string_lossy().into_owned();
+    pqtrust::update(&vault_path, &id, "load", |t| {
+        t.generation -= 1;
+        Ok(())
+    })
+    .unwrap();
+    let mut cmd = export(&home, &path);
+    let out = with_sibling_before_lock(
+        &hook,
+        move || cmd.output().unwrap(),
+        || {
+            pqtrust::update(&vault_path, &id, "trust", |t| {
+                t.record_removal(&a, 1);
+                Ok(())
+            })
+            .unwrap();
+        },
+    );
+    assert_refused(&out, "recorded as removed");
+    let after = pqtrust::read(&vault_path, &id).unwrap().unwrap();
+    assert!(
+        after.is_removed(&a),
+        "the removal the other worktree recorded is kept"
+    );
+
+    // The trust file lost meanwhile, the pin's marker still in place: the
+    // loss rule refuses the load.
+    let (path, _, _, _) = ops_vault(dir.path(), "lost");
+    let mut cmd = export(&home, &path);
+    let out = with_sibling_before_lock(
+        &hook,
+        move || cmd.output().unwrap(),
+        || {
+            for file in fs::read_dir(home.join(".config/murk/signer-pins")).unwrap() {
+                let file = file.unwrap().path();
+                if file.to_string_lossy().ends_with(".pq.json") {
+                    let text = fs::read_to_string(&file).unwrap();
+                    if text.contains(&*vault_id(&path)) {
+                        fs::remove_file(&file).unwrap();
+                    }
+                }
+            }
+        },
+    );
+    assert!(!out.status.success(), "the load succeeded after the loss");
+    assert!(out.stdout.is_empty(), "the refused load printed values");
 
     // A save. alice loaded the vault before the sibling recorded that she
     // left ops; her save of it, signed by her, must not publish ops with her
@@ -165,16 +245,21 @@ fn a_group_change_recorded_by_another_worktree_is_kept_by_a_load_and_a_save() {
     let (path, id, _, b) = ops_vault(dir.path(), "save");
     let vault_path = path.to_string_lossy().into_owned();
     let bytes = fs::read(&path).unwrap();
-    let (saved, sibling) = with_sibling_before_lock(&hook, &path, &id, &b, {
-        let path = path.clone();
-        move || {
-            let alice = Member::new(MemberSeed::from_bytes(ALICE));
-            let o = vault4::open(&path, &alice)?;
-            let mut c = Changes::of(&o);
-            c.values.insert("DB".into(), Zeroizing::new("db-1".into()));
-            vault4::save(&path, &o, &alice, &c)
-        }
-    });
+    let alice = Member::new(MemberSeed::from_bytes(ALICE));
+    let o = vault4::open(&path, &alice).unwrap();
+    let saved = with_sibling_before_lock(
+        &hook,
+        {
+            let path = path.clone();
+            move || {
+                let alice = Member::new(MemberSeed::from_bytes(ALICE));
+                let mut c = Changes::of(&o);
+                c.values.insert("DB".into(), Zeroizing::new("db-1".into()));
+                vault4::save(&path, &o, &alice, &c)
+            }
+        },
+        || alice_leaves_ops(&path, &id, &b),
+    );
     let err = saved.expect_err("the save is refused");
     assert!(err.contains("changes the members of group"), "{err}");
     assert_eq!(
@@ -182,9 +267,17 @@ fn a_group_change_recorded_by_another_worktree_is_kept_by_a_load_and_a_save() {
         bytes,
         "the vault file is unchanged"
     );
+    let after = pqtrust::read(&vault_path, &id).unwrap().unwrap();
     assert_eq!(
-        pqtrust::read(&vault_path, &id).unwrap().unwrap(),
-        sibling,
+        after.groups["ops"],
+        BTreeSet::from([b.clone()]),
         "the save recorded nothing over the sibling's records"
     );
+}
+
+fn vault_id(path: &Path) -> String {
+    vault4::format::parse(&fs::read(path).unwrap())
+        .unwrap()
+        .body
+        .vault_id
 }

@@ -803,14 +803,16 @@ fn check_groups(
 /// on such a branch that is not current only raises the branch's mark. A
 /// load never gives a branch its first mark, and a load on a detached HEAD,
 /// on a branch never accepted here, on a machine with no trust records, or
-/// under `MURK_TRUSTED_SIGNERS` records nothing. Skipped too when nothing
-/// would change, and when the records cannot be written (a read never
-/// refuses because it cannot write). Under the pin lock the load is judged
+/// under `MURK_TRUSTED_SIGNERS` records nothing, nor does one that would
+/// change nothing. Each of those still takes the pin lock and is judged
 /// again on the records the lock holder reads, as a save's publish step
 /// does: another process may have recorded a vault since this load read
 /// them, and a transition those records refuse (its signer, a removal, the
-/// rollback mark, a group change, an epoch) fails the load with that
-/// refusal, as in 3.0, and nothing is recorded.
+/// rollback mark, a group change, an epoch, a lost trust file) fails the
+/// load with that refusal, as in 3.0, and nothing is recorded. Only a load
+/// with no trust records, or whose records cannot be written, takes no lock
+/// (a read never refuses because it cannot write); a failure to write is a
+/// warning.
 fn record_load(
     path: &Path,
     o: &Opened,
@@ -818,20 +820,31 @@ fn record_load(
     records: Option<&PqTrust>,
     place: &Place,
 ) -> Result<(), String> {
+    // Lock-free, as 3.0 is where it takes no pin lock: a machine with no
+    // trust records (where a 4.0 load never writes the first ones), and a
+    // machine whose records cannot be written (`MURK_NO_SIGNER_PIN`, no
+    // usable home, a read-only pin directory). Those loads were judged
+    // once, on the records they read.
     let Some(r) = records else {
         return Ok(());
     };
-    if !matches!(env_pairs(), Ok(None)) {
+    if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
         return Ok(());
     }
+    // Every other load takes the pin lock and is judged again on the
+    // records the lock holder reads, as 3.0 re-assesses every trusted load
+    // there, also one that records nothing: a load under
+    // `MURK_TRUSTED_SIGNERS` (judged with the variable's pairs), on a
+    // detached HEAD or a branch never accepted here, or one that would
+    // change nothing. A refusal there fails the load; only a failure to
+    // write the records is a warning. Such a load leaves the update with
+    // `NOTHING_TO_RECORD`, so nothing is written.
+    let env = env_pairs()?;
     let known = match place {
         Place::NotARepo => true,
         Place::Branch(b) => r.branches.contains_key(b),
         Place::Detached => false,
     };
-    if !known {
-        return Ok(());
-    }
     let epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
     let fork = o.file.fork_fingerprint();
     let generation = o.file.body.generation;
@@ -839,32 +852,36 @@ fn record_load(
         Place::Branch(b) => r.branches.get(b).copied().unwrap_or(0),
         _ => r.generation,
     };
-    if (generation <= r.generation && mark >= generation)
-        || pqtrust::write_guard(&path.to_string_lossy()).is_err()
-    {
-        return Ok(());
-    }
-    // A refusal on the fresh records fails the load, as in 3.0; only a
-    // failure to write them is a warning.
-    let mut refused = None;
+    let records_something =
+        env.is_none() && known && !(generation <= r.generation && mark >= generation);
+    let mut verdict = None;
     let result = pqtrust::update(
         &path.to_string_lossy(),
         &o.file.body.vault_id,
         "load",
         |txn| {
-            let verdict = if txn.is_fresh() {
+            let judged = if txn.is_fresh() {
                 Err(format!(
                     "the trust records of {} were removed while it loaded. Run the command again",
                     path.display()
                 ))
             } else {
-                judge_in(&o.file, &o.header, me, Some(&**txn), None, place, path)
-                    .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
-                    .and_then(|()| check_epochs(txn, &epochs))
+                judge_in(
+                    &o.file,
+                    &o.header,
+                    me,
+                    Some(&**txn),
+                    env.as_ref(),
+                    place,
+                    path,
+                )
+                .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+                .and_then(|()| check_epochs(txn, &epochs))
             };
-            if let Err(e) = verdict {
-                refused = Some(e.clone());
-                return Err(e);
+            verdict = Some(judged.clone());
+            judged?;
+            if !records_something {
+                return Err(NOTHING_TO_RECORD.into());
             }
             if generation > txn.generation {
                 record_vault(
@@ -891,14 +908,29 @@ fn record_load(
             }
         },
     );
-    if let Some(e) = refused {
-        return Err(e);
+    match (verdict, result) {
+        (Some(Err(refusal)), _) => Err(refusal),
+        (_, Ok(())) => Ok(()),
+        (Some(Ok(())), Err(e)) if e == NOTHING_TO_RECORD => Ok(()),
+        (Some(Ok(())), Err(e)) => {
+            eprintln!("warn could not record this load in the trust file: {e}");
+            Ok(())
+        }
+        // The update stopped before the judgement: the records it read
+        // under the lock refused (a lost trust file, a collision, the
+        // kind), which a read without the lock now gives too, or the lock
+        // itself failed, which is only a warning.
+        (None, Err(e)) => {
+            pqtrust::read(&path.to_string_lossy(), &o.file.body.vault_id)?;
+            eprintln!("warn could not record this load in the trust file: {e}");
+            Ok(())
+        }
     }
-    if let Err(e) = result {
-        eprintln!("warn could not record this load in the trust file: {e}");
-    }
-    Ok(())
 }
+
+/// How [`record_load`]'s update ends for a load that records nothing: no
+/// error to report, and nothing written.
+const NOTHING_TO_RECORD: &str = "nothing to record";
 
 /// What recording an accepted vault (a current load, `murk trust`) does to
 /// the trusted set, the groups and the registry, in the order of rule 4

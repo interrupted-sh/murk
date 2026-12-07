@@ -1,12 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -821,9 +821,6 @@
-     let Some(r) = records else {
-         return Ok(());
+@@ -853,7 +853,7 @@
+         _ => r.generation,
      };
--    if !matches!(env_pairs(), Ok(None)) {
--        return Ok(());
--    }
-     let known = match place {
-         Place::NotARepo => true,
-         Place::Branch(b) => r.branches.contains_key(b),
+     let records_something =
+-        env.is_none() && known && !(generation <= r.generation && mark >= generation);
++        known && !(generation <= r.generation && mark >= generation);
+     let mut verdict = None;
+     let result = pqtrust::update(
+         &path.to_string_lossy(),

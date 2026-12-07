@@ -11,3 +11,12 @@
          check_groups(r, &meta.groups, &h, path)?;
      }
  
+@@ -876,7 +878,7 @@
+                     path,
+                 )
+                 .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+-                .and_then(|()| check_epochs(txn, &epochs))
++                .and_then(|()| if env.is_none() { check_epochs(txn, &epochs) } else { Ok(()) })
+             };
+             verdict = Some(judged.clone());
+             judged?;

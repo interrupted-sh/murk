@@ -295,6 +295,68 @@ fn murk_trust_refuses_an_invalid_murk_trusted_signers() {
     assert!(trust_files(fresh).is_empty(), "nothing is recorded");
 }
 
+/// The pin locks and lock files in `dir`'s pin directory.
+fn lock_files(dir: &Path) -> Vec<PathBuf> {
+    let pins = dir.join(".config/murk/signer-pins");
+    let Ok(entries) = fs::read_dir(&pins) else {
+        return Vec::new();
+    };
+    entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lock"))
+        .collect()
+}
+
+/// The loads that 3.0 judges without its pin lock stay lock-free in a 4.0
+/// vault: a machine with no trust records under `MURK_TRUSTED_SIGNERS` (a
+/// CI runner), `MURK_NO_SIGNER_PIN`, and a read-only pin directory. Each
+/// loads, and none leaves a lock file.
+#[cfg(unix)]
+#[test]
+fn lock_free_load_modes_take_no_pin_lock_and_still_load() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let (key, me) = vault(made);
+
+    let ci = TempDir::new().unwrap();
+    let ci = ci.path();
+    fs::copy(made.join(VAULT), ci.join(VAULT)).unwrap();
+    let entry = me.pair_entry();
+    let o = export(ci, &key, &[("MURK_TRUSTED_SIGNERS", entry.as_str())]);
+    assert!(o.ok, "CI load: {}", o.stderr);
+    assert!(!o.stdout.is_empty());
+    assert!(lock_files(ci).is_empty(), "the CI load took a pin lock");
+    assert!(trust_files(ci).is_empty(), "the CI load wrote trust files");
+
+    for lock in lock_files(made) {
+        fs::remove_file(lock).unwrap();
+    }
+    let o = export(made, &key, &[("MURK_NO_SIGNER_PIN", "1")]);
+    assert!(o.ok, "MURK_NO_SIGNER_PIN load: {}", o.stderr);
+    assert!(
+        lock_files(made).is_empty(),
+        "a load under MURK_NO_SIGNER_PIN took a pin lock"
+    );
+
+    let pins = made.join(".config/murk/signer-pins");
+    let mode = fs::metadata(&pins).unwrap().permissions().mode();
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = export(made, &key, &[]);
+    let locks = lock_files(made);
+    fs::set_permissions(&pins, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(o.ok, "read-only pin directory load: {}", o.stderr);
+    assert!(
+        locks.is_empty(),
+        "a load with a read-only pin directory took a pin lock"
+    );
+
+    // Control: a load with writable records takes the pin lock.
+    assert!(export(made, &key, &[]).ok);
+    assert!(!lock_files(made).is_empty(), "control: no pin lock taken");
+}
+
 // ── High 3 and M1: rollback outside git, counter jump, forks ──
 
 #[test]
