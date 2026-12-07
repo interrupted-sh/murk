@@ -39,10 +39,43 @@ pub const WRITE_LIMIT: u64 = crate::git::VAULT_BLOB_LIMIT;
 /// The prefix of a key bundle line.
 pub const BUNDLE_PREFIX: &str = "murk-bundle-pq1 ";
 
+/// Read a 4.0 vault file's bytes: refused when the path is a symlink, or
+/// when the file is larger than the 64 MiB murk reads (`MAX_VAULT_BYTES`),
+/// which is checked before anything is read; the read itself stops one byte
+/// past the limit, so a file that grows meanwhile is refused too. Every read
+/// of a 4.0 vault file goes through here.
+pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    const LIMIT: u64 = crate::validate::MAX_VAULT_BYTES as u64;
+    let oversized = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("the file is larger than the {} MiB murk reads", LIMIT >> 20),
+        )
+    };
+    if path.is_symlink() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the vault file is a symlink: refusing to follow it for security",
+        ));
+    }
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > LIMIT {
+        return Err(oversized());
+    }
+    let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(LIMIT + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > LIMIT {
+        return Err(oversized());
+    }
+    Ok(out)
+}
+
 /// Whether the file at `path` is a 4.x vault (by its header's `version`,
 /// read leniently), so it goes to this module's reader.
 pub fn is_pq_file(path: &Path) -> bool {
-    std::fs::read(path)
+    read_file(path)
         .ok()
         .and_then(|b| json::peek_version(&b))
         .is_some_and(|v| format::is_pq_version(&v))
@@ -330,7 +363,7 @@ fn judge_signer(
 /// Read and check a 4.0 file without a key: the strict reader, the header
 /// checks and the signature.
 pub fn read(path: &Path) -> Result<(Vault4, check::Header), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v = format::parse(&bytes)?;
     let h = check::header(&v)?;
     Ok((v, h))
@@ -349,7 +382,7 @@ pub struct Preflight {
 /// its header and signature. Needs no key, so these refusals come before
 /// any key or decryption error.
 pub fn preflight(path: &Path) -> Result<Preflight, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = format::parse(&bytes)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
     let header = check::header(&file)?;
@@ -874,7 +907,7 @@ fn head_of(path: &Path) -> (Option<String>, Option<String>) {
 }
 
 fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
+    match read_file(path) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
