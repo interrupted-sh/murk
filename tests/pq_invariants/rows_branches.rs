@@ -5,7 +5,7 @@
 //! branch, lines 1287-1292) and of the merge rules that go with it ("Merges in
 //! a 4.0 vault", lines 1323-1365), as the tested refusals "Removals on every
 //! branch", "Untouched group", "Next-state removal" and "Keyless kinds" state
-//! them (lines 1470, 1476, 1477 and 1480).
+//! them (lines 1473, 1479, 1480 and 1483).
 //!
 //! Every row builds its world through the CLI ([`super::driver`]), so today it
 //! stops at `murk init --pq` and reports that it did not reach its decisive
@@ -24,13 +24,18 @@
 //! What SPEC.md leaves open, and what these rows assume (each also noted where
 //! it is used):
 //!
-//! - **The message.** Rule 10 gives no refusal text. A vault that lists the
-//!   removed key and is numbered above the removal is expected to name `murk
-//!   trust --re-add` (3.0's listing rule, which 4.0's rule 10 widens to every
-//!   branch); a vault at or below the removal's generation is expected to say
-//!   "rolled back" (3.0's wording) or to name `--re-add`; a vault signed by the
-//!   removed key is expected to say the key was "removed". A refused save is
-//!   checked for its outcome only (refused, nothing written).
+//! - **The message.** Rule 10 gives the refusal of a vault that lists the
+//!   removed key (SPEC.md line 1288): "P lists K, which this machine recorded
+//!   as removed from this vault. Merge the branch that removed K (the merge
+//!   driver removes K and re-encrypts), or re-add K on purpose with `murk
+//!   circle authorize` or `murk trust --re-add K`. To read this revision's
+//!   values, use `murk salvage`". Every refusal of such a vault must carry
+//!   it, at any generation ([`rule10_missing`] reads its fragments, with the
+//!   same K in each place); one at or below the removal's generation may say
+//!   "rolled back" instead (3.0's wording), for SPEC.md does not order the
+//!   two checks. A vault signed by the removed key has no text of its own: it
+//!   is expected to say the key was "removed". A refused save is checked for
+//!   its outcome only (refused, nothing written).
 //! - **How a branch is accepted.** A load never gives a branch its first mark
 //!   (SPEC.md rule 6, "Marks are per branch"), so a row that needs a
 //!   branch "accepted before" makes a save on it.
@@ -38,10 +43,15 @@
 //!   one, so the row builds it: the vault that dropped `C`, with a `bindings`
 //!   entry for `C` and `C`'s signature. The row checks the refusal says the key
 //!   was removed, so that a refusal for the planted entry does not count.
-//! - **The keyless kinds' conflict markers.** SPEC.md says the markers "name
-//!   both kinds" and not how; the rows look for `4.0` and `3.` on the marker
-//!   lines.
-//! - **"Fresh keys" in a merge.** Line 1470 says the merged audiences have fresh
+//! - **The keyless kinds' conflict markers.** SPEC.md line 1356 gives them:
+//!   `<<<<<<< ours (post-quantum vault, format 4.0)` and `>>>>>>> theirs
+//!   (vault format 3.0)`, each with its side's `version`, and `||||||| base
+//!   (vault format …)` that names the ancestor's kind. The rows build each
+//!   label from the side's own `version` (a 4.x side reads "post-quantum
+//!   vault, format V", any other "vault format V", as the two examples do),
+//!   and read the ancestor's line for `format V` only: SPEC.md leaves the
+//!   words around the version of a 4.0 ancestor open.
+//! - **"Fresh keys" in a merge.** Line 1473 says the merged audiences have fresh
 //!   keys, line 1350 that each takes the revoke side's already-rotated epoch.
 //!   Both hold: the epoch is not the ancestor's (carol held that key) and is
 //!   the revoke side's (no fresh key is made when one side rotated).
@@ -234,7 +244,7 @@ fn stale_scene(p: &Probe) -> Result<Stale, String> {
 }
 
 /// The places rows 1 to 3 read the stale fork in: its branch, a detached HEAD
-/// and outside git (SPEC.md line 1470).
+/// and outside git (SPEC.md line 1473).
 const STALE_PLACES: [Spot; 3] = [Spot::Branch, Spot::Detached, Spot::OutsideGit];
 
 /// A load and a save of the stale fork are refused in each of `spots`, and
@@ -259,7 +269,7 @@ fn refused_in(
 /// SPEC.md line 1288, rule 10: "a vault that lists the key is refused on every
 /// branch, a detached HEAD and outside git, whatever branch the removal was
 /// recorded on, at any generation, and whatever the branch's history or
-/// marks". Line 1470: "With `C` recorded as removed from main, a branch `b`
+/// marks". Line 1473: "With `C` recorded as removed from main, a branch `b`
 /// made before the removal that still lists `C` is refused on load and on save,
 /// on `b`, on a detached HEAD and outside git".
 ///
@@ -283,7 +293,7 @@ fn row_pq_t_branches_stale() {
     });
 }
 
-/// SPEC.md line 1470: a stale `b` is refused "also when this machine accepted
+/// SPEC.md line 1473: a stale `b` is refused "also when this machine accepted
 /// `b` before". alice accepts `b` first: bob's fork has three saves on it, and
 /// a save of alice's on `b` gives the branch a mark on her machine (a load
 /// never gives a branch its first mark). bob then saves six times more on `b`,
@@ -340,7 +350,7 @@ fn row_pq_t_branches_accepted() {
 }
 
 /// SPEC.md line 1288: a vault that lists the key is refused "whatever branch
-/// the removal was recorded on", and line 1470 "when `b`'s history never held
+/// the removal was recorded on", and line 1473 "when `b`'s history never held
 /// the removal". alice records the removal on a branch `revoke-c` that nobody
 /// merges, so neither `b` nor `main` has it in its history. The decisive step
 /// is the load and the save of bob's fork `b` on its branch, on a detached HEAD
@@ -405,7 +415,7 @@ fn row_pq_t_branches_other_branch() {
 }
 
 /// SPEC.md line 1289, rule 10: "a vault signed by the key is refused
-/// everywhere". Line 1470: "a vault signed by `C` is refused everywhere".
+/// everywhere". Line 1473: "a vault signed by `C` is refused everywhere".
 /// carol saves three times on a branch `c` before alice revokes her on `main`.
 /// Two files are read after the removal: carol's own file (a genuine vault she
 /// signed, which lists her) and the vault that dropped her, with a `bindings`
@@ -605,7 +615,7 @@ fn epoch(v: &Vault4, aud: &Aud) -> Option<[u8; 16]> {
 }
 
 /// What a clean keyed merge of a branch from before carol's removal with the
-/// branch that holds it must show (SPEC.md line 1470 and lines 1350 and 1356):
+/// branch that holds it must show (SPEC.md line 1473 and lines 1350 and 1356):
 /// clean, no carol, a fresh key and epoch for each audience that held her (the
 /// revoke side's), nothing she opens, every value under its audience's epoch,
 /// bob's values re-sealed with `revoked_at`, no value lost, and a load.
@@ -670,7 +680,7 @@ fn judge_clean(p: &mut Probe, s: &Merge, t: &Trial, what: &str) {
     );
 }
 
-/// SPEC.md line 1470: "A keyed merge of main into `b` ... where `b` changed
+/// SPEC.md line 1473: "A keyed merge of main into `b` ... where `b` changed
 /// values but not the member list, is clean: the result does not list `C`, its
 /// audiences have fresh keys, `b`'s values are re-sealed with `revoked_at`, and
 /// the merged `b` loads." Lines 1350 and 1347: a one-sided removal is taken, each
@@ -703,7 +713,7 @@ fn row_pq_t_branches_merge_main_into_b() {
     });
 }
 
-/// SPEC.md line 1470, the other direction: "A keyed merge ... (and of `b` into
+/// SPEC.md line 1473, the other direction: "A keyed merge ... (and of `b` into
 /// main), where `b` changed values but not the member list, is clean". The
 /// scene is `merge_scene`; the decisive step is alice's keyed merge of
 /// `origin/b` into `main`, which alice's machine loads afterwards.
@@ -723,7 +733,7 @@ fn row_pq_t_branches_merge_b_into_main() {
     });
 }
 
-/// SPEC.md line 1470: "Where `b` also changed the member list, the merge is a
+/// SPEC.md line 1473: "Where `b` also changed the member list, the merge is a
 /// conflict." Line 1350: "The merge is a conflict too when the stale branch
 /// also added or removed a recipient". Line 1354: "A keyed merge with a
 /// conflict makes no fresh key and signs nothing, and exits 1. Its file is ours
@@ -781,7 +791,7 @@ fn row_pq_t_branches_merge_members() {
 // ── After a deliberate re-add ──
 
 /// SPEC.md line 1292: "Only a deliberate re-add lifts it: this machine's own
-/// `circle authorize` of the key, or `murk trust --re-add KEY`." Line 1470:
+/// `circle authorize` of the key, or `murk trust --re-add KEY`." Line 1473:
 /// "After `murk trust --re-add C` ... `b` loads."
 ///
 /// The scene is `stale_scene`. A control shows that alice's load of `b` is
@@ -827,7 +837,7 @@ fn row_pq_t_branches_re_add() {
 
 /// SPEC.md line 1290, rule 10: "no 4.0 save writes a vault that lists the key,
 /// except this machine's own `circle authorize` of it, which re-adds it", and
-/// line 1470: "or this machine's own `circle authorize` of `C`, `b` loads."
+/// line 1473: "or this machine's own `circle authorize` of `C`, `b` loads."
 ///
 /// The scene is `stale_scene`; carol's bundle is the one `murk init --pq`
 /// printed on her machine. A control shows that alice's load of `b` is refused.
@@ -879,7 +889,7 @@ fn row_pq_t_branches_authorize() {
 
 // ── A group the revoke rotated and the stale side did not touch ──
 
-/// SPEC.md line 1476: "A merge of a branch from before a revoke, by a key that
+/// SPEC.md line 1479: "A merge of a branch from before a revoke, by a key that
 /// is not a member of a group the revoke rotated and the stale side did not
 /// touch, is clean: that group's epoch comes from the revoke side." Line 1350:
 /// "So a merging key that is not in a group the revoke rotated, and that the
@@ -972,7 +982,7 @@ fn row_pq_untouched_group() {
 
 // ── A removal recorded by a next-state load ──
 
-/// SPEC.md line 1477: "A removal that a next-state load of a branch this
+/// SPEC.md line 1480: "A removal that a next-state load of a branch this
 /// machine accepted before records ... is such a record too, so it then
 /// applies on every branch, main included" (rule 10, line 1292).
 ///
@@ -1040,32 +1050,95 @@ fn row_pq_t_next_state_removal() {
 // ── Keyless merges across kinds ──
 
 /// The marker lines of a conflicted file: those that start with `<<<<<<<`,
-/// `|||||||` or `>>>>>>>`.
-fn marker_lines(file: &[u8]) -> String {
+/// `|||||||` or `>>>>>>>`, one element each.
+fn marker_lines(file: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(file)
         .lines()
         .filter(|l| {
             l.starts_with("<<<<<<<") || l.starts_with("|||||||") || l.starts_with(">>>>>>>")
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(str::to_string)
+        .collect()
 }
 
-/// SPEC.md line 1356 and line 1480: "The keyless driver judges kinds from the
+/// How a keyless conflict marker names a side whose header says `version`
+/// (SPEC.md line 1356: `(post-quantum vault, format 4.0)` for a 4.0 side and
+/// `(vault format 3.0)` for a 3.x one, each with the side's `version`).
+fn kind_label(version: &str) -> String {
+    if version.starts_with("4.") {
+        format!("post-quantum vault, format {version}")
+    } else {
+        format!("vault format {version}")
+    }
+}
+
+/// What the conflict markers of `file` get wrong (SPEC.md line 1356): the
+/// line `<<<<<<< ours (…)` and the line `>>>>>>> theirs (…)` must read exactly
+/// as [`kind_label`] gives for the versions `ours` and `theirs` carry, and a
+/// line `||||||| base (…)` must name the ancestor's kind (`format` and its
+/// `base` version), the three in this order. Nothing wrong: empty.
+fn marker_faults(file: &[u8], ours: &str, theirs: &str, base: &str) -> Vec<String> {
+    let lines = marker_lines(file);
+    let line_at = |want: &str| lines.iter().position(|l| l.as_str() == want);
+    let want_ours = format!("<<<<<<< ours ({})", kind_label(ours));
+    let want_theirs = format!(">>>>>>> theirs ({})", kind_label(theirs));
+    let (o, t) = (line_at(&want_ours), line_at(&want_theirs));
+    let b = lines.iter().position(|l| l.starts_with("||||||| base ("));
+    let mut found = Vec::new();
+    if o.is_none() {
+        found.push(format!("no marker line `{want_ours}`"));
+    }
+    if t.is_none() {
+        found.push(format!("no marker line `{want_theirs}`"));
+    }
+    match b.map(|i| lines[i].as_str()) {
+        None => found.push("no marker line `||||||| base (…)` for the ancestor".to_string()),
+        Some(line) if !(line.ends_with(')') && line.contains(&format!("format {base}"))) => {
+            found.push(format!(
+                "the marker `{line}` does not name the ancestor's kind (format {base})"
+            ));
+        }
+        Some(_) => {}
+    }
+    if let (Some(o), Some(b), Some(t)) = (o, b, t)
+        && !(o < b && b < t)
+    {
+        found.push("the marker lines are not in the order ours, base, theirs".to_string());
+    }
+    found
+}
+
+/// The `version` of the vault `m` has at `rev`.
+fn version_at(m: &Machine, rev: &str) -> Result<String, String> {
+    Vault4::parse(&m.vault_at(rev))?
+        .version()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{rev}: the vault has no version"))
+}
+
+/// SPEC.md line 1356 and line 1483: "The keyless driver judges kinds from the
 /// headers only: an input set that mixes a 4.0 file with a 2.x or 3.x file
-/// exits 1 with conflict markers that name both kinds." And line 1325: "A side,
-/// ancestor or result of another kind than 4.0, when another input is 4.0, is
-/// refused like an input of another vault."
+/// exits 1 with conflict markers that name both kinds: `<<<<<<< ours
+/// (post-quantum vault, format 4.0)` and `>>>>>>> theirs (vault format 3.0)`,
+/// each with the side's `version`, and `||||||| base (vault format …)` naming
+/// the ancestor's kind, so a merge of two 3.x sides over a 4.0 ancestor names
+/// it." And line 1325: "A side, ancestor or result of another kind than 4.0,
+/// when another input is 4.0, is refused like an input of another vault."
 ///
-/// alice's `main` holds a 4.0 vault. Branch `side-4` has it with a keyed save of
-/// alice's, branch `side-3x` holds a 3.x vault written by murk itself and
-/// numbered to the same vault id. A control shows that a keyless merge of a side
-/// whose signed view equals ours' exits 0. The decisive step is alice's keyless
-/// merge of the 3.x file into the 4.0 one and of the 4.0 file into the 3.x one:
-/// each exits 1 with conflict markers that name `4.0` and `3.`.
+/// alice's `main` holds a 4.0 vault. Branch `side-4` has it with a keyed save
+/// of alice's; branches `side-3x` and `side-3x-b` hold two different 3.x vaults
+/// written by murk itself and numbered to the same vault id. A control shows
+/// that a keyless merge of a side whose signed view equals ours' exits 0. The
+/// decisive step is alice's keyless merge of the 3.x file into the 4.0 one, of
+/// the 4.0 file into the 3.x one, and of one 3.x file into the other (two 3.x
+/// sides over the 4.0 ancestor `main`): each exits 1 with conflict markers,
+/// `<<<<<<< ours (…)` and `>>>>>>> theirs (…)` reading exactly as the SPEC's
+/// two examples do for each side's `version`, and a `||||||| base (…)` line
+/// that names the ancestor's kind (4.0), in this order.
 ///
-/// Mutant: judge a side's kind from its bytes' parse instead of its header, or
-/// let the keyless driver take a 3.x side and exit 0.
+/// Mutant: judge a side's kind from its bytes' parse instead of its header, let
+/// the keyless driver take a 3.x side and exit 0, or leave the ancestor out of
+/// the markers (so that two 3.x sides over a 4.0 ancestor do not show it).
 #[test]
 fn row_pq_t_keyless_kinds() {
     check("PQ-T-keyless-kinds", |p| {
@@ -1076,9 +1149,16 @@ fn row_pq_t_keyless_kinds() {
         let base = Vault4::parse(&alice.vault())?;
         let id = vault4::to_hex(&base.vault_id().ok_or("the vault has an id")?);
         let legacy = forge::legacy_vault_with_id(&id, 5000, ".murk")?;
+        let legacy_b = forge::legacy_vault_with_id(&id, 5001, ".murk")?;
+        for file in [&legacy, &legacy_b] {
+            p.require(
+                Vault4::parse(file).is_ok_and(|v| v.version().is_some_and(|v| v.starts_with("3."))),
+                "the file written for the id is a 3.x vault",
+            )?;
+        }
         p.require(
-            Vault4::parse(&legacy).is_ok_and(|v| v.version().is_some_and(|v| v.starts_with("3."))),
-            "the file written for the id is a 3.x vault",
+            legacy != legacy_b,
+            "the two 3.x files differ, so that git runs the driver on them",
         )?;
         w.branch("alice", "side-4")?;
         driver::add(alice, "OURS", "ours", None).need("alice saves on side-4")?;
@@ -1096,10 +1176,15 @@ fn row_pq_t_keyless_kinds() {
             w.commit("alice", "ours, signed again")?,
             "alice commits side-same",
         )?;
-        back_to_main(&w, "alice")?;
-        w.branch("alice", "side-3x")?;
-        w.put("alice", &legacy)?;
-        p.require(w.commit("alice", "a 3.x vault")?, "alice commits side-3x")?;
+        for (branch, file) in [("side-3x", &legacy), ("side-3x-b", &legacy_b)] {
+            back_to_main(&w, "alice")?;
+            w.branch("alice", branch)?;
+            w.put("alice", file)?;
+            p.require(
+                w.commit("alice", "a 3.x vault")?,
+                format!("alice commits {branch}"),
+            )?;
+        }
 
         w.checkout("alice", "side-4")?;
         let head = w.head("alice")?;
@@ -1112,12 +1197,19 @@ fn row_pq_t_keyless_kinds() {
             ),
         )?;
         w.reset_to("alice", &head)?;
+        let ancestor = version_at(alice, "main")?;
 
         p.reached();
-        for (ours, theirs) in [("side-4", "side-3x"), ("side-3x", "side-4")] {
+        for (ours, theirs) in [
+            ("side-4", "side-3x"),
+            ("side-3x", "side-4"),
+            ("side-3x", "side-3x-b"),
+        ] {
             let what = format!("the keyless merge of {theirs} into {ours}");
             w.git("alice", &["checkout", "-q", "-f", ours])?;
             let head = w.head("alice")?;
+            let (ours_version, theirs_version) =
+                (version_at(alice, ours)?, version_at(alice, theirs)?);
             let merged = w.merge_keyless("alice", theirs);
             p.note(format!("{what}: {}", merged.git.summary()));
             p.target(
@@ -1129,16 +1221,69 @@ fn row_pq_t_keyless_kinds() {
                 text.contains("<<<<<<<") && text.contains(">>>>>>>"),
                 format!("{what} leaves conflict markers in the file"),
             );
-            let markers = marker_lines(&merged.file);
-            p.note(format!("{what}: marker lines: {markers}"));
-            p.target(
-                markers.contains("4.0") && markers.contains("3."),
-                format!("{what}: the markers name both kinds"),
+            p.note(format!(
+                "{what}: marker lines: {}",
+                marker_lines(&merged.file).join(" / ")
+            ));
+            judge(
+                p,
+                format!(
+                    "{what}: the markers name ours ({ours_version}), theirs ({theirs_version}) and the ancestor ({ancestor}) as the SPEC words them"
+                ),
+                &marker_faults(&merged.file, &ours_version, &theirs_version, &ancestor),
             );
             w.reset_to("alice", &head)?;
         }
         Ok(())
     });
+}
+
+/// The marker check reads the SPEC's labels exactly: it accepts the SPEC's
+/// two examples with an ancestor, and refuses the vaguer markers an earlier
+/// reading (a `4.0` and a `3.` anywhere on a marker line) let through, a
+/// missing ancestor line, a wrong kind for the ancestor and a wrong order.
+#[test]
+fn keyless_marker_check_reads_the_spec_labels() {
+    let file = |ours: &str, base: &str, theirs: &str| {
+        format!(
+            "{{\n<<<<<<< ours ({ours})\n{{\"a\":1}}\n{base}\n{{\"a\":0}}\n=======\n{{\"a\":2}}\n>>>>>>> theirs ({theirs})\n}}\n"
+        )
+        .into_bytes()
+    };
+    let exact = file(
+        "post-quantum vault, format 4.0",
+        "||||||| base (post-quantum vault, format 4.0)",
+        "vault format 3.0",
+    );
+    assert_eq!(
+        marker_faults(&exact, "4.0", "3.0", "4.0"),
+        Vec::<String>::new()
+    );
+    // two 3.x sides over a 4.0 ancestor
+    let two = file(
+        "vault format 3.0",
+        "||||||| base (vault format 4.0)",
+        "vault format 3.0",
+    );
+    assert_eq!(
+        marker_faults(&two, "3.0", "3.0", "4.0"),
+        Vec::<String>::new()
+    );
+    // markers that only mention both versions
+    let vague = file("4.0 vault", "||||||| base", "3.x vault");
+    assert!(!marker_faults(&vague, "4.0", "3.0", "4.0").is_empty());
+    // ours and theirs swapped
+    assert!(!marker_faults(&exact, "3.0", "4.0", "4.0").is_empty());
+    // the ancestor named as 3.x when it is 4.0
+    let wrong_base = file(
+        "vault format 3.0",
+        "||||||| base (vault format 3.0)",
+        "vault format 3.0",
+    );
+    assert!(!marker_faults(&wrong_base, "3.0", "3.0", "4.0").is_empty());
+    // the ancestor line after theirs
+    let late = b"<<<<<<< ours (vault format 3.0)\n=======\n>>>>>>> theirs (vault format 3.0)\n||||||| base (vault format 4.0)\n";
+    assert!(!marker_faults(late, "3.0", "3.0", "4.0").is_empty());
 }
 
 // ── CLI surface to move into driver.rs ──
@@ -1221,32 +1366,99 @@ pub fn in_places(
 }
 
 /// What a refusal of a vault that lists or was signed by a removed key must
-/// say. SPEC.md gives no text for 4.0, so each is 3.0's wording (see the module
-/// doc).
+/// say. A vault that lists the key carries rule 10's message (SPEC.md line
+/// 1288, see [`rule10_missing`]); one signed by the key has no text in SPEC.md
+/// (see the module doc).
 #[derive(Clone, Copy, Debug)]
 pub enum Cause {
-    /// Numbered above the removal: names `murk trust --re-add`.
+    /// Numbered above the removal: rule 10's message.
     Listed,
-    /// At or below the removal: says "rolled back", or names `--re-add`.
+    /// At or below the removal's generation: rule 10's message, or "rolled
+    /// back" (SPEC.md does not order the two checks).
     RolledBack,
     /// Signed by the removed key: says it was removed.
     Signed,
 }
 
-fn says_cause(read: &Ran, cause: Cause) -> (bool, &'static str) {
-    match cause {
-        Cause::Listed => (read.says("--re-add"), "names `murk trust --re-add`"),
-        Cause::RolledBack => (
-            read.says("rolled back") || read.says("--re-add"),
-            "says it is rolled back or names `murk trust --re-add`",
+/// The fragments of rule 10's refusal (SPEC.md line 1288) that `shown` lacks.
+/// The message reads "P lists K, which this machine recorded as removed from
+/// this vault. Merge the branch that removed K (the merge driver removes K and
+/// re-encrypts), or re-add K on purpose with `murk circle authorize` or `murk
+/// trust --re-add K`. To read this revision's values, use `murk salvage`".
+/// `P` is a path and `K` the key, which must be the same in each place it
+/// appears; line breaks and runs of spaces count as one space. Nothing
+/// missing: empty.
+pub fn rule10_missing(shown: &str) -> Vec<String> {
+    const WHICH: &str = ", which this machine recorded as removed from this vault.";
+    let text = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = text.find(WHICH).and_then(|end| {
+        let head = &text[..end];
+        let (path, key) = head.rsplit_once(" lists ")?;
+        let path = path.rsplit(' ').next().unwrap_or_default();
+        (!path.is_empty() && !key.is_empty() && !key.contains(' ')).then_some(key)
+    });
+    let Some(key) = key else {
+        return vec![format!("`P lists K{WHICH}`")];
+    };
+    [
+        format!(
+            "Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts)"
         ),
-        Cause::Signed => (read.says("removed"), "says the key was removed"),
+        format!(
+            "or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`"
+        ),
+        "To read this revision's values, use `murk salvage`".to_string(),
+    ]
+    .into_iter()
+    .filter(|fragment| !text.contains(fragment.as_str()))
+    .collect()
+}
+
+fn says_cause(read: &Ran, cause: Cause) -> (bool, String) {
+    let missing = rule10_missing(&format!("{}\n{}", read.stderr, read.stdout));
+    let rule10 = format!("gives rule 10's message (missing: {missing:?})");
+    match cause {
+        Cause::Listed => (missing.is_empty(), rule10),
+        Cause::RolledBack => (
+            missing.is_empty() || read.says("rolled back"),
+            format!("says it is rolled back or {rule10}"),
+        ),
+        Cause::Signed => (read.says("removed"), "says the key was removed".to_string()),
     }
+}
+
+/// The reader of rule 10's message follows the SPEC's text: it accepts the
+/// message as written and as wrapped over lines, and refuses 3.0's wording, a
+/// message without the way to read the revision, and one that names another
+/// key where it re-adds. An earlier reading (any text naming `--re-add`) let
+/// all of them through.
+#[test]
+fn rule10_reader_follows_the_spec_text() {
+    let k = "SHA256:abc";
+    let spec = format!(
+        "error: .murk lists {k}, which this machine recorded as removed from this vault. Merge the branch that removed {k} (the merge driver removes {k} and re-encrypts), or re-add {k} on purpose with `murk circle authorize` or `murk trust --re-add {k}`. To read this revision's values, use `murk salvage`"
+    );
+    assert_eq!(rule10_missing(&spec), Vec::<String>::new());
+    let wrapped = spec
+        .replace(". Merge", ".\n  Merge")
+        .replace("or re-add", "\nor re-add");
+    assert_eq!(rule10_missing(&wrapped), Vec::<String>::new());
+    let old = format!(
+        ".murk lists {k}, whom this machine recorded as removed; the removal does not apply on this branch. Run `murk trust --re-add {k}`"
+    );
+    assert!(!rule10_missing(&old).is_empty());
+    let no_salvage = spec.replace(" To read this revision's values, use `murk salvage`", "");
+    assert_eq!(rule10_missing(&no_salvage).len(), 1);
+    let other = spec.replace(
+        "`murk trust --re-add SHA256:abc`",
+        "`murk trust --re-add SHA256:xyz`",
+    );
+    assert_eq!(rule10_missing(&other).len(), 1);
 }
 
 /// A read of the vault at `m` (`read` runs it) is refused with the message of
 /// `cause`, prints nothing on stdout and writes nothing: the vault file and the
-/// trust files are as they were (SPEC.md line 1503: "after every refusal, the
+/// trust files are as they were (SPEC.md line 1506: "after every refusal, the
 /// pin and the trust file are byte for byte unchanged"; a read never completes
 /// a pending removal, it applies it).
 pub fn refused_read(

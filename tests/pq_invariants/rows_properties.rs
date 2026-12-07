@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One row for each of the twelve properties of SPEC.md lines 1522-1533
+//! One row for each of the twelve properties of SPEC.md lines 1527-1538
 //! ("Properties the implementation's invariant harness must check").
 //!
 //! A tested-refusal row shows one refusal. A property row shows a property
-//! over a short history: the model of SPEC.md line 1520 (revisions on several
+//! over a short history: the model of SPEC.md line 1525 (revisions on several
 //! branches; pinned, dormant, fresh and CI machines and a murk 0.15.x
 //! component sharing a `HOME`; members, group members and non-members,
 //! grants, a malicious trusted member and a repo writer with no key), driven
@@ -16,7 +16,7 @@
 //! text.
 //!
 //! Each row names its property's witness (the oracle) and a mutation of the
-//! implementation that makes it fail, as SPEC.md line 1520 asks. The
+//! implementation that makes it fail, as SPEC.md line 1525 asks. The
 //! decisive step of a row is the first operation of its history on a 4.0
 //! vault, after the setup controls. Today every row stops at `murk init --pq`
 //! and reports that it did not reach its decisive step.
@@ -36,6 +36,7 @@ use super::forge;
 use super::json::Json;
 use super::keys::{Member, SigningKey};
 use super::oracles::{self, Violations};
+use super::rows_branches::rule10_missing;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
@@ -402,7 +403,7 @@ fn own_pair(p: &mut Probe, w: &World, m: &str, me: &Member, what: &str) {
     }
 }
 
-/// What a refusal must leave alone (SPEC.md line 1503: "after every refusal,
+/// What a refusal must leave alone (SPEC.md line 1506: "after every refusal,
 /// the pin and the trust file are byte for byte unchanged"): the working vault
 /// file and every trust file of the machine.
 struct Held {
@@ -436,6 +437,27 @@ fn refused(p: &mut Probe, m: &Machine, held: &Held, ran: &Ran, what: &str, fragm
         p,
         format!("{what} leaves the pin and the trust file byte for byte as they were"),
         &oracles::p9_unchanged(&held.trust, &driver::trust_files(m), what),
+    );
+}
+
+/// A refusal of a vault that lists a removed key carries rule 10's message
+/// (SPEC.md line 1288, [`rule10_missing`] names what it lacks). With
+/// `or_rolled_back`, a refusal that says the vault is rolled back counts too:
+/// SPEC.md does not order that check against rule 10's, and a fork numbered
+/// below the marks of its machine meets both.
+fn rule10(p: &mut Probe, ran: &Ran, what: &str, or_rolled_back: bool) {
+    let missing = rule10_missing(&format!("{}\n{}", ran.stderr, ran.stdout));
+    let rolled_back = or_rolled_back && ran.says("rolled back");
+    p.target(
+        missing.is_empty() || rolled_back,
+        format!(
+            "{what} gives rule 10's message{} (missing: {missing:?})",
+            if or_rolled_back {
+                " or says the vault is rolled back"
+            } else {
+                ""
+            }
+        ),
     );
 }
 
@@ -639,7 +661,7 @@ impl Loss {
 
 // ── Property 1: Audience ──
 
-/// SPEC.md line 1522, property 1 (**Audience**): "In every reachable state
+/// SPEC.md line 1527, property 1 (**Audience**): "In every reachable state
 /// each current ciphertext opens for exactly its audience: the membership of
 /// its audience in that revision. No grant opens a wrap or the meta. No
 /// compliant write gives a non-member of `G` a key of `G`, except a key the
@@ -810,7 +832,7 @@ fn row_pq_p1_audience() {
 
 // ── Property 2: Removal ──
 
-/// SPEC.md line 1523, property 2 (**Removal**): "(a) No save made from a
+/// SPEC.md line 1528, property 2 (**Removal**): "(a) No save made from a
 /// state that has seen R's removal from an audience produces a ciphertext that
 /// R can open, by R's identity, by any key R made or held, or by key material
 /// R retained from before the removal. (b) No merged current vault holds a
@@ -845,20 +867,32 @@ fn row_pq_p1_audience() {
 /// `quiet` stays. Last, alice removes bob from `prod` alone and every later
 /// save is judged for `prod` with bob's retained keys (and for carol again).
 ///
+/// Straight after bob pulls the revoke (a fast-forward, before his machine
+/// has loaded the vault that removes carol), `murk salvage ORIG_HEAD` on his
+/// machine, with carol's typed pair, marks the shared and prod values she
+/// could read (SPEC.md lines 1412-1414), though her removal is only one the
+/// read-only load of the current vault computes and does not commit (line
+/// 1370): salvage records nothing.
+///
 /// Then, on alice's machine: she merges the removal into `stale`, which
 /// changed values only (clean, judged), and the merged fork loads and saves.
-/// `murk salvage` of `quiet` (signed by bob, listing carol, not loadable
-/// here) is refused with no pair, with a pair that is not bob's and with the
-/// wrong commit prefix typed; it is accepted with bob's typed pair (banner
-/// "for this run only") and with `--unattributed` (banner UNKNOWN); it shows
-/// what alice's key opens and neither bob's nor carol's private value, marks
-/// the shared and prod values it shows as owing rotation and offers only `murk
-/// add --salvaged-from` for them; every run leaves the vault file, the trust
+/// `murk salvage` runs on a terminal (SPEC.md line 1378: its commit-prefix
+/// question reads `/dev/tty`). Salvage of `quiet` (signed by bob, listing
+/// carol, not loadable here) is refused before its review with no pair and
+/// with a pair that is not bob's (alice's own signer, which counts as
+/// verified for her, line 1372, is refused by rule 3, line 1389), refused at
+/// the review question with the wrong commit prefix typed, and refused with no
+/// terminal at all; it is accepted with bob's typed pair (banner "for this
+/// run only") and with `--unattributed` (banner UNKNOWN); it shows what
+/// alice's key opens and neither bob's nor carol's private value, marks the
+/// shared and prod values it shows as owing rotation and offers only `murk add
+/// --salvaged-from` for them; every run leaves the vault file, the trust
 /// files, the refs and the objects as they were, and `quiet` still does not
 /// load. `murk add --salvaged-from` of a value from `stale` sets `revoked_at`;
-/// a plain `murk add` of another value and of the same value keeps it;
-/// `murk add --rotated` and `murk rotate` clear it. At the end `murk trust
-/// --re-add carol` makes the fork that lists her load again.
+/// a plain `murk add` of another value and of the same value keeps it; `murk
+/// add --rotated` and `murk rotate` clear it. At the end `murk trust --re-add
+/// carol` makes the fork that lists her load again. Every refusal of a fork
+/// that lists carol carries rule 10's message.
 ///
 /// Witness: [`oracles::p2_removal`] with the keys [`oracles::held_keys`]
 /// collected from every revision before the removal; the refusals of a
@@ -868,9 +902,11 @@ fn row_pq_p1_audience() {
 /// existing key to the remaining members instead of making a new key and a
 /// new epoch (or a keyed merge keeps the older side's wrap); the removal is
 /// recorded per branch (as 3.0 does), so a fork that lists carol loads on a
-/// branch other than the one that held the revoke; or `murk salvage` records
+/// branch other than the one that held the revoke; `murk salvage` records
 /// the typed pair or clears `revoked_at` when the value it adds equals the
-/// one the revision held.
+/// one the revision held; or `murk salvage` counts only the removals this
+/// machine has recorded, so that values a just-pulled removal's member could
+/// read go unmarked.
 #[test]
 fn row_pq_p2_removal() {
     check("PQ-P2-removal", |p| {
@@ -969,6 +1005,55 @@ fn row_pq_p2_removal() {
         w.fetch("alice")?;
         w.fetch("bob")?;
 
+        // murk salvage straight after pulling the revoke: bob's machine has
+        // not loaded the vault that removes carol, so her removal is one the
+        // read-only load of the current vault computes and does not commit,
+        // and the values she could read in ORIG_HEAD must still be marked
+        w.checkout("bob", "main")?;
+        w.pull("bob")?;
+        let carol_fp = carol.recipient_fp().to_string();
+        p.require(
+            !driver::pq_records(w.m("bob")).is_some_and(|r| r.counts_removed(&carol_fp)),
+            "control: bob's machine has not recorded carol's removal yet",
+        )?;
+        let pulled = w.git("bob", &["rev-parse", "ORIG_HEAD"])?;
+        let pulled_snap = Snapshot::of(&w, "bob")?;
+        let just_pulled = driver::salvage(
+            w.m("bob"),
+            "ORIG_HEAD",
+            &Evidence::Pair(carol.recipient_fp(), carol.signer_fp()),
+            short(&pulled)?,
+            false,
+            None,
+        );
+        p.note(format!(
+            "salvage of ORIG_HEAD after pulling the revoke: {}",
+            just_pulled.summary()
+        ));
+        p.target(
+            just_pulled.ok,
+            "salvage of ORIG_HEAD straight after pulling the revoke, with carol's typed pair, is accepted",
+        );
+        for name in ["DB", "STRIPE"] {
+            p.target(
+                just_pulled.stdout.lines().any(|line| {
+                    line.contains("--salvaged-from") && line.contains(&format!("'{name}'"))
+                }),
+                format!(
+                    "salvage of ORIG_HEAD straight after pulling the revoke marks {name}, which carol could read: the removal the read-only load computes counts"
+                ),
+            );
+        }
+        judge(
+            p,
+            "salvage after the pull wrote nothing: the removal is not recorded by it",
+            &pulled_snap.changed(&w, "bob"),
+        );
+        p.target(
+            !driver::pq_records(w.m("bob")).is_some_and(|r| r.counts_removed(&carol_fp)),
+            "bob's machine still records no removal of carol after the salvage",
+        );
+
         // A machine that recorded the removal loads and saves no vault that
         // lists carol, on any branch.
         p.target(
@@ -997,6 +1082,7 @@ fn row_pq_p2_removal() {
                 &format!("alice's load of {what}, which lists carol"),
                 None,
             );
+            rule10(p, &load, &format!("alice's load of {what}"), true);
             let save = driver::add(w.m("alice"), "NOPE", "no", None);
             refused(
                 p,
@@ -1136,30 +1222,70 @@ fn row_pq_p2_removal() {
         let salvage = |evidence: &Evidence, typed: &str, json: bool| {
             driver::salvage(w.m("alice"), "origin/quiet", evidence, typed, json, None)
         };
+        // the question the review asks, which only a refusal after the
+        // attribution reaches
+        let review = "Type the first 12 characters of commit";
+        let rule3 = [
+            "is verified on this machine for another recipient",
+            "One signing key never speaks for two recipients",
+        ];
         let refusals = [
             (
                 "with no verified pair and no evidence",
                 salvage(&Evidence::Verified, typed, true),
+                false,
+                &[][..],
             ),
             (
-                "with a pair that is not the signer's",
+                "with a signer verified for another recipient (alice's own pair)",
                 salvage(
                     &Evidence::Pair(bob.recipient_fp(), alice.signer_fp()),
                     typed,
                     true,
                 ),
+                false,
+                &rule3[..],
+            ),
+            (
+                "with another signer's pair for bob's recipient",
+                salvage(
+                    &Evidence::Pair(bob.recipient_fp(), carol.signer_fp()),
+                    typed,
+                    true,
+                ),
+                false,
+                &[][..],
             ),
             (
                 "with the wrong commit prefix typed at the review question",
                 salvage(&Evidence::Unattributed, &"x".repeat(12), true),
+                true,
+                &[][..],
             ),
         ];
-        for (what, ran) in &refusals {
+        for (what, ran, at_review, fragments) in &refusals {
             p.note(format!("salvage {what}: {}", ran.summary()));
             p.target(
                 ran.refused() && !ran.stdout.contains("db-1"),
                 format!("salvage {what} is refused and shows no value"),
             );
+            p.target(
+                ran.says(review) == *at_review,
+                format!(
+                    "salvage {what} is refused {}",
+                    if *at_review {
+                        "at the review question, after the attribution and the banner"
+                    } else {
+                        "by the attribution, before any banner or question"
+                    }
+                ),
+            );
+            for fragment in *fragments {
+                p.target(
+                    ran.says(fragment),
+                    format!("salvage {what} says {fragment:?}"),
+                );
+            }
             judge(
                 p,
                 format!("salvage {what} wrote nothing"),
@@ -1198,6 +1324,25 @@ fn row_pq_p2_removal() {
                 &snap.changed(&w, "alice"),
             );
         }
+        // a terminal is needed: the commit prefix is never read from stdin
+        let piped = driver::salvage_no_terminal(
+            w.m("alice"),
+            "origin/quiet",
+            &Evidence::Unattributed,
+            typed,
+            true,
+            None,
+        );
+        p.note(format!("salvage with no terminal: {}", piped.summary()));
+        p.target(
+            piped.refused() && !piped.stdout.contains("db-1"),
+            "salvage with no terminal is refused and shows no value, though the same run on a terminal is accepted: it never runs unattended",
+        );
+        judge(
+            p,
+            "salvage with no terminal wrote nothing",
+            &snap.changed(&w, "alice"),
+        );
         let text = salvage(&Evidence::Unattributed, typed, false);
         p.target(
             text.says("rotate it at its source"),
@@ -1292,7 +1437,7 @@ fn row_pq_p2_removal() {
 
 // ── Property 3: Addition ──
 
-/// SPEC.md line 1524, property 3 (**Addition**): "An identity added at epoch
+/// SPEC.md line 1529, property 3 (**Addition**): "An identity added at epoch
 /// E opens nothing of an earlier epoch of that audience."
 ///
 /// A team of two with a group that has been rotated once, values in `shared`
@@ -1427,7 +1572,7 @@ fn row_pq_p3_addition() {
 
 // ── Property 4: Pairs ──
 
-/// SPEC.md line 1525, property 4 (**Pairs**): "A pinned pair is never
+/// SPEC.md line 1530, property 4 (**Pairs**): "A pinned pair is never
 /// replaced while it counts, and the pair of a removed member stays recorded.
 /// A dropped entry of a current member is recorded again only through `murk
 /// trust`, an out-of-band check on this machine, or a believed entry in a
@@ -1622,7 +1767,7 @@ fn row_pq_p4_pairs() {
 
 // ── Property 5: Vouching ──
 
-/// SPEC.md line 1526, property 5 (**Vouching**): "A signature counts only
+/// SPEC.md line 1531, property 5 (**Vouching**): "A signature counts only
 /// through an entry that counts by the 3.0 vouching rule ... A signed write
 /// (save or keyed merge) publishes only entries its machine confirmed
 /// independently, plus its own, and from a fresh trust file only its own.
@@ -1863,7 +2008,7 @@ fn row_pq_p5_vouching() {
 
 // ── Property 6: Liveness ──
 
-/// SPEC.md line 1527, property 6 (**Liveness**): "When only provenance is
+/// SPEC.md line 1532, property 6 (**Liveness**): "When only provenance is
 /// missing, a vault signed by a trusted signer whose pair is pinned loads on
 /// every machine, whatever other entries the vault holds. Structural refusals
 /// (rule 3, rollback, the format rules) still refuse. Revoke then re-authorize
@@ -2174,7 +2319,7 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
     Vault4::parse(bytes).ok()?.envelope(aud).map(|(e, _)| e)
 }
 
-/// SPEC.md line 1528, property 7 (**Merge**): "Every value in every result is
+/// SPEC.md line 1533, property 7 (**Merge**): "Every value in every result is
 /// under its audience's merged epoch. Every dropped value is a named conflict.
 /// An add-only re-seal happens only after a three-way comparison shows a
 /// one-sided change. A keyless merge exits 0 only with ours' signed view and
@@ -2479,7 +2624,7 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
 
 // ── Property 8: Signatures ──
 
-/// SPEC.md line 1529, property 8 (**Signatures**): "Unsigned, stripped,
+/// SPEC.md line 1534, property 8 (**Signatures**): "Unsigned, stripped,
 /// wrong-view, wrong-context and cross-purpose signatures are refused
 /// everywhere. `murk trust` never re-signs a 4.0 vault."
 ///
@@ -2623,7 +2768,7 @@ fn only_published(
     Ok(())
 }
 
-/// SPEC.md line 1530, property 9 (**Trust records**): "History loads and
+/// SPEC.md line 1535, property 9 (**Trust records**): "History loads and
 /// loads under `MURK_TRUSTED_SIGNERS` write no entry and no epoch. For a 4.0
 /// vault every trust fact is in one trust file, written by atomic replace, so
 /// every crash leaves the old or the new file. A removal made by this
@@ -2631,13 +2776,15 @@ fn only_published(
 /// survives a stop at every point of the save, in this worktree and in any
 /// other worktree that runs next: from the first load after the vault
 /// rename, a stale fork listing the key is refused on that branch. A pending
-/// removal is discarded only by the save that wrote it, on seeing its own
-/// rename fail; every read counts it as committed, whatever the bytes at the
-/// path and whether or not the read can write, and only a write with the
-/// lock completes it. Two vault files with one vault id are refused outright
-/// whenever either file or either path's records are 4.0. At the counter
-/// limit a 4.0 vault is never unlocked by resetting marks, and no recovery
-/// drops a removal. Every 4.0 write takes the pin lock and needs a writable
+/// removal is discarded only by the running save that wrote it, on seeing its
+/// own rename fail; one left by a save that stopped first counts; every read
+/// counts it as committed, whatever the bytes at the path and whether or not
+/// the read can write, and only a write with the lock completes it. Two vault
+/// files with one vault id are refused outright whenever either file or
+/// either path's records are 4.0. At the counter limit a 4.0 vault is never
+/// unlocked by resetting marks, and the counter-limit path drops no removal.
+/// The loss recovery of rule 7 is the one path that starts from no records, as
+/// its message says. Every 4.0 write takes the pin lock and needs a writable
 /// trust file; none is lockless. A lost or unreadable trust file refuses
 /// keyed operator loads, `MURK_TRUSTED_SIGNERS` loads, saves, merges and
 /// `murk trust` until the recovery, never loads silently; grant loads and
@@ -2672,7 +2819,9 @@ fn only_published(
 ///    under `MURK_TRUSTED_SIGNERS`. After a stop that left the new vault at
 ///    the path, the next save (a write with the lock) records the removal and
 ///    clears the pending record. The records hold nothing of an unpublished
-///    vault.
+///    vault. Whatever the stop, `murk trust --re-add` then clears the pending
+///    or committed removal, and every refusal of a vault that lists carol
+///    carries rule 10's message.
 /// 3. *Writes need the lock.* With a read-only pin directory and under
 ///    `MURK_NO_SIGNER_PIN`, a save, a grant write, a revoke and a keyed merge
 ///    are refused with nothing written, and a load under `MURK_NO_SIGNER_PIN`
@@ -2696,9 +2845,9 @@ fn only_published(
 ///    the pin does not help.
 ///
 /// Not run here, for the tested-refusal rows own them: the discard of a
-/// pending removal by the save that wrote it, on seeing its own rename fail,
-/// a group deleted by a non-member, a keyless 3.x pin and the retirement
-/// records of an older murk.
+/// pending removal by the running save that wrote it, on seeing its own
+/// rename fail, a group deleted by a non-member, a keyless 3.x pin and the
+/// retirement records of an older murk.
 ///
 /// Witness: [`oracles::p9_unchanged`] on each load that must not record and
 /// after every refusal, [`oracles::p9_from_published`] on every machine's
@@ -2894,6 +3043,8 @@ fn stops(p: &mut Probe) -> Result<(), String> {
             StopAt::PendingRemoval | StopAt::BeforeRename => (true, false, false),
             StopAt::Rename => (true, false, true),
             StopAt::PqJson | StopAt::Pin => (false, true, true),
+            // the atomic-replace points are the trust-file rows' scenes
+            StopAt::TmpWritten(_) | StopAt::Renamed(_) | StopAt::RecoveryKept => continue,
         };
         let records = driver::pq_records_checked(t.m("alice"));
         p.target(
@@ -2928,6 +3079,12 @@ fn stops(p: &mut Probe) -> Result<(), String> {
             first.refused(),
             format!("{label}: the first read, in another worktree, refuses the stale fork that lists carol"),
         );
+        rule10(
+            p,
+            &first,
+            &format!("{label}: the first read, in another worktree"),
+            true,
+        );
         // every read counts the removal as committed, whatever the bytes at
         // the path and whether or not the read can write
         let mut reads = vec![
@@ -2950,6 +3107,9 @@ fn stops(p: &mut Probe) -> Result<(), String> {
                     }
                 ),
             );
+            if !renamed {
+                rule10(p, ran, &format!("{label}: {what} of the old vault"), true);
+            }
         }
         judge(
             p,
@@ -2968,6 +3128,12 @@ fn stops(p: &mut Probe) -> Result<(), String> {
             format!(
                 "{label}: the old bytes at the path (a restore) are refused, for carol was removed"
             ),
+        );
+        rule10(
+            p,
+            &stale,
+            &format!("{label}: the old bytes at the path"),
+            true,
         );
         let in_ci = driver::load_trusting(t.m("alice"), &[a.pair_entry()]);
         p.target(
@@ -3011,6 +3177,22 @@ fn stops(p: &mut Probe) -> Result<(), String> {
                 &format!("{label}: alice's trust files after the next write"),
             );
         }
+
+        // a deliberate re-add clears the removal, whether it is pending or
+        // committed
+        let re_add = driver::trust_re_add(t.m("alice"), &carol_fp);
+        p.note(format!(
+            "{label}: murk trust --re-add: {}",
+            re_add.summary()
+        ));
+        p.target(
+            re_add.ok,
+            format!("{label}: `murk trust --re-add` of carol succeeds"),
+        );
+        p.target(
+            !driver::pq_records(t.m("alice")).is_some_and(|r| r.counts_removed(&carol_fp)),
+            format!("{label}: after `murk trust --re-add` the trust file holds neither a removal nor a pending removal of carol"),
+        );
     }
     Ok(())
 }
@@ -3177,6 +3359,10 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
                 && recovery.says(&alice.signer_fp().to_string()),
             format!("the recovery from {cause} shows the signer's full pair"),
         );
+        p.target(
+            refusals[0].1.says("trusts it again from scratch"),
+            format!("the refusal with {cause} says that the recovery trusts the vault again from scratch, the one path that starts from no records"),
+        );
         if let Some(bytes) = damaged {
             p.target(
                 driver::bad_files(bob)
@@ -3190,7 +3376,7 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
         p.target(
             driver::pq_records_checked(bob)
                 .is_some_and(|r| r.is_ok_and(|r| r.removed.is_empty() && !r.pairs.is_empty())),
-            format!("the new trust file reads by the grammar and holds nothing of the old one: carol's removal went with {cause}"),
+            format!("the new trust file reads by the grammar and holds nothing of the old one: carol's removal went with {cause}, for the recovery starts from no records"),
         );
         p.target(
             driver::load(bob).ok,
@@ -3315,8 +3501,12 @@ fn kinds_and_collisions(p: &mut Probe) -> Result<(), String> {
         p.note(format!("{what}: {}", ran.summary()));
         p.target(ran.refused(), format!("{what} is refused"));
         p.target(
-            ran.says("murk init --pq"),
+            ran.says("murk init --pq") && ran.says("a post-quantum vault is a new vault"),
             format!("{what} says to make a new vault with `murk init --pq`"),
+        );
+        p.target(
+            ran.says("this machine's records show the id as 3.x"),
+            format!("{what} says this machine's records show the id as 3.x"),
         );
         p.target(
             fs::read(&path).ok().as_deref() == Some(file.as_slice())
@@ -3398,7 +3588,7 @@ fn counter_limit(p: &mut Probe) -> Result<(), String> {
         after
             .as_ref()
             .is_some_and(|r| r.removed.contains(&carol_fp)),
-        "no recovery drops a removal: carol's removal is still recorded",
+        "the counter-limit path drops no removal: carol's removal is still recorded",
     );
     w.checkout("alice", "main")?;
     let held = Held::of(alice);
@@ -3434,7 +3624,7 @@ fn counter_limit(p: &mut Probe) -> Result<(), String> {
 
 // ── Property 10: Validation ──
 
-/// SPEC.md line 1531, property 10 (**Validation**): "Live references are
+/// SPEC.md line 1536, property 10 (**Validation**): "Live references are
 /// current recipients, and historical references are checked by type only. A
 /// grant revoke publishes and reloads, and its tombstone still refuses a stale
 /// live grant."
@@ -3581,7 +3771,7 @@ fn row_pq_p10_validation() {
 
 // ── Property 11: Post-quantum ──
 
-/// SPEC.md line 1532, property 11 (**Post-quantum**): "Every stored age file
+/// SPEC.md line 1537, property 11 (**Post-quantum**): "Every stored age file
 /// has only `mlkem768x25519` stanzas besides one GREASE stanza at most, with a
 /// stanza count equal to its audience size, on load and before publish."
 ///
@@ -3823,7 +4013,7 @@ fn fatten(v: &mut Vault4, who: &Member, target: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// SPEC.md line 1533, property 12 (**Size**): "No write of a 4.0 file by this
+/// SPEC.md line 1538, property 12 (**Size**): "No write of a 4.0 file by this
 /// release (save, keyed merge, keyless merge, conflicted merge, grant writes)
 /// publishes a file over 8 MiB."
 ///

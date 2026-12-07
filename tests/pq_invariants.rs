@@ -86,6 +86,8 @@ mod rows_trustfile;
 mod selfcheck;
 #[path = "pq_invariants/strict.rs"]
 mod strict;
+#[path = "pq_invariants/terminal.rs"]
+mod terminal;
 #[path = "pq_invariants/vault4.rs"]
 mod vault4;
 #[path = "pq_invariants/world.rs"]

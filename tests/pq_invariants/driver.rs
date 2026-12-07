@@ -42,6 +42,7 @@ use std::process::Output;
 use super::keys::Fp;
 use crate::common::machines::Machine;
 use crate::common::murk_bin;
+use crate::terminal;
 
 /// The bundle line prefix `murk init --pq` prints.
 pub const BUNDLE_LINE: &str = "murk-bundle-pq1 ";
@@ -50,8 +51,8 @@ pub const STOP_VAR: &str = "MURK_TEST_STOP_AFTER";
 /// The exit status of a save the stop hook stopped.
 pub const STOP_STATUS: i32 = 86;
 
-/// The publish points of a save (SPEC.md, Test hook for interrupted saves).
-/// The stop hook stops the save right after the named step.
+/// The stop points of the test hook (SPEC.md, Test hook for interrupted
+/// saves). The hook stops the command right after the named step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopAt {
     /// Rule 12 step 1: the trust file with the pending removal.
@@ -64,6 +65,63 @@ pub enum StopAt {
     PqJson,
     /// Step 4: the pin marker.
     Pin,
+    /// `<point>.tmp-written`: an atomic replace of the trust file with its
+    /// temporary file written and fsynced, before the rename.
+    TmpWritten(Replace),
+    /// `<point>.renamed`: an atomic replace renamed, before the directory
+    /// fsync.
+    Renamed(Replace),
+    /// `recovery-kept`: rule 7's recovery with the old bytes kept at
+    /// `.bad-…` and the directory fsynced, before the new trust file.
+    RecoveryKept,
+}
+
+/// The atomic replaces of the trust file the hook names (`<point>` of
+/// `<point>.tmp-written` and `<point>.renamed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replace {
+    /// The replace that completes at `pending-removal`.
+    PendingRemoval,
+    /// The replace that completes at `pq-json`.
+    PqJson,
+    /// `murk trust`'s replace, a recovery's included.
+    Trust,
+    /// A current load's.
+    Load,
+    /// A keyed merge's.
+    Merge,
+    /// `murk trust --unverify`'s.
+    Unverify,
+    /// `murk trust --re-add`'s.
+    ReAdd,
+    /// A grant revoke's.
+    GrantRevoke,
+}
+
+impl Replace {
+    pub const ALL: [Self; 8] = [
+        Self::PendingRemoval,
+        Self::PqJson,
+        Self::Trust,
+        Self::Load,
+        Self::Merge,
+        Self::Unverify,
+        Self::ReAdd,
+        Self::GrantRevoke,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PendingRemoval => "pending-removal",
+            Self::PqJson => "pq-json",
+            Self::Trust => "trust",
+            Self::Load => "load",
+            Self::Merge => "merge",
+            Self::Unverify => "unverify",
+            Self::ReAdd => "re-add",
+            Self::GrantRevoke => "grant-revoke",
+        }
+    }
 }
 
 impl StopAt {
@@ -72,13 +130,24 @@ impl StopAt {
     /// 12's states).
     pub const ALL: [Self; 4] = [Self::PendingRemoval, Self::Rename, Self::PqJson, Self::Pin];
 
-    pub fn name(self) -> &'static str {
+    /// The points inside the atomic replaces of a save that removes a key.
+    pub const REPLACES: [Self; 4] = [
+        Self::TmpWritten(Replace::PendingRemoval),
+        Self::Renamed(Replace::PendingRemoval),
+        Self::TmpWritten(Replace::PqJson),
+        Self::Renamed(Replace::PqJson),
+    ];
+
+    pub fn name(self) -> String {
         match self {
-            Self::PendingRemoval => "pending-removal",
-            Self::BeforeRename => "before-rename",
-            Self::Rename => "rename",
-            Self::PqJson => "pq-json",
-            Self::Pin => "pin",
+            Self::PendingRemoval => "pending-removal".into(),
+            Self::BeforeRename => "before-rename".into(),
+            Self::Rename => "rename".into(),
+            Self::PqJson => "pq-json".into(),
+            Self::Pin => "pin".into(),
+            Self::TmpWritten(r) => format!("{}.tmp-written", r.name()),
+            Self::Renamed(r) => format!("{}.renamed", r.name()),
+            Self::RecoveryKept => "recovery-kept".into(),
         }
     }
 }
@@ -86,7 +155,8 @@ impl StopAt {
 /// How a command that checks a pair out of band is answered.
 #[derive(Clone, Debug)]
 pub enum Confirm {
-    /// The interactive check, answered yes on stdin for every pair shown.
+    /// The interactive check, answered yes at the terminal for every pair
+    /// shown.
     Interactive,
     /// The interactive check, answered no.
     Decline,
@@ -232,14 +302,18 @@ pub fn init_pq(m: &Machine) -> Ran {
 }
 
 /// The answers to the interactive check: yes for every pair it shows.
-fn yes_answers() -> String {
-    "y\n".repeat(16)
+fn yes_answers() -> Vec<String> {
+    vec!["y".to_string(); 16]
 }
 
+/// `args` answered as `confirm` says. Every verification question reads
+/// the terminal, never stdin (SPEC.md line 1376), so an answered check runs
+/// on a pseudo-terminal: its stdout is the command's, its stderr everything
+/// the terminal showed.
 fn with_confirm(m: &Machine, mut args: Vec<String>, confirm: &Confirm) -> Ran {
-    let stdin = match confirm {
+    let answers = match confirm {
         Confirm::Interactive => Some(yes_answers()),
-        Confirm::Decline => Some("n\n".to_string()),
+        Confirm::Decline => Some(vec!["n".to_string()]),
         Confirm::Yes => {
             args.push("--yes".into());
             None
@@ -257,10 +331,12 @@ fn with_confirm(m: &Machine, mut args: Vec<String>, confirm: &Confirm) -> Ran {
             Some(yes_answers())
         }
     };
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match stdin {
-        Some(input) => murk_in(m, &refs, &input),
-        None => murk(m, &refs),
+    match answers {
+        Some(answers) => terminal::on_terminal(m, &args, &[], &answers, true),
+        None => {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            murk(m, &refs)
+        }
     }
 }
 
@@ -329,8 +405,15 @@ pub fn revoke_stopped(m: &Machine, who: &str, at: StopAt) -> Ran {
     murk_env(
         m,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        &[(STOP_VAR, at.name())],
+        &[(STOP_VAR, &at.name())],
     )
+}
+
+/// `murk args` on `m` with the stop hook set to `at`: any command that
+/// writes the trust file (a load, `murk trust`, a recovery, a keyed merge,
+/// `--unverify`, `--re-add`, a grant revoke) stopped at one of its points.
+pub fn murk_stopped(m: &Machine, args: &[&str], at: StopAt) -> Ran {
+    murk_env(m, args, &[(STOP_VAR, &at.name())])
 }
 
 /// Make `file` immutable (or writable again) with the platform's own flag:
@@ -371,7 +454,7 @@ pub fn authorize_failing_rename(
         }
         return Ok((ran, "an immutable vault file"));
     }
-    let ran = murk_env(m, &args, &[(STOP_VAR, StopAt::BeforeRename.name())]);
+    let ran = murk_env(m, &args, &[(STOP_VAR, &StopAt::BeforeRename.name())]);
     if let Ok(dir) = fs::read_dir(&m.dir) {
         for entry in dir.flatten() {
             if entry.file_name().to_string_lossy().starts_with(".tmp") {
@@ -548,10 +631,11 @@ fn evidence_args(m: &Machine, e: &Evidence) -> Result<Vec<String>, String> {
     })
 }
 
-/// `murk salvage REV` with `evidence`, typing `prefix` (normally the first 12
-/// characters of the resolved commit) at the review question. `json` adds
+/// `murk salvage REV` with `evidence` and no terminal, `prefix` (normally
+/// the first 12 characters of the resolved commit) piped on stdin, which
+/// never answers it: salvage refuses here (SPEC.md line 1376). `json` adds
 /// `--json`; `vault` adds `--vault`.
-pub fn salvage(
+pub fn salvage_no_terminal(
     m: &Machine,
     rev: &str,
     evidence: &Evidence,
@@ -631,9 +715,9 @@ pub fn doctor(m: &Machine) -> Ran {
     murk(m, &["doctor"])
 }
 
-/// `murk trust --unverify <recipient fp>`, answering the shown pair `yes` or
-/// not.
-pub fn trust_unverify(m: &Machine, recipient: &Fp, yes: bool) -> Ran {
+/// `murk trust --unverify <recipient fp>` with no terminal, `yes` piped:
+/// refused, since piped stdin never answers a verification question.
+pub fn trust_unverify_no_terminal(m: &Machine, recipient: &Fp, yes: bool) -> Ran {
     murk_in(
         m,
         &["trust", "--unverify", &recipient.to_string()],
@@ -641,10 +725,40 @@ pub fn trust_unverify(m: &Machine, recipient: &Fp, yes: bool) -> Ran {
     )
 }
 
-/// An interactive `murk trust`: the trust question answered yes, then the
-/// verification question answered `verify`.
-pub fn trust_interactive(m: &Machine, verify: bool) -> Ran {
+/// `murk trust` with no terminal, both answers piped: the trust question
+/// reads stdin as in 3.0, the verification question is not asked.
+pub fn trust_no_terminal(m: &Machine, verify: bool) -> Ran {
     murk_in(m, &["trust"], if verify { "y\ny\n" } else { "y\nn\n" })
+}
+
+/// `murk salvage REV` on a terminal, where its questions are asked: the
+/// bundle comparison (when `evidence` is a bundle) and then `prefix` typed
+/// at the commit-prefix question. With `json`, stdout is the command's and
+/// stderr the screen.
+pub fn salvage(
+    m: &Machine,
+    rev: &str,
+    evidence: &Evidence,
+    prefix: &str,
+    json: bool,
+    vault: Option<&str>,
+) -> Ran {
+    terminal::salvage_tty(m, rev, evidence, prefix, json, vault, &[])
+}
+
+/// `murk trust --unverify <recipient fp>` on a terminal, the shown pair
+/// answered `yes` or not.
+pub fn trust_unverify(m: &Machine, recipient: &Fp, yes: bool) -> Ran {
+    terminal::trust_unverify_tty(m, &recipient.to_string(), yes)
+}
+
+/// `murk trust` on a terminal: the trust question answered yes, then the
+/// verification question answered `verify`. stdout is the command's,
+/// stderr the screen.
+pub fn trust_interactive(m: &Machine, verify: bool) -> Ran {
+    let args = vec!["trust".to_string()];
+    let answers = ["y", if verify { "y" } else { "n" }].map(String::from);
+    terminal::on_terminal(m, &args, &[], &answers, true)
 }
 
 /// `murk trust --yes --shares-identity-with OTHER`.

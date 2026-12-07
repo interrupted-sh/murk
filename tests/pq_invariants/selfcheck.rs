@@ -5,7 +5,7 @@
 //! every build, needs no 4.0 murk, and fails on the harness's earlier
 //! encoder or reader, so the oracles and forgeries follow the SPEC bytes.
 
-use super::driver::PqRecords;
+use super::driver::{PqRecords, Replace, StopAt};
 use super::json::Json;
 use super::keys;
 use super::strict;
@@ -366,4 +366,41 @@ fn huge_length_fields_do_not_overflow() {
     body.extend([0u8; 64]);
     let line = format!("{}{}", keys::BUNDLE_PREFIX, vault4::b64(&body));
     assert!(keys::parse_bundle(&line).is_none());
+}
+
+/// The stop hook's point names are the SPEC's, so a row that stops a
+/// command at one reaches that step and not a name murk never reads.
+#[test]
+fn stop_points_are_the_spec_names() {
+    let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SPEC.md"))
+        .unwrap_or_default();
+    let hook = spec
+        .split("### Test hook for interrupted saves")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .unwrap_or_default();
+    assert!(!hook.is_empty(), "SPEC.md has the test hook section");
+    let mut points: Vec<StopAt> = StopAt::ALL.to_vec();
+    points.extend([StopAt::BeforeRename, StopAt::RecoveryKept]);
+    for r in Replace::ALL {
+        points.extend([StopAt::TmpWritten(r), StopAt::Renamed(r)]);
+    }
+    for at in points {
+        let name = at.name();
+        let (point, stage) = name.split_once('.').unwrap_or((name.as_str(), ""));
+        assert!(
+            hook.contains(&format!("`{point}`")),
+            "{name}: `{point}` is a point of the test hook"
+        );
+        if !stage.is_empty() {
+            assert!(
+                hook.contains(&format!("`<point>.{stage}`")),
+                "{name}: `<point>.{stage}` is a stage of the test hook"
+            );
+        }
+    }
+    assert_eq!(
+        StopAt::TmpWritten(Replace::PqJson).name(),
+        "pq-json.tmp-written"
+    );
 }

@@ -1251,7 +1251,7 @@ fn legacy_trust_files(home: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// SPEC.md line 1486, **Kinds and versions**: "A 3.x file at a vault id this
+/// SPEC.md line 1489, **Kinds and versions**: "A 3.x file at a vault id this
 /// machine knows as 4.0 is refused, and `murk trust` refuses it." Rule 6 (line
 /// 1273): "A 2.x or 3.x file at a vault id this machine knows as 4.0 is refused
 /// as a downgrade: 'P is a 3.x vault, but this machine accepted vault ID as a
@@ -1263,15 +1263,20 @@ fn legacy_trust_files(home: &Path) -> BTreeMap<String, Vec<u8>> {
 /// 4.0 vault, so his trust file names its id as 4.0 and his pin carries the
 /// marker. A 3.x vault made by murk with a legacy key, given that id and a
 /// generation above his mark, MAC and signature in order, is put in place. The
-/// decisive step is his load of it, and `murk trust`, once with the trust file
-/// and the marker and once with the trust file alone (his pin deleted). Each is
-/// refused with the downgrade message (a post-quantum (4.0) vault accepted at
-/// that id, "Refusing a downgrade"), leaves the vault file and every file of
-/// the pin directory as it was, and the load is still refused afterwards.
+/// decisive step is his load of it, and `murk trust`, in three states of his
+/// records: the trust file and the marker; the trust file alone (his pin
+/// deleted); and the marker alone (the pin back, the trust file deleted). Each
+/// is refused with the downgrade message (a post-quantum (4.0) vault accepted
+/// at that id, "Refusing a downgrade"), leaves the vault file and every file
+/// of the pin directory as it was, and the load is still refused afterwards.
+/// With the marker alone the trust file is lost, but rule 6 "runs before the
+/// loss rule of rule 7" (line 1273, *Order of checks*): the refusal is the
+/// downgrade, not the loss message, and `murk trust` "never accepts it".
 ///
 /// Mutant: skip the comparison of the file's kind with the kind recorded for
-/// its vault id in the load and in `murk trust`, or take the kind from the pin
-/// alone.
+/// its vault id in the load and in `murk trust`, take the kind from the pin
+/// alone, or run the loss rule before rule 6 for a marker whose trust file is
+/// lost.
 #[test]
 fn row_pq_t_kinds_downgrade() {
     check("PQ-T-kinds:downgrade", |p| {
@@ -1293,11 +1298,24 @@ fn row_pq_t_kinds_downgrade() {
             "the file at the id is a 3.x vault",
         )?;
         w.put("bob", &legacy)?;
+        let pin_path = driver::pin_file(bob).ok_or("bob has a pin")?;
+        let pq_path = driver::pq_file(bob).ok_or("bob has a trust file")?;
+        let pin_bytes = fs::read(&pin_path).map_err(|e| e.to_string())?;
 
-        for evidence in ["the trust file and the marker", "the trust file alone"] {
-            if evidence == "the trust file alone" {
-                let pin = driver::pin_file(bob).ok_or("bob has a pin")?;
-                fs::remove_file(pin).map_err(|e| e.to_string())?;
+        for evidence in [
+            "the trust file and the marker",
+            "the trust file alone",
+            "the marker alone",
+        ] {
+            match evidence {
+                "the trust file alone" => {
+                    fs::remove_file(&pin_path).map_err(|e| e.to_string())?;
+                }
+                "the marker alone" => {
+                    fs::write(&pin_path, &pin_bytes).map_err(|e| e.to_string())?;
+                    fs::remove_file(&pq_path).map_err(|e| e.to_string())?;
+                }
+                _ => {}
             }
             let before = Snap::of(bob);
             p.reached();
@@ -1306,10 +1324,18 @@ fn row_pq_t_kinds_downgrade() {
             refuses(p, &what, &load, &before, bob);
             says(p, &what, &load, "refusing a downgrade");
             says(p, &what, &load, "post-quantum (4.0)");
+            p.target(
+                !load.says("missing or cannot be read"),
+                format!("{what} is not the loss message: rule 6 runs first"),
+            );
             let trust = driver::trust(bob);
             let what = format!("`murk trust` of the 3.x file at the 4.0 vault's id ({evidence})");
             refuses(p, &what, &trust, &before, bob);
             says(p, &what, &trust, "refusing a downgrade");
+            p.target(
+                !trust.says("missing or cannot be read"),
+                format!("{what} is not the loss message: rule 6 runs first"),
+            );
             p.target(
                 driver::load(bob).refused(),
                 format!("the load is still refused after `murk trust` ({evidence})"),
@@ -1319,24 +1345,34 @@ fn row_pq_t_kinds_downgrade() {
     });
 }
 
-/// SPEC.md line 1486, **Kinds and versions**: "A 4.0 file at an id this machine
+/// SPEC.md line 1489, **Kinds and versions**: "A 4.0 file at an id this machine
 /// knows as 3.x is refused, and `murk trust` refuses it too, with the message
 /// naming `murk init --pq`." Rule 6 (line 1273): "A 4.0 file at a vault id this
 /// machine knows as 3.x is refused: 'P is a post-quantum (4.0) vault, but this
 /// machine accepted vault ID as a 3.x vault. A post-quantum vault is a new
-/// vault: create one with `murk init --pq`'. `murk trust` refuses both, with the
-/// same messages. … It is known as 3.x when the pin names it without the marker
-/// and no trust file names it." A legacy machine (its own `HOME`, a 3.x vault
-/// made by `murk init`) loaded its vault, so its pin names the id with no
-/// marker and no trust file names it. alice's 4.0 vault, given that id and the
-/// vault's name and signed again by alice, is put over it. The decisive step is
-/// the load and `murk trust`: both are refused, leave the file and the trust
-/// files as they were, and say that this is a post-quantum (4.0) vault, that
-/// the machine accepted the id as a 3.x vault, and that a post-quantum vault is
-/// made with `murk init --pq`.
+/// vault: create one with `murk init --pq`. This machine's records show the id
+/// as 3.x: either the vault really was 3.x here, or its post-quantum trust file
+/// was lost or damaged next to an old pin. Delete the pin (F) and run `murk
+/// trust` only if you know from another source that this vault id is
+/// post-quantum; otherwise deleting it would let a post-quantum file replace a
+/// 3.x vault on this machine'. `murk trust` refuses both, with the same
+/// messages. … It is known as 3.x when the pin names it without the marker and
+/// no trust file names it." A legacy machine (its own `HOME`, a 3.x vault made
+/// by `murk init`) loaded its vault, so its pin names the id with no marker and
+/// no trust file names it. alice's 4.0 vault, given that id and the vault's
+/// name and signed again by alice, is put over it. The decisive step is the
+/// load and `murk trust`: both are refused, leave the file and the trust files
+/// as they were, and give the whole message: this is a post-quantum (4.0)
+/// vault, the machine accepted the id as a 3.x vault, a post-quantum vault is
+/// made with `murk init --pq`, the records show the id as 3.x (the vault really
+/// was 3.x here, or its trust file was lost or damaged next to an old pin), the
+/// pin to delete is named (its file name), and deleting it needs another source
+/// that says the id is post-quantum, since it would let a post-quantum file
+/// replace a 3.x vault on this machine.
 ///
 /// Mutant: skip the comparison of the file's kind with the kind recorded for
-/// its vault id in the load and in `murk trust`.
+/// its vault id in the load and in `murk trust`, or leave the sentences about
+/// the records and the pin out of the message.
 #[test]
 fn row_pq_t_kinds_other_vault() {
     check("PQ-T-kinds:other-vault", |p| {
@@ -1357,20 +1393,24 @@ fn row_pq_t_kinds_other_vault() {
         .filter(|id| !id.is_empty())
         .ok_or("the 3.x vault has an id")?;
         let records = legacy_trust_files(dir.path());
-        let names_id_without_marker = records.iter().any(|(name, bytes)| {
-            driver::trust_file_kind(name) == "pin"
-                && serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|pin| {
-                    pin["vault_id"].as_str() == Some(legacy_id.as_str())
-                        && !pin["ever_trusted"].as_array().is_some_and(|keys| {
-                            keys.iter()
-                                .any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:")))
-                        })
-                })
-        });
+        let pin_name = records
+            .iter()
+            .find(|(name, bytes)| {
+                driver::trust_file_kind(name) == "pin"
+                    && serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|pin| {
+                        pin["vault_id"].as_str() == Some(legacy_id.as_str())
+                            && !pin["ever_trusted"].as_array().is_some_and(|keys| {
+                                keys.iter()
+                                    .any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:")))
+                            })
+                    })
+            })
+            .map(|(name, _)| name.clone());
         p.require(
-            names_id_without_marker && !records.keys().any(|n| n.ends_with(".pq.json")),
+            pin_name.is_some() && !records.keys().any(|n| n.ends_with(".pq.json")),
             "the legacy machine's pin names the id with no marker and no trust file names it: it knows the id as 3.x",
         )?;
+        let pin_name = pin_name.unwrap_or_default();
         let mut v = w.vault("alice")?;
         v.json.set("vault_id", Json::str(legacy_id));
         v.json.set("vault_name", Json::str("test.murk"));
@@ -1391,14 +1431,6 @@ fn row_pq_t_kinds_other_vault() {
         p.reached();
         let load = legacy_run(dir.path(), &secret, &args);
         held(p, "a load of the 4.0 file at the 3.x vault's id", &load);
-        for fragment in ["post-quantum (4.0) vault", "murk init --pq"] {
-            says(
-                p,
-                "the load of the 4.0 file at the 3.x vault's id",
-                &load,
-                fragment,
-            );
-        }
         let trusted = legacy_run(
             dir.path(),
             &secret,
@@ -1409,17 +1441,33 @@ fn row_pq_t_kinds_other_vault() {
             "`murk trust` of the 4.0 file at the 3.x vault's id",
             &trusted,
         );
-        says(
-            p,
-            "`murk trust` of the 4.0 file at the 3.x vault's id",
-            &trusted,
+        let message = [
+            "post-quantum (4.0) vault",
+            "as a 3.x vault",
             "murk init --pq",
-        );
+            "records show the id as 3.x",
+            "either the vault really was 3.x here",
+            "lost or damaged next to an old pin",
+            "delete the pin",
+            "only if you know from another source that this vault id is post-quantum",
+            "would let a post-quantum file replace a 3.x vault on this machine",
+        ];
+        for (what, ran) in [
+            ("the load of the 4.0 file at the 3.x vault's id", &load),
+            (
+                "`murk trust` of the 4.0 file at the 3.x vault's id",
+                &trusted,
+            ),
+        ] {
+            for fragment in message.into_iter().chain([pin_name.as_str()]) {
+                says(p, what, ran, fragment);
+            }
+        }
         Ok(())
     });
 }
 
-/// SPEC.md line 1486, **Kinds and versions**: "After a murk 0.15.3 rewrites the
+/// SPEC.md line 1489, **Kinds and versions**: "After a murk 0.15.3 rewrites the
 /// pin in a shared home directory, the 4.0 records and the marker still apply."
 /// Rule 7 (lines 1274 and 1277): `<hash>.pq.json` is a file murk 0.15.x never
 /// opens, and the marker "makes murk 0.15.x see that the path holds another kind
@@ -1513,7 +1561,7 @@ fn row_pq_t_kinds_oldpin() {
     });
 }
 
-/// SPEC.md line 1486, **Kinds and versions**: "A 4.0 fixture parses with the
+/// SPEC.md line 1489, **Kinds and versions**: "A 4.0 fixture parses with the
 /// 3.x serde types (so murk 0.14 and later reach their version check), and
 /// this build refuses a major 5 file with 'written by a newer murk'", and
 /// lines 978-985: the 4.0 layout keeps `version`, `created`, `vault_name`,

@@ -3,10 +3,10 @@
 
 //! Rows of SPEC.md "What must hold: tested refusals" about the one 4.0 trust
 //! file, `<hash>.pq.json`, and what keeps its facts (rules 6, 7, 12 and 13):
-//! **Trust file** (line 1491), **Trust file in every mode** (1478),
-//! **Retirement ignored** (1479), the additions of **Kinds and versions**
-//! (1486), **Counter limit** (1487) and the new sentences of **Own removals**
-//! (1469).
+//! **Trust file** (line 1494), **Trust file in every mode** (1481),
+//! **Retirement ignored** (1482), the additions of **Kinds and versions**
+//! (1489), **Counter limit** (1490) and the new sentences of **Own removals**
+//! (1472).
 //!
 //! Every row builds its world through the CLI ([`super::driver`]), so today
 //! it stops at `murk init --pq` and reports that it did not reach its
@@ -28,19 +28,29 @@
 //! What SPEC.md leaves open, and what these rows assume (each also noted
 //! where it is used):
 //!
-//! - **The stop hook stops between whole steps only.** The points of "Test
-//!   hook for interrupted saves" (lines 1506-1516) end a step; none stops
-//!   inside an atomic replace (after the temporary file, after the rename and
-//!   before the directory fsync) or inside a recovery (after the old bytes
-//!   are kept, before the new file is written). Those crashes are modelled by
-//!   the files they leave: a stray temporary file, a `.bad-<time>` file next
-//!   to the unreadable original. A hook for the directory fsync, if the
-//!   implementation adds one, would give `PQ-T-trust-file:atomic` its two
-//!   missing points.
-//! - **A 3.x vault at a path with a 4.0 marker** is refused by rule 6 (a 3.x
-//!   file at an id the marker names as 4.0) and by rule 7 (the marker with the
-//!   trust file missing); SPEC.md does not say which message comes first, so
-//!   the rows accept either.
+//! - **The hook's temporary file has no name.** `<point>.tmp-written` stops
+//!   with the old trust file in place and the new one whole in a temporary
+//!   file next to it (lines 1275 and 1518). No row relies on the name: the
+//!   temporary file is whatever the stopped command added to the pin
+//!   directory that is not a lock file, a `.bad-` copy or the pin
+//!   ([`Left::strays`]).
+//! - **A 3.x vault at a path with a 4.0 marker** is refused as a downgrade,
+//!   never with the loss message: rule 6 runs before the loss rule, on the
+//!   kind the readable records give (line 1273, *Order of checks*), and `murk
+//!   trust` refuses it too. A 4.0 vault whose pin names the id without the
+//!   marker, next to an unreadable trust file, is a 3.x id for rule 6 and is
+//!   refused by it (`PQ-T-kinds:order`); with no pin at all no kind is known
+//!   and the loss rule applies.
+//! - **`n` of `.bad-<unix time>-<n>`** is "the smallest `n` that names no
+//!   existing file" (line 1280). SPEC.md does not say whether it starts at 0
+//!   or at 1, so the rows accept either and require the numbers of one second
+//!   to have no gap ([`runs_without_gap`]).
+//! - **`murk trust --re-add` in the loss state** is refused ("every `murk
+//!   trust` but the recovery of rule 7", line 1502), although line 1280 lets
+//!   an earlier `--re-add` be made again "in the same `murk trust` run". The
+//!   rows follow line 1502. SPEC.md does not say whether `murk trust
+//!   --print-key` counts as "every `murk trust`", so no row runs it in the
+//!   loss state.
 //! - The warning of an ignored trust file contains `warn`, as every murk
 //!   warning does; the 3.0 pin error contains `corrupt`.
 
@@ -51,10 +61,11 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::driver::{self, Confirm, Ran, Revoke, StopAt};
+use super::driver::{self, Confirm, Ran, Replace, Revoke, StopAt};
 use super::forge;
 use super::json::Json;
 use super::keys::{Fp, Member};
+use super::terminal;
 use super::vault4::{self, Aud, Vault4};
 use super::world::{World, write_key};
 use crate::common::machines::Machine;
@@ -70,7 +81,7 @@ const OTHER_ID: &str = "fedcba9876543210fedcba9876543210";
 /// 2^53 - 1, the overall mark of rule 13.
 const LIMIT: u64 = 9_007_199_254_740_991;
 /// The publish points a save that removes a key reaches (SPEC.md lines
-/// 1508-1514), `before-rename` included.
+/// 1513-1517), `before-rename` included.
 const STOPS: [StopAt; 5] = [
     StopAt::PendingRemoval,
     StopAt::BeforeRename,
@@ -242,8 +253,11 @@ struct Paths {
     pq: PathBuf,
 }
 
+/// The pin and the trust file of `.murk` on `m`, by the rule of SPEC.md line
+/// 577 (not by what the pin directory holds, which a stopped replace leaves
+/// a temporary file in).
 fn paths(m: &Machine) -> Result<Paths, String> {
-    let pin = driver::pin_file(m).ok_or("the machine has no pin")?;
+    let pin = pin_for(m, VAULT)?;
     let pq = pin.with_extension("pq.json");
     Ok(Paths { pin, pq })
 }
@@ -403,7 +417,7 @@ fn removed_refusal(p: &mut Probe, what: &str, ran: &Ran) {
 // ── Faults ──
 
 /// What happens to the trust file or the pin of a vault: the states of the
-/// bullets of SPEC.md lines 1492-1494.
+/// bullets of SPEC.md lines 1495-1497.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     /// `<hash>.pq.json` gone, the pin (and its marker) still there.
@@ -647,7 +661,7 @@ fn legacy_inputs(l: &Machine) -> Result<Inputs, String> {
     Ok(Inputs { base, ours, theirs })
 }
 
-// ── Trust file: loss (SPEC.md lines 1279, 1492, 1497) ──
+// ── Trust file: loss (SPEC.md lines 1279, 1495, 1500) ──
 
 /// What `murk trust` shows and keeps in the recovery of rule 7 (line 1280).
 /// The trust file was `broken` (`None` when it was missing) when it ran.
@@ -704,7 +718,14 @@ fn recovery_targets(p: &mut Probe, w: &World, id: &str, broken: Option<&[u8]>) {
 }
 
 /// The 3.x half of a loss row: a 3.x machine whose pin was rewritten to a 4.0
-/// marker, and whose trust file is in the state `fault`.
+/// marker, and whose trust file is in the state `fault`. SPEC.md lines 1273
+/// and 1494: "Against a 3.x vault at a path with a 4.0 marker, each loss case
+/// is refused as a downgrade instead, and `murk trust` refuses it (rule 6,
+/// Order of checks)": rule 6 runs before the loss rule, so a load, a save, a
+/// keyed merge and `murk trust` are each refused with the downgrade message
+/// ("P is a 3.x vault, but this machine accepted vault ID as a post-quantum
+/// (4.0) vault. Refusing a downgrade") and never with the loss message, and
+/// the refusal changes no file.
 fn legacy_loss(p: &mut Probe, w: &World, fault: Fault) -> Result<(), String> {
     let (l, _) = legacy_machine(w, "legacy")?;
     let inputs = legacy_inputs(&l)?;
@@ -737,9 +758,13 @@ fn legacy_loss(p: &mut Probe, w: &World, fault: Fault) -> Result<(), String> {
     let refusal = |p: &mut Probe, what: &str, ran: &Ran| {
         refused_unchanged(p, &format!("{what} with {name}"), ran, &before, &l);
         p.target(
-                says_loss(ran) || says_downgrade(ran),
-                format!("{what} with {name} gives the loss message or the downgrade message (both rules apply)"),
-            );
+            says_downgrade(ran) && ran.says("post-quantum (4.0)"),
+            format!("{what} with {name} is refused as a downgrade (rule 6 runs first)"),
+        );
+        p.target(
+            !says_loss(ran),
+            format!("{what} with {name} does not give the loss message: the kind is known, so rule 6 decides"),
+        );
     };
     refusal(p, "a load", &at.load());
     refusal(p, "a save", &at.save("K"));
@@ -749,8 +774,9 @@ fn legacy_loss(p: &mut Probe, w: &World, fault: Fault) -> Result<(), String> {
 }
 
 /// One arm of the loss rows: a 4.0 vault whose trust file is in the state
-/// `fault`, then a 3.x vault at a path with a 4.0 marker whose trust file is
-/// in it.
+/// `fault` (the loss message, and the recovery of `murk trust`), then a 3.x
+/// vault at a path with a 4.0 marker whose trust file is in it (the downgrade
+/// message, and `murk trust` refuses).
 fn loss_arm(id: &'static str, fault: Fault) {
     check(id, |p| {
         // The 4.0 vault.
@@ -806,7 +832,7 @@ fn loss_arm(id: &'static str, fault: Fault) {
     });
 }
 
-/// SPEC.md lines 1492 and 1279: "the trust file missing …: every load, save
+/// SPEC.md lines 1495 and 1279: "the trust file missing …: every load, save
 /// and merge is refused with the loss message, and after `murk trust` (full
 /// pairs shown) the vault loads as on a fresh machine". alice's machine
 /// recorded carol's removal; the pin keeps its marker and `<hash>.pq.json`
@@ -814,74 +840,117 @@ fn loss_arm(id: &'static str, fault: Fault) {
 /// machine's post-quantum trust records … are missing or cannot be read …
 /// Nothing was changed", the pin, the trust directory and the vault stay as
 /// they were, and `murk trust` shows the full pairs and writes a trust file
-/// from the vault alone (the removal is gone, as the message says). The same
-/// three against a 3.x vault at a path with a 4.0 marker.
+/// from the vault alone (the removal is gone, as the message says). Against
+/// a 3.x vault at a path with a 4.0 marker the same four commands (`murk
+/// trust` too) are refused as a downgrade instead (line 1494, rule 6 first).
 ///
 /// Mutant: read a missing `<hash>.pq.json` as an empty record, or as a 3.x
-/// vault, when the pin carries the marker.
+/// vault, when the pin carries the marker, or run the loss rule before rule 6
+/// so that a 3.x file at a 4.0 marker meets the loss message and `murk trust`
+/// recovers it.
 #[test]
 fn row_pq_t_trust_file_loss_missing() {
     loss_arm("PQ-T-trust-file:loss-missing", Fault::Missing);
 }
 
-/// SPEC.md lines 1492 and 1279: a corrupt trust file ("does not parse") is
+/// SPEC.md lines 1495 and 1279: a corrupt trust file ("does not parse") is
 /// refused with the loss message by every load, save and merge, and `murk
 /// trust` keeps its bytes at `<hash>.pq.json.bad-<unix time>` before it
-/// writes the new file (line 1280). Also against a 3.x vault at a path with a
-/// 4.0 marker.
+/// writes the new file (line 1280). Against a 3.x vault at a path with a 4.0
+/// marker it is refused as a downgrade instead (line 1494).
 ///
-/// Mutant: ignore a `<hash>.pq.json` that does not parse, or delete it in
-/// `murk trust` instead of keeping its bytes.
+/// Mutant: ignore a `<hash>.pq.json` that does not parse, delete it in
+/// `murk trust` instead of keeping its bytes, or give a 3.x file at a 4.0
+/// marker the loss message.
 #[test]
 fn row_pq_t_trust_file_loss_corrupt() {
     loss_arm("PQ-T-trust-file:loss-corrupt", Fault::Corrupt);
 }
 
-/// SPEC.md lines 1492 and 1279: a valid trust file that names another vault
+/// SPEC.md lines 1495 and 1279: a valid trust file that names another vault
 /// id ("names another id", for a 4.0 vault) is refused with the loss message
 /// by every load, save and merge, and `murk trust` keeps its bytes aside and
-/// reads nothing back from them. Also against a 3.x vault at a path with a
-/// 4.0 marker.
+/// reads nothing back from them. Against a 3.x vault at a path with a 4.0
+/// marker it is refused as a downgrade instead (line 1494).
 ///
-/// Mutant: use a `<hash>.pq.json` whatever vault id it names.
+/// Mutant: use a `<hash>.pq.json` whatever vault id it names, or give a 3.x
+/// file at a 4.0 marker the loss message.
 #[test]
 fn row_pq_t_trust_file_loss_other_id() {
     loss_arm("PQ-T-trust-file:loss-other-id", Fault::OtherId);
 }
 
-/// SPEC.md lines 1492, 1279 and 1156: "two equal entries in a list … are
+/// SPEC.md lines 1495, 1279 and 1156: "two equal entries in a list … are
 /// refused, so a file murk cannot fully read is an error, never a partial
 /// state". A trust file with one pair listed twice is refused with the loss
 /// message by every load, save and merge, and recovered by `murk trust` with
-/// the bytes kept. Also against a 3.x vault at a path with a 4.0 marker.
+/// the bytes kept. Against a 3.x vault at a path with a 4.0 marker it is
+/// refused as a downgrade instead (line 1494).
 ///
-/// Mutant: keep the first of two equal entries and go on.
+/// Mutant: keep the first of two equal entries and go on, or give a 3.x file
+/// at a 4.0 marker the loss message.
 #[test]
 fn row_pq_t_trust_file_loss_duplicates() {
     loss_arm("PQ-T-trust-file:loss-duplicates", Fault::Duplicates);
 }
 
-// ── Trust file: every stop point of rule 12 times each file state (line 1495) ──
+// ── Trust file: every stop point of rule 12 times each file state (line 1498) ──
 
 /// What a read of the vault under test must do while the trust file is whole:
-/// the removal of carol stands (SPEC.md line 1300, "A pending removal counts
-/// as a committed removal on every read").
+/// the removal of carol stands, once recorded (SPEC.md line 1300, "A pending
+/// removal counts as a committed removal on every read").
 #[derive(Clone, Copy)]
 enum Expect {
-    /// The vault does not list carol.
+    /// The vault does not list carol, or no removal of carol is recorded.
     Loads,
+    /// As `Loads`, for a vault this machine never accepted (bob's stale
+    /// fork): the load records its marks, so it may change the trust file.
+    LoadsRecording,
     /// The vault lists carol, or is older than the mark: refused.
     Refused,
     /// The vault lists carol above the mark: refused, naming `--re-add`.
     RefusedNamingReAdd,
 }
 
-/// One scene of the product: alice's revoke of carol is stopped after `at`,
+/// What a stop of a save that removes a key leaves of rule 12 (lines
+/// 1294-1304). A stop inside a replace of the trust file leaves the state of
+/// the step before it (`.tmp-written`: the old file stands) or of the step
+/// itself (`.renamed`: the new file stands).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Nothing recorded and the old vault: the state before step 1.
+    Nothing,
+    /// A pending record and the old vault: after step 1.
+    Pending,
+    /// A pending record and the new vault: after step 2.
+    Renamed,
+    /// The removal committed and the new vault: after step 3.
+    Committed,
+}
+
+fn step_of(at: StopAt) -> Option<Step> {
+    match at {
+        StopAt::TmpWritten(Replace::PendingRemoval) => Some(Step::Nothing),
+        StopAt::PendingRemoval
+        | StopAt::BeforeRename
+        | StopAt::Renamed(Replace::PendingRemoval) => Some(Step::Pending),
+        StopAt::Rename | StopAt::TmpWritten(Replace::PqJson) => Some(Step::Renamed),
+        StopAt::PqJson | StopAt::Pin | StopAt::Renamed(Replace::PqJson) => Some(Step::Committed),
+        _ => None,
+    }
+}
+
+/// One scene of the product: alice's revoke of carol is stopped after `at`
+/// (a whole step, or a point inside a replace of the trust file),
 /// then the files are put in the state `fault` (`None`: left alone), and the
 /// next command runs four ways: as the stop left the vault, with the old
 /// vault bytes restored at the path by `git restore`, in a sibling worktree
 /// on a branch cut from `main`, and in a sibling worktree on bob's stale
-/// branch. The worktrees share alice's `HOME`, so her trust files.
+/// branch. The worktrees share alice's `HOME`, so her trust files. A stop
+/// that left a pending removal counts it "whether or not the rename
+/// happened" (line 1300). With the files left alone and a stop before the
+/// rename, the pending removal "fails closed when the rename did not happen,
+/// and `murk trust --re-add` clears it": the last step re-adds carol.
 fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), String> {
     let (mut w, c) = team3()?;
     stale_fork(&w, &c)?;
@@ -904,14 +973,13 @@ fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), Str
         ran.stopped(),
         format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
     )?;
-    let pending = matches!(
-        at,
-        StopAt::PendingRemoval | StopAt::BeforeRename | StopAt::Rename
-    );
+    let step = step_of(at)
+        .ok_or_else(|| format!("{} is not a point of a save that removes a key", at.name()))?;
+    let pending = matches!(step, Step::Pending | Step::Renamed);
     p.require(
-        driver::pending_removal(alice, &c) == pending,
+        pq_records_of(alice, VAULT).is_some_and(|r| r.pending_removals.contains(&c)) == pending,
         format!(
-            "the stop after {} left a pending removal exactly when step 3 had not run",
+            "the stop after {} left a pending removal exactly when step 1 was renamed into place and step 3 was not",
             at.name()
         ),
     )?;
@@ -954,11 +1022,11 @@ fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), Str
                 );
             }
             _ => match intact {
-                Expect::Loads => {
+                Expect::Loads | Expect::LoadsRecording => {
                     p.note(format!("{what}: {}", ran.summary()));
                     p.target(
                         ran.ok,
-                        format!("{what}: loads, the new vault does not list carol"),
+                        format!("{what}: loads, the vault does not list carol or no removal of carol is recorded"),
                     );
                 }
                 Expect::Refused => {
@@ -976,19 +1044,24 @@ fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), Str
         } else {
             before.holds(m)
         };
-        p.target(
-            unchanged,
-            format!("{what}: the read leaves the vault, the pin and the trust file as they were (a read never completes a pending removal)"),
-        );
+        // A load of a vault this machine never accepted records its marks.
+        let may_record =
+            matches!(intact, Expect::LoadsRecording) && !fault.is_some_and(Fault::loses_file);
+        if !may_record {
+            p.target(
+                unchanged,
+                format!("{what}: the read leaves the vault, the pin and the trust file as they were (a read never completes a pending removal)"),
+            );
+        }
         Ok(())
     };
 
     p.reached();
-    let new_vault_loads = matches!(at, StopAt::Rename | StopAt::PqJson | StopAt::Pin);
-    let first = if new_vault_loads {
-        Expect::Loads
-    } else {
-        Expect::RefusedNamingReAdd
+    // Nothing recorded: the removal is not counted, so every read loads.
+    let counted = step != Step::Nothing;
+    let first = match step {
+        Step::Pending => Expect::RefusedNamingReAdd,
+        _ => Expect::Loads,
     };
     read_at(
         p,
@@ -997,55 +1070,102 @@ fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), Str
         first,
     )?;
     w.git("alice", &["checkout", "-q", "--", VAULT])?;
+    let old_vault = if counted {
+        Expect::Refused
+    } else {
+        Expect::Loads
+    };
     read_at(
         p,
         "the old vault bytes restored at the path",
         alice,
-        Expect::Refused,
+        old_vault,
     )?;
     read_at(
         p,
         "a sibling worktree on a branch cut from main",
         &same,
-        Expect::Refused,
+        old_vault,
     )?;
     read_at(
         p,
         "a sibling worktree on bob's stale branch",
         &other,
-        Expect::RefusedNamingReAdd,
-    )
+        if counted {
+            Expect::RefusedNamingReAdd
+        } else {
+            Expect::LoadsRecording
+        },
+    )?;
+    if fault.is_none() && step == Step::Pending {
+        let cleared = driver::trust_re_add(alice, &c);
+        p.note(format!(
+            "murk trust --re-add after the stop at {}: {}",
+            at.name(),
+            cleared.summary()
+        ));
+        p.target(
+            cleared.ok,
+            format!(
+                "after the stop at {}, `murk trust --re-add` of carol goes through",
+                at.name()
+            ),
+        );
+        p.target(
+            pq_records_of(alice, VAULT).is_some_and(|r| !r.counts_removed(&c)),
+            format!("after the stop at {}, `murk trust --re-add` clears the pending removal: carol is neither pending nor removed", at.name()),
+        );
+        p.target(
+            driver::load(alice).ok,
+            format!(
+                "after the stop at {} and the re-add, the old vault, which lists carol, loads",
+                at.name()
+            ),
+        );
+    }
+    Ok(())
 }
 
 /// The scenes of one file state, one for each stop point of rule 12.
 fn stops_arm(id: &'static str, fault: Option<Fault>) {
     check(id, |p| {
-        for at in STOPS {
+        for at in STOPS.into_iter().chain(StopAt::REPLACES) {
             stop_scene(p, at, fault)?;
         }
         Ok(())
     });
 }
 
-/// SPEC.md line 1495 and rule 12 (lines 1294-1304), with the trust file whole
+/// SPEC.md line 1498 and rule 12 (lines 1294-1304), with the trust file whole
 /// as the control: "the product of every stop point of rule 12 with each of
 /// those file states, with the old vault bytes restored at the path, and with
 /// the next command in a sibling worktree on the same and another branch: a
 /// removal recorded before the fault stands". alice's revoke of carol stops
-/// after each of the five points; no file is touched. As the stop left the
-/// vault: a vault that lists carol is refused, naming `murk trust --re-add`,
-/// until the vault file is the new one; with the old bytes back, in a sibling
-/// worktree on a branch cut from `main` and in one on bob's stale branch, the
-/// vault is refused. Every read leaves the trust files as they were.
+/// after each of the five steps and each of the four points inside a replace
+/// of the trust file (`StopAt::REPLACES`, lines 1518-1519), which leave the
+/// state of the step before (`.tmp-written`) or of the step itself
+/// (`.renamed`); no file is touched. As the stop left the vault: a vault that
+/// lists carol is refused, naming `murk trust --re-add`, until the vault file
+/// is the new one; with the old bytes back, in a sibling worktree on a branch
+/// cut from `main` and in one on bob's stale branch, the vault is refused.
+/// Where nothing is recorded yet (`pending-removal.tmp-written`) all four
+/// load. Every read leaves the trust files as they were (a stale fork never
+/// accepted before records its marks). A pending removal counts "whether or
+/// not the rename happened" (line 1300): the stops before the rename
+/// (`pending-removal`, `before-rename`, `pending-removal.renamed`) refuse the
+/// old vault, which lists carol, and `murk trust --re-add` clears the removal
+/// there, after which the old vault loads.
 ///
 /// Mutant: judge a pending removal against the vault file at the path (skip
-/// it when the file still lists the key), or key it by worktree.
+/// it when the file still lists the key), key it by worktree, or let a
+/// read or a later write discard a pending removal whose rename did not
+/// happen.
 #[test]
 fn row_pq_t_trust_file_stops_intact() {
     stops_arm("PQ-T-trust-file:stops-intact", None);
 }
 
-/// SPEC.md line 1495, the pin missing after the stop: the trust file holds
+/// SPEC.md line 1498, the pin missing after the stop: the trust file holds
 /// every fact, a pending removal included, so the removal stands exactly as
 /// with both files whole (lines 1282 and 1300). A read leaves the trust file
 /// as it was.
@@ -1057,7 +1177,7 @@ fn row_pq_t_trust_file_stops_pin_missing() {
     stops_arm("PQ-T-trust-file:stops-pin-missing", Some(Fault::PinMissing));
 }
 
-/// SPEC.md line 1495, the trust file missing after the stop (the marker still
+/// SPEC.md line 1498, the trust file missing after the stop (the marker still
 /// in the pin): "one lost with the file shows the loss message, never a
 /// silent load", in every one of the four places the next command runs.
 ///
@@ -1068,7 +1188,7 @@ fn row_pq_t_trust_file_stops_missing() {
     stops_arm("PQ-T-trust-file:stops-missing", Some(Fault::Missing));
 }
 
-/// SPEC.md line 1495, a corrupt trust file after the stop: the loss message
+/// SPEC.md line 1498, a corrupt trust file after the stop: the loss message
 /// from every place, never a silent load.
 ///
 /// Mutant: ignore a trust file that does not parse.
@@ -1077,7 +1197,7 @@ fn row_pq_t_trust_file_stops_corrupt() {
     stops_arm("PQ-T-trust-file:stops-corrupt", Some(Fault::Corrupt));
 }
 
-/// SPEC.md line 1495, a trust file naming another vault id after the stop:
+/// SPEC.md line 1498, a trust file naming another vault id after the stop:
 /// the loss message from every place.
 ///
 /// Mutant: use a trust file whatever vault id it names.
@@ -1086,7 +1206,7 @@ fn row_pq_t_trust_file_stops_other_id() {
     stops_arm("PQ-T-trust-file:stops-other-id", Some(Fault::OtherId));
 }
 
-/// SPEC.md line 1495, a trust file with duplicate entries after the stop: the
+/// SPEC.md line 1498, a trust file with duplicate entries after the stop: the
 /// loss message from every place.
 ///
 /// Mutant: keep the first of two equal entries and go on.
@@ -1095,7 +1215,7 @@ fn row_pq_t_trust_file_stops_duplicates() {
     stops_arm("PQ-T-trust-file:stops-duplicates", Some(Fault::Duplicates));
 }
 
-/// SPEC.md lines 1494 and 1495, both files missing after the stop: "the
+/// SPEC.md lines 1497 and 1498, both files missing after the stop: "the
 /// machine is fresh", so each of the four reads gives what a fresh machine
 /// gives for the same bytes (a control machine whose `HOME` is wiped before
 /// each read), and never the loss message.
@@ -1109,9 +1229,9 @@ fn row_pq_t_trust_file_stops_both_missing() {
     );
 }
 
-// ── Trust file: the pin missing, both missing (lines 1493, 1494) ──
+// ── Trust file: the pin missing, both missing (lines 1496, 1497) ──
 
-/// SPEC.md lines 1493 and 1282: "the trust file present with the pin missing:
+/// SPEC.md lines 1496 and 1282: "the trust file present with the pin missing:
 /// the vault loads with every fact kept, a pending removal included, and the
 /// marker comes back" ("A trust file that names this vault id applies with the
 /// pin missing …, and the next write restores the marker"). alice's revoke of
@@ -1187,7 +1307,7 @@ fn row_pq_t_trust_file_pin_missing() {
     });
 }
 
-/// SPEC.md lines 1494 and 1282: "both missing: the machine is fresh". alice's
+/// SPEC.md lines 1497 and 1282: "both missing: the machine is fresh". alice's
 /// pin and trust file are deleted. A keyed load, `murk trust` and a load of
 /// bob's stale fork (which lists carol) give on alice's machine what they give
 /// on a fresh clone of the same repository run as alice: the removal she
@@ -1245,97 +1365,971 @@ fn row_pq_t_trust_file_both_missing() {
     });
 }
 
-// ── Trust file: a crash during each atomic replace (line 1496) ──
+// ── Trust file: a stop inside each atomic replace (line 1499; hook, lines 1518-1519) ──
 
-/// SPEC.md lines 1496 and 1275: "a crash during each atomic replace (before
+/// Which half of an atomic replace a stop is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Half {
+    /// `<point>.tmp-written`: the temporary file is written and fsynced, the
+    /// rename has not run.
+    Tmp,
+    /// `<point>.renamed`: the rename ran, the directory fsync has not.
+    Renamed,
+}
+
+impl Half {
+    const BOTH: [Self; 2] = [Self::Tmp, Self::Renamed];
+
+    fn at(self, r: Replace) -> StopAt {
+        match self {
+            Self::Tmp => StopAt::TmpWritten(r),
+            Self::Renamed => StopAt::Renamed(r),
+        }
+    }
+}
+
+/// The atomic replaces of the trust file the hook names (SPEC.md lines
+/// 1518-1519), each with the row that stops inside it, at both halves.
+const REPLACE_ROWS: [(Replace, &str); 8] = [
+    (Replace::PendingRemoval, "PQ-T-trust-file:atomic"),
+    (Replace::PqJson, "PQ-T-trust-file:atomic"),
+    (Replace::Trust, "PQ-T-trust-file:atomic-trust"),
+    (Replace::Load, "PQ-T-trust-file:atomic-load"),
+    (Replace::Merge, "PQ-T-trust-file:atomic-merge"),
+    (Replace::Unverify, "PQ-T-trust-file:atomic-unverify"),
+    (Replace::ReAdd, "PQ-T-trust-file:atomic-re-add"),
+    (Replace::GrantRevoke, "PQ-T-trust-file:atomic-grant-revoke"),
+];
+
+/// The row that stops inside `r`.
+fn row_of(r: Replace) -> &'static str {
+    REPLACE_ROWS
+        .iter()
+        .find(|(point, _)| *point == r)
+        .map_or("", |(_, id)| id)
+}
+
+/// The pin directory of a machine before a command and after the hook
+/// stopped it.
+struct Left {
+    before: BTreeMap<String, Vec<u8>>,
+    after: BTreeMap<String, Vec<u8>>,
+    /// The file names of the trust file and of the pin of `.murk`.
+    pq: String,
+    pin: String,
+}
+
+impl Left {
+    /// `before` is the pin directory as it was before the command; `m`'s is
+    /// read now.
+    fn of(m: &Machine, before: BTreeMap<String, Vec<u8>>) -> Result<Self, String> {
+        let name = |path: PathBuf| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| format!("{} has no file name", path.display()))
+        };
+        Ok(Self {
+            before,
+            after: tree(&driver::pin_dir(m)),
+            pq: name(pq_for(m, VAULT)?)?,
+            pin: name(pin_for(m, VAULT)?)?,
+        })
+    }
+
+    /// The trust file before the command.
+    fn old(&self) -> Option<&[u8]> {
+        self.before.get(&self.pq).map(Vec::as_slice)
+    }
+
+    /// The trust file after the stop.
+    fn now(&self) -> Option<&[u8]> {
+        self.after.get(&self.pq).map(Vec::as_slice)
+    }
+
+    /// What the command added to the directory that is the hook's temporary
+    /// file: not the trust file, the pin, a lock file or a kept `.bad-` copy.
+    fn strays(&self) -> Vec<&[u8]> {
+        self.after
+            .iter()
+            .filter(|(name, _)| {
+                !self.before.contains_key(*name)
+                    && **name != self.pq
+                    && **name != self.pin
+                    && !name.ends_with(".lock")
+                    && !name.contains(".bad-")
+            })
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect()
+    }
+
+    /// The kept `.bad-` copies of an unreadable trust file, by name.
+    fn kept(&self) -> Vec<(&str, &[u8])> {
+        self.after
+            .iter()
+            .filter(|(name, _)| name.contains(".pq.json.bad-"))
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect()
+    }
+}
+
+/// What the trust file must hold, read as a predicate.
+type Facts<'a> = &'a dyn Fn(&driver::PqRecords) -> bool;
+
+/// How `bytes`, a trust file, reads: for a note.
+fn reading(bytes: Option<&[u8]>) -> String {
+    match bytes {
+        None => "absent".to_string(),
+        Some(b) => match driver::PqRecords::parse(b) {
+            Ok(_) => "reads by the strict grammar".to_string(),
+            Err(e) => format!("does not read: {e}"),
+        },
+    }
+}
+
+/// What every stop inside an atomic replace shares (SPEC.md lines 1275 and
+/// 1499: "the old or the new file, never a mix"), as verdicts. Before the
+/// rename (`Half::Tmp`) the old trust file stands and the new one is whole in
+/// the temporary file beside it; after the rename (`Half::Renamed`) the trust
+/// file is the new one, whole, and no temporary file is left. `exact_old`:
+/// the old file is the one in `left.before` (a command's first replace); a
+/// second replace of one command (rule 12's step 3) has no snapshot, so only
+/// its facts are compared.
+fn replace_verdict(
+    label: &str,
+    left: &Left,
+    half: Half,
+    exact_old: bool,
+    old_facts: Facts,
+    new_facts: Facts,
+) -> Vec<(bool, String)> {
+    let parsed = |bytes: Option<&[u8]>| bytes.and_then(|b| driver::PqRecords::parse(b).ok());
+    let mut out = Vec::new();
+    match half {
+        Half::Tmp => {
+            if exact_old {
+                out.push((
+                    left.now() == left.old(),
+                    format!("{label}: the rename has not run, so the old trust file stands, byte for byte"),
+                ));
+            } else {
+                out.push((
+                    parsed(left.now()).is_some_and(|r| old_facts(&r)),
+                    format!(
+                        "{label}: the rename has not run, so the old trust file stands: it reads by the strict grammar with the old facts ({})",
+                        reading(left.now())
+                    ),
+                ));
+            }
+            let temp = left.strays();
+            out.push((
+                temp.iter()
+                    .copied()
+                    .any(|b| parsed(Some(b)).is_some_and(|r| new_facts(&r))),
+                format!(
+                    "{label}: the temporary file beside it holds the new trust file, whole ({} new files)",
+                    temp.len()
+                ),
+            ));
+        }
+        Half::Renamed => {
+            out.push((
+                parsed(left.now()).is_some_and(|r| new_facts(&r)),
+                format!(
+                    "{label}: the rename ran, so the trust file is the new one, whole: it reads by the strict grammar with the new facts ({})",
+                    reading(left.now())
+                ),
+            ));
+            if exact_old {
+                out.push((
+                    left.now() != left.old(),
+                    format!("{label}: the trust file is no longer the old one"),
+                ));
+            }
+            out.push((
+                left.strays().is_empty(),
+                format!("{label}: no temporary file is left beside it"),
+            ));
+        }
+    }
+    out
+}
+
+/// The targets of [`replace_verdict`].
+fn replace_targets(
+    p: &mut Probe,
+    label: &str,
+    left: &Left,
+    half: Half,
+    exact_old: bool,
+    old_facts: Facts,
+    new_facts: Facts,
+) {
+    for (ok, what) in replace_verdict(label, left, half, exact_old, old_facts, new_facts) {
+        p.target(ok, what);
+    }
+}
+
+/// What a stale fork must meet in a sibling worktree.
+#[derive(Clone, Copy)]
+enum Fork {
+    /// The trust file counts carol's removal (committed or pending): the
+    /// fork lists carol and is refused, naming `--re-add`.
+    Counted,
+    /// No removal of carol is recorded: the fork loads.
+    NotCounted,
+    /// The trust file holds the tombstone of a grant the fork lists as live:
+    /// refused.
+    Tombstoned,
+}
+
+/// Bob's stale fork, which lists carol, loaded in a sibling worktree of
+/// alice's checkout on `origin/stale`. The worktree shares alice's trust
+/// files, so what the stop left decides, and a fork that loads moves no mark
+/// of alice's branch.
+fn stale_read(p: &mut Probe, label: &str, w: &World, fork: Fork) -> Result<(), String> {
+    w.fetch("alice")?;
+    let spot = w.root.path().join("sibling-stale");
+    let sibling = w.worktree("alice", &spot, "sibling-stale", "origin/stale")?;
+    let ran = driver::load(&sibling);
+    let what = format!("{label}: a load of bob's stale fork in a sibling worktree");
+    match fork {
+        Fork::Counted => removed_refusal(p, &what, &ran),
+        Fork::NotCounted => {
+            p.note(format!("{what}: {}", ran.summary()));
+            p.target(
+                ran.ok,
+                format!("{what} goes through: no removal of carol is recorded"),
+            );
+        }
+        Fork::Tombstoned => {
+            p.note(format!("{what}: {}", ran.summary()));
+            p.target(
+                ran.refused() && ran.says("grant"),
+                format!("{what} is refused: it lists a grant this machine holds as revoked"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether the trust file holds a pending removal and a committed removal of
+/// `c`.
+fn removal_state(rec: &driver::PqRecords, c: &str) -> (bool, bool) {
+    (
+        rec.pending_removals.iter().any(|k| k == c),
+        rec.removed.iter().any(|k| k == c),
+    )
+}
+
+/// One stop of the revoke inside one of rule 12's two replaces
+/// (`StopAt::REPLACES`): the replace that writes the pending removal (step 1)
+/// and the one that commits it (step 3). alice's revoke of carol stops after
+/// the temporary file or after the rename; what the trust file holds is the
+/// old or the new state of that step; and the next commands behave as that
+/// state says: bob's stale fork is refused naming `--re-add` exactly when the
+/// file counts the removal, a read of the vault the stop left is refused
+/// exactly when that vault lists carol and the removal counts, and the next
+/// write completes the removal (or `murk trust --re-add` clears it, when the
+/// old vault lists carol).
+fn atomic_revoke(p: &mut Probe, at: StopAt) -> Result<(), String> {
+    let (r, half) = match at {
+        StopAt::TmpWritten(r) => (r, Half::Tmp),
+        StopAt::Renamed(r) => (r, Half::Renamed),
+        other => return Err(format!("{} is not a point inside a replace", other.name())),
+    };
+    let label = format!("stop after {}", at.name());
+    let (w, c) = team3()?;
+    stale_fork(&w, &c)?;
+    let alice = w.m("alice");
+    // `(pending, removed)` before the replace of the stop and after it.
+    let (old, new) = match r {
+        Replace::PendingRemoval => ((false, false), (true, false)),
+        _ => ((true, false), (false, true)),
+    };
+    let before = tree(&driver::pin_dir(alice));
+    let ran = driver::revoke_stopped(alice, &c, at);
+    p.require(
+        ran.stopped(),
+        format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(
+        p,
+        &label,
+        &left,
+        half,
+        r == Replace::PendingRemoval,
+        &|rec| removal_state(rec, &c) == old,
+        &|rec| removal_state(rec, &c) == new,
+    );
+    let state = if half == Half::Tmp { old } else { new };
+    let counted = state.0 || state.1;
+    // The new vault is in place from the rename of step 2 on.
+    let vault_renamed = r == Replace::PqJson;
+    let fork = if counted {
+        Fork::Counted
+    } else {
+        Fork::NotCounted
+    };
+    stale_read(p, &label, &w, fork)?;
+    let read = driver::load(alice);
+    let what = format!("{label}: a load of the vault the stop left");
+    if vault_renamed || !counted {
+        p.note(format!("{what}: {}", read.summary()));
+        p.target(read.ok, format!("{what} goes through"));
+        let save = driver::add(alice, "AFTER", "x", None);
+        p.note(format!("{label}: the next write: {}", save.summary()));
+        p.target(save.ok, format!("{label}: the next write goes through"));
+        let rec = pq_records_of(alice, VAULT);
+        if vault_renamed {
+            p.target(
+                rec.is_some_and(|rec| rec.removed.contains(&c) && rec.pending_removals.is_empty()),
+                format!(
+                    "{label}: after the next write the removal is committed and nothing is pending"
+                ),
+            );
+        } else {
+            p.target(
+                rec.is_some_and(|rec| !rec.counts_removed(&c)),
+                format!(
+                    "{label}: the stop left the old state, so the next write records no removal"
+                ),
+            );
+        }
+    } else {
+        removed_refusal(
+            p,
+            &format!("{what} (the old vault, which lists carol)"),
+            &read,
+        );
+        let cleared = driver::trust_re_add(alice, &c);
+        p.note(format!(
+            "{label}: murk trust --re-add: {}",
+            cleared.summary()
+        ));
+        p.target(
+            cleared.ok,
+            format!("{label}: `murk trust --re-add` of carol goes through"),
+        );
+        p.target(
+            pq_records_of(alice, VAULT).is_some_and(|rec| !rec.counts_removed(&c)),
+            format!("{label}: `murk trust --re-add` clears the pending removal"),
+        );
+        p.target(
+            driver::load(alice).ok,
+            format!("{label}: after the re-add the old vault loads"),
+        );
+    }
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1275: "a crash during each atomic replace (before
 /// the rename and after it, before the directory fsync): the old or the new
 /// file, never a mix". "Writing. … write a temporary file next to it, fsync
 /// it, rename it over the trust file, and fsync the directory. So every crash
-/// leaves either the old file or the new one."
+/// leaves either the old file or the new one." The hook of lines 1518-1519
+/// stops inside a replace: `<point>.tmp-written` and `<point>.renamed` for
+/// the two replaces of a save that removes a key, `pending-removal` (step 1)
+/// and `pq-json` (step 3). alice's revoke of carol is stopped at each of the
+/// four (`StopAt::REPLACES`). After a stop before the rename the old trust
+/// file stands byte for byte (step 1) or with the facts of step 1 (step 3),
+/// and the new one is whole in a temporary file beside it; after a stop
+/// after the rename the trust file is the new one, whole, with no temporary
+/// file left. Each reads by the strict grammar. The next commands behave as
+/// the old or the new state says (see [`atomic_revoke`]): a leftover
+/// temporary file beside the trust file changes nothing the next command
+/// does.
 ///
-/// **Assumption:** the stop hook ends whole steps only (lines 1508-1514), so
-/// no point lies inside a replace. The row uses what is observable: (1) the
-/// state a crash before the rename leaves, the old file and a half-written
-/// temporary file beside it, changes nothing the next load does; (2) after
-/// the save stopped at each of the five points, the trust file is a whole
-/// file (it reads by the strict grammar) holding the facts of that step:
-/// the pending record up to the rename, the committed removal and no pending
-/// record after step 3; (3) the same temporary file beside the new file
-/// changes nothing either. The crash between the rename and the directory
-/// fsync leaves either file, which (1) and (2) cover.
-///
-/// Mutant: replace the trust file in place (truncate, then write), or read a
-/// temporary file next to it.
+/// Mutant: replace the trust file in place (truncate, then write), read a
+/// temporary file next to it, or rename before the temporary file holds the
+/// new file whole.
 #[test]
 fn row_pq_t_trust_file_atomic() {
-    check("PQ-T-trust-file:atomic", |p| {
-        for at in STOPS {
-            let (w, c) = team3()?;
-            let alice = w.m("alice");
-            let paths = paths(alice)?;
-            let old = read(&paths.pq)?;
-            let stray = PathBuf::from(format!("{}.tmp", paths.pq.display()));
-            driver::load(alice).need("control: alice loads before the save")?;
-
-            p.reached();
-            put_file(&stray, &old[..old.len() / 2])?;
-            let with_old = driver::load(alice);
-            p.target(
-                with_old.ok && read(&paths.pq).ok().as_deref() == Some(old.as_slice()),
-                format!("before the rename of a replace: the old file stands and a half-written temporary file beside it changes nothing (stop {})", at.name()),
-            );
-            remove(&stray)?;
-            let ran = driver::revoke_stopped(alice, &c, at);
-            p.require(
-                ran.stopped(),
-                format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
-            )?;
-            let now = read(&paths.pq)?;
-            let checked = driver::pq_records_checked(alice);
-            p.target(
-                matches!(&checked, Some(Ok(_))),
-                format!(
-                    "after the stop at {} the trust file is a whole file, never a mix: {checked:?}",
-                    at.name()
-                ),
-            );
-            if let Some(Ok(r)) = &checked {
-                let committed = matches!(at, StopAt::PqJson | StopAt::Pin);
-                p.target(
-                    now != old
-                        && r.pending_removals.contains(&c) != committed
-                        && r.removed.contains(&c) == committed,
-                    format!(
-                        "after the stop at {} the trust file holds the facts of that step ({})",
-                        at.name(),
-                        if committed {
-                            "committed removal, no pending record"
-                        } else {
-                            "pending record"
-                        }
-                    ),
-                );
-            }
-            let plain = driver::load(alice);
-            put_file(&stray, &now[..now.len() / 2])?;
-            let strayed = driver::load(alice);
-            p.target(
-                plain.ok == strayed.ok && plain.code == strayed.code && read(&paths.pq).ok().as_deref() == Some(now.as_slice()),
-                format!("after the stop at {} a half-written temporary file beside the trust file changes nothing the next load does", at.name()),
-            );
+    check(row_of(Replace::PendingRemoval), |p| {
+        for at in StopAt::REPLACES {
+            atomic_revoke(p, at)?;
         }
         Ok(())
     });
 }
 
-// ── Trust file: no marker, another pin, a corrupt pin (lines 1497, 1498) ──
+/// One stop of a first `murk trust` on a fresh machine inside its replace:
+/// the old state is no trust file at all.
+fn atomic_trust_first(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::Trust);
+    let label = format!("first `murk trust`, stop after {}", at.name());
+    let (mut w, _) = team3()?;
+    for name in ["ci", "control"] {
+        w.fresh(name, "alice")?;
+        w.pull(name)?;
+    }
+    let (ci, control) = (w.m("ci").clone(), w.m("control").clone());
+    let id = vault_id_of(&w)?;
+    let before = tree(&driver::pin_dir(&ci));
+    let ran = driver::murk_stopped(&ci, &["trust", "--yes"], at);
+    p.require(
+        ran.stopped(),
+        format!(
+            "`murk trust` stopped after {}: {}",
+            at.name(),
+            ran.summary()
+        ),
+    )?;
+    let left = Left::of(&ci, before)?;
 
-/// SPEC.md lines 1497, 1279 and 1282: "a corrupt trust file and one naming
+    p.reached();
+    let mine = |rec: &driver::PqRecords| rec.vault_id == id && rec.kind == "4.0";
+    replace_targets(p, &label, &left, half, true, &|_| true, &mine);
+    match half {
+        Half::Tmp => {
+            let stopped = driver::load(&ci);
+            let fresh = driver::load(&control);
+            p.note(format!(
+                "{label}: a load: {} (a fresh machine: {})",
+                stopped.summary(),
+                fresh.summary()
+            ));
+            p.target(
+                stopped.ok == fresh.ok && !says_loss(&stopped),
+                format!("{label}: the machine is still fresh: a load does what a fresh machine's does, never the loss message"),
+            );
+            let again = driver::trust(&ci);
+            p.note(format!("{label}: murk trust again: {}", again.summary()));
+            p.target(
+                again.ok,
+                format!("{label}: `murk trust` goes through again"),
+            );
+            p.target(
+                pq_records_of(&ci, VAULT).is_some_and(|rec| mine(&rec)),
+                format!("{label}: the trust file is then the vault's"),
+            );
+            p.target(
+                driver::load(&ci).ok,
+                format!("{label}: the vault then loads"),
+            );
+        }
+        Half::Renamed => {
+            let load = driver::load(&ci);
+            p.note(format!("{label}: a load: {}", load.summary()));
+            p.target(
+                load.ok && !says_loss(&load),
+                format!("{label}: the trust file applies (the marker may be missing, line 1282) and the vault loads"),
+            );
+            let save = driver::add(&ci, "AFTER", "x", None);
+            p.note(format!("{label}: the next write: {}", save.summary()));
+            p.target(
+                save.ok
+                    && driver::pin_marker(&ci)
+                        .is_some_and(|(vault, ever)| vault == id && !ever.is_empty()),
+                format!("{label}: the next write goes through and restores the marker"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One stop of the recovery of rule 7 inside its replace (`trust`): alice's
+/// trust file is corrupt, `murk trust` keeps the old bytes and writes the new
+/// file from the vault alone. Before the rename the unreadable file stands
+/// and the marker keeps every load refused; after it the new file is whole
+/// and loads.
+fn atomic_trust_recovery(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::Trust);
+    let label = format!("recovery, stop after {}", at.name());
+    let (w, _) = recovery_world()?;
+    let alice = w.m("alice");
+    let id = vault_id_of(&w)?;
+    let paths = paths(alice)?;
+    Fault::Corrupt.apply(&paths)?;
+    let broken = read(&paths.pq)?;
+    let before = tree(&driver::pin_dir(alice));
+    let ran = driver::murk_stopped(alice, &["trust", "--yes"], at);
+    p.require(
+        ran.stopped(),
+        format!(
+            "the recovery stopped after {}: {}",
+            at.name(),
+            ran.summary()
+        ),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    let new = |rec: &driver::PqRecords| {
+        rec.vault_id == id
+            && rec.kind == "4.0"
+            && rec.removed.is_empty()
+            && rec.pending_removals.is_empty()
+            && rec.readmitted_grants.is_empty()
+    };
+    replace_targets(p, &label, &left, half, true, &|_| true, &new);
+    p.target(
+        left.kept().iter().any(|(_, b)| *b == broken.as_slice()),
+        format!(
+            "{label}: the old bytes are kept at <hash>.pq.json.bad-<unix time>, before the replace"
+        ),
+    );
+    match half {
+        Half::Tmp => {
+            let held = Snap::of(alice);
+            loss_refusal(
+                p,
+                &format!("{label}: a keyed load"),
+                &driver::load(alice),
+                &held,
+                alice,
+            );
+            recovery_targets(p, &w, &id, Some(&broken));
+        }
+        Half::Renamed => {
+            let load = driver::load(alice);
+            p.note(format!("{label}: a load: {}", load.summary()));
+            p.target(
+                load.ok && !says_loss(&load),
+                format!("{label}: the new trust file is whole and the vault loads"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `trust`: "the replace of `murk
+/// trust` or a recovery"): a stop before and after the rename of the replace
+/// `murk trust` makes, for a first `murk trust` on a fresh machine (the old
+/// state is no trust file: the machine is still fresh, and `murk trust`
+/// goes through again; the new state is a trust file with the pin missing,
+/// which applies, and the next write restores the marker) and for the recovery
+/// of a corrupt trust file (the unreadable file stands and every load is
+/// refused until the rename; the old bytes are already kept at `.bad-…`; the
+/// new file is made from the vault alone). The trust file is whole at every
+/// stop.
+///
+/// Mutant: write the trust file in place in `murk trust` or in the recovery,
+/// or write it before the old bytes are kept.
+#[test]
+fn row_pq_t_trust_file_atomic_trust() {
+    check(row_of(Replace::Trust), |p| {
+        for half in Half::BOTH {
+            atomic_trust_first(p, half)?;
+            atomic_trust_recovery(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+/// One stop of a current load inside its replace (`load`): bob (on a second
+/// machine of his, so that his numbering stays below the stale fork's)
+/// revokes carol and alice pulls; her first load of the new vault records the
+/// removal it carries (rule 4, rule 10: "an accepted vault that drops it") and
+/// stops before or after the rename. Old state: the trust file holds no
+/// removal, and bob's stale fork, which lists carol, loads in a sibling
+/// worktree. New state: carol's removal is recorded and the fork is refused
+/// naming `--re-add`. The next load goes through and records it in both.
+fn atomic_load(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::Load);
+    let label = format!("a current load, stop after {}", at.name());
+    let (mut w, c) = team3()?;
+    stale_fork(&w, &c)?;
+    w.machine("bob2", "bob")?;
+    w.pull("bob2")?;
+    driver::trust(w.m("bob2")).need("bob's second machine trusts the vault")?;
+    driver::revoke(w.m("bob2"), &c, &Revoke::default()).need("bob revokes carol")?;
+    w.commit_push("bob2", "bob revokes carol")?;
+    w.pull("alice")?;
+    let alice = w.m("alice");
+    p.require(
+        pq_records_of(alice, VAULT).is_some_and(|rec| !rec.counts_removed(&c)),
+        "alice's trust file holds no removal of carol before the load",
+    )?;
+    let before = tree(&driver::pin_dir(alice));
+    let ran = driver::murk_stopped(alice, &["export", "--json"], at);
+    p.require(
+        ran.stopped(),
+        format!("the load stopped after {}: {}", at.name(), ran.summary()),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(
+        p,
+        &label,
+        &left,
+        half,
+        true,
+        &|rec| !rec.counts_removed(&c),
+        &|rec| rec.removed.contains(&c),
+    );
+    let fork = if half == Half::Renamed {
+        Fork::Counted
+    } else {
+        Fork::NotCounted
+    };
+    stale_read(p, &label, &w, fork)?;
+    let next = driver::load(alice);
+    p.note(format!("{label}: the next load: {}", next.summary()));
+    p.target(next.ok, format!("{label}: the next load goes through"));
+    p.target(
+        pq_records_of(alice, VAULT)
+            .is_some_and(|rec| rec.removed.contains(&c) && rec.pending_removals.is_empty()),
+        format!("{label}: after the next load the removal the vault carries is recorded"),
+    );
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `load`: "a current load's"):
+/// alice's load of the vault in which bob revoked carol is stopped inside
+/// the replace that records the removal. Before the rename the old trust
+/// file stands (no removal, so a stale fork loads) and the new one is whole
+/// beside it; after the rename the removal is recorded and the fork is
+/// refused; the next load goes through either way.
+///
+/// Mutant: write the trust file in place in a load, or record a removal
+/// before the file is replaced.
+#[test]
+fn row_pq_t_trust_file_atomic_load() {
+    check(row_of(Replace::Load), |p| {
+        for half in Half::BOTH {
+            atomic_load(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+/// One stop of a keyed merge inside its replace (`merge`): alice's merge of
+/// bob's side stops before or after the rename. Old state: the overall mark
+/// is what her own save left. New state: the mark is raised by the merge.
+/// The same merge then runs again, goes through, and numbers its result past
+/// the mark the stop left ("every save is numbered past that mark",
+/// rule 13).
+fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::Merge);
+    let label = format!("a keyed merge, stop after {}", at.name());
+    let (w, _) = team3()?;
+    let inputs = pq_inputs(&w)?;
+    let alice = w.m("alice");
+    let held = pq_records_of(alice, VAULT).ok_or("alice has a trust file that reads")?;
+    let before = tree(&driver::pin_dir(alice));
+    let stop = at.name();
+    let ran = merge_by_hand(
+        alice,
+        VAULT,
+        &inputs,
+        &[(driver::STOP_VAR, stop.as_str())],
+        &[],
+    )?;
+    p.require(
+        ran.stopped(),
+        format!("the merge stopped after {}: {}", at.name(), ran.summary()),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(
+        p,
+        &label,
+        &left,
+        half,
+        true,
+        &|rec| rec.generation == held.generation,
+        &|rec| rec.generation > held.generation,
+    );
+    let mark = if half == Half::Tmp {
+        held.generation
+    } else {
+        pq_records_of(alice, VAULT).map_or(0, |rec| rec.generation)
+    };
+    let again = merge_by_hand(alice, VAULT, &inputs, &[], &[])?;
+    p.note(format!(
+        "{label}: the same merge again: {}",
+        again.summary()
+    ));
+    p.target(
+        again.ok,
+        format!("{label}: the same merge goes through again"),
+    );
+    let result = read(&alice.home.join("merge-ours.murk"))
+        .ok()
+        .and_then(|bytes| Vault4::parse(&bytes).ok());
+    p.target(
+        result.is_some_and(|v| v.generation() > mark),
+        format!("{label}: its result is numbered past the mark the stop left ({mark})"),
+    );
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `merge`: "a keyed merge's"):
+/// alice's keyed merge of bob's side is stopped inside the replace of her
+/// trust file. The old file stands before the rename and the new one, with a
+/// higher mark, is whole beside it; after the rename the trust file is the
+/// new one; the same merge, run again, goes through and is numbered past the
+/// mark.
+///
+/// Mutant: write the trust file in place in a keyed merge.
+#[test]
+fn row_pq_t_trust_file_atomic_merge() {
+    check(row_of(Replace::Merge), |p| {
+        for half in Half::BOTH {
+            atomic_merge(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+/// alice made a vault; bob joined with the interactive comparison, so
+/// alice's trust file holds his pair as verified. Returns the world and bob's
+/// recipient fingerprint.
+fn verified_team() -> Result<(World, String), String> {
+    let mut w = World::new()?;
+    w.machine("alice", "alice")?;
+    w.found("alice")?;
+    w.machine("bob", "bob")?;
+    w.join("alice", "bob", &Confirm::Interactive)?;
+    for who in ["alice", "bob"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads the vault"))?;
+    }
+    let b = w.key("bob").recipient_fp().to_string();
+    Ok((w, b))
+}
+
+/// One stop of `murk trust --unverify` inside its replace (`unverify`), on a
+/// terminal, the pair shown answered yes. Old state: bob's pair is verified.
+/// New state: the flag is cleared and the trust file differs from the old
+/// one in nothing else. The next load and the next save keep the flag as the
+/// stop left it.
+fn atomic_unverify(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::Unverify);
+    let label = format!("`murk trust --unverify`, stop after {}", at.name());
+    let (w, b) = verified_team()?;
+    let alice = w.m("alice");
+    let held = pq_records_of(alice, VAULT).ok_or("alice has a trust file that reads")?;
+    p.require(
+        held.pair_of(&b).is_some_and(|pair| pair.verified),
+        "alice holds bob's pair as verified",
+    )?;
+    let mut cleared = held.clone();
+    for pair in &mut cleared.pairs {
+        if pair.recipient == b {
+            pair.verified = false;
+        }
+    }
+    let before = tree(&driver::pin_dir(alice));
+    let stop = at.name();
+    let args = ["trust", "--unverify", b.as_str()].map(String::from);
+    let ran = terminal::on_terminal(
+        alice,
+        &args,
+        &[(driver::STOP_VAR, stop.as_str())],
+        &["y".to_string()],
+        false,
+    );
+    p.require(
+        ran.stopped(),
+        format!(
+            "`murk trust --unverify` stopped after {}: {}",
+            at.name(),
+            ran.summary()
+        ),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(p, &label, &left, half, true, &|rec| *rec == held, &|rec| {
+        *rec == cleared
+    });
+    let load = driver::load(alice);
+    p.note(format!("{label}: the next load: {}", load.summary()));
+    p.target(load.ok, format!("{label}: the next load goes through"));
+    let save = driver::add(alice, "AFTER", "x", None);
+    p.note(format!("{label}: the next write: {}", save.summary()));
+    p.target(save.ok, format!("{label}: the next write goes through"));
+    p.target(
+        pq_records_of(alice, VAULT).and_then(|rec| rec.pair_of(&b).map(|pair| pair.verified))
+            == Some(half == Half::Tmp),
+        format!(
+            "{label}: after them bob's pair is as the stop left it ({})",
+            if half == Half::Tmp {
+                "verified"
+            } else {
+                "not verified"
+            }
+        ),
+    );
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `unverify`), and line 1374 (`murk
+/// trust --unverify` "changes nothing else"): `murk trust --unverify` of
+/// bob's verified pair, on a terminal, is stopped inside the replace. Before
+/// the rename the old trust file stands (the flag set) with the new one whole
+/// beside it; after the rename the trust file is the old one with that flag
+/// cleared and nothing else changed; the next load and write go through.
+///
+/// Mutant: write the trust file in place in `--unverify`, or change another
+/// field with it.
+#[test]
+fn row_pq_t_trust_file_atomic_unverify() {
+    check(row_of(Replace::Unverify), |p| {
+        for half in Half::BOTH {
+            atomic_unverify(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+/// One stop of `murk trust --re-add` inside its replace (`re-add`): alice
+/// revoked carol; her re-add of carol stops before or after the rename. Old
+/// state: carol's removal stands, so bob's stale fork, which lists her, is
+/// refused naming `--re-add`. New state: the removal is lifted and the fork
+/// loads. The same re-add then goes through.
+fn atomic_re_add(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::ReAdd);
+    let label = format!("`murk trust --re-add`, stop after {}", at.name());
+    let (w, c) = team3()?;
+    stale_fork(&w, &c)?;
+    let alice = w.m("alice");
+    driver::revoke(alice, &c, &Revoke::default()).need("alice revokes carol")?;
+    p.require(
+        pq_records_of(alice, VAULT).is_some_and(|rec| rec.removed.contains(&c)),
+        "alice's trust file records carol's removal",
+    )?;
+    let before = tree(&driver::pin_dir(alice));
+    let ran = driver::murk_stopped(alice, &["trust", "--yes", "--re-add", c.as_str()], at);
+    p.require(
+        ran.stopped(),
+        format!(
+            "`murk trust --re-add` stopped after {}: {}",
+            at.name(),
+            ran.summary()
+        ),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(
+        p,
+        &label,
+        &left,
+        half,
+        true,
+        &|rec| rec.removed.contains(&c),
+        &|rec| !rec.counts_removed(&c),
+    );
+    let fork = if half == Half::Tmp {
+        Fork::Counted
+    } else {
+        Fork::NotCounted
+    };
+    stale_read(p, &label, &w, fork)?;
+    if half == Half::Tmp {
+        let again = driver::trust_re_add(alice, &c);
+        p.note(format!(
+            "{label}: the same re-add again: {}",
+            again.summary()
+        ));
+        p.target(
+            again.ok,
+            format!("{label}: the removal still stands, so the same re-add goes through again"),
+        );
+    }
+    p.target(
+        pq_records_of(alice, VAULT).is_some_and(|rec| !rec.counts_removed(&c)),
+        format!("{label}: carol's removal is lifted, by the stop or by the re-add run again"),
+    );
+    Ok(())
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `re-add`): alice's `murk trust
+/// --re-add` of the member she revoked is stopped inside the replace of her
+/// trust file. Before the rename the old file stands (the removal), with the
+/// new one whole beside it; after the rename the removal is lifted; the next
+/// read of bob's stale fork behaves as that file says.
+///
+/// Mutant: write the trust file in place in `--re-add`, or lift the removal
+/// before the file is replaced.
+#[test]
+fn row_pq_t_trust_file_atomic_re_add() {
+    check(row_of(Replace::ReAdd), |p| {
+        for half in Half::BOTH {
+            atomic_re_add(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+/// One stop of `murk agent revoke` inside its replace (`grant-revoke`): a
+/// grant `ci` is live in the vault and in bob's stale fork; alice's revoke of
+/// `ci` stops before or after the rename of her trust file. Old state: the
+/// file is as it was, so the stale fork loads. New state: the file differs
+/// (it holds the tombstone of `ci`) and the fork, which lists `ci` as live, is
+/// refused.
+fn atomic_grant_revoke(p: &mut Probe, half: Half) -> Result<(), String> {
+    let at = half.at(Replace::GrantRevoke);
+    let label = format!("`murk agent revoke`, stop after {}", at.name());
+    let (w, c) = team3()?;
+    let alice = w.m("alice");
+    driver::add(alice, "DB", "db-1", None).need("alice stores DB")?;
+    driver::grant(alice, "ci", &["DB"], &w.grant_file("ci"), false).need("alice mints ci")?;
+    w.commit_push("alice", "a live grant")?;
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads the vault with the grant")?;
+    stale_fork(&w, &c)?;
+    let held = pq_records_of(alice, VAULT).ok_or("alice has a trust file that reads")?;
+    let before = tree(&driver::pin_dir(alice));
+    let ran = driver::murk_stopped(alice, &["agent", "revoke", "ci"], at);
+    p.require(
+        ran.stopped(),
+        format!(
+            "`murk agent revoke` stopped after {}: {}",
+            at.name(),
+            ran.summary()
+        ),
+    )?;
+    let left = Left::of(alice, before)?;
+
+    p.reached();
+    replace_targets(p, &label, &left, half, true, &|rec| *rec == held, &|rec| {
+        *rec != held
+    });
+    let fork = if half == Half::Renamed {
+        Fork::Tombstoned
+    } else {
+        Fork::NotCounted
+    };
+    stale_read(p, &label, &w, fork)
+}
+
+/// SPEC.md lines 1499 and 1518 (the point `grant-revoke`): alice's `murk
+/// agent revoke` of a live grant is stopped inside the replace of her trust
+/// file. Before the rename the old file stands, with the new one whole beside
+/// it, and bob's stale fork that lists the grant as live loads; after the
+/// rename the trust file is the new one and the fork is refused by the
+/// tombstone.
+///
+/// Mutant: write the trust file in place in a grant revoke, or keep the
+/// tombstone out of the replace.
+#[test]
+fn row_pq_t_trust_file_atomic_grant_revoke() {
+    check(row_of(Replace::GrantRevoke), |p| {
+        for half in Half::BOTH {
+            atomic_grant_revoke(p, half)?;
+        }
+        Ok(())
+    });
+}
+
+// ── Trust file: no marker, another pin, a corrupt pin (lines 1500, 1501) ──
+
+/// SPEC.md lines 1500, 1279 and 1282: "a corrupt trust file and one naming
 /// another id with no marker in the pin: refused for a 4.0 vault". With the
-/// pin deleted (no marker), a corrupt trust file and one naming another vault
-/// id each refuse a keyed load and a save with the loss message ("the trust
-/// file does not parse; or, for a 4.0 vault, the trust file names another
-/// id"), change nothing, and `murk trust` recovers.
+/// pin deleted (no pin at all, so no kind is known and rule 6 has nothing to
+/// decide), a corrupt trust file and one naming another vault id each refuse a
+/// keyed load and a save with the loss message ("the trust file does not
+/// parse; or, for a 4.0 vault, the trust file names another id"), change
+/// nothing, and `murk trust` recovers. With a pin that names the id without a
+/// marker, rule 6 sees a 3.x id and refuses first: `PQ-T-kinds:order`.
 ///
 /// Mutant: refuse only when the pin carries the marker.
 #[test]
@@ -1381,7 +2375,7 @@ fn row_pq_t_trust_file_no_marker() {
     });
 }
 
-/// SPEC.md lines 1497 and 1281: "for a 3.x vault the other-id file is ignored
+/// SPEC.md lines 1500 and 1281: "for a 3.x vault the other-id file is ignored
 /// with a warning and the corrupt one refused until `murk trust`, which keeps
 /// its bytes aside". "For a 3.x vault, a trust file that names another vault
 /// id is ignored with a warning. One that does not parse is refused as above,
@@ -1430,12 +2424,17 @@ fn row_pq_t_trust_file_no_marker_legacy() {
         put_file(&pq, b"{\"v\":1,")?;
         let broken = read(&pq)?;
         let before = Snap::of(&l);
+        let refused = at.load();
         loss_refusal(
             p,
             "a load of the 3.x vault beside a corrupt trust file",
-            &at.load(),
+            &refused,
             &before,
             &l,
+        );
+        p.target(
+            !says_downgrade(&refused),
+            "that refusal is the loss rule's, not a kind refusal: the pin names the id without a marker, so rule 6 sees a 3.x vault (line 1273, Order of checks)",
         );
         let trust = at.trust();
         p.note(format!("murk trust: {}", trust.summary()));
@@ -1458,7 +2457,7 @@ fn row_pq_t_trust_file_no_marker_legacy() {
     });
 }
 
-/// SPEC.md lines 1498 and 1282: "a valid trust file with a pin naming another
+/// SPEC.md lines 1501 and 1282: "a valid trust file with a pin naming another
 /// vault id … the 4.0 vault loads from the trust file". "When the pin names
 /// another vault id (an older murk accepted another vault at this path), the
 /// trust file decides for its own vault id, and rule 6 is checked first: a 3.x
@@ -1548,7 +2547,7 @@ fn row_pq_t_trust_file_other_pin() {
     });
 }
 
-/// SPEC.md lines 1498 and 1282: "a valid trust file … with a corrupt pin …
+/// SPEC.md lines 1501 and 1282: "a valid trust file … with a corrupt pin …
 /// deleting the corrupt pin keeps every fact". "When the pin cannot be parsed,
 /// the 3.0 error applies, and deleting the pin, as it advises, is safe: every
 /// 4.0 fact is in the trust file." alice's pin is overwritten with text that
@@ -1608,37 +2607,45 @@ fn row_pq_t_trust_file_corrupt_pin() {
     });
 }
 
-// ── Trust file: the loss state against each kind of load (line 1499) ──
+// ── Trust file: the loss state against each kind of load (line 1502) ──
 
 /// alice, bob and carol share a vault with a shared value `DB`, a live grant
-/// `ci` on it and a grant `old` that alice revoked. Returns the world, the
-/// inputs of a keyed merge on alice's machine and the `MURK_TRUSTED_SIGNERS`
-/// entries of the three members.
+/// `ci` on it and a grant `old` that alice revoked; dave and erin joined with
+/// the interactive comparison, so alice's trust file holds their pairs as
+/// verified. Returns the world, the inputs of a keyed merge on alice's
+/// machine and the `MURK_TRUSTED_SIGNERS` entries of the members.
 fn loads_world() -> Result<(World, Inputs, Vec<String>), String> {
-    let (w, _) = team3()?;
+    let (mut w, _) = team3()?;
+    for who in ["dave", "erin"] {
+        w.machine(who, who)?;
+        w.join("alice", who, &Confirm::Interactive)?;
+    }
     let alice = w.m("alice");
     driver::add(alice, "DB", "db-1", None).need("alice stores DB")?;
     driver::grant(alice, "ci", &["DB"], &w.grant_file("ci"), false).need("alice mints ci")?;
     driver::grant(alice, "old", &["DB"], &w.grant_file("old"), false).need("alice mints old")?;
     driver::grant_revoke(alice, "old").need("alice revokes old")?;
     let inputs = pq_inputs(&w)?;
-    let signers = entries(&w, &["alice", "bob", "carol"]);
+    let signers = entries(&w, &["alice", "bob", "carol", "dave", "erin"]);
     Ok((w, inputs, signers))
 }
 
-/// SPEC.md lines 1499 and 1279: "the loss state against each kind of load:
+/// SPEC.md lines 1502 and 1279: "the loss state against each kind of load:
 /// keyed operator loads, `MURK_TRUSTED_SIGNERS` loads, saves, keyed merges and
-/// `murk trust` are refused; a grant load and `verify --signature-only` are
-/// not". The loss rule also names `murk diff` (line 1279) and `murk trust`
-/// "other than the recovery". alice's trust file is corrupt. A keyed load, a
-/// load under `MURK_TRUSTED_SIGNERS`, a save, a keyed merge, `murk diff` and
-/// `murk trust --re-add` of the revoked grant are each refused with the loss
-/// message and change nothing; a grant load of `ci` and `murk verify
-/// --signature-only` with no key go through and leave the files as they were.
-/// Every one of them goes through before the file is corrupted (the controls).
+/// every `murk trust` but the recovery of rule 7 are refused; a grant load and
+/// `verify --signature-only` are not". The loss rule also names `murk diff`
+/// (line 1279). alice's trust file is corrupt. A keyed load, a load under
+/// `MURK_TRUSTED_SIGNERS`, a save, a keyed merge, `murk diff`, `murk trust
+/// --re-add` of the revoked grant and `murk trust --unverify` of erin (on a
+/// terminal, her pair verified) are each refused with the loss message and
+/// change nothing; a grant load of `ci` and `murk verify --signature-only`
+/// with no key go through and leave the files as they were. Every one of them
+/// goes through before the file is corrupted (the controls; `--unverify` on
+/// dave's pair, so that erin's stays verified).
 ///
 /// Mutant: apply the loss rule to the grant load or to `verify
-/// --signature-only`, or leave one of the other loads out of it.
+/// --signature-only`, or leave one of the other loads, `--re-add` or
+/// `--unverify` out of it.
 #[test]
 fn row_pq_t_trust_file_loss_loads() {
     check("PQ-T-trust-file:loss-loads", |p| {
@@ -1677,6 +2684,23 @@ fn row_pq_t_trust_file_loss_loads() {
             driver::trust_re_add(alice, &old).ok,
             "control: `murk trust --re-add` of old goes through",
         )?;
+        let (dave, erin) = (w.key("dave").recipient_fp(), w.key("erin").recipient_fp());
+        let verified = |fp: &Fp| {
+            driver::pq_records(alice)
+                .and_then(|r| r.pair_of(&fp.to_string()).map(|pair| pair.verified))
+        };
+        p.require(
+            verified(&dave) == Some(true) && verified(&erin) == Some(true),
+            "control: alice holds dave's and erin's pairs as verified",
+        )?;
+        let cleared = driver::trust_unverify(alice, &dave, true);
+        p.require(
+            cleared.ok && verified(&dave) == Some(false),
+            format!(
+                "control: `murk trust --unverify` of dave's pair goes through: {}",
+                cleared.summary()
+            ),
+        )?;
         Fault::Corrupt.apply(&paths(alice)?)?;
         let before = Snap::of(alice);
 
@@ -1700,8 +2724,15 @@ fn row_pq_t_trust_file_loss_loads() {
         );
         loss_refusal(
             p,
-            "`murk trust --re-add` (the loss rule covers `murk trust` other than the recovery)",
+            "`murk trust --re-add` (the loss rule covers every `murk trust` but the recovery)",
             &driver::trust_re_add(alice, &old),
+            &before,
+            alice,
+        );
+        loss_refusal(
+            p,
+            "`murk trust --unverify` on a terminal",
+            &driver::trust_unverify(alice, &erin, true),
             &before,
             alice,
         );
@@ -1722,7 +2753,7 @@ fn row_pq_t_trust_file_loss_loads() {
     });
 }
 
-/// SPEC.md lines 1499 and 1278: "a `MURK_TRUSTED_SIGNERS` load on a machine
+/// SPEC.md lines 1502 and 1278: "a `MURK_TRUSTED_SIGNERS` load on a machine
 /// with no files writes nothing". "On a machine with no trust file it writes
 /// nothing, not even a marker, so that it never leaves a pin that reads as
 /// 3.x." A fresh clone run as alice loads the vault under
@@ -1771,7 +2802,7 @@ fn row_pq_t_trust_file_ci_no_files() {
     });
 }
 
-// ── Trust file: recovery (line 1500) ──
+// ── Trust file: recovery (line 1503) ──
 
 /// alice, bob and carol share a vault with a shared value `DB`. alice revoked
 /// carol, then minted the grant `ci`, revoked it and re-admitted it with `murk
@@ -1799,16 +2830,19 @@ fn recovery_world() -> Result<(World, String), String> {
     Ok((w, grant))
 }
 
-/// SPEC.md lines 1500 and 1280: "recovery: the unreadable file's old bytes are
+/// SPEC.md lines 1503 and 1280: "recovery: the unreadable file's old bytes are
 /// at `<hash>.pq.json.bad-<unix time>` before the new file exists … and an
 /// earlier `--re-add` is not brought back". "No recovery reads a fact from an
 /// old or partial file, so a removal, a confirmation or a `--re-add` decision
 /// is never brought back from a stale copy: an earlier `--re-add` has to be
-/// made again." alice's trust file holds a removal and the re-admission of a
-/// revoked grant. For a corrupt file and for one naming another vault id, `murk
-/// trust` keeps the old bytes in one `.bad-<unix time>` file (a time close to
-/// now, not newer than the new file) and writes the new file from the vault
-/// alone: no removal, no re-admission.
+/// made again." (Property 9, line 1535: the recovery "is the one path that
+/// starts from no records, as its message says".) alice's trust file holds a
+/// removal and the re-admission of a revoked grant. For a corrupt file and for
+/// one naming another vault id, `murk trust` keeps the old bytes in one
+/// `.bad-<unix time>` file (no kept file is there yet, so the plain name; the
+/// collisions are `PQ-T-trust-file:recovery-names`; a time close to now, not
+/// newer than the new file) and writes the new file from the vault alone: no
+/// removal, no re-admission.
 ///
 /// Mutant: read the facts of the `.bad-` file into the new trust file, or
 /// keep the old bytes only after the new file is written.
@@ -1862,70 +2896,204 @@ fn row_pq_t_trust_file_recovery_kept() {
     });
 }
 
-/// SPEC.md lines 1500 and 1280: "a crash between the two leaves the vault
-/// refused". "Before it writes anything, it keeps the old bytes … Until the new
-/// file is durable, the marker keeps every load refused."
-///
-/// **Assumption:** the stop hook has no point between keeping the old bytes and
-/// writing the new file (lines 1508-1514), so the state a crash there leaves is
-/// written by the row: the corrupt file still in place (the old bytes are
-/// hard-linked, not moved) and a copy of it at `<hash>.pq.json.bad-<unix
-/// time>`, an hour old so a later one cannot collide. The load and the save
-/// are refused with the loss message and change nothing, and `murk trust`
-/// then finishes the recovery: one of the kept files holds the old bytes, the
-/// new file is the vault's and brings back no earlier `--re-add`.
+/// SPEC.md lines 1503 and 1280, and the hook point `recovery-kept` (line
+/// 1519: "in the recovery of rule 7, after the unreadable file's bytes are
+/// kept at `.bad-…` and the directory fsynced, before the new trust file is
+/// written"): "a crash between the two leaves the vault refused". "Before it
+/// writes anything, it keeps the old bytes … Until the new file is durable,
+/// the marker keeps every load refused." alice's trust file is corrupt (and,
+/// in a second pass, names another vault id); `murk trust` is stopped at
+/// `recovery-kept`. The old bytes are kept in a `.bad-` file, the unreadable
+/// file still stands and no new file or temporary file exists, the pin is as
+/// it was, and a load and a save are refused with the loss message and change
+/// nothing. The next `murk trust` finishes the recovery: the new file is the
+/// vault's and brings back no earlier `--re-add`, and the file kept at the
+/// stop is still there with the old bytes.
 ///
 /// Mutant: read the newest `.bad-` file as the trust file when the real one is
-/// unreadable, or let a `.bad-` file already there stop the recovery.
+/// unreadable, write the new file before the old bytes are kept, or let a
+/// `.bad-` file already there stop the recovery.
 #[test]
 fn row_pq_t_trust_file_recovery_crash() {
     check("PQ-T-trust-file:recovery-crash", |p| {
+        for fault in [Fault::Corrupt, Fault::OtherId] {
+            let (w, _) = recovery_world()?;
+            let alice = w.m("alice");
+            let id = vault_id_of(&w)?;
+            let paths = paths(alice)?;
+            fault.apply(&paths)?;
+            let broken = read(&paths.pq)?;
+            let pin = read(&paths.pin)?;
+            let before = tree(&driver::pin_dir(alice));
+            let ran = driver::murk_stopped(alice, &["trust", "--yes"], StopAt::RecoveryKept);
+            p.require(
+                ran.stopped(),
+                format!(
+                    "the recovery stopped after the old bytes were kept ({}): {}",
+                    fault.name(),
+                    ran.summary()
+                ),
+            )?;
+            let left = Left::of(alice, before)?;
+            let at = Subject {
+                m: alice,
+                vault: VAULT,
+            };
+
+            p.reached();
+            let name = fault.name();
+            p.target(
+                left.kept().iter().any(|(_, b)| *b == broken.as_slice()),
+                format!("{name}: the old bytes are kept at <hash>.pq.json.bad-<unix time>"),
+            );
+            p.target(
+                left.now() == Some(broken.as_slice()) && left.strays().is_empty(),
+                format!("{name}: no new trust file is written yet: the unreadable one stands and there is no temporary file"),
+            );
+            p.target(
+                read(&paths.pin).ok().as_deref() == Some(pin.as_slice()),
+                format!("{name}: the pin is as it was"),
+            );
+            let held = Snap::of(alice);
+            loss_refusal(
+                p,
+                &format!("a load after the recovery stopped ({name})"),
+                &at.load(),
+                &held,
+                alice,
+            );
+            loss_refusal(
+                p,
+                &format!("a save after the recovery stopped ({name})"),
+                &at.save("K"),
+                &held,
+                alice,
+            );
+            recovery_targets(p, &w, &id, Some(&broken));
+            p.target(
+                left.kept().iter().all(|(file, bytes)| {
+                    read(&driver::pin_dir(alice).join(file)).ok().as_deref() == Some(*bytes)
+                }),
+                format!(
+                    "{name}: the file kept at the stop still holds the old bytes after the recovery"
+                ),
+            );
+            p.target(
+                driver::pq_records(alice).is_some_and(|r| r.readmitted_grants.is_empty()),
+                format!("{name}: the earlier --re-add is not brought back"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// How a kept copy of an unreadable trust file is named (SPEC.md line 1280):
+/// `<hash>.pq.json.bad-<unix time>`, or `…bad-<unix time>-<n>`. Returns the
+/// time and `n`.
+fn bad_name(name: &str) -> Option<(u64, Option<u64>)> {
+    let (_, rest) = name.split_once(".pq.json.bad-")?;
+    match rest.split_once('-') {
+        None => Some((rest.parse().ok()?, None)),
+        Some((time, n)) => Some((time.parse().ok()?, Some(n.parse().ok()?))),
+    }
+}
+
+/// Whether `ns`, the `n` of the kept files of one second, are what "the
+/// smallest `n` that names no existing file" leaves: a run of consecutive
+/// numbers from 0 or 1 (SPEC.md does not say which it starts at).
+fn runs_without_gap(ns: &[u64]) -> bool {
+    let mut sorted = ns.to_vec();
+    sorted.sort_unstable();
+    sorted.first().is_none_or(|first| *first <= 1)
+        && sorted.windows(2).all(|w| w[0].checked_add(1) == Some(w[1]))
+}
+
+/// SPEC.md lines 1503 and 1280: the old bytes are kept at "`<hash>.pq.json.bad-<unix
+/// time>`, or `…bad-<unix time>-<n>` with the smallest `n` that names no
+/// existing file (the link or copy never overwrites)". A kept file is planted
+/// for every second a recovery could run in (95 of them), so the plain name
+/// always names an existing file. alice's trust file is corrupt and `murk
+/// trust` recovers it; the file is corrupted again with other bytes and `murk
+/// trust` recovers it again, in the same second or the next. Every planted
+/// file is untouched, the old bytes of each recovery are in a file of their
+/// own, every new name is `.bad-<unix time>-<n>`, and the numbers of one
+/// second have no gap.
+///
+/// Mutant: overwrite a `.bad-<unix time>` file that already exists, keep the
+/// second recovery's bytes only, or skip `n` numbers.
+#[test]
+fn row_pq_t_trust_file_recovery_names() {
+    check("PQ-T-trust-file:recovery-names", |p| {
         let (w, _) = recovery_world()?;
         let alice = w.m("alice");
-        let id = vault_id_of(&w)?;
         let paths = paths(alice)?;
-        Fault::Corrupt.apply(&paths)?;
-        let broken = read(&paths.pq)?;
+        let dir = driver::pin_dir(alice);
+        let file = paths
+            .pq
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the trust file has a name")?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(3600, |d| d.as_secs());
-        let kept = PathBuf::from(format!(
-            "{}.bad-{}",
-            paths.pq.display(),
-            now.saturating_sub(3600)
-        ));
-        put_file(&kept, &broken)?;
-        let before = Snap::of(alice);
-        let at = Subject {
-            m: alice,
-            vault: VAULT,
-        };
+            .map_or(0, |d| d.as_secs());
+        let planted: BTreeMap<String, Vec<u8>> = (now.saturating_sub(5)..now + 90)
+            .map(|t| {
+                (
+                    format!("{file}.bad-{t}"),
+                    format!("planted {t}").into_bytes(),
+                )
+            })
+            .collect();
+        for (name, bytes) in &planted {
+            put_file(&dir.join(name), bytes)?;
+        }
+        let (first, second): (&[u8], &[u8]) = (b"{\"first\":", b"{\"second\":");
 
         p.reached();
-        loss_refusal(
-            p,
-            "a load after a crash between keeping the bytes and writing the file",
-            &at.load(),
-            &before,
-            alice,
-        );
-        loss_refusal(
-            p,
-            "a save after the same crash",
-            &at.save("K"),
-            &before,
-            alice,
-        );
-        recovery_targets(p, &w, &id, Some(&broken));
+        put_file(&paths.pq, first)?;
+        let one = driver::trust(alice);
+        p.note(format!("the first recovery: {}", one.summary()));
+        p.target(one.ok, "the first recovery goes through");
+        put_file(&paths.pq, second)?;
+        let two = driver::trust(alice);
+        p.note(format!("the second recovery: {}", two.summary()));
+        p.target(two.ok, "the second recovery goes through");
+
+        let after = tree(&dir);
         p.target(
-            driver::pq_records(alice).is_some_and(|r| r.readmitted_grants.is_empty()),
-            "the earlier --re-add is not brought back",
+            planted.iter().all(|(n, b)| after.get(n) == Some(b)),
+            "every file kept before is untouched: a kept copy never overwrites",
+        );
+        let new: Vec<(&String, &Vec<u8>)> = after
+            .iter()
+            .filter(|(n, _)| n.contains(".pq.json.bad-") && !planted.contains_key(*n))
+            .collect();
+        for (which, bytes) in [("first", first), ("second", second)] {
+            p.target(
+                new.iter().any(|(_, b)| b.as_slice() == bytes),
+                format!("the old bytes of the {which} recovery are in a file of their own"),
+            );
+        }
+        p.target(
+            new.iter()
+                .all(|(n, _)| bad_name(n).is_some_and(|(_, k)| k.is_some())),
+            "every new kept file is named `.bad-<unix time>-<n>`: the plain name was taken",
+        );
+        let mut by_second: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (n, _) in &new {
+            if let Some((t, Some(k))) = bad_name(n) {
+                by_second.entry(t).or_default().push(k);
+            }
+        }
+        p.target(
+            by_second.values().all(|ns| runs_without_gap(ns)),
+            "within one second the numbers are the smallest free ones: no gap",
         );
         Ok(())
     });
 }
 
-// ── Trust file: every 4.0 write needs the lock and a writable trust file (line 1501) ──
+// ── Trust file: every 4.0 write needs the lock and a writable trust file (line 1504) ──
 
 /// What stops a write from taking the pin lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1956,7 +3124,7 @@ impl Cond {
     }
 }
 
-/// The writes of SPEC.md line 1501: "save, keyed merge, grant write, revoke".
+/// The writes of SPEC.md line 1504: "save, keyed merge, grant write, revoke".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
     Save,
@@ -2150,7 +3318,7 @@ fn writes_arm(id: &'static str, cond: Cond) {
     });
 }
 
-/// SPEC.md lines 1501 and 1276: "every 4.0 write (save, keyed merge, grant
+/// SPEC.md lines 1504 and 1276: "every 4.0 write (save, keyed merge, grant
 /// write, revoke) with no home directory …, with and without a pin, and with
 /// a valid trust file and no marker: refused before anything is written, with
 /// the cause and the fix". "with no home directory … every other 4.0 write is
@@ -2159,7 +3327,7 @@ fn writes_arm(id: &'static str, cond: Cond) {
 /// write runs with `HOME` unset against the three states of the machine's
 /// files; each is refused with the message and `HOME` named, and the vault,
 /// the working directory and every file of the pin directory are as they were
-/// (line 1503). Every write went through before (the controls).
+/// (line 1506). Every write went through before (the controls).
 ///
 /// Mutant: let a write with no home directory go on without a trust file, or
 /// stage the new vault before it checks for the home directory.
@@ -2168,7 +3336,7 @@ fn row_pq_t_trust_file_writes_no_home() {
     writes_arm("PQ-T-trust-file:writes-no-home", Cond::NoHome);
 }
 
-/// SPEC.md lines 1501 and 1276, a read-only pin directory: the pin directory
+/// SPEC.md lines 1504 and 1276, a read-only pin directory: the pin directory
 /// is made read-only (mode 0555) for each of the three states of the files;
 /// every write is refused before anything is written, naming the directory
 /// that must be writable.
@@ -2180,7 +3348,7 @@ fn row_pq_t_trust_file_writes_read_only() {
     writes_arm("PQ-T-trust-file:writes-read-only", Cond::ReadOnlyPinDir);
 }
 
-/// SPEC.md lines 1501 and 1276, `MURK_NO_SIGNER_PIN`: every write is refused
+/// SPEC.md lines 1504 and 1276, `MURK_NO_SIGNER_PIN`: every write is refused
 /// before anything is written, naming the variable ("unset
 /// `MURK_NO_SIGNER_PIN`"), with the pin and the trust file as they were, for
 /// each of the three states. "A 4.0 load under `MURK_NO_SIGNER_PIN` still
@@ -2194,9 +3362,9 @@ fn row_pq_t_trust_file_writes_no_signer_pin() {
     writes_arm("PQ-T-trust-file:writes-no-signer-pin", Cond::NoSignerPin);
 }
 
-// ── Trust file: no --shares-identity-with, no completed removal on a read (lines 1502, 1503) ──
+// ── Trust file: no --shares-identity-with, no completed removal on a read (lines 1505, 1506) ──
 
-/// SPEC.md lines 1502 and 1283: "`murk trust --shares-identity-with` on a 4.0
+/// SPEC.md lines 1505 and 1283: "`murk trust --shares-identity-with` on a 4.0
 /// vault: refused with the message of rule 7, nothing changed". "`murk trust
 /// --shares-identity-with` never runs for a 4.0 vault or a path whose records
 /// say 4.0 …: '`--shares-identity-with` is not available for post-quantum
@@ -2254,7 +3422,7 @@ fn row_pq_t_trust_file_shares_identity() {
     });
 }
 
-/// SPEC.md lines 1503 and 1300: "a read never completes a pending removal, it
+/// SPEC.md lines 1506 and 1300: "a read never completes a pending removal, it
 /// applies it". alice's revoke of carol stops after the vault rename: the new
 /// vault is in place and the trust file holds the pending removal. A keyed
 /// load, a load under `MURK_TRUSTED_SIGNERS` and `murk verify` of the new vault
@@ -2326,7 +3494,7 @@ fn row_pq_t_trust_file_read_pending() {
     });
 }
 
-// ── Trust file in every mode (SPEC.md lines 1278 and 1478) ──
+// ── Trust file in every mode (SPEC.md lines 1278 and 1481) ──
 
 /// A forgery shared with `PQ-T-epochs:reused`: `base` re-sealed as `by` with
 /// the edit and the generation one above.
@@ -2374,7 +3542,7 @@ fn lazy_add(base: &Vault4, a: &Member, b: &Member, c: &Member) -> Result<Vec<u8>
     })
 }
 
-/// SPEC.md lines 1478 and 1278: "With a valid trust file and no pin, a load
+/// SPEC.md lines 1481 and 1278: "With a valid trust file and no pin, a load
 /// under `MURK_TRUSTED_SIGNERS` applies its removals". "A valid trust file
 /// applies in full in every load mode. Under `MURK_TRUSTED_SIGNERS` the
 /// variable names the trusted signers and their pairs, as in 3.0, and every
@@ -2418,7 +3586,7 @@ fn row_pq_t_trust_file_every_mode_removal() {
     });
 }
 
-/// SPEC.md lines 1478 and 1278, kinds: with a valid trust file and no pin, a
+/// SPEC.md lines 1481 and 1278, kinds: with a valid trust file and no pin, a
 /// load under `MURK_TRUSTED_SIGNERS` applies the kind the trust file records.
 /// alice's pin is deleted; a 3.x vault made by murk and given the 4.0 vault's
 /// id is put in place. The load under `MURK_TRUSTED_SIGNERS` is refused as a
@@ -2455,7 +3623,7 @@ fn row_pq_t_trust_file_every_mode_kind() {
     });
 }
 
-/// SPEC.md lines 1478 and 1278, epochs: with a valid trust file and no pin, a
+/// SPEC.md lines 1481 and 1278, epochs: with a valid trust file and no pin, a
 /// load under `MURK_TRUSTED_SIGNERS` applies the epochs the trust file
 /// recorded. alice, bob and carol share a vault with the group `prod` (alice
 /// and bob); every machine loaded it; alice's pin is deleted. bob adds carol to
@@ -2511,7 +3679,7 @@ fn row_pq_t_trust_file_every_mode_epoch() {
     });
 }
 
-/// SPEC.md lines 1478 and 1278, deleted groups: "a non-member's group
+/// SPEC.md lines 1481 and 1278, deleted groups: "a non-member's group
 /// deletion is refused" under `MURK_TRUSTED_SIGNERS` when the machine has a
 /// trust file. alice, bob, carol and dave share a vault; `prod` is alice and
 /// carol; every machine loaded it. bob, outside `prod`, runs `circle revoke
@@ -2573,7 +3741,7 @@ fn row_pq_t_trust_file_every_mode_deleted_group() {
     });
 }
 
-/// SPEC.md lines 1478 and 1279: "a `murk diff` with the marker present and the
+/// SPEC.md lines 1481 and 1279: "a `murk diff` with the marker present and the
 /// trust file missing is refused with the loss message". alice stored `DB` and
 /// committed; `murk diff HEAD~1` shows the change (the control). Her trust
 /// file is deleted, the pin and its marker stay: the same `murk diff` is
@@ -2606,9 +3774,9 @@ fn row_pq_t_trust_file_every_mode_diff() {
     });
 }
 
-// ── Retirement ignored (SPEC.md lines 1283 and 1479) ──
+// ── Retirement ignored (SPEC.md lines 1283 and 1482) ──
 
-/// SPEC.md lines 1479 and 1273: "An older murk runs `--shares-identity-with`
+/// SPEC.md lines 1482 and 1273: "An older murk runs `--shares-identity-with`
 /// on a 3.x file that shares a 4.0 vault's id, recording the 4.0 path as
 /// retired and deleting its marker; after the 3.x copy is deleted, the 4.0
 /// vault loads from its intact trust file." "A 4.0 path … ignores the 3.x
@@ -2710,22 +3878,27 @@ fn row_pq_t_trust_file_retirement_ignored() {
     });
 }
 
-// ── Kinds and versions: additions (SPEC.md lines 1273 and 1486) ──
+// ── Kinds and versions: additions (SPEC.md lines 1273 and 1489) ──
 
-/// SPEC.md lines 1486 and 1273: "A 3.x pin with no key (written under
-/// `MURK_TRUSTED_SIGNERS`) loads its 3.x vault after the upgrade without
-/// `murk trust`", "a pin with no key at all (one first written under
-/// `MURK_TRUSTED_SIGNERS`) included, so upgrading murk never locks a 3.x vault
-/// out". A 3.x machine (an X25519 key, a clone that also holds a 4.0 vault)
-/// has its pin deleted and loads its vault once under `MURK_TRUSTED_SIGNERS`,
-/// which writes a pin with no key. After the upgrade the same load under
-/// `MURK_TRUSTED_SIGNERS` still goes through with no `murk trust`, makes no
-/// 4.0 marker and no trust file, and a keyed load is not refused for a kind
-/// or a missing record (it meets the 3.0 trust rule, as before: the pin holds
-/// no key, so a keyed load asks for `murk trust` today too).
+/// SPEC.md lines 1489 and 1273: "A 3.x pin with no key (written under
+/// `MURK_TRUSTED_SIGNERS`) gets no refusal from the upgrade: under
+/// `MURK_TRUSTED_SIGNERS` its 3.x vault loads as before, and a keyed load
+/// without the variable needs `murk trust` exactly as in 0.15.5, because the
+/// pin names no trusted signer", and "a pin with no key at all (one first
+/// written under `MURK_TRUSTED_SIGNERS`) included, so upgrading murk never
+/// locks a 3.x vault out". A 3.x machine (an X25519 key, a clone that also
+/// holds a 4.0 vault) has its pin deleted and loads its vault once under
+/// `MURK_TRUSTED_SIGNERS`, which writes a pin with no key. Then (1) the same
+/// load under `MURK_TRUSTED_SIGNERS` still goes through with no `murk trust`;
+/// (2) a keyed load without the variable is refused with the 3.0 trust
+/// refusal, which names `murk trust` and says nothing of a kind, a downgrade,
+/// a post-quantum vault or lost records, and changes no file; (3) `murk
+/// trust` accepts the vault as 3.x and the keyed load then goes through; and
+/// (4) the vault stayed 3.x throughout: no 4.0 marker and no trust file.
 ///
 /// Mutant: read a pin with no key as no evidence for the 3.x kind and refuse
-/// the 3.x vault, or write a marker or a trust file for it.
+/// the 3.x vault, write a marker or a trust file for it, or let a keyed load
+/// go through on the keyless pin.
 #[test]
 fn row_pq_t_kinds_keyless_pin() {
     check("PQ-T-kinds:keyless-pin", |p| {
@@ -2749,13 +3922,16 @@ fn row_pq_t_kinds_keyless_pin() {
             "the 3.x machine has a trusted-signer entry",
         )?;
         wipe(&l)?;
-        let first = murk_run(
-            &l,
-            &["export", "--json", "--vault", LEGACY],
-            None,
-            &[("MURK_TRUSTED_SIGNERS", &entry)],
-            &[],
-        );
+        let ci = |m: &Machine| {
+            murk_run(
+                m,
+                &["export", "--json", "--vault", LEGACY],
+                None,
+                &[("MURK_TRUSTED_SIGNERS", &entry)],
+                &[],
+            )
+        };
+        let first = ci(&l);
         p.require(
             first.ok,
             format!(
@@ -2771,29 +3947,226 @@ fn row_pq_t_kinds_keyless_pin() {
         p.require(keyless, "the pin that load wrote holds no key")?;
 
         p.reached();
-        let ci = murk_run(
-            &l,
-            &["export", "--json", "--vault", LEGACY],
-            None,
-            &[("MURK_TRUSTED_SIGNERS", &entry)],
-            &[],
-        );
+        let loads = ci(&l);
         p.note(format!(
             "the load under MURK_TRUSTED_SIGNERS: {}",
-            ci.summary()
+            loads.summary()
         ));
-        p.target(ci.ok, "the 3.x vault loads under MURK_TRUSTED_SIGNERS with the keyless pin, without `murk trust`");
+        p.target(loads.ok, "the 3.x vault loads under MURK_TRUSTED_SIGNERS with the keyless pin, without `murk trust`");
+        let before = Snap::of(&l);
         let keyed = at.load();
         p.note(format!("the keyed load: {}", keyed.summary()));
         p.target(
-            keyed.ok || !(says_loss(&keyed) || says_downgrade(&keyed) || keyed.says("post-quantum")),
-            "a keyed load is not refused for a kind or a missing record: if it is refused, it is the 3.0 trust refusal",
+            keyed.refused() && keyed.says("murk trust"),
+            "a keyed load without the variable needs `murk trust`: it is refused, naming it, as in 0.15.5",
         );
+        p.target(
+            !(says_loss(&keyed) || says_downgrade(&keyed) || keyed.says("post-quantum")),
+            "the refusal is the 3.0 trust refusal: it names no kind, no downgrade, no post-quantum vault and no lost records",
+        );
+        p.target(before.holds(&l), "the refused keyed load changes no file");
         let pq = pq_for(&l, LEGACY)?;
+        let accepted = at.trust();
+        p.note(format!("murk trust: {}", accepted.summary()));
+        p.target(accepted.ok, "`murk trust` accepts the 3.x vault");
+        p.target(
+            at.load().ok,
+            "after `murk trust` the keyed load goes through",
+        );
         p.target(
             driver::pin_marker(&l).is_none() && !pq.exists(),
             "the vault stays 3.x: no 4.0 marker, no trust file",
         );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1273, the second message of rule 6: "P is a
+/// post-quantum (4.0) vault, but this machine accepted vault ID as a 3.x
+/// vault. A post-quantum vault is a new vault: create one with `murk init
+/// --pq`. This machine's records show the id as 3.x: either the vault really
+/// was 3.x here, or its post-quantum trust file was lost or damaged next to
+/// an old pin. Delete the pin (F) and run `murk trust` only if you know from
+/// another source that this vault id is post-quantum; otherwise deleting it
+/// would let a post-quantum file replace a 3.x vault on this machine".
+fn says_pq_at_legacy(ran: &Ran) -> bool {
+    [
+        "post-quantum (4.0) vault",
+        "as a 3.x vault",
+        "murk init --pq",
+        "records show the id as 3.x",
+        "lost or damaged next to an old pin",
+        "delete the pin",
+        "only if you know from another source that this vault id is post-quantum",
+        "would let a post-quantum file replace a 3.x vault on this machine",
+    ]
+    .iter()
+    .all(|f| ran.says(f))
+}
+
+/// alice's 4.0 vault given the id and the name of the 3.x vault at `LEGACY`
+/// and signed again by alice.
+fn pq_at_legacy_path(w: &World, id: &str) -> Result<Vec<u8>, String> {
+    let mut v = w.vault("alice")?;
+    v.json.set("vault_id", Json::str(id));
+    v.json.set("vault_name", Json::str(LEGACY));
+    v.sign(&w.key("alice"));
+    if !v.signature_verifies() {
+        return Err("the 4.0 file is not signed by alice".into());
+    }
+    Ok(v.bytes())
+}
+
+/// SPEC.md lines 1273 and 1494, rule 6, *Order of checks*: "Rule 6 runs before
+/// the loss rule of rule 7, on the kind that the readable records give: a
+/// trust file that names the id, else the pin's marker, else the pin without a
+/// marker (3.x). So a 3.x file at a pin with the 4.0 marker and a lost trust
+/// file is refused as a downgrade, which `murk trust` never accepts. With a
+/// pin without the marker and an unreadable trust file, the kind is 3.x: a 4.0
+/// file is refused by rule 6, and a 3.x file meets the loss rule, whose
+/// recovery is the 3.x `murk trust` of rule 7." A 3.x machine's vault path,
+/// in four states, each refused without a change: (1) the pin names no marker
+/// but a readable trust file names the id: a 3.x file is a downgrade; (2) the
+/// pin carries the marker and the trust file is missing: a 3.x file is a
+/// downgrade, not a loss; (3) the pin has no marker and the trust file is
+/// corrupt, or names another id: alice's 4.0 file at the id is refused by rule
+/// 6 with the whole message that names `murk init --pq`, the records showing
+/// the id as 3.x and the pin to delete, and so does `murk trust`; (4) the pin
+/// has no marker and the trust file is corrupt: the 3.x file meets the loss
+/// message, not a downgrade, and `murk trust` recovers as on a 3.x vault: the
+/// bytes are kept at `.bad-…`, the file is removed, the pin keeps no marker
+/// and the vault loads.
+///
+/// Mutant: run the loss rule before rule 6 (a 3.x file at a marker meets the
+/// loss message, a 4.0 file at a pin with no marker meets it too), or let
+/// `murk trust` recover a 3.x file at a 4.0 marker.
+#[test]
+fn row_pq_t_kinds_order() {
+    check("PQ-T-kinds:order", |p| {
+        let w = World::team(&["alice"])?;
+        let (l, _) = legacy_machine(&w, "legacy")?;
+        let at = Subject {
+            m: &l,
+            vault: LEGACY,
+        };
+        let id = legacy_id(&l, LEGACY)?;
+        let paths = Paths {
+            pin: pin_for(&l, LEGACY)?,
+            pq: pq_for(&l, LEGACY)?,
+        };
+        let pin_name = paths
+            .pin
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the pin has a name")?;
+        let file = l.dir.join(LEGACY);
+        let vault3 = read(&file)?;
+        let pin3 = read(&paths.pin)?;
+        let vault4 = pq_at_legacy_path(&w, &id)?;
+        let marker = marker_pin(&id, &w.key("alice").recipient_fp().to_string());
+        let corrupt: &[u8] = b"{\"v\":1,";
+        p.require(
+            driver::pin_marker(&l).is_none() && !paths.pq.exists(),
+            "the 3.x machine's records say 3.x",
+        )?;
+        // The pin, the trust file and the file at the path, as the arm wants them.
+        let scene = |pin: &[u8], pq: Option<&[u8]>, file_bytes: &[u8]| -> Result<Snap, String> {
+            put_file(&paths.pin, pin)?;
+            match pq {
+                Some(bytes) => put_file(&paths.pq, bytes)?,
+                None => remove(&paths.pq)?,
+            }
+            put_file(&file, file_bytes)?;
+            Ok(Snap::of(&l))
+        };
+        let downgrade = |p: &mut Probe, what: &str, ran: &Ran, before: &Snap| {
+            refused_unchanged(p, what, ran, before, &l);
+            p.target(
+                says_downgrade(ran) && !says_loss(ran),
+                format!("{what} is refused as a downgrade, not as a loss (rule 6 first)"),
+            );
+        };
+
+        let before = scene(&pin3, Some(&synthetic_pq(&id)), &vault3)?;
+        p.reached();
+        downgrade(
+            p,
+            "a load of a 3.x file when a trust file names the id and the pin has no marker",
+            &at.load(),
+            &before,
+        );
+        downgrade(
+            p,
+            "`murk trust` of a 3.x file when a trust file names the id and the pin has no marker",
+            &at.trust(),
+            &before,
+        );
+
+        let before = scene(&marker, None, &vault3)?;
+        downgrade(
+            p,
+            "a load of a 3.x file at a 4.0 marker with the trust file missing",
+            &at.load(),
+            &before,
+        );
+        downgrade(
+            p,
+            "`murk trust` of a 3.x file at a 4.0 marker with the trust file missing",
+            &at.trust(),
+            &before,
+        );
+
+        let other_id = synthetic_pq(OTHER_ID);
+        for (why, pq) in [
+            ("a corrupt trust file", corrupt),
+            ("a trust file for another id", other_id.as_slice()),
+        ] {
+            let before = scene(&pin3, Some(pq), &vault4)?;
+            for (op, ran) in [("a load", at.load()), ("`murk trust`", at.trust())] {
+                let what =
+                    format!("{op} of a 4.0 file at the 3.x id, the pin without a marker and {why}");
+                refused_unchanged(p, &what, &ran, &before, &l);
+                p.target(
+                    says_pq_at_legacy(&ran) && ran.says(&pin_name),
+                    format!("{what} gives the rule 6 message of a 4.0 file at a 3.x id, naming the pin to delete"),
+                );
+                p.target(
+                    !says_loss(&ran),
+                    format!("{what} does not give the loss message: rule 6 comes first"),
+                );
+            }
+        }
+
+        let before = scene(&pin3, Some(corrupt), &vault3)?;
+        let load = at.load();
+        loss_refusal(
+            p,
+            "a load of a 3.x file with the pin without a marker and a corrupt trust file",
+            &load,
+            &before,
+            &l,
+        );
+        p.target(
+            !says_downgrade(&load),
+            "that refusal is the loss rule's, not a kind refusal: the kind is 3.x",
+        );
+        let recovery = at.trust();
+        p.note(format!("the 3.x `murk trust`: {}", recovery.summary()));
+        p.target(
+            recovery.ok,
+            "`murk trust` recovers: the 3.x recovery of rule 7",
+        );
+        p.target(
+            driver::bad_files(&l)
+                .iter()
+                .any(|f| read(f).ok().as_deref() == Some(corrupt)),
+            "`murk trust` keeps the unreadable bytes at `.bad-…`",
+        );
+        p.target(
+            !paths.pq.exists() && driver::pin_marker(&l).is_none(),
+            "it removes the trust file and records the vault as 3.x: no marker",
+        );
+        p.target(at.load().ok, "the 3.x vault then loads");
         Ok(())
     });
 }
@@ -2843,7 +4216,7 @@ fn refuse_both(p: &mut Probe, m: &Machine, files: [(&str, Words); 2], before: &S
     }
 }
 
-/// SPEC.md lines 1486 and 1273: "Two vault files with one vault id are refused
+/// SPEC.md lines 1489 and 1273: "Two vault files with one vault id are refused
 /// outright, on both paths and by `murk trust` and `--shares-identity-with`,
 /// for each combination: 4.0 and 4.0 …". alice's tree holds the 4.0 vault and
 /// a signed copy of it named `copy.murk`, committed. A load, a save, `murk
@@ -2880,7 +4253,7 @@ fn row_pq_t_kinds_collision_pq_pq() {
     });
 }
 
-/// SPEC.md lines 1486 and 1273, "4.0 and 3.x": alice's tree holds the 4.0 vault
+/// SPEC.md lines 1489 and 1273, "4.0 and 3.x": alice's tree holds the 4.0 vault
 /// and a 3.x vault with the 4.0 vault's id at `copy.murk`, committed. A load, a
 /// save, `murk trust` and `murk trust --shares-identity-with` at each of the two
 /// paths are refused with the collision message and change nothing.
@@ -2937,7 +4310,7 @@ fn reset_records(m: &Machine, saved: &BTreeMap<String, Vec<u8>>) -> Result<(), S
     Ok(())
 }
 
-/// SPEC.md lines 1486 and 1273, "3.x and 3.x where either path's trust file or
+/// SPEC.md lines 1489 and 1273, "3.x and 3.x where either path's trust file or
 /// marker says 4.0": a 3.x machine has two 3.x vaults with one vault id,
 /// `legacy.murk` and `copy.murk`, committed. Control: with 3.x records only,
 /// the vault whose pin records the id loads. Then the records of one path (each
@@ -2997,7 +4370,7 @@ fn row_pq_t_kinds_collision_legacy_records() {
     });
 }
 
-/// SPEC.md lines 1486 and 1273: "Two 3.x files whose records are 3.x keep the
+/// SPEC.md lines 1489 and 1273: "Two 3.x files whose records are 3.x keep the
 /// 3.0 rule", which is SPEC.md line 449: a vault is refused when another
 /// tracked vault file carries its id "unless the pin already records that id
 /// at this path", and `murk trust --vault P --shares-identity-with OTHER`
@@ -3048,7 +4421,7 @@ fn row_pq_t_kinds_collision_legacy_legacy() {
     });
 }
 
-// ── Counter limit (SPEC.md lines 1306 and 1487) ──
+// ── Counter limit (SPEC.md lines 1306 and 1490) ──
 
 /// alice and bob share a vault; the inputs of a keyed merge on alice's
 /// machine, and alice's vault renumbered to 2^53 - 1 and signed by her: the
@@ -3073,7 +4446,7 @@ fn limit_scene() -> Result<Limit, String> {
     })
 }
 
-/// SPEC.md lines 1487 and 1306: "On a machine whose trust file holds an
+/// SPEC.md lines 1490 and 1306: "On a machine whose trust file holds an
 /// overall mark of 2^53 − 1, every save and keyed merge is refused". alice
 /// accepts the vault at that counter with `murk trust` (control: her keyed
 /// merge went through before, and the vault loads). A save, and a keyed merge
@@ -3130,7 +4503,7 @@ fn row_pq_t_counter_limit_refused() {
     });
 }
 
-/// SPEC.md lines 1487 and 1306: "`murk trust` warns before accepting a 4.0
+/// SPEC.md lines 1490 and 1306: "`murk trust` warns before accepting a 4.0
 /// vault at 2^53 − 1": "`murk trust` warns before it accepts a 4.0 vault at
 /// that counter that this machine will not be able to write it again". The
 /// interactive `murk trust` of the vault at the counter shows the warning.
@@ -3144,7 +4517,7 @@ fn row_pq_t_counter_limit_warns() {
         s.w.put("alice", &s.at_limit)?;
 
         p.reached();
-        let trust = driver::trust_interactive(alice, false);
+        let trust = driver::trust_no_terminal(alice, false);
         p.note(format!("murk trust: {}", trust.summary()));
         p.target(trust.ok, "`murk trust` accepts the vault at the counter");
         p.target(
@@ -3155,15 +4528,18 @@ fn row_pq_t_counter_limit_warns() {
     });
 }
 
-/// SPEC.md lines 1487 and 1306: "`murk trust` of an earlier revision lowers
+/// SPEC.md lines 1490 and 1306: "`murk trust` of an earlier revision lowers
 /// only the branch mark and keeps every removal, pending removal and `--re-add`
-/// decision". alice, bob, carol and dave share a vault; alice re-admitted a
-/// revoked grant, revoked carol and, with her save stopped after the rename,
-/// revoked dave (a pending removal). She accepts the vault renumbered to
-/// 2^53 − 1, then restores the first revision, which lists neither carol nor
-/// dave, and runs `murk trust`: the branch mark `main` falls to that revision's
-/// counter, the overall mark stays 2^53 − 1, both removals and the
-/// re-admission are still in the trust file, and a save is still refused.
+/// decision" (property 9, line 1535: "the counter-limit path drops no removal";
+/// the loss recovery of rule 7 is "the one path that starts from no records",
+/// `PQ-T-trust-file:recovery-kept`). alice, bob, carol and dave share a vault;
+/// alice re-admitted a revoked grant, revoked carol and, with her save stopped
+/// after the rename, revoked dave (a pending removal). She accepts the vault
+/// renumbered to 2^53 − 1, then restores the first revision, which lists
+/// neither carol nor dave, and runs `murk trust`: the branch mark `main` falls
+/// to that revision's counter, the overall mark stays 2^53 − 1, both removals
+/// and the re-admission are still in the trust file, and a save is still
+/// refused.
 ///
 /// Mutant: lower the overall mark, or clear the removals, in `murk trust` of an
 /// earlier revision.
@@ -3260,7 +4636,7 @@ fn row_pq_t_counter_limit_earlier_revision() {
     });
 }
 
-/// SPEC.md lines 1487 and 1306: "a new vault made with `murk init --pq` works"
+/// SPEC.md lines 1490 and 1306: "a new vault made with `murk init --pq` works"
 /// ("The way out is a new vault: `murk init --pq --vault NEW`"). alice accepts
 /// the vault at 2^53 − 1; `murk init --pq --vault new.murk` goes through, and
 /// the new vault loads and takes a save on that machine, while the old trust
@@ -3314,7 +4690,7 @@ fn pq_records_of(m: &Machine, vault: &str) -> Option<driver::PqRecords> {
     driver::PqRecords::parse(&fs::read(pq_for(m, vault).ok()?).ok()?).ok()
 }
 
-// ── Own removals: the new sentences (SPEC.md line 1469) ──
+// ── Own removals: the new sentences (SPEC.md line 1472) ──
 
 /// Makes the directories of a machine's home that hold its pins read-only
 /// until dropped: the home, `.config`, `.config/murk` and the pin directory.
@@ -3343,7 +4719,7 @@ impl Drop for ReadOnlyHome {
     }
 }
 
-/// SPEC.md line 1469: "A restored old vault that lists a pending-removed key
+/// SPEC.md line 1472: "A restored old vault that lists a pending-removed key
 /// is refused on a read under `MURK_NO_SIGNER_PIN` and on a read with a
 /// read-only home directory, which leave the trust file unchanged; the next
 /// write with the lock records the removal as committed." (Rule 12, line 1300:
@@ -3431,7 +4807,7 @@ fn row_pq_t_own_removals_no_write() {
     });
 }
 
-/// SPEC.md lines 1469 and 1292: "A pending removal of a key already recorded as
+/// SPEC.md lines 1472 and 1292: "A pending removal of a key already recorded as
 /// removed leaves the record as it was." ("a pending removal of a key already
 /// recorded as removed changes nothing".) alice revoked carol, so carol's
 /// removal record has a generation. No honest save leaves a pending record for
@@ -3520,5 +4896,186 @@ fn trust_file_fixtures_are_what_their_names_say() -> Result<(), String> {
     assert_eq!(pin["vault_id"], id);
     assert_eq!(pin["ever_trusted"], serde_json::json!([fp]));
     assert_eq!(pin.as_object().map(serde_json::Map::len), Some(3));
+    Ok(())
+}
+
+/// A kept copy of an unreadable trust file is named as SPEC.md line 1280
+/// says, `.bad-<unix time>` or `.bad-<unix time>-<n>`, and nothing else
+/// reads as one. The earlier fixtures knew only the first form.
+#[test]
+fn kept_copies_are_named_by_the_spec() {
+    assert_eq!(
+        bad_name("abc.pq.json.bad-1767657600"),
+        Some((1_767_657_600, None))
+    );
+    assert_eq!(
+        bad_name("abc.pq.json.bad-1767657600-1"),
+        Some((1_767_657_600, Some(1)))
+    );
+    for wrong in [
+        "abc.pq.json",
+        "abc.pq.json.bad-",
+        "abc.pq.json.bad-x",
+        "abc.pq.json.bad-1-",
+        "abc.pq.json.bad-1-2-3",
+        "abc.pq.json.bad--1",
+        "abc.pq.json.bad-1-x",
+    ] {
+        assert_eq!(bad_name(wrong), None, "{wrong}");
+    }
+}
+
+/// "The smallest `n` that names no existing file" leaves a run of
+/// consecutive numbers from 0 or 1: a gap, or a start above 1, is a number
+/// that skipped a free name.
+#[test]
+fn numbers_of_one_second_run_without_gap() {
+    assert!(runs_without_gap(&[]));
+    assert!(runs_without_gap(&[1]));
+    assert!(runs_without_gap(&[0, 1, 2]));
+    assert!(runs_without_gap(&[2, 1]));
+    let gaps: [&[u64]; 5] = [&[2], &[0, 2], &[1, 3], &[1, 2, 4], &[1, u64::MAX, u64::MAX]];
+    for gap in gaps {
+        assert!(!runs_without_gap(gap), "{gap:?}");
+    }
+}
+
+/// The hook's temporary file is what the command added to the pin
+/// directory, and not the trust file, the pin, a lock file or a kept copy.
+#[test]
+fn the_hooks_temporary_file_is_what_the_command_added() {
+    let mut before = BTreeMap::new();
+    before.insert("h.json".to_string(), b"pin".to_vec());
+    before.insert("h.lock".to_string(), Vec::new());
+    let mut after = before.clone();
+    for name in ["h.pq.json", "h2.lock", "h.pq.json.bad-5", "h.pq.json.tmp9"] {
+        after.insert(name.to_string(), name.as_bytes().to_vec());
+    }
+    let left = Left {
+        before,
+        after,
+        pq: "h.pq.json".to_string(),
+        pin: "h.json".to_string(),
+    };
+    assert_eq!(left.strays(), vec![b"h.pq.json.tmp9".as_slice()]);
+    assert_eq!(left.kept().len(), 1);
+    assert_eq!(left.now(), Some(b"h.pq.json".as_slice()));
+    assert_eq!(left.old(), None);
+}
+
+/// Every point of the hook inside an atomic replace (SPEC.md lines
+/// 1518-1519) has a row that stops there, and the halves name the points the
+/// driver sets.
+#[test]
+fn every_replace_point_has_a_row() {
+    for r in Replace::ALL {
+        let rows = REPLACE_ROWS.iter().filter(|(point, _)| *point == r).count();
+        assert_eq!(rows, 1, "{} has one row", r.name());
+        assert!(!row_of(r).is_empty());
+        for half in Half::BOTH {
+            assert!(half.at(r).name().starts_with(r.name()));
+        }
+    }
+    let names: Vec<String> = StopAt::REPLACES.iter().map(|at| at.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "pending-removal.tmp-written",
+            "pending-removal.renamed",
+            "pq-json.tmp-written",
+            "pq-json.renamed",
+        ]
+    );
+    assert_eq!(
+        Half::Tmp.at(Replace::GrantRevoke).name(),
+        "grant-revoke.tmp-written"
+    );
+    assert_eq!(Half::Renamed.at(Replace::Merge).name(), "merge.renamed");
+}
+
+/// The whole second message of rule 6 (a 4.0 file at a 3.x id) is told from
+/// the part of it the earlier SPEC had: without the sentences about the
+/// records and the pin to delete it is not the message.
+#[test]
+fn the_long_message_of_a_4_0_file_at_a_3_x_id_is_told_from_the_short_one() {
+    let long = "P is a post-quantum (4.0) vault, but this machine accepted vault ID as a 3.x vault. A post-quantum vault is a new vault: create one with `murk init --pq`. This machine's records show the id as 3.x: either the vault really was 3.x here, or its post-quantum trust file was lost or damaged next to an old pin. Delete the pin (F) and run `murk trust` only if you know from another source that this vault id is post-quantum; otherwise deleting it would let a post-quantum file replace a 3.x vault on this machine";
+    let ran = |text: &str| Ran {
+        ok: false,
+        code: Some(1),
+        stdout: String::new(),
+        stderr: text.to_string(),
+    };
+    assert!(says_pq_at_legacy(&ran(long)));
+    let short = long
+        .split(" This machine's records")
+        .next()
+        .unwrap_or_default();
+    assert!(!says_pq_at_legacy(&ran(short)));
+}
+
+/// The verdict on a stop inside an atomic replace tells the old file or the
+/// new one, whole, from a mix of the two: before the rename the old file
+/// stands byte for byte and the new one is whole in a temporary file; after
+/// it the new file stands and nothing is left beside it. A half-written
+/// temporary file, a trust file replaced early, a torn trust file and a
+/// leftover temporary file after the rename are each refused.
+#[test]
+fn a_stop_inside_a_replace_is_judged_old_or_new_never_a_mix() -> Result<(), String> {
+    let id = "0123456789abcdef0123456789abcdef";
+    let old = synthetic_pq(id);
+    let mut json = Json::parse(&old)?;
+    json.set("generation", Json::num(2));
+    let new = json.pretty();
+    driver::PqRecords::parse(&new)?;
+    let half = &new[..new.len() / 2];
+    assert!(driver::PqRecords::parse(half).is_err());
+
+    let pq = "h.pq.json";
+    let tmp = "h.pq.json.tmp1";
+    let dir = |files: &[(&str, &[u8])]| -> BTreeMap<String, Vec<u8>> {
+        files
+            .iter()
+            .map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+            .collect()
+    };
+    let left = |before: &[(&str, &[u8])], after: &[(&str, &[u8])]| Left {
+        before: dir(before),
+        after: dir(after),
+        pq: pq.to_string(),
+        pin: "h.json".to_string(),
+    };
+    let is_old = |rec: &driver::PqRecords| rec.generation == 1;
+    let is_new = |rec: &driver::PqRecords| rec.generation == 2;
+    let holds = |left: &Left, half: Half, exact_old: bool| {
+        replace_verdict("stop", left, half, exact_old, &is_old, &is_new)
+            .iter()
+            .all(|(ok, _)| *ok)
+    };
+
+    let before_rename = left(&[(pq, &old)], &[(pq, &old), (tmp, &new)]);
+    assert!(holds(&before_rename, Half::Tmp, true));
+    assert!(holds(&before_rename, Half::Tmp, false));
+    let half_written = left(&[(pq, &old)], &[(pq, &old), (tmp, half)]);
+    assert!(!holds(&half_written, Half::Tmp, true));
+    let early = left(&[(pq, &old)], &[(pq, &new), (tmp, &new)]);
+    assert!(!holds(&early, Half::Tmp, true));
+    assert!(!holds(&early, Half::Tmp, false));
+    let no_temporary = left(&[(pq, &old)], &[(pq, &old)]);
+    assert!(!holds(&no_temporary, Half::Tmp, true));
+
+    let after_rename = left(&[(pq, &old)], &[(pq, &new)]);
+    assert!(holds(&after_rename, Half::Renamed, true));
+    let torn = left(&[(pq, &old)], &[(pq, half)]);
+    assert!(!holds(&torn, Half::Renamed, true));
+    let not_replaced = left(&[(pq, &old)], &[(pq, &old)]);
+    assert!(!holds(&not_replaced, Half::Renamed, true));
+    let leftover = left(&[(pq, &old)], &[(pq, &new), (tmp, &new)]);
+    assert!(!holds(&leftover, Half::Renamed, true));
+
+    // A first trust: no file before, and the new one whole after the rename.
+    let first = left(&[], &[(pq, &new)]);
+    assert!(holds(&first, Half::Renamed, true));
+    let first_tmp = left(&[], &[(tmp, &new)]);
+    assert!(holds(&first_tmp, Half::Tmp, true));
     Ok(())
 }

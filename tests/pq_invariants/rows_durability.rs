@@ -21,10 +21,18 @@
 //!
 //! What a stop leaves in the trust file follows rule 12's steps (lines
 //! 1295-1304): a pending record until step 3, the removal in `removed` after
-//! it. A pending record counts as a committed removal on every read, whatever
-//! vault file is at the path, and a read never writes it (line 1503: "a read
-//! never completes a pending removal, it applies it"). Only the next write
-//! that holds the pin lock records the removal as committed (line 1300).
+//! it. Only the running save may discard its own pending removal, and only
+//! when it sees its own rename fail while it is still running; one left by a
+//! save that stopped before it saw the outcome of its rename counts, whether
+//! or not the rename happened (line 1300). A pending record counts as a
+//! committed removal on every read, whatever vault file is at the path, and
+//! fails closed when the rename did not happen: the old vault that lists the
+//! key is refused. A read never writes it (line 1506: "a read never completes
+//! a pending removal, it applies it"). Only the next write that holds the pin
+//! lock records the removal as committed, and `murk trust --re-add` clears
+//! it (line 1300).
+
+use std::fs;
 
 use super::driver::{self, Revoke, StopAt, pending_removal, pin_names};
 use super::forge;
@@ -112,7 +120,7 @@ fn stale_fork(p: &Probe, w: &World) -> Result<Vec<u8>, String> {
 }
 
 /// What the rows about this machine's own removals share (SPEC.md lines
-/// 1287-1305 and 1469).
+/// 1287-1305 and 1472).
 struct Own {
     w: World,
     /// carol's recipient fingerprint.
@@ -130,18 +138,68 @@ impl Own {
     }
 
     /// A repo writer commits the stale fork on `main`, over whatever the
-    /// working tree holds.
+    /// working tree holds (and without the new vault a save stopped before its
+    /// rename left staged beside the real one).
     fn plant(&self) -> Result<(), String> {
+        drop_staged(self.alice());
         self.w.put("alice", &self.stale)?;
         self.w.commit("alice", "stale fork on main").map(|_| ())
     }
+}
+
+/// The publish points of rule 12 in the order a save reaches them, the stop
+/// before the rename included (`StopAt::ALL` leaves it out: it leaves the same
+/// trust file as a stop after step 1, and a staged new vault).
+const STOPS: [StopAt; 5] = [
+    StopAt::PendingRemoval,
+    StopAt::BeforeRename,
+    StopAt::Rename,
+    StopAt::PqJson,
+    StopAt::Pin,
+];
+
+/// Whether a save stopped after `at` had renamed the new vault into place
+/// (step 2).
+fn renamed_at(at: StopAt) -> bool {
+    matches!(at, StopAt::Rename | StopAt::PqJson | StopAt::Pin)
+}
+
+/// Whether a save stopped after `at` left its pending record in the trust file
+/// (written at step 1, replaced at step 3).
+fn pending_at(at: StopAt) -> bool {
+    matches!(
+        at,
+        StopAt::PendingRemoval | StopAt::BeforeRename | StopAt::Rename
+    )
+}
+
+/// Remove the staged new vault (`.tmp…`) a save stopped before its rename
+/// leaves beside the vault file, so that a later `git add -A` does not take it.
+fn drop_staged(m: &Machine) {
+    if let Ok(dir) = fs::read_dir(&m.dir) {
+        for entry in dir.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// alice's revoke of carol on the branch she has checked out, stopped after
+/// `at` (the stop hook); a setup requirement that it stopped.
+fn stop_revoke(p: &Probe, s: &Own, at: StopAt) -> Result<(), String> {
+    let ran = driver::revoke_stopped(s.alice(), &s.c, at);
+    p.require(
+        ran.stopped(),
+        format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
+    )
 }
 
 /// alice, bob and carol share a vault. alice's machine revokes carol on the
 /// branch `revoke-c`, so it records the removal there. Back on `main`, whose
 /// vault still lists carol, `murk trust --re-add` consents to carol: the
 /// vault is not written and carol is neither trusted nor removed on alice's
-/// machine, and none of her removals is pending (SPEC.md line 1469).
+/// machine, and none of her removals is pending (SPEC.md line 1472).
 fn own_scene(p: &Probe) -> Result<Own, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     let alice = w.m("alice");
@@ -170,7 +228,7 @@ fn own_scene(p: &Probe) -> Result<Own, String> {
     Ok(Own { w, c, old, stale })
 }
 
-/// SPEC.md line 1469, **Own removals**: "After a consent-only `murk trust
+/// SPEC.md line 1472, **Own removals**: "After a consent-only `murk trust
 /// --re-add C` (the vault does not list `C`, so `C` is neither trusted nor
 /// removed here), this machine's own `circle revoke C` records the removal,
 /// and a stale fork signed by a trusted signer that still lists `C`, numbered
@@ -226,9 +284,9 @@ fn row_pq_t_own_removals() {
     });
 }
 
-/// One arm of SPEC.md line 1469: the same scene as [`row_pq_t_own_removals`],
+/// One arm of SPEC.md line 1472: the same scene as [`row_pq_t_own_removals`],
 /// but alice's revoke on `main` is stopped after publish point `at` (the stop
-/// hook) and a repo writer commits the stale fork before the next read. "The
+/// hook), and a repo writer commits the stale fork after the first read. "The
 /// same holds when the save stops after writing the pending removal, after
 /// the vault rename, after the committed trust-file write and after the
 /// marker write." Rule 12 (lines 1301-1304): after step 1 "a pending record
@@ -237,33 +295,61 @@ fn row_pq_t_own_removals() {
 /// step 3 "the removal is recorded".
 ///
 /// The arm checks what the stop left in the trust file (a pending record until
-/// step 3, the record in `removed` after it), that the first read refuses the
-/// stale fork, counts the removal and changes no trust file, and that the stale
-/// fork is refused on another branch, on a detached HEAD and outside git.
+/// step 3, the record in `removed` after it); that the first read, of the
+/// vault the stop left at the path, refuses the old vault that lists carol
+/// (the removal fails closed when the rename did not happen) and changes no
+/// trust file, or loads the new one; that the stale fork is then refused on
+/// `main`, on another branch, on a detached HEAD and outside git, with the
+/// removal counted throughout; and that `murk trust --re-add` clears the
+/// removal, so that the stale fork loads.
 fn stop_arm(id: &str, at: StopAt) {
     check(id, |p| {
         let s = own_scene(p)?;
         let alice = s.alice();
-        let ran = driver::revoke_stopped(alice, &s.c, at);
-        p.require(
-            ran.stopped(),
-            format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
-        )?;
+        stop_revoke(p, &s, at)?;
+        let renamed = renamed_at(at);
         let pending = pending_removal(alice, &s.c);
         let recorded = removed_in(alice, &s.c);
-        s.plant()?;
+        p.require(
+            (alice.vault() != s.old) == renamed,
+            format!(
+                "the stop after {} left the {} vault file at the path",
+                at.name(),
+                if renamed { "new" } else { "old" }
+            ),
+        )?;
 
         p.reached();
         p.target(
-            pending == matches!(at, StopAt::PendingRemoval | StopAt::Rename)
-                && recorded == matches!(at, StopAt::PqJson | StopAt::Pin),
+            pending == pending_at(at) && recorded == !pending_at(at),
             format!(
                 "the stop after {} left carol's removal pending until step 3 and in `removed` after it",
                 at.name()
             ),
         );
-        refused_load(p, alice, "the stale fork on main", Cause::Listed);
+        // the first read, over the vault the stop left at the path
+        let first = format!("the stop after {}: the vault at the path", at.name());
+        if renamed {
+            let read = driver::load(alice);
+            p.note(format!("{first}: {}", read.summary()));
+            p.target(
+                read.ok,
+                format!("{first}, the new vault that does not list carol, loads"),
+            );
+        } else {
+            refused_load(
+                p,
+                alice,
+                &format!(
+                    "{first}, the old vault that lists carol (the rename did not happen, so the removal fails closed)"
+                ),
+                Cause::RolledBack,
+            );
+        }
         target_counted(p, alice, &s.c, "after the first read");
+        s.plant()?;
+        refused_load(p, alice, "the stale fork on main", Cause::Listed);
+        target_counted(p, alice, &s.c, "after the stale fork's refusal");
         in_places(
             &s.w,
             "alice",
@@ -274,8 +360,53 @@ fn stop_arm(id: &str, at: StopAt) {
                 Ok(())
             },
         )?;
+        // a deliberate re-add clears the removal, pending or committed
+        let re_add = driver::trust_re_add(alice, &s.c);
+        p.note(format!("murk trust --re-add: {}", re_add.summary()));
+        p.target(
+            re_add.ok,
+            format!(
+                "after the stop after {}, `murk trust --re-add` of carol succeeds",
+                at.name()
+            ),
+        );
+        p.target(
+            !driver::pq_records(alice).is_some_and(|r| r.counts_removed(&s.c)),
+            "after `murk trust --re-add` the trust file holds neither a removal nor a pending removal of carol",
+        );
+        let read = driver::load(alice);
+        p.note(format!(
+            "the stale fork after the re-add: {}",
+            read.summary()
+        ));
+        p.target(
+            read.ok,
+            "after `murk trust --re-add` the stale fork, which lists carol, loads",
+        );
         Ok(())
     });
+}
+
+/// SPEC.md line 1300: "A pending removal left by a save that stopped before it
+/// saw the outcome of its rename counts, whether or not the rename happened ...
+/// Such a removal fails closed when the rename did not happen, and `murk trust
+/// --re-add` clears it." The hook's `before-rename` point (the new vault staged
+/// and not renamed) leaves the pending record and the old vault file, with the
+/// staged vault beside it.
+///
+/// The first read is of the old vault at the path, which lists carol: it is
+/// refused (the removal fails closed), counts the removal and changes no trust
+/// file. Then a repo writer commits the stale fork on `main`, which is refused
+/// on `main`, on another branch, on a detached HEAD and outside git; and `murk
+/// trust --re-add` clears the removal, so that the stale fork loads.
+///
+/// Mutant: discard a pending removal on the next read when the old vault is at
+/// the path and a staged vault sits beside it (take the stop for a rename that
+/// failed in a running save), or let the removal fail open when the rename did
+/// not happen.
+#[test]
+fn row_pq_t_own_removals_stop_before_rename() {
+    stop_arm("PQ-T-own-removals:stop-before-rename", StopAt::BeforeRename);
 }
 
 /// SPEC.md line 1302: "after step 1, before step 2: a pending record and the
@@ -321,7 +452,7 @@ fn row_pq_t_own_removals_stop_pq_json() {
     stop_arm("PQ-T-own-removals:stop-pq-json", StopAt::PqJson);
 }
 
-/// SPEC.md line 1469: the save "stops ... after the marker write"; every step
+/// SPEC.md line 1472: the save "stops ... after the marker write"; every step
 /// has run, the removal is in `removed` and nothing is pending.
 ///
 /// Mutant: drop the trust file's removal record on the first read after the
@@ -331,8 +462,8 @@ fn row_pq_t_own_removals_stop_pin() {
     stop_arm("PQ-T-own-removals:stop-pin", StopAt::Pin);
 }
 
-/// SPEC.md line 1469: "when the next command runs in another worktree of the
-/// repository, on the same branch or another", and property 9 (line 1530): the
+/// SPEC.md line 1472: "when the next command runs in another worktree of the
+/// repository, on the same branch or another", and property 9 (line 1535): the
 /// removal "survives a stop at every point of the save, in this worktree and
 /// in any other worktree that runs next". Two kinds of second worktree of
 /// alice's repository, both sharing her `HOME` and so the trust files:
@@ -352,7 +483,7 @@ fn row_pq_t_own_removals_stop_pin() {
 #[test]
 fn row_pq_t_own_removals_worktree() {
     check("PQ-T-own-removals:worktree", |p| {
-        for at in StopAt::ALL {
+        for at in STOPS {
             for same in [false, true] {
                 let s = own_scene(p)?;
                 let alice = s.alice();
@@ -375,11 +506,7 @@ fn row_pq_t_own_removals_worktree() {
                     )?;
                     other
                 };
-                let ran = driver::revoke_stopped(alice, &s.c, at);
-                p.require(
-                    ran.stopped(),
-                    format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
-                )?;
+                stop_revoke(p, &s, at)?;
                 if same {
                     commit_in(&other, &s.stale, "stale fork on main")?;
                 }
@@ -407,7 +534,7 @@ enum Back {
     Checkout,
 }
 
-/// The arms of SPEC.md line 1469: "It holds when, after a stop following the
+/// The arms of SPEC.md line 1472: "It holds when, after a stop following the
 /// rename, the old vault bytes are back at the path before the next read: by
 /// `git restore`, and after the user commits the new vault and checks out a
 /// revision whose vault equals the old bytes." Rule 12 (line 1300): "murk
@@ -467,7 +594,7 @@ fn back_arm(id: &str, back: Back) {
     });
 }
 
-/// SPEC.md line 1469, the old bytes back by `git restore` after a stop that
+/// SPEC.md line 1472, the old bytes back by `git restore` after a stop that
 /// followed the rename.
 ///
 /// Mutant: when the next read finds a pending removal and the vault file at
@@ -478,7 +605,7 @@ fn row_pq_t_own_removals_restore() {
     back_arm("PQ-T-own-removals:restore", Back::Restore);
 }
 
-/// SPEC.md line 1469, the old bytes back because the user committed the new
+/// SPEC.md line 1472, the old bytes back because the user committed the new
 /// vault and checked out a revision whose vault equals the old bytes.
 ///
 /// Mutant: when the next read finds a pending removal and the vault at the
@@ -501,21 +628,22 @@ fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
 /// directory, judges the key as recorded in `removed` ... Writing the record
 /// as committed and clearing the pending entry is only cleanup, done by the
 /// next write that holds the pin lock, from the record alone ... A read never
-/// writes it and never refuses because it cannot." Line 1469: "A restored old
+/// writes it and never refuses because it cannot." Line 1472: "A restored old
 /// vault that lists a pending-removed key is refused on a read under
 /// `MURK_NO_SIGNER_PIN` and on a read with a read-only home directory, which
 /// leave the trust file unchanged; the next write with the lock records the
-/// removal as committed." Line 1503: "a read never completes a pending
+/// removal as committed." Line 1506: "a read never completes a pending
 /// removal, it applies it".
 ///
 /// The scene is `own_scene`, and alice's revoke on `main` is stopped after the
-/// pending removal and after the rename; the old vault bytes are at the path
-/// (restored with `git restore` after the second). Each read that follows
-/// lists carol and is refused: a plain load, a load under `MURK_NO_SIGNER_PIN`
-/// and a load with the pin directory read-only. None changes a trust file, and
-/// the pending record is still there after all of them. Then alice saves on
-/// `revoke-c`, whose vault does not list carol: that write holds the lock and
-/// records the removal as committed, with no pending record left.
+/// pending removal, before the rename and after the rename; the old vault
+/// bytes are at the path (restored with `git restore` after the third). Each
+/// read that follows lists carol and is refused: a plain load, a load under
+/// `MURK_NO_SIGNER_PIN` and a load with the pin directory read-only. None
+/// changes a trust file, and the pending record is still there after all of
+/// them. Then alice saves on `revoke-c`, whose vault does not list carol: that
+/// write holds the lock and records the removal as committed, with no pending
+/// record left.
 ///
 /// Mutant: let a read complete a pending removal (write `removed` and clear
 /// the pending record), or stop applying it when the read cannot write (under
@@ -523,14 +651,10 @@ fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
 #[test]
 fn row_pq_t_own_removals_read_applies() {
     check("PQ-T-own-removals:read-applies", |p| {
-        for at in [StopAt::PendingRemoval, StopAt::Rename] {
+        for at in [StopAt::PendingRemoval, StopAt::BeforeRename, StopAt::Rename] {
             let s = own_scene(p)?;
             let alice = s.alice();
-            let ran = driver::revoke_stopped(alice, &s.c, at);
-            p.require(
-                ran.stopped(),
-                format!("the revoke stopped after {}: {}", at.name(), ran.summary()),
-            )?;
+            stop_revoke(p, &s, at)?;
             s.w.git("alice", &["restore", ".murk"])?;
             p.require(
                 alice.vault() == s.old,
@@ -587,55 +711,62 @@ fn row_pq_t_own_removals_read_applies() {
     });
 }
 
-/// SPEC.md line 1469: "A pending removal from a save that stopped before its
+/// SPEC.md line 1472: "A pending removal from a save that stopped before its
 /// rename counts too, and `murk trust --re-add C` clears it." Rule 12 (line
-/// 1300): "A removal from a save whose rename failed counts too: it fails
-/// closed, and `murk trust --re-add` clears it." The revoke stops after the
-/// pending removal; the decisive step is `murk trust --re-add` as the first
-/// read, which must clear the pending removal, so that the stale fork loads
-/// again.
+/// 1300): "A pending removal left by a save that stopped before it saw the
+/// outcome of its rename counts, whether or not the rename happened ... Such a
+/// removal fails closed when the rename did not happen, and `murk trust
+/// --re-add` clears it." The revoke stops after the pending removal, before
+/// the rename and after it; the decisive step is `murk trust --re-add` as the
+/// first read, which must clear the pending removal, so that the stale fork
+/// loads again.
 ///
 /// Mutant: `murk trust --re-add` clears only the committed `removed` record,
 /// leaving the pending record to restore it.
 #[test]
 fn row_pq_t_own_removals_readd_clears_pending() {
     check("PQ-T-own-removals:readd-clears-pending", |p| {
-        let s = own_scene(p)?;
-        let alice = s.alice();
-        let ran = driver::revoke_stopped(alice, &s.c, StopAt::PendingRemoval);
-        p.require(
-            ran.stopped(),
-            format!(
-                "the revoke stopped after the pending removal: {}",
-                ran.summary()
-            ),
-        )?;
+        for at in [StopAt::PendingRemoval, StopAt::BeforeRename, StopAt::Rename] {
+            let s = own_scene(p)?;
+            let alice = s.alice();
+            stop_revoke(p, &s, at)?;
+            p.require(
+                pending_removal(alice, &s.c),
+                format!(
+                    "the stop after {} left carol's pending removal in the trust file",
+                    at.name()
+                ),
+            )?;
+            let stop = format!("stop after {}", at.name());
 
-        p.reached();
-        let re_add = driver::trust_re_add(alice, &s.c);
-        p.note(format!("murk trust --re-add: {}", re_add.summary()));
-        p.target(
-            re_add.ok,
-            "murk trust --re-add of carol succeeds over a pending removal",
-        );
-        p.target(
-            !pending_removal(alice, &s.c),
-            "the trust file holds no pending removal of carol",
-        );
-        p.target(
-            !removed_in(alice, &s.c),
-            "the trust file no longer records carol as removed",
-        );
-        let planted = s.plant();
-        let read = driver::load(alice);
-        p.note(format!(
-            "the stale fork after the re-add: {}",
-            read.summary()
-        ));
-        p.target(
-            planted.is_ok() && read.ok,
-            "the stale fork, which lists carol, loads once the removal is cleared",
-        );
+            p.reached();
+            let re_add = driver::trust_re_add(alice, &s.c);
+            p.note(format!("{stop}: murk trust --re-add: {}", re_add.summary()));
+            p.target(
+                re_add.ok,
+                format!("{stop}: murk trust --re-add of carol succeeds over a pending removal"),
+            );
+            p.target(
+                !pending_removal(alice, &s.c),
+                format!("{stop}: the trust file holds no pending removal of carol"),
+            );
+            p.target(
+                !removed_in(alice, &s.c),
+                format!("{stop}: the trust file no longer records carol as removed"),
+            );
+            let planted = s.plant();
+            let read = driver::load(alice);
+            p.note(format!(
+                "{stop}: the stale fork after the re-add: {}",
+                read.summary()
+            ));
+            p.target(
+                planted.is_ok() && read.ok,
+                format!(
+                    "{stop}: the stale fork, which lists carol, loads once the removal is cleared"
+                ),
+            );
+        }
         Ok(())
     });
 }
@@ -654,8 +785,8 @@ fn grant_scene(w: &World, name: &str) -> Result<Member, String> {
         .ok_or_else(|| format!("the key file of {name} holds a post-quantum key"))
 }
 
-/// SPEC.md line 1490, **References**: "`agent revoke`, `agent grant --renew`
-/// and the reload after each succeed". Property 10 (line 1531): "A grant
+/// SPEC.md line 1493, **References**: "`agent revoke`, `agent grant --renew`
+/// and the reload after each succeed". Property 10 (line 1536): "A grant
 /// revoke publishes and reloads". Historical references are checked by type
 /// only (line 994): `revoked_grants` names a key that is no longer a
 /// recipient, and a load must not read that as a dangling live reference.
@@ -794,7 +925,7 @@ fn forged_grant(
     Ok(v.bytes())
 }
 
-/// SPEC.md line 1490: "the revoked grant's tombstone still refuses a vault
+/// SPEC.md line 1493: "the revoked grant's tombstone still refuses a vault
 /// that lists it as a live grant". 3.0 rule 10 (line 498): "A vault that
 /// holds a grant record (with its recipient entry) or an `agents` entry for a
 /// tombstoned key is refused on a current load, by `murk trust`, …. Plain
@@ -870,7 +1001,7 @@ fn row_pq_t_references_tombstone() {
     });
 }
 
-/// SPEC.md line 1490: "`murk trust --re-add` of a revoked grant writes
+/// SPEC.md line 1493: "`murk trust --re-add` of a revoked grant writes
 /// nothing, and the next save drops only the re-admitted ids." Rule 11 (line
 /// 1293): "`murk trust --re-add` of a revoked grant … records the re-admission
 /// on this machine and re-signs nothing. The next save or keyed merge writes
@@ -957,7 +1088,7 @@ fn two_members(p: &Probe) -> Result<(World, Vec<u8>), String> {
     Ok((w, old))
 }
 
-/// SPEC.md line 1503: "after every refusal, the pin and the trust file are
+/// SPEC.md line 1506: "after every refusal, the pin and the trust file are
 /// byte for byte unchanged; a read never completes a pending removal, it
 /// applies it." (The pending removal is the target of the own-removal rows.)
 /// alice's machine is refused a vault rolled back below its mark, a copy of
@@ -1015,7 +1146,7 @@ fn row_pq_t_trust_files() {
     });
 }
 
-/// SPEC.md line 1486, **Kinds and versions**: "After a murk 0.15.3 rewrites
+/// SPEC.md line 1489, **Kinds and versions**: "After a murk 0.15.3 rewrites
 /// the pin in a shared home directory, the 4.0 records and the marker still
 /// apply." Rule 7 (line 1274): every 4.0 trust fact is in the trust file
 /// `<hash>.pq.json`, "which murk 0.15.x and earlier never open", so a pin

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Random sequences over the 4.0 model (SPEC.md line 1520), seeded and
+//! Random sequences over the 4.0 model (SPEC.md line 1525), seeded and
 //! shrunk with proptest, run as row `PQ-model`: pending, so it runs only
 //! with `MURK_ROWS=pending` until 4.0 lands.
 //!
@@ -34,9 +34,15 @@
 //!   branch). Every later write on a branch that holds the revoke also opens
 //!   nothing for R, by R's identity or by an audience key R held before,
 //!   until R is authorized again.
-//! - **Salvage** (property 2): `murk salvage` of an older revision, with
-//!   `--unattributed`, may be refused, and changes no trust file, no vault
-//!   byte and no git ref.
+//! - **Salvage** (property 2): `murk salvage` of an older revision, run on a
+//!   terminal (SPEC.md line 1378: its commit-prefix question reads the
+//!   terminal) with `--unattributed`, may be refused, and changes no trust
+//!   file, no vault byte and no git ref.
+//! - **Authorize** (SPEC.md lines 1222-1224, steps 6 to 8): a `--yes`
+//!   authorize of a recipient whose pair its machine holds only on another
+//!   signer's word is refused; with a matching `--pair` it is not refused for
+//!   that; a success records the pair as independently confirmed and leaves
+//!   its verified flag as it was.
 //! - **Refusals change nothing**: a refused command leaves the working vault
 //!   byte for byte as it was.
 //!
@@ -54,6 +60,7 @@ use super::keys::{Member, SigningKey};
 use super::oracles;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::World;
+use crate::common::machines::Machine;
 use crate::common::rows::check;
 
 /// The people with a machine each; dave starts outside the vault.
@@ -94,7 +101,7 @@ enum Forgery {
 enum Op {
     Save { who: P, key: usize, tier: Tier },
     Rm { who: P, key: usize },
-    Authorize { by: P, whom: P },
+    Authorize { by: P, whom: P, pair: bool },
     Revoke { by: P, whom: P },
     GroupAdd { by: P, member: P, interactive: bool },
     GroupRm { by: P, member: P },
@@ -130,7 +137,7 @@ fn op() -> BoxedStrategy<Op> {
     prop_oneof![
         5 => (p(), k(), tier).prop_map(|(who, key, tier)| Op::Save { who, key, tier }),
         1 => (p(), k()).prop_map(|(who, key)| Op::Rm { who, key }),
-        2 => (p(), p()).prop_map(|(by, whom)| Op::Authorize { by, whom }),
+        2 => (p(), p(), any::<bool>()).prop_map(|(by, whom, pair)| Op::Authorize { by, whom, pair }),
         2 => (p(), p()).prop_map(|(by, whom)| Op::Revoke { by, whom }),
         2 => (p(), p(), any::<bool>()).prop_map(|(by, member, interactive)| Op::GroupAdd { by, member, interactive }),
         1 => (p(), p()).prop_map(|(by, member)| Op::GroupRm { by, member }),
@@ -207,6 +214,10 @@ impl Case {
         let records_before = self.records();
         let files_before: BTreeMap<&str, Vec<u8>> =
             PEOPLE.iter().map(|n| (*n, self.w.m(n).vault())).collect();
+        let authorized = match op {
+            Op::Authorize { whom, .. } => Some(self.w.key(whom.name())),
+            _ => None,
+        };
         let wrote = self.apply(op)?;
         if let Some((who, ran)) = &wrote {
             let m = self.w.m(who);
@@ -218,7 +229,7 @@ impl Case {
                 )));
             }
             if ran.ok && changed {
-                self.judge_write(who, records_before.get(who))?;
+                self.judge_write(who, records_before.get(who), authorized.as_ref())?;
             } else if !ran.ok && changed && !ran.stopped() {
                 return Err(fail(format!(
                     "step {}: {op:?} was refused but changed the vault",
@@ -227,6 +238,15 @@ impl Case {
             }
         }
         let after = self.records();
+        if let (Op::Authorize { whom, pair, .. }, Some((who, ran))) = (op, &wrote) {
+            self.judge_authorize(
+                whom.name(),
+                *pair,
+                ran,
+                records_before.get(who),
+                after.get(who),
+            )?;
+        }
         for (m, before) in &records_before {
             if let Some(now) = after.get(m) {
                 let v = oracles::p4_pairs(before, now);
@@ -245,6 +265,7 @@ impl Case {
         &self,
         who: &str,
         records: Option<&driver::PqRecords>,
+        authorized: Option<&Member>,
     ) -> Result<(), TestCaseError> {
         let bytes = self.w.m(who).vault();
         let Ok(v) = Vault4::parse(&bytes) else {
@@ -254,7 +275,15 @@ impl Case {
             )));
         };
         let mut found = oracles::p12_size(&bytes, who);
-        found.extend(oracles::p5_published(&v, &self.w.key(who), records));
+        // `circle authorize` chooses the new member's key from the bundle and
+        // holds that pair as independently confirmed (step 8), so the pair it
+        // publishes for them counts as confirmed before the write.
+        let with_new = authorized.map(|m| with_authorized_pair(records, m));
+        found.extend(oracles::p5_published(
+            &v,
+            &self.w.key(who),
+            with_new.as_ref().or(records),
+        ));
         let head = self.w.head(who).unwrap_or_default();
         for r in &self.removals {
             let lists = v
@@ -283,6 +312,36 @@ impl Case {
             Err(fail(format!(
                 "step {}: {who}'s write: {found:?}",
                 self.step
+            )))
+        }
+    }
+
+    /// An authorize of `whom` by a machine whose records were `before` and are
+    /// `after` (see [`authorize_faults`]).
+    fn judge_authorize(
+        &self,
+        whom: &str,
+        pair: bool,
+        ran: &Ran,
+        before: Option<&driver::PqRecords>,
+        after: Option<&driver::PqRecords>,
+    ) -> Result<(), TestCaseError> {
+        let fp = self.w.key(whom).recipient_fp().to_string();
+        let found = authorize_faults(
+            whom,
+            pair,
+            ran.ok,
+            ran.says("cannot vouch for it"),
+            before.and_then(|r| r.pair_of(&fp)),
+            after.and_then(|r| r.pair_of(&fp)),
+        );
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(fail(format!(
+                "step {}: authorize of {whom}: {found:?} ({})",
+                self.step,
+                ran.summary()
             )))
         }
     }
@@ -371,11 +430,16 @@ impl Case {
                 }
                 Some((who.name(), ran))
             }
-            Op::Authorize { by, whom } => {
+            Op::Authorize { by, whom, pair } => {
                 let Ok(bundle) = w.bundle_of(whom.name()) else {
                     return Ok(None);
                 };
-                let ran = driver::authorize(w.m(by.name()), &bundle, whom.name(), &Confirm::Yes);
+                let m = w.m(by.name());
+                let ran = if *pair {
+                    authorize_yes_pair(m, &bundle, whom.name(), &w.key(whom.name()))
+                } else {
+                    driver::authorize(m, &bundle, whom.name(), &Confirm::Yes)
+                };
                 if ran.ok {
                     ok(w.commit(by.name(), "authorize").map(|_| ()))?;
                     let fp = w.key(whom.name()).recipient_fp();
@@ -576,8 +640,9 @@ impl Case {
                 };
                 let (vault, trust, ref_list) = (m.vault(), driver::trust_files(m), refs(w));
                 // The review question wants the first 12 characters of the
-                // commit. The run may be refused (no verified pair, a vault
-                // this key cannot open); then it only has to write nothing.
+                // commit, typed at the terminal the run is on. The run may be
+                // refused (no verified pair, a vault this key cannot open);
+                // then it only has to write nothing.
                 let ran = driver::salvage(
                     m,
                     &commit,
@@ -630,6 +695,159 @@ impl Case {
             }
         })
     }
+}
+
+/// `records` with the pair `m` was authorized under added: independently
+/// confirmed (SPEC.md line 1224, step 8) and unverified.
+fn with_authorized_pair(records: Option<&driver::PqRecords>, m: &Member) -> driver::PqRecords {
+    let mut records = records.cloned().unwrap_or_default();
+    records.pairs.push(driver::PairRecord {
+        recipient: m.recipient_fp().to_string(),
+        signer: m.signer_fp().to_string(),
+        independent: true,
+        added_by: None,
+        verified: false,
+    });
+    records
+}
+
+/// What an authorize of `whom` got wrong (SPEC.md lines 1222-1224, steps 6 to
+/// 8). `pair` says it ran under `--yes` with a matching `--pair`, `ran_ok`
+/// that it succeeded, `cannot_vouch` that its refusal says `--yes` cannot
+/// vouch for the recipient's pair, `held` the pair the machine held for them
+/// before and `now` the pair it holds after. Under `--yes` without a matching
+/// `--pair` it must be refused when the machine held the pair only on another
+/// signer's word (step 7); with one it must not be refused for that. A
+/// success holds the pair as independently confirmed (step 8) and, as a
+/// headless command leaves it, with the verified flag the machine held before:
+/// only a person's answer at a terminal sets or clears it. Nothing wrong:
+/// empty.
+fn authorize_faults(
+    whom: &str,
+    pair: bool,
+    ran_ok: bool,
+    cannot_vouch: bool,
+    held: Option<&driver::PairRecord>,
+    now: Option<&driver::PairRecord>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    if ran_ok {
+        if !pair && held.is_some_and(|h| !h.independent) {
+            found.push(format!(
+                "`--yes` without a matching `--pair` succeeded for {whom}, whose pair its machine holds only on another signer's word (step 7)"
+            ));
+        }
+        match now {
+            None => found.push(format!(
+                "the authorize recorded no pair for {whom} (step 8)"
+            )),
+            Some(now) => {
+                if !now.independent {
+                    found.push(format!(
+                        "the authorize left {whom}'s pair on another signer's word instead of independently confirmed (step 8)"
+                    ));
+                }
+                if now.verified != held.is_some_and(|h| h.verified) {
+                    found.push(format!(
+                        "the headless authorize changed {whom}'s verified flag, which only a person's answer at a terminal sets or clears"
+                    ));
+                }
+            }
+        }
+    } else if pair && cannot_vouch {
+        found.push(format!(
+            "a matching `--pair` under `--yes` was refused as `--yes` alone for {whom} (step 7)"
+        ));
+    }
+    found
+}
+
+/// The authorize judgement follows steps 6 to 8: `--yes` alone over a pair held
+/// on another signer's word must be refused, a matching `--pair` must not be
+/// refused for that, and a success is independently confirmed with the
+/// verified flag as it was. An earlier model judged none of it, and its
+/// publish oracle flagged the pair every authorize publishes for the new
+/// member.
+#[test]
+fn authorize_oracle_follows_the_spec_steps() {
+    let pair = |independent: bool, verified: bool| driver::PairRecord {
+        recipient: "SHA256:r".into(),
+        signer: "SHA256:s".into(),
+        independent,
+        added_by: (!independent).then(|| "SHA256:y".to_string()),
+        verified,
+    };
+    let (word, own, checked) = (pair(false, false), pair(true, false), pair(true, true));
+    // step 7: `--yes` alone succeeded over a pair held on another's word
+    assert!(!authorize_faults("dave", false, true, false, Some(&word), Some(&own)).is_empty());
+    // ... and refused, as it must be
+    assert!(authorize_faults("dave", false, false, true, Some(&word), Some(&word)).is_empty());
+    // a matching `--pair` over the same pair succeeds as independently confirmed
+    assert!(authorize_faults("dave", true, true, false, Some(&word), Some(&own)).is_empty());
+    // ... and is not refused as `--yes` alone
+    assert!(!authorize_faults("dave", true, false, true, Some(&word), Some(&word)).is_empty());
+    // step 8: a success that leaves the pair on another's word, or none
+    assert!(!authorize_faults("dave", true, true, false, Some(&word), Some(&word)).is_empty());
+    assert!(!authorize_faults("dave", false, true, false, None, None).is_empty());
+    // a headless authorize sets no verified flag and clears none
+    assert!(!authorize_faults("dave", false, true, false, None, Some(&checked)).is_empty());
+    assert!(!authorize_faults("dave", false, true, false, Some(&checked), Some(&own)).is_empty());
+    assert!(
+        authorize_faults("dave", false, true, false, Some(&checked), Some(&checked)).is_empty()
+    );
+    // a recipient this machine never held is recorded independently confirmed
+    assert!(authorize_faults("dave", false, true, false, None, Some(&own)).is_empty());
+}
+
+/// The pair an authorize publishes for the new member counts as confirmed
+/// before the write: the publish oracle flags it from the machine's earlier
+/// records and accepts it with [`with_authorized_pair`].
+#[test]
+fn authorize_publishes_the_pair_it_chose() {
+    let (alice, bob, dave) = (
+        Member::new("alice"),
+        Member::new("bob"),
+        Member::new("dave"),
+    );
+    let v = forge::Build::new(&[alice.clone(), bob.clone(), dave.clone()]).file(&alice);
+    let before = driver::PqRecords {
+        kind: "4.0".into(),
+        pairs: vec![driver::PairRecord {
+            recipient: bob.recipient_fp().to_string(),
+            signer: bob.signer_fp().to_string(),
+            independent: true,
+            added_by: None,
+            verified: false,
+        }],
+        ..Default::default()
+    };
+    assert!(!oracles::p5_published(&v, &alice, Some(&before)).is_empty());
+    let after = with_authorized_pair(Some(&before), &dave);
+    assert!(oracles::p5_published(&v, &alice, Some(&after)).is_empty());
+}
+
+// ── CLI surface to move into driver.rs ──
+
+/// `murk circle authorize <bundle> --name <name> --yes --pair <recipient fp>
+/// <signer fp>`, headless, with `key`'s own pair typed: under `--yes` a
+/// matching `--pair` makes the pair independently confirmed and leaves it
+/// unverified (SPEC.md line 1223, step 7).
+fn authorize_yes_pair(m: &Machine, bundle: &str, name: &str, key: &Member) -> Ran {
+    let (recipient, signer) = (key.recipient_fp().to_string(), key.signer_fp().to_string());
+    driver::murk(
+        m,
+        &[
+            "circle",
+            "authorize",
+            bundle,
+            "--name",
+            name,
+            "--yes",
+            "--pair",
+            &recipient,
+            &signer,
+        ],
+    )
 }
 
 /// Seal a shared value under a fresh epoch that is not the envelope's, as a
