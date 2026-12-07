@@ -267,6 +267,7 @@ fn run() {
                     force,
                     allow_ssh_rsa,
                     vault,
+                    ..
                 }),
             ..
         } => cmd_authorize(
@@ -328,6 +329,7 @@ fn run() {
             re_add,
             shares_identity_with,
             vault,
+            ..
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
             if print_key {

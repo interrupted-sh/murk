@@ -678,6 +678,7 @@ pub(crate) fn cmd_group(sub: GroupCommand) {
             name,
             member,
             vault,
+            ..
         } => {
             let vault_path = murk_cli::resolve_vault_path(&vault);
             let (mut vault, murk, identity, _lock) = load_vault_locked(&vault_path);
@@ -781,6 +782,11 @@ pub(crate) fn cmd_group(sub: GroupCommand) {
                 }
             }
         }
+
+        GroupCommand::Confirm { .. } => die(
+            &"`murk group confirm` is for post-quantum vaults (made with `murk init --pq`)",
+            1,
+        ),
     }
 }
 

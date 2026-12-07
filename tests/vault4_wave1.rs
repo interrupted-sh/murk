@@ -193,26 +193,38 @@ fn murk_expected_vault_holds_for_every_load_and_save() {
 
 // ── High 2: MURK_TRUSTED_SIGNERS ──
 
+/// Under `MURK_TRUSTED_SIGNERS` the variable names the signers of a 4.0
+/// vault by pair entry, and a load under it records no trust fact. Another
+/// signer fingerprint for the signer, a signer it does not name and an entry
+/// that is not a pair entry are refused, by a load and a save, and change
+/// nothing.
 #[test]
-fn murk_trusted_signers_is_refused_for_a_4_0_vault() {
+fn murk_trusted_signers_names_the_signers_of_a_4_0_vault() {
     let dir = TempDir::new().unwrap();
     let dir = dir.path();
     let (key, me) = vault(dir);
     let before = fs::read(dir.join(VAULT)).unwrap();
     let files = trust_files(dir);
-    for value in [me.pair_entry(), String::new(), "garbage".to_string()] {
+    let other = Member::new(MemberSeed::from_bytes([44; 32]));
+    let wrong_signer = format!("pq {} {}", me.recipient_fp(), other.signer_fp());
+    for value in [wrong_signer, other.pair_entry(), "garbage".to_string()] {
         let env = [("MURK_TRUSTED_SIGNERS", value.as_str())];
         let o = export(dir, &key, &env);
         assert!(!o.ok, "{value:?}: loaded");
-        assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
         assert!(o.stdout.is_empty());
         let o = run(dir, &key, &["add", "X"], &env, "x\n");
         assert!(!o.ok, "{value:?}: saved");
-        let o = run(dir, &key, &["trust", "--yes"], &env, "");
-        assert!(!o.ok, "{value:?}: trusted");
         assert_eq!(fs::read(dir.join(VAULT)).unwrap(), before);
         assert_eq!(trust_files(dir), files, "trust facts recorded");
     }
+    let entry = me.pair_entry();
+    let o = export(dir, &key, &[("MURK_TRUSTED_SIGNERS", entry.as_str())]);
+    assert!(o.ok, "{}", o.stderr);
+    assert_eq!(
+        trust_files(dir),
+        files,
+        "a load under the variable records nothing"
+    );
     assert!(export(dir, &key, &[]).ok);
 }
 
@@ -626,26 +638,4 @@ fn a_newer_file_says_so_under_murk_trusted_signers() {
             }
         }
     }
-}
-
-/// `murk init --pq` records trust for the vault it makes, so it is refused
-/// under `MURK_TRUSTED_SIGNERS` before any key is made or stored.
-#[test]
-fn murk_init_pq_is_refused_under_murk_trusted_signers() {
-    let dir = TempDir::new().unwrap();
-    let dir = dir.path();
-    let key = MemberSeed::from_bytes([43; 32])
-        .identity_string()
-        .to_string();
-    let o = run(
-        dir,
-        &key,
-        &["init", "--pq"],
-        &[("MURK_TRUSTED_SIGNERS", "")],
-        "alice\n",
-    );
-    assert!(!o.ok);
-    assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
-    assert!(!dir.join(VAULT).exists());
-    assert!(!dir.join(".config/murk/signer-pins").exists());
 }

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use age::secrecy::ExposeSecret;
 use colored::Colorize;
-use murk_cli::cli::Command;
+use murk_cli::cli::{CircleCommand, Command, GroupCommand};
 use murk_cli::vault4::{self, Changes, Member, Opened};
 use murk_cli::{is_valid_key_name, types};
 use zeroize::Zeroizing;
@@ -118,6 +118,7 @@ pub(crate) fn route(command: &Command) -> bool {
             print_key,
             re_add,
             shares_identity_with,
+            unverify,
             vault,
         } if pq_vault(vault) => {
             let path = murk_cli::resolve_vault_path(vault);
@@ -127,21 +128,159 @@ pub(crate) fn route(command: &Command) -> bool {
                     1,
                 );
             }
-            if !re_add.is_empty() {
-                die(
-                    &"`murk trust --re-add` does not support post-quantum vaults yet",
-                    1,
-                );
-            }
-            if *print_key {
+            if let Some(recipient) = unverify {
+                if *yes || *print_key || !re_add.is_empty() {
+                    die(&"`murk trust --unverify` takes no other flag", 1);
+                }
+                super::pq_members::unverify(recipient, &path);
+            } else if *print_key {
                 println!("{}", member(&path).pair_entry());
             } else {
-                trust(*yes, &path);
+                trust(*yes, re_add, &path);
             }
         }
+        Command::Trust {
+            unverify: Some(_), ..
+        } => die(
+            &"`murk trust --unverify` is for post-quantum vaults (made with `murk init --pq`)",
+            1,
+        ),
+        Command::Circle {
+            sub:
+                Some(CircleCommand::Authorize {
+                    pubkey,
+                    name,
+                    group,
+                    yes,
+                    pair,
+                    bundle,
+                    vault,
+                    ..
+                }),
+            ..
+        } => {
+            if !pq_vault(vault) {
+                if *yes || pair.is_some() || bundle.is_some() {
+                    die(
+                        &"--yes, --pair and --bundle of `circle authorize` are for post-quantum vaults",
+                        1,
+                    );
+                }
+                return false;
+            }
+            super::pq_members::authorize(
+                pubkey,
+                name.as_deref(),
+                group.as_deref(),
+                &super::pq_members::Confirming {
+                    yes: *yes,
+                    pair: pair.as_ref(),
+                    bundle: bundle.as_ref(),
+                },
+                &murk_cli::resolve_vault_path(vault),
+            );
+        }
+        Command::Authorize {
+            pubkey,
+            name,
+            vault,
+            ..
+        } if pq_vault(vault) => super::pq_members::authorize(
+            pubkey,
+            name.as_deref(),
+            None,
+            &super::pq_members::Confirming {
+                yes: false,
+                pair: None,
+                bundle: None,
+            },
+            &murk_cli::resolve_vault_path(vault),
+        ),
+        Command::Group {
+            sub: GroupCommand::Create { name, vault },
+        } if pq_vault(vault) => {
+            super::pq_members::group_create(name, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Group {
+            sub:
+                GroupCommand::Add {
+                    name,
+                    member,
+                    yes,
+                    pair,
+                    bundle,
+                    vault,
+                },
+        } => {
+            if !pq_vault(vault) {
+                if *yes || pair.is_some() || bundle.is_some() {
+                    die(
+                        &"--yes, --pair and --bundle of `group add` are for post-quantum vaults",
+                        1,
+                    );
+                }
+                return false;
+            }
+            super::pq_members::group_add(
+                name,
+                member,
+                &super::pq_members::Confirming {
+                    yes: *yes,
+                    pair: pair.as_ref(),
+                    bundle: bundle.as_ref(),
+                },
+                &murk_cli::resolve_vault_path(vault),
+            );
+        }
+        Command::Group {
+            sub:
+                GroupCommand::Confirm {
+                    name,
+                    yes,
+                    pair,
+                    bundle,
+                    vault,
+                },
+        } if pq_vault(vault) => super::pq_members::group_confirm(
+            name,
+            &super::pq_members::Confirming {
+                yes: *yes,
+                pair: pair.as_ref(),
+                bundle: bundle.as_ref(),
+            },
+            &murk_cli::resolve_vault_path(vault),
+        ),
+        Command::Verify {
+            signature_only: true,
+            vault,
+        } if pq_vault(vault) => verify_signature_only(&murk_cli::resolve_vault_path(vault)),
         _ => return false,
     }
     true
+}
+
+/// This machine's post-quantum key for `vault_path`, from `MURK_KEY`,
+/// `MURK_KEY_FILE` or the stored key.
+pub(crate) fn member_of(vault_path: &str) -> Member {
+    member(vault_path)
+}
+
+/// Open the vault at `vault_path` with this machine's key ([`open`]).
+pub(crate) fn open_vault(vault_path: &str) -> (Member, Opened) {
+    open(vault_path)
+}
+
+/// `murk verify --signature-only` of a post-quantum vault: the strict read,
+/// the header checks and the signature under the vault's own `bindings`
+/// entry for its signer, whose pair `MURK_TRUSTED_SIGNERS` must name. No
+/// key, no trust file, nothing decrypted.
+fn verify_signature_only(vault_path: &str) {
+    let signer = try_or_die(vault4::verify_signature_only(Path::new(vault_path)));
+    eprintln!(
+        "{} signature verified by trusted signer {}",
+        "ok".green().bold(),
+        signer.dimmed()
+    );
 }
 
 /// This machine's post-quantum key for `vault_path`, from `MURK_KEY`,
@@ -260,17 +399,6 @@ fn init(vault_name: &str) {
         }
         print_bundle(&me);
         return;
-    }
-    // murk init --pq records trust for the new vault, which the variable's
-    // refusal for post-quantum vaults covers too: refuse before any key.
-    if std::env::var_os(murk_cli::trust::TRUSTED_SIGNERS_VAR).is_some() {
-        die(
-            &format!(
-                "this murk does not support {var} for post-quantum vaults yet, and murk init --pq records trust for the new vault. Nothing was created. Unset {var} first",
-                var = murk_cli::trust::TRUSTED_SIGNERS_VAR
-            ),
-            1,
-        );
     }
     let me = init_key(vault_name);
     let name = prompt("Enter your name or email", None);
@@ -549,13 +677,13 @@ fn describe(
 /// machine, or the recovery of rule 7 when this machine's trust records for
 /// the vault are lost. Shows the vault id, the counter, the signer's full
 /// pair and every recipient's full pair, and asks (or takes `--yes`).
-fn trust(yes: bool, vault_path: &str) {
+fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     let me = member(vault_path);
     let path = Path::new(vault_path);
     // The vault lock, as for 3.x: a save between the review and the
     // records would leave the mark on the revision reviewed.
     let _lock = lock(vault_path);
-    let accepted = try_or_die(vault4::trust(path, &me, |r| {
+    let show = |r: &vault4::Review| {
         eprintln!("{} {vault_path}", "trust".bold());
         if r.lost {
             eprintln!(
@@ -583,6 +711,22 @@ fn trust(yes: bool, vault_path: &str) {
                     .unwrap_or("(no bindings entry in this revision)")
             );
         }
+        if r.own {
+            eprintln!(
+                "  {}",
+                "the signer's pair is your own: derived from your key on each run, never stored as verified, so murk does not ask you to verify it"
+                    .dimmed()
+            );
+        }
+        for (k, listed) in &r.re_add {
+            if *listed {
+                eprintln!("  re-add     {k}");
+            } else {
+                eprintln!(
+                    "  re-add     {k}: this vault does not list it; it can be listed again on this machine, and the vault file is unchanged"
+                );
+            }
+        }
         if r.at_limit {
             eprintln!(
                 "  {}",
@@ -590,25 +734,52 @@ fn trust(yes: bool, vault_path: &str) {
                     .yellow()
             );
         }
-        eprintln!(
-            "  {}",
-            "check the signer's pair with them out of band before you trust it".dimmed()
-        );
-        if yes {
-            return true;
-        }
-        // As for 3.x: only a terminal answers the question.
-        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            die(
-                &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
-                1,
+    };
+    let outcome = try_or_die(vault4::trust(
+        path,
+        &me,
+        re_add,
+        |r| {
+            show(r);
+            eprintln!(
+                "  {}",
+                "check the signer's pair with them out of band before you trust it".dimmed()
             );
-        }
-        confirm("Trust this vault?")
-    }));
-    if accepted {
-        eprintln!("{} trusted {vault_path}", "◆".magenta());
-    } else {
-        die(&"not trusted; nothing was written", 1);
+            if yes {
+                return true;
+            }
+            // As for 3.x: only a terminal answers the trust question.
+            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                die(
+                    &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
+                    1,
+                );
+            }
+            confirm("Trust this vault?")
+        },
+        |r| {
+            if r.already {
+                eprintln!(
+                    "{} {vault_path} is already trusted on this machine; nothing is recorded but your answer below",
+                    "◆".magenta()
+                );
+            }
+            // The verification question: separate from the trust decision,
+            // never under --yes, and only at a terminal.
+            if yes {
+                return None;
+            }
+            let name = r.signer_name.as_deref().unwrap_or("the signer");
+            super::pq_members::compare(
+                &murk_cli::terminal_text(name, false),
+                &r.signer.0,
+                &r.signer.1,
+            )
+        },
+    ));
+    match outcome {
+        vault4::Trusted::Declined => die(&"not trusted; nothing was written", 1),
+        vault4::Trusted::Already => {}
+        vault4::Trusted::Recorded => eprintln!("{} trusted {vault_path}", "◆".magenta()),
     }
 }
