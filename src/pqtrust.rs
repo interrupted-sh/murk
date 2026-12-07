@@ -624,13 +624,7 @@ fn observe_files(files: Files) -> Result<Observed, String> {
         }
     };
     let file_bytes = read_opt(&files.trust)?;
-    let file = match &file_bytes {
-        None => FileState::Missing,
-        Some(bytes) => match parse(bytes) {
-            Ok(t) => FileState::Valid(Box::new(t)),
-            Err(error) => FileState::Unreadable { error },
-        },
-    };
+    let file = file_state(file_bytes.as_deref());
     Ok(Observed {
         files,
         pin,
@@ -638,6 +632,16 @@ fn observe_files(files: Files) -> Result<Observed, String> {
         file,
         file_bytes,
     })
+}
+
+fn file_state(bytes: Option<&[u8]>) -> FileState {
+    match bytes {
+        None => FileState::Missing,
+        Some(bytes) => match parse(bytes) {
+            Ok(t) => FileState::Valid(Box::new(t)),
+            Err(error) => FileState::Unreadable { error },
+        },
+    }
 }
 
 fn observe(vault_path: &str) -> Result<Option<Observed>, String> {
@@ -738,7 +742,7 @@ pub fn is_pq_version(version: &str) -> bool {
 
 /// The version and id of the vault file at `path`, from its header alone.
 /// A murk 0.13 file's id is the one its first 0.14 save takes.
-fn header_of(path: &Path) -> Option<(bool, String)> {
+pub fn vault_header(path: &Path) -> Option<(bool, String)> {
     let bytes = std::fs::read(path).ok()?;
     let h: Header = serde_json::from_slice(&bytes).ok()?;
     if is_pq_version(&h.version) {
@@ -787,7 +791,7 @@ fn other_vault_files(vault_path: &str) -> Vec<(String, PathBuf, bool, String)> {
         .filter(|p| !p.is_empty() && *p != rel_self)
         .filter_map(|p| {
             let file = root.join(p);
-            let (pq, id) = header_of(&file)?;
+            let (pq, id) = vault_header(&file)?;
             Some((p.to_string(), file, pq, id))
         })
         .collect()
@@ -831,7 +835,7 @@ pub fn collision(vault_path: &str, id: &str, self_pq: bool) -> Option<String> {
 /// for the id of either file.
 pub fn shares_identity_refused(vault_path: &str, other: &str) -> bool {
     [vault_path, other].iter().any(|p| {
-        header_of(Path::new(p)).is_some_and(|(pq, id)| {
+        vault_header(Path::new(p)).is_some_and(|(pq, id)| {
             pq || records_say_pq(vault_path, &id) || records_say_pq(other, &id)
         })
     })
@@ -840,7 +844,7 @@ pub fn shares_identity_refused(vault_path: &str, other: &str) -> bool {
 /// Whether `vault_path` is a 4.0 path that ignores 3.x retirement records:
 /// its file is 4.0, or its records name its id as 4.0.
 pub fn ignores_retirement(vault_path: &str, id: &str) -> bool {
-    header_of(Path::new(vault_path)).is_some_and(|(pq, _)| pq) || records_say_pq(vault_path, id)
+    vault_header(Path::new(vault_path)).is_some_and(|(pq, _)| pq) || records_say_pq(vault_path, id)
 }
 
 // ── Reads ──
@@ -899,26 +903,17 @@ pub fn check_legacy(vault_path: &str, vault_id: &str) -> Result<(), String> {
 /// report: it reads the trust file alone then.
 fn observe_tolerant(vault_path: &str) -> Option<Observed> {
     let files = files(vault_path)?;
-    match observe_files(files.clone()) {
-        Ok(o) => Some(o),
-        Err(_) => {
-            let file_bytes = read_opt(&files.trust).ok()?;
-            let file = match &file_bytes {
-                None => FileState::Missing,
-                Some(b) => match parse(b) {
-                    Ok(t) => FileState::Valid(Box::new(t)),
-                    Err(error) => FileState::Unreadable { error },
-                },
-            };
-            Some(Observed {
-                files,
-                pin: None,
-                pin_bytes: None,
-                file,
-                file_bytes,
-            })
-        }
+    if let Ok(o) = observe_files(files.clone()) {
+        return Some(o);
     }
+    let file_bytes = read_opt(&files.trust).ok()?;
+    Some(Observed {
+        file: file_state(file_bytes.as_deref()),
+        files,
+        pin: None,
+        pin_bytes: None,
+        file_bytes,
+    })
 }
 
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
@@ -1202,6 +1197,9 @@ pub fn discard_for_legacy(vault_path: &str, vault_id: &str) -> Result<(), String
     if !matches!(o.file, FileState::Unreadable { .. }) {
         return Ok(());
     }
+    if let Some(refusal) = collision(vault_path, vault_id, false) {
+        return Err(refusal);
+    }
     write_guard(vault_path)?;
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&o.files, e))?;
     let Some(bytes) = read_opt(&o.files.trust)? else {
@@ -1370,4 +1368,369 @@ pub fn stop_after(point: &str) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = point;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sandbox HOME, serialized with every other test that changes the
+    /// environment. `f` gets the path of a vault outside git.
+    fn with_home<T>(f: impl FnOnce(&Path, &str) -> T) -> T {
+        let _lock = crate::testutil::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", dir.path()) };
+        unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+        let vault = dir.path().join("work").join(".murk");
+        std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
+        let out = f(dir.path(), vault.to_str().unwrap());
+        match prev {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        out
+    }
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+
+    fn fp(n: u8) -> String {
+        crate::pq::signer_fingerprint(&[n]).to_string()
+    }
+
+    fn paths(vault: &str) -> (PathBuf, PathBuf) {
+        let f = files(vault).unwrap();
+        (f.pin, f.trust)
+    }
+
+    /// A first trust decision: alice's pair, confirmed.
+    fn first_trust(vault: &str) {
+        update(vault, ID, "trust", |t| {
+            assert!(t.is_fresh());
+            t.trusted.insert(fp(1));
+            t.ever_trusted.insert(fp(1));
+            t.record_pair(&fp(1), &fp(2), None)?;
+            t.generation = 1;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn snapshot(home: &Path) -> BTreeMap<String, Vec<u8>> {
+        let dir = home.join(".config/murk/signer-pins");
+        std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| {
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            std::fs::read(e.path()).unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_first_trust_writes_the_trust_file_and_a_marker_pin_only() {
+        with_home(|home, vault| {
+            assert_eq!(read(vault, ID).unwrap(), None, "a fresh machine");
+            first_trust(vault);
+            let records = read(vault, ID).unwrap().expect("records");
+            assert_eq!(
+                records.pair_of(&fp(1)).map(|p| p.signer.clone()),
+                Some(fp(2))
+            );
+            let (pin, trust) = paths(vault);
+            let pin: TrustPin = serde_json::from_slice(&std::fs::read(pin).unwrap()).unwrap();
+            assert_eq!(pin.vault_id, ID);
+            assert_eq!(pin.ever_trusted, [fp(1)].into());
+            assert!(pin.trusted.is_empty() && pin.signers.is_empty() && pin.generation == 0);
+            assert!(trust.exists());
+            let names: Vec<String> = snapshot(home).into_keys().collect();
+            assert!(
+                !names.iter().any(|n| n.ends_with(".lineage.json")),
+                "no sidecar: {names:?}"
+            );
+            // Every field is present, the own pair stored unverified.
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(trust).unwrap()).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 22);
+            assert_eq!(v["pairs"][0]["verified"], serde_json::json!(false));
+        });
+    }
+
+    #[test]
+    fn the_strict_grammar_refuses_what_it_cannot_fully_read() {
+        let good = {
+            let mut t = PqTrust::fresh(ID, "/v/.murk");
+            t.trusted.insert(fp(1));
+            t.record_pair(&fp(1), &fp(2), None).unwrap();
+            t.record_pair(&fp(3), &fp(4), Some(&fp(1))).unwrap();
+            t.record_removal(&fp(5), 3);
+            String::from_utf8(t.to_bytes().unwrap()).unwrap()
+        };
+        assert!(parse(good.as_bytes()).is_ok());
+        let pair1 = format!("\"recipient\": \"{}\"", fp(1));
+        let refused = [
+            good.replacen("\"v\": 1,", "\"v\": 1, \"v\": 1,", 1),
+            good.replacen(
+                "\"branches\": {}",
+                "\"branches\": {\"a\": 1, \"\\u0061\": 1}",
+                1,
+            ),
+            good.replacen("\"generation\": 0", "\"generation\": 9007199254740992", 1),
+            good.replacen("\"generation\": 0", "\"generation\": 1e3", 1),
+            good.replacen("\"generation\": 0", "\"generation\": \"0\"", 1),
+            good.replacen(
+                "\"kind\": \"4.0\",",
+                "\"kind\": \"4.0\", \"extra\": true,",
+                1,
+            ),
+            good.replacen("\"path\": \"/v/.murk\"", "\"path\": \"\\ud800\"", 1),
+            good.replacen(&fp(1), &fp(1).replace("SHA256:", "sha256:"), 1),
+            good.replacen("\"verified\": false", "\"verified\": 0", 1),
+            // two pairs for one recipient
+            good.replacen(&format!("\"recipient\": \"{}\"", fp(3)), &pair1, 1),
+        ];
+        for (i, bytes) in refused.iter().enumerate() {
+            assert_ne!(bytes, &good, "vector {i} changed nothing");
+            assert!(parse(bytes.as_bytes()).is_err(), "vector {i} was accepted");
+        }
+        // An unsorted list.
+        let mut t = parse(good.as_bytes()).unwrap();
+        t.trusted.insert(fp(9));
+        let bytes = String::from_utf8(t.to_bytes().unwrap()).unwrap();
+        let (a, b) = (fp(1), fp(9));
+        let swapped = bytes
+            .replacen(&a, "@A@", 1)
+            .replacen(&b, &a, 1)
+            .replacen("@A@", &b, 1);
+        assert!(parse(swapped.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_lost_trust_file_is_refused_while_the_marker_expects_it() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            let good = std::fs::read(&trust).unwrap();
+            let other = parse(&good)
+                .map(|mut t| {
+                    t.vault_id = OTHER.into();
+                    t.to_bytes().unwrap()
+                })
+                .unwrap();
+            for (what, bytes) in [
+                ("missing", None),
+                ("corrupt", Some(b"{\"v\":1,".to_vec())),
+                ("another id", Some(other)),
+            ] {
+                match &bytes {
+                    None => std::fs::remove_file(&trust).unwrap(),
+                    Some(b) => std::fs::write(&trust, b).unwrap(),
+                }
+                let before = snapshot(home);
+                let err = read(vault, ID).unwrap_err();
+                assert!(err.contains("missing or cannot be read"), "{what}: {err}");
+                let err = update(vault, ID, "load", |_| Ok(())).unwrap_err();
+                assert!(err.contains("Nothing was changed"), "{what}: {err}");
+                assert_eq!(before, snapshot(home), "{what}: a refusal changes nothing");
+                // A 3.x vault with this id is a downgrade, never the loss rule.
+                let err = check_legacy(vault, ID).unwrap_err();
+                assert!(err.contains("Refusing a downgrade"), "{what}: {err}");
+            }
+            std::fs::write(&trust, &good).unwrap();
+            assert!(read(vault, ID).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn kinds_never_switch() {
+        with_home(|_, vault| {
+            let (pin, trust) = paths(vault);
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            // A 3.x pin (no marker, no key at all) for the id.
+            let legacy = TrustPin {
+                v: pins::PIN_VERSION,
+                vault_id: ID.into(),
+                ..TrustPin::default()
+            };
+            std::fs::write(&pin, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            assert_eq!(check_legacy(vault, ID), Ok(()));
+            let err = read(vault, ID).unwrap_err();
+            assert!(
+                err.contains("murk init --pq") && err.contains(&pin.display().to_string()),
+                "{err}"
+            );
+            // An unreadable trust file next to that pin: the kind is still 3.x.
+            std::fs::write(&trust, b"not json").unwrap();
+            assert!(read(vault, ID).unwrap_err().contains("murk init --pq"));
+            assert!(
+                check_legacy(vault, ID)
+                    .unwrap_err()
+                    .contains("missing or cannot be read")
+            );
+            // A trust file that names the id makes it 4.0 whatever the pin says.
+            std::fs::write(&trust, PqTrust::fresh(ID, vault).to_bytes().unwrap()).unwrap();
+            assert!(read(vault, ID).unwrap().is_some());
+            assert!(
+                check_legacy(vault, ID)
+                    .unwrap_err()
+                    .contains("Refusing a downgrade")
+            );
+            // A trust file of another id is ignored for a 3.x vault.
+            std::fs::write(&trust, PqTrust::fresh(OTHER, vault).to_bytes().unwrap()).unwrap();
+            assert_eq!(check_legacy(vault, ID), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_trust_file_applies_with_the_pin_missing_and_the_next_write_restores_the_marker() {
+        with_home(|_, vault| {
+            first_trust(vault);
+            let (pin, _) = paths(vault);
+            update(vault, ID, "load", |t| {
+                t.pending_removals.push(PendingRemoval {
+                    key: fp(7),
+                    generation: 4,
+                    path: vault.into(),
+                });
+                Ok(())
+            })
+            .unwrap();
+            std::fs::remove_file(&pin).unwrap();
+            let records = read(vault, ID).unwrap().unwrap();
+            assert!(records.is_removed(&fp(7)), "a pending removal counts");
+            assert!(!pin.exists(), "a read writes nothing");
+            update(vault, ID, "load", |t| {
+                assert!(!t.is_fresh());
+                assert!(t.removed.iter().any(|r| r.key == fp(7) && r.at == 4));
+                assert!(t.pending_removals.is_empty(), "a write completes it");
+                Ok(())
+            })
+            .unwrap();
+            assert!(pin.exists(), "the marker is back");
+        });
+    }
+
+    #[test]
+    fn every_write_is_refused_without_writable_records() {
+        with_home(|home, vault| {
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            let err = update(vault, ID, "trust", |_| Ok(())).unwrap_err();
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(
+                err.contains("cannot write a post-quantum vault here"),
+                "{err}"
+            );
+            assert!(err.contains("MURK_NO_SIGNER_PIN"), "{err}");
+            assert!(snapshot(home).is_empty());
+
+            unsafe { std::env::remove_var("HOME") };
+            let err = write_guard(vault).unwrap_err();
+            unsafe { std::env::set_var("HOME", home) };
+            assert!(err.contains("needs this machine's trust records"), "{err}");
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let config = home.join(".config");
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)).unwrap();
+                let writable = pins::dir_writable(&config);
+                let out = update(vault, ID, "trust", |_| Ok(()));
+                std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+                if !writable {
+                    let err = out.unwrap_err();
+                    assert!(err.contains("read-only"), "{err}");
+                    assert!(snapshot(home).is_empty());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn recovery_keeps_the_old_bytes_and_never_overwrites_a_kept_copy() {
+        with_home(|_, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            let dir = trust.parent().unwrap().to_path_buf();
+            let bad_names = || -> Vec<String> {
+                let mut v: Vec<String> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.contains(".pq.json.bad-"))
+                    .collect();
+                v.sort();
+                v
+            };
+            for round in 0..3u8 {
+                let broken = format!("broken {round}");
+                std::fs::write(&trust, &broken).unwrap();
+                assert!(is_lost(vault, ID));
+                recover(vault, ID, |t| {
+                    assert!(
+                        t.removed.is_empty() && t.pairs.is_empty(),
+                        "nothing read back"
+                    );
+                    t.trusted.insert(fp(1));
+                    t.ever_trusted.insert(fp(1));
+                    Ok(())
+                })
+                .unwrap();
+                assert!(read(vault, ID).unwrap().is_some());
+                let names = bad_names();
+                assert!(
+                    names
+                        .iter()
+                        .any(|n| std::fs::read(dir.join(n)).unwrap() == broken.as_bytes()),
+                    "round {round}: the old bytes are kept: {names:?}"
+                );
+                assert_eq!(names.len(), usize::from(round) + 1, "{names:?}");
+            }
+            assert!(
+                recover(vault, ID, |_| Ok(())).is_err(),
+                "readable records are not lost"
+            );
+        });
+    }
+
+    #[test]
+    fn a_legacy_trust_keeps_an_unreadable_trust_file_aside_and_removes_it() {
+        with_home(|_, vault| {
+            let (_, trust) = paths(vault);
+            std::fs::create_dir_all(trust.parent().unwrap()).unwrap();
+            std::fs::write(&trust, b"garbage").unwrap();
+            discard_for_legacy(vault, ID).unwrap();
+            assert!(!trust.exists());
+            let kept = std::fs::read_dir(trust.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .any(|e| std::fs::read(e.path()).unwrap_or_default() == b"garbage");
+            assert!(kept);
+            assert_eq!(check_legacy(vault, ID), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_pinned_pair_is_never_replaced_and_the_flag_is_kept() {
+        let mut t = PqTrust::fresh(ID, "/v/.murk");
+        t.record_pair(&fp(1), &fp(2), Some(&fp(9))).unwrap();
+        t.pairs[0].verified = true;
+        t.record_pair(&fp(1), &fp(2), None).unwrap();
+        assert_eq!(
+            t.pairs[0].added_by, None,
+            "independent confirmation upgrades"
+        );
+        assert!(t.pairs[0].verified, "the stored flag is kept");
+        assert!(t.record_pair(&fp(1), &fp(3), None).is_err());
+        assert!(t.record_pair(&fp(4), &fp(2), None).is_err());
+        assert_eq!(t.pairs.len(), 1);
+    }
 }

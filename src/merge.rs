@@ -1579,6 +1579,14 @@ fn authenticate_inputs(
     theirs: &Vault,
     identity: &crate::crypto::MurkIdentity,
 ) -> Result<Ancestor, MergeConflict> {
+    // A 3.x merge at an id this machine knows as 4.0, or that shares its id
+    // with a 4.0 side, is refused before anything else (rule 6).
+    crate::pqtrust::check_legacy(vault_path, &crate::trust::header_vault_id(ours)).map_err(
+        |reason| MergeConflict {
+            field: "ours".into(),
+            reason,
+        },
+    )?;
     let ancestor =
         check_base(vault_path, base, [ours, theirs], identity).map_err(|reason| MergeConflict {
             field: "base".into(),

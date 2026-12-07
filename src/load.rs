@@ -851,6 +851,12 @@ fn inspect_read(
     if let Some(blob) = crate::agents::loader_blob(&vault, &identity) {
         return inspect_as_grant(vault_path, vault, identity, secret_key, &blob);
     }
+    // A 3.x file meets the post-quantum records first (rule 6: a downgrade at
+    // an id this machine knows as 4.0, a vault id shared with a 4.0 side,
+    // and rule 7's loss of a trust file that does not parse), before
+    // anything is decrypted. With no 4.0 records nothing changes.
+    crate::pqtrust::check_legacy(vault_path, &trust::header_vault_id(&vault))
+        .map_err(MurkError::Trust)?;
     let (murk, signer_vk) = decrypt_vault_with_signature(&vault, &identity)?;
     let mut inspected = InspectedVault {
         vault,
