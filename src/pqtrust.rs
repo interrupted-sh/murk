@@ -571,7 +571,14 @@ pub fn trust_path(pin: &Path) -> PathBuf {
 /// whose records were written before `git init`, or by path from a sibling
 /// worktree, keeps them.
 fn files(vault_path: &str) -> Option<Files> {
-    let candidates = pins::pin_paths(vault_path);
+    select(&pins::pin_paths(vault_path))
+}
+
+/// The first of the pin `candidates` where the pin or the trust file
+/// exists, else the first. Runs no git command, so a writer that holds the
+/// pin lock selects again with it ([`pins::LOCK_ORDER`]): another writer may
+/// have written the first candidate while it waited.
+fn select(candidates: &[PathBuf]) -> Option<Files> {
     let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     candidates
         .iter()
@@ -1126,14 +1133,17 @@ pub fn update<T>(
         return Err(refusal);
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let files = files(vault_path).ok_or_else(|| {
+    let candidates = pins::pin_paths(vault_path);
+    let files = select(&candidates).ok_or_else(|| {
         write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         )
     })?;
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
-    let o = observe_files(files)?;
+    // Select again under the lock: the holder before us may have moved the
+    // records to the first candidate.
+    let o = observe_files(select(&candidates).unwrap_or(files))?;
     let current = judge_pq(vault_path, vault_id, &o)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
@@ -1244,14 +1254,17 @@ pub fn recover(
         return Err(refusal);
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let files = files(vault_path).ok_or_else(|| {
+    let candidates = pins::pin_paths(vault_path);
+    let files = select(&candidates).ok_or_else(|| {
         write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         )
     })?;
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
-    let o = observe_files(files)?;
+    // Select again under the lock: the holder before us may have moved the
+    // records to the first candidate.
+    let o = observe_files(select(&candidates).unwrap_or(files))?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
     }
@@ -1316,7 +1329,12 @@ pub fn discard_for_legacy(vault_path: &str, vault_id: &str) -> Result<(), String
         return Err(refusal);
     }
     write_guard(vault_path)?;
+    let candidates = pins::pin_paths(vault_path);
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&o.files, e))?;
+    let o = Observed {
+        files: select(&candidates).unwrap_or_else(|| o.files.clone()),
+        ..o
+    };
     let Some(bytes) = read_opt(&o.files.trust)? else {
         return Ok(());
     };
