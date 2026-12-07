@@ -637,7 +637,7 @@ murk finds the other files by name only: git-tracked files named `.murk`, `.murk
 
 ## Post-quantum vaults
 
-> **Draft.** murk does not write post-quantum vaults yet. SPEC.md "Post-quantum vaults (format 4.0)" has the rules. This section states what they must give and what they do not.
+> **Draft.** murk writes post-quantum vaults only in part so far (`murk init --pq` and the value commands; see the draft note in SPEC.md). SPEC.md "Post-quantum vaults (format 4.0)" has the rules. This section states what they must give and what they do not.
 
 **What a post-quantum vault must protect.**
 

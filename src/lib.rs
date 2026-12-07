@@ -19,6 +19,13 @@
     clippy::implicit_hasher
 )]
 
+// The stop hook of interrupted saves (`MURK_TEST_STOP_AFTER`, see
+// `pqtrust::stop_after`) must never reach a shipped binary.
+#[cfg(all(feature = "test-hooks", not(debug_assertions)))]
+compile_error!(
+    "the test-hooks feature (MURK_TEST_STOP_AFTER) is for debug test builds only and must never reach an optimized binary"
+);
+
 // Domain modules — pub(crate) unless main.rs needs direct path access.
 pub(crate) mod agent;
 pub mod agents;
@@ -42,6 +49,7 @@ pub(crate) mod merge;
 pub mod pins;
 pub(crate) mod policy;
 pub mod pq;
+pub mod pqtrust;
 pub mod quantum;
 pub(crate) mod recipients;
 pub mod recovery;
@@ -53,6 +61,7 @@ pub mod trust;
 pub mod types;
 pub(crate) mod validate;
 pub mod vault;
+pub mod vault4;
 
 #[cfg(feature = "python")]
 mod python;

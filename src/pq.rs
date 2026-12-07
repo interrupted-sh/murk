@@ -201,7 +201,7 @@ impl PqVerifyingKey {
 /// A domain-separated SHA-256 of a public key, for people to compare keys
 /// that are too long to read. Displays as `SHA256:` and unpadded standard
 /// base64, like [`crate::signing::fingerprint`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
@@ -211,6 +211,11 @@ impl Fingerprint {
         h.update([0u8]);
         h.update(key);
         Self(h.finalize().into())
+    }
+
+    /// The fingerprint with these digest bytes.
+    pub fn from_bytes(digest: [u8; 32]) -> Self {
+        Self(digest)
     }
 
     /// The full 32-byte digest.
@@ -234,6 +239,27 @@ impl fmt::Display for Fingerprint {
 impl fmt::Debug for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+impl FromStr for Fingerprint {
+    type Err = String;
+
+    /// The full form only: `SHA256:` and exactly 43 characters of unpadded
+    /// standard base64 with zero padding bits, so one fingerprint has one
+    /// spelling.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bad = || format!("{s:?} is not a full fingerprint (SHA256: and 43 base64 characters)");
+        let b64 = s.strip_prefix("SHA256:").ok_or_else(bad)?;
+        if b64.len() != 43 {
+            return Err(bad());
+        }
+        let bytes = STANDARD_NO_PAD.decode(b64).map_err(|_| bad())?;
+        let digest: [u8; 32] = bytes.try_into().map_err(|_| bad())?;
+        if STANDARD_NO_PAD.encode(digest) != b64 {
+            return Err(bad());
+        }
+        Ok(Self(digest))
     }
 }
 

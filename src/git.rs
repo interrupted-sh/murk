@@ -1208,6 +1208,117 @@ pub fn head_state(abs_vault: &Path) -> HeadState {
     }
 }
 
+/// The commit checked out in the checkout holding a vault, as a publish
+/// token compares it (SPEC.md, Publication and locks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadCommit {
+    /// The vault is not in a git checkout.
+    NotARepo,
+    /// HEAD names a branch with no commit yet.
+    Unborn,
+    /// The full commit id HEAD resolves to.
+    Commit(String),
+}
+
+/// The commit checked out in the checkout holding `abs_vault`, read from
+/// git's files without a git process: HEAD, loose refs and `packed-refs`,
+/// in the main checkout or a linked worktree (`gitdir`, `commondir`). In a
+/// repository on the reftable backend, whose HEAD on disk is a stub, git
+/// is asked, as [`head_state`] does there. `Err` when it cannot be decided
+/// (an unreadable file, a malformed ref, a ref cycle, a git failure): a
+/// caller that compares it must never take that as equal.
+pub fn head_commit_state(abs_vault: &Path) -> Result<HeadCommit, String> {
+    fn is_oid(s: &str) -> bool {
+        (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    fn read_opt(path: &Path) -> Result<Option<String>, String> {
+        match fs::read_to_string(path) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+    let Some(root) = abs_vault.parent().and_then(worktree_root) else {
+        return Ok(HeadCommit::NotARepo);
+    };
+    let dotgit = root.join(".git");
+    let gitdir = if dotgit.is_dir() {
+        dotgit
+    } else {
+        let pointer = fs::read_to_string(&dotgit).map_err(|e| format!("{e}"))?;
+        root.join(
+            pointer
+                .trim()
+                .strip_prefix("gitdir:")
+                .ok_or("a malformed .git file")?
+                .trim(),
+        )
+    };
+    let common = common_dir(&root).ok_or("no git common directory")?;
+    if gitdir.join("reftable").is_dir() || common.join("reftable").is_dir() {
+        let out = git_command()
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .current_dir(&root)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && is_oid(&oid) {
+            return Ok(HeadCommit::Commit(oid));
+        }
+        // An unborn branch: HEAD is a symbolic ref that resolves to nothing.
+        return match git_output(&root, &["symbolic-ref", "--quiet", "HEAD"]) {
+            Some(_) if out.status.code() == Some(1) => Ok(HeadCommit::Unborn),
+            _ => Err("git could not resolve HEAD".into()),
+        };
+    }
+    let mut target = read_opt(&gitdir.join("HEAD"))?
+        .ok_or("no HEAD file")?
+        .trim()
+        .to_string();
+    for _ in 0..8 {
+        if is_oid(&target) {
+            return Ok(HeadCommit::Commit(target.to_ascii_lowercase()));
+        }
+        let Some(name) = target.strip_prefix("ref: ").map(str::trim) else {
+            return Err(format!("a malformed ref {target:?}"));
+        };
+        if !name.starts_with("refs/") || name.split('/').any(|c| c.is_empty() || c == "..") {
+            return Err(format!("a malformed ref name {name:?}"));
+        }
+        // As git does: refs under refs/worktree/, refs/bisect/ and
+        // refs/rewritten/ belong to the worktree and live in its gitdir;
+        // every other ref (branches included) only in the common directory,
+        // so a stray file in a worktree's gitdir never masks a branch.
+        let per_worktree = ["refs/worktree/", "refs/bisect/", "refs/rewritten/"]
+            .iter()
+            .any(|p| name.starts_with(p));
+        let dir = if per_worktree { &gitdir } else { &common };
+        if let Some(next) = read_opt(&dir.join(name))? {
+            target = next.trim().to_string();
+            continue;
+        }
+        if per_worktree {
+            return Err(format!("{name} does not exist"));
+        }
+        let packed = read_opt(&common.join("packed-refs"))?.unwrap_or_default();
+        // A branch that `packed-refs` lists must name a valid commit id:
+        // git refuses anything else, and so does this, never "unborn".
+        let found = packed.lines().find_map(|line| {
+            let (oid, refname) = line.split_once(' ')?;
+            (refname.trim() == name).then_some(oid)
+        });
+        return match found {
+            Some(oid) if is_oid(oid) => Ok(HeadCommit::Commit(oid.to_ascii_lowercase())),
+            Some(_) => Err(format!(
+                "packed-refs lists {name} with an invalid commit id"
+            )),
+            None => Ok(HeadCommit::Unborn),
+        };
+    }
+    Err("a symbolic ref chain that does not end".into())
+}
+
 /// The trimmed stdout of `git args` run in `dir` (murk's hardened git), or
 /// `None` when git fails.
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
@@ -3308,5 +3419,106 @@ mod tests {
             out.status.success() && stdout.contains("test result: ok. 1 passed"),
             "{stdout}\n{stderr}"
         );
+    }
+
+    /// The commit a publish token holds matches git's own answer: on an
+    /// unborn branch, from a loose ref, from `packed-refs`, on a detached
+    /// HEAD, in a linked worktree, and on the reftable backend.
+    #[test]
+    fn head_commit_state_reads_what_git_reads() {
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        fn at(dir: &Path) -> Result<HeadCommit, String> {
+            head_commit_state(&dir.join("pq.murk"))
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(at(&outside), Ok(HeadCommit::NotARepo));
+
+        for format in ["files", "reftable"] {
+            let repo = tmp.path().join(format);
+            std::fs::create_dir_all(&repo).unwrap();
+            git(
+                &repo,
+                &[
+                    "init",
+                    "-q",
+                    "-b",
+                    "main",
+                    &format!("--ref-format={format}"),
+                ],
+            );
+            assert_eq!(at(&repo), Ok(HeadCommit::Unborn), "{format}");
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            let head = || HeadCommit::Commit(git(&repo, &["rev-parse", "HEAD"]));
+            assert_eq!(at(&repo), Ok(head()), "{format}");
+            git(&repo, &["pack-refs", "--all"]);
+            assert_eq!(at(&repo), Ok(head()), "{format}");
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+            assert_eq!(at(&repo), Ok(head()), "{format}");
+            git(&repo, &["checkout", "-q", "--detach", "HEAD~1"]);
+            assert_eq!(at(&repo), Ok(head()), "{format}");
+            git(&repo, &["checkout", "-q", "main"]);
+            let wt = tmp.path().join(format!("{format}-wt"));
+            git(
+                &repo,
+                &["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()],
+            );
+            git(&wt, &["commit", "-q", "--allow-empty", "-m", "side"]);
+            let wt_head = HeadCommit::Commit(git(&wt, &["rev-parse", "HEAD"]));
+            assert_eq!(at(&wt), Ok(wt_head.clone()), "{format}");
+            assert_ne!(at(&repo), Ok(wt_head), "{format}");
+            assert_eq!(at(&repo), Ok(head()), "{format}");
+            if format != "files" {
+                continue;
+            }
+            // A stale branch file in the worktree's own gitdir: git reads
+            // branches only from the common directory, and so does this.
+            let wt_gitdir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]));
+            std::fs::create_dir_all(wt_gitdir.join("refs/heads")).unwrap();
+            let stale = git(&repo, &["rev-parse", "HEAD"]);
+            std::fs::write(wt_gitdir.join("refs/heads/side"), format!("{stale}\n")).unwrap();
+            let git_head = HeadCommit::Commit(git(&wt, &["rev-parse", "HEAD"]));
+            assert_ne!(git_head, HeadCommit::Commit(stale));
+            assert_eq!(at(&wt), Ok(git_head), "{format}");
+            // `packed-refs` listing the checked-out branch with an invalid
+            // commit id: git cannot resolve HEAD, and this is an error, never
+            // an unborn branch.
+            git(&repo, &["pack-refs", "--all"]);
+            let packed = repo.join(".git/packed-refs");
+            let text = std::fs::read_to_string(&packed).unwrap();
+            let main = git(&repo, &["rev-parse", "main"]);
+            std::fs::write(
+                &packed,
+                text.replace(&format!("{main} refs/heads/main"), "nothex refs/heads/main"),
+            )
+            .unwrap();
+            assert!(!repo.join(".git/refs/heads/main").exists());
+            assert!(
+                !Command::new("git")
+                    .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            assert!(at(&repo).is_err(), "{:?}", at(&repo));
+        }
     }
 }

@@ -73,6 +73,9 @@ ed25519-dalek = "3"
 # generation, hedged signing (`rand_core`; murk supplies the OS RNG) and
 # verification. No PKCS#8 support.
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+# XChaCha20-Poly1305 seals the values of a post-quantum vault under their
+# audience's key. Already in the tree through age.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 # Point checks on recipient keys (reject low-order and torsion points before
 # age encrypts to them). Already in the tree via ed25519-dalek.
 # At least 5.1: deny.toml ignores RUSTSEC-2026-0620 for the 4.x that ssh-key
@@ -116,6 +119,10 @@ python = ["pyo3"]
 # completions, and man pages from the clap model. Off by default so a normal
 # build/release never pulls the doc-gen-only crates.
 doc-gen = ["dep:clap-markdown", "dep:clap_mangen"]
+# Test builds only: `MURK_TEST_STOP_AFTER=<point>` stops a command at a publish
+# point with exit status 86 (SPEC.md, Test hook for interrupted saves). An
+# optimized build with it does not compile.
+test-hooks = []
 
 [dev-dependencies]
 assert_cmd = "2"

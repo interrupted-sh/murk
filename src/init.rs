@@ -22,7 +22,7 @@ use age::secrecy::{ExposeSecret, SecretString};
 /// - scp-like form (`user@host:path`): keeps a plain user such as `git@`, but
 ///   drops a `user:password@` prefix entirely.
 /// - Anything else (a local path) is returned unchanged.
-fn sanitize_remote_url(url: &str) -> String {
+pub(crate) fn sanitize_remote_url(url: &str) -> String {
     if let Some((scheme, rest)) = url.split_once("://") {
         // Strip userinfo before cutting ?query/#fragment, so a `?` or `#`
         // inside a password cannot hide the `@` that ends it.

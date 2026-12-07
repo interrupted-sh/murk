@@ -434,18 +434,12 @@ pub fn existing_pin_path(vault_path: &str) -> Option<PathBuf> {
 /// lexical absolute path murk ≤ 0.13 used. Reads take the first that exists,
 /// so a vault that was created before `git init`, or pinned by an older
 /// release, keeps its pin; writes always go to the first.
-fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
+pub(crate) fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
     let Some(dir) = pin_dir() else {
         return Vec::new();
     };
-    let p = std::path::Path::new(vault_path);
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(p),
-            Err(_) => return Vec::new(),
-        }
+    let Some(abs) = absolute_vault(vault_path) else {
+        return Vec::new();
     };
     // The vault's directory resolved to its real path, in the plain form (see
     // `git::real_dir`): on Windows, `fs::canonicalize`'s verbatim `\\?\` form
@@ -479,6 +473,16 @@ fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
         .iter()
         .map(|identity| dir.join(format!("{}.json", short_hash(identity))))
         .collect()
+}
+
+/// `vault_path` made absolute against the working directory.
+fn absolute_vault(vault_path: &str) -> Option<PathBuf> {
+    let p = std::path::Path::new(vault_path);
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else {
+        std::env::current_dir().ok().map(|cwd| cwd.join(p))
+    }
 }
 
 fn short_hash(path: &std::path::Path) -> String {
@@ -1192,6 +1196,11 @@ impl From<LockError> for String {
 }
 
 impl LockError {
+    /// Whether the pin directory or the lock file is not writable.
+    pub(crate) fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// A lock error with no path to blame.
     fn other(message: String) -> Self {
         Self {
@@ -1222,11 +1231,33 @@ pub(crate) fn lock(vault_path: &str) -> Result<PinLock, LockError> {
     open_lock(&path)
 }
 
+/// Take the locks of every pin file in `pins`, in sorted order so that two
+/// writers never wait on each other's second lock. The thread then holds
+/// several pin locks, which [`LOCK_ORDER`] counts as one: it takes them
+/// together, before any other.
+pub(crate) fn lock_all(pins: &[PathBuf]) -> Result<Vec<PinLock>, LockError> {
+    check_lock_order().map_err(LockError::other)?;
+    let mut sorted = pins.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    if sorted.is_empty() {
+        return Err(LockError::other(
+            "no home directory to keep the trust pin in".to_string(),
+        ));
+    }
+    sorted.iter().map(|p| take_lock(p)).collect()
+}
+
 /// Open and take the exclusive lock of the pin file `path`: `<pin>.lock`.
 fn open_lock(path: &Path) -> Result<PinLock, LockError> {
+    check_lock_order().map_err(LockError::other)?;
+    take_lock(path)
+}
+
+/// [`open_lock`] without the lock-order check.
+fn take_lock(path: &Path) -> Result<PinLock, LockError> {
     use fs2::FileExt;
 
-    check_lock_order().map_err(LockError::other)?;
     let parent = path
         .parent()
         .ok_or_else(|| LockError::other(format!("invalid trust pin path {}", path.display())))?;
@@ -1254,7 +1285,7 @@ fn open_lock(path: &Path) -> Result<PinLock, LockError> {
 }
 
 /// Whether this process may create files in `dir`.
-fn dir_writable(dir: &Path) -> bool {
+pub(crate) fn dir_writable(dir: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1528,7 +1559,7 @@ pub(crate) mod test_hooks {
 /// its target and let whoever controls that target steer the pin. The rename
 /// replaces a directory entry and never follows a link, so a symlink planted
 /// after the check cannot redirect the write either.
-fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
 
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {

@@ -5,7 +5,6 @@ use super::*;
 use age::secrecy::ExposeSecret;
 use colored::Colorize;
 use murk_cli::{MurkIdentity, recovery, vault};
-use std::fs;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use zeroize::Zeroizing;
 
@@ -18,6 +17,11 @@ const RESTORE_INPUT_LIMIT: usize = 4096;
 /// tell (unparseable vault, or a key with no comparable pubkey). Drives only a
 /// best-effort sanity warning — never gates the restore.
 pub(crate) fn restored_key_is_recipient(secret_key: &str, vault_contents: &str) -> Option<bool> {
+    if let Ok(seed) = murk_cli::pq::MemberSeed::from_identity_str(secret_key) {
+        let vault = murk_cli::vault4::format::parse(vault_contents.as_bytes()).ok()?;
+        let pubkey = seed.recipient().to_string();
+        return Some(vault.body.recipients.contains(&pubkey));
+    }
     let vault = vault::parse(vault_contents).ok()?;
     let identity = murk_cli::crypto::parse_identity(secret_key).ok()?;
     let pubkey = identity.pubkey_string().ok()?;
@@ -63,8 +67,9 @@ pub(crate) fn cmd_restore(vault: &str) {
         die(&"recovery phrase is required", 1);
     }
 
-    // `die` exits without running destructors, so wipe the phrase first.
-    let key = recovery::recover(&phrase);
+    // `die` exits without running destructors, so wipe the phrase first. A
+    // phrase marked `pq` restores a post-quantum key, any other a legacy one.
+    let key = recovery::recover_any(&phrase);
     drop(phrase);
     let key = try_or_die(key);
 
@@ -73,7 +78,11 @@ pub(crate) fn cmd_restore(vault: &str) {
     // of its recipients, that's a strong hint the phrase was wrong. Best-effort:
     // it never fails the restore, and the key still prints.
     let vault_path = murk_cli::resolve_vault_path(vault);
-    if let Ok(contents) = fs::read_to_string(&vault_path)
+    // Read through the capped, link-refusing opener: a huge or special file
+    // at the vault path must not stall or exhaust a restore.
+    if let Ok(contents) = murk_cli::vault4::read_file(std::path::Path::new(&vault_path))
+        .map_err(|_| ())
+        .and_then(|b| String::from_utf8(b).map_err(|_| ()))
         && restored_key_is_recipient(key.as_str(), &contents) == Some(false)
     {
         eprintln!(
@@ -92,6 +101,12 @@ pub(crate) fn cmd_recover() {
     // `die` exits without running destructors, so the key and identity are
     // dropped (and wiped) before any exit.
     let phrase = match murk_cli::crypto::parse_identity(secret_key.expose_secret()) {
+        // A post-quantum key gets its `pq` phrase.
+        Err(_)
+            if murk_cli::pq::MemberSeed::from_identity_str(secret_key.expose_secret()).is_ok() =>
+        {
+            recovery::phrase_from_key(secret_key.expose_secret()).map_err(|e| e.to_string())
+        }
         Err(e) => Err(e.to_string()),
         Ok(MurkIdentity::Ssh { .. }) => Err(
             "recovery phrases are for age keys only. SSH keys are managed by your SSH agent — back up ~/.ssh instead".into(),
@@ -103,9 +118,19 @@ pub(crate) fn cmd_recover() {
             recovery::phrase_from_key(secret_key.expose_secret()).map_err(|e| e.to_string())
         }
     };
+    let pq = secret_key
+        .expose_secret()
+        .trim()
+        .starts_with("AGE-SECRET-KEY-PQ-1");
     drop(secret_key);
 
     println!("{}", try_or_die(phrase).as_str());
+    if pq {
+        eprintln!(
+            "{} never put `pq` in front of an old recovery phrase: that makes a post-quantum key from a legacy key's bytes, which a quantum computer can recover. Generate a new post-quantum key instead",
+            "warn".yellow().bold()
+        );
+    }
 }
 
 #[cfg(test)]
