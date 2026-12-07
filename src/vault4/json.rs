@@ -94,6 +94,7 @@ pub fn parse(bytes: &[u8]) -> Result<Value, String> {
         s: text.as_bytes(),
         i: 0,
         strict: true,
+        keep_depth: usize::MAX,
     };
     let v = p.value(&Path::root(), 0)?;
     p.ws();
@@ -114,6 +115,9 @@ pub fn peek_version(bytes: &[u8]) -> Option<String> {
         s: text.as_bytes(),
         i: 0,
         strict: false,
+        // Only the top level's fields: the version is one of them, and
+        // routing never builds the tree under it.
+        keep_depth: 1,
     };
     match p.value(&Path::root(), 0).ok()? {
         Value::Obj(fields) => fields.into_iter().find_map(|(k, v)| match v {
@@ -129,6 +133,9 @@ struct Parser<'a> {
     i: usize,
     /// Refuse duplicate keys and lone surrogates (off only for routing).
     strict: bool,
+    /// Objects and arrays at this depth or deeper are checked but not kept
+    /// (read as empty).
+    keep_depth: usize,
 }
 
 impl Parser<'_> {
@@ -170,6 +177,7 @@ impl Parser<'_> {
 
     fn object(&mut self, path: &Path, depth: usize) -> Result<Value, String> {
         self.i += 1;
+        let keep = depth < self.keep_depth;
         let mut fields: Vec<(String, Value)> = Vec::new();
         // Keys seen so far, for a linear-time duplicate check.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -191,13 +199,15 @@ impl Parser<'_> {
             }
             self.i += 1;
             let v = self.value(&at, depth + 1)?;
-            if seen.contains(&key) {
-                if self.strict {
-                    return Err(at.err("duplicate key"));
+            if keep {
+                if seen.contains(&key) {
+                    if self.strict {
+                        return Err(at.err("duplicate key"));
+                    }
+                } else {
+                    seen.insert(key.clone());
+                    fields.push((key, v));
                 }
-            } else {
-                seen.insert(key.clone());
-                fields.push((key, v));
             }
             self.ws();
             match self.s.get(self.i) {
@@ -220,7 +230,10 @@ impl Parser<'_> {
             return Ok(Value::Arr(items));
         }
         loop {
-            items.push(self.value(path, depth + 1)?);
+            let v = self.value(path, depth + 1)?;
+            if depth < self.keep_depth {
+                items.push(v);
+            }
             self.ws();
             match self.s.get(self.i) {
                 Some(b',') => self.i += 1,
