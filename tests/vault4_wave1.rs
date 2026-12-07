@@ -228,6 +228,51 @@ fn murk_trusted_signers_names_the_signers_of_a_4_0_vault() {
     assert!(export(dir, &key, &[]).ok);
 }
 
+/// `murk init --pq` and `murk trust` are not loads: they make this
+/// machine's own trust decision with `MURK_TRUSTED_SIGNERS` set, even to a
+/// pair that would refuse a load, and record it.
+#[test]
+fn init_and_trust_record_their_own_decision_under_murk_trusted_signers() {
+    let other = Member::new(MemberSeed::from_bytes([44; 32])).pair_entry();
+    let env = [("MURK_TRUSTED_SIGNERS", other.as_str())];
+
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let key = MemberSeed::from_bytes([41; 32])
+        .identity_string()
+        .to_string();
+    let o = run(made, &key, &["init", "--pq"], &env, "alice\n");
+    assert!(o.ok, "init: {}", o.stderr);
+    assert!(
+        trust_files(made)
+            .keys()
+            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        "murk init --pq records the new vault"
+    );
+    assert!(export(made, &key, &[]).ok);
+
+    // Another machine of alice's, with no trust records.
+    let fresh = TempDir::new().unwrap();
+    let fresh = fresh.path();
+    fs::copy(made.join(VAULT), fresh.join(VAULT)).unwrap();
+    assert!(
+        !export(fresh, &key, &env).ok,
+        "control: a load under the variable refuses"
+    );
+    let o = run(fresh, &key, &["trust", "--yes"], &env, "");
+    assert!(o.ok, "trust: {}", o.stderr);
+    assert!(
+        trust_files(fresh)
+            .keys()
+            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        "murk trust records its decision"
+    );
+    assert!(
+        export(fresh, &key, &[]).ok,
+        "the vault loads after murk trust"
+    );
+}
+
 // ── High 3 and M1: rollback outside git, counter jump, forks ──
 
 #[test]

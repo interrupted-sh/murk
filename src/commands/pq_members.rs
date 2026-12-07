@@ -61,14 +61,34 @@ pub(crate) fn compare(who: &str, recipient: &str, signer: &str) -> Option<bool> 
     ))
 }
 
+/// How a recording command left a member's pair that is not verified here.
+#[derive(Clone, Copy)]
+enum Unverified {
+    /// The command recorded the pair (unverified).
+    Recorded,
+    /// The command recorded nothing new: the pair stays as this machine
+    /// held it, unverified.
+    Kept,
+    /// The command recorded nothing, and this machine holds no pair for
+    /// the member.
+    NotConfirmed,
+}
+
 /// The note a recording command prints for a pair it leaves unverified
 /// (SPEC.md, Verified pairs).
-fn unverified_note(name: &str) {
-    eprintln!(
-        "  {}",
-        format!("recorded {name}'s pair unverified: run without --yes at a terminal to verify it")
-            .dimmed()
-    );
+fn unverified_note(name: &str, how: Unverified) {
+    let text = match how {
+        Unverified::Recorded => format!(
+            "recorded {name}'s pair unverified: run without --yes at a terminal to verify it"
+        ),
+        Unverified::Kept => {
+            format!("kept {name}'s pair unverified: run without --yes at a terminal to verify it")
+        }
+        Unverified::NotConfirmed => format!(
+            "{name}'s pair is not confirmed on this machine: run without --yes at a terminal, or pass --pair, to confirm it"
+        ),
+    };
+    eprintln!("  {}", text.dimmed());
 }
 
 /// `--pair R S`: two full fingerprints.
@@ -83,7 +103,7 @@ fn typed_pair(pair: Option<&Vec<String>>) -> Option<(String, String)> {
                 die(
                     &format_args!(
                         "--pair takes a full recipient fingerprint and a full signer fingerprint (SHA256:…, 43 characters each), not {}",
-                        murk_cli::terminal_text(t, false)
+                        murk_cli::terminal_text(&murk_cli::truncate_pubkey(t), false)
                     ),
                     1,
                 )
@@ -246,12 +266,10 @@ pub(crate) fn authorize(
         && asked.is_none()
         && typed.is_none()
     {
-        let by = o
-            .meta
-            .recipients
-            .get(adder)
-            .cloned()
-            .unwrap_or_else(|| adder.clone());
+        let by = o.meta.recipients.get(adder).map_or_else(
+            || adder.clone(),
+            |n| murk_cli::terminal_text(n, false).into_owned(),
+        );
         die(
             &format_args!(
                 "{label}'s signing key is held here on {by}'s word, so `--yes` cannot vouch for it. Check the pair with {label} and run the command without --yes, or pass --pair <recipient fingerprint> <signer fingerprint>"
@@ -288,7 +306,7 @@ pub(crate) fn authorize(
     );
     let stored_verified = verified || held.is_some_and(|p| p.verified);
     if !stored_verified {
-        unverified_note(&label);
+        unverified_note(&label, Unverified::Recorded);
     }
 }
 
@@ -322,6 +340,8 @@ struct Checked {
     key: Option<Vec<u8>>,
     /// Whether the pair is verified on this machine after the command.
     verified: bool,
+    /// The person answered no to the comparison.
+    declined: bool,
 }
 
 /// Confirm the pair of member `fp` of `o` as `how` says (SPEC.md,
@@ -345,6 +365,18 @@ fn check_member(
 ) -> Checked {
     let r = fp_text(fp);
     let held = rec.and_then(|x| x.pair_of(&r));
+    if let (Some((tr, ts)), Some(b)) = (typed, b)
+        && (*tr != b.recipient_fp().to_string() || *ts != b.signer_fp().to_string())
+    {
+        die(
+            &format_args!(
+                "--pair {tr} {ts} is not the pair of the bundle given with --bundle (recipient {}, signer {}): nothing was written",
+                b.recipient_fp(),
+                b.signer_fp()
+            ),
+            1,
+        );
+    }
     let wanted = typed
         .map(|(_, s)| s.clone())
         .or_else(|| b.map(|b| b.signer_fp().to_string()));
@@ -377,6 +409,7 @@ fn check_member(
                 confirmation: None,
                 key: None,
                 verified: held.is_some_and(|p| p.verified),
+                declined: false,
             };
         }
         (None, None) => die(
@@ -412,6 +445,19 @@ fn check_member(
         }),
         key,
         verified,
+        declined: asked == Some(false),
+    }
+}
+
+/// How a recording command left `recipient`'s unverified pair, given the
+/// records after it ran: `recorded` when the command recorded the pair.
+fn left_as(after: Option<&PqTrust>, recipient: &str, recorded: bool) -> Unverified {
+    if recorded {
+        Unverified::Recorded
+    } else if after.is_some_and(|t| t.pair_of(recipient).is_some()) {
+        Unverified::Kept
+    } else {
+        Unverified::NotConfirmed
     }
 }
 
@@ -458,7 +504,7 @@ pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_pa
     }
     let rec = records(vault_path, &o);
     let mut changes = Changes::of(&o);
-    let mut verified = true;
+    let mut note = None;
     if fp != me.fp {
         let checked = check_member(
             &o,
@@ -470,23 +516,27 @@ pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_pa
             how.yes,
             &label,
         );
+        if checked.declined {
+            die(&"the pair was not confirmed: nothing was written", 1);
+        }
+        note = (!checked.verified).then_some(checked.confirmation.is_some());
         if let Some(c) = checked.confirmation {
             changes.confirm.push(c);
         }
         if let Some(vk) = checked.key {
             changes.keys.insert(r.clone(), vk);
         }
-        verified = checked.verified;
     }
     changes
         .groups
         .get_mut(name)
         .expect("the group exists")
-        .insert(r);
+        .insert(r.clone());
     try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
     eprintln!("{} added {label} to group {}", "◆".magenta(), name.bold());
-    if !verified {
-        unverified_note(&label);
+    if let Some(recorded) = note {
+        let after = records(vault_path, &o);
+        unverified_note(&label, left_as(after.as_ref(), &r, recorded));
     }
 }
 
@@ -540,14 +590,14 @@ pub(crate) fn group_confirm(name: &str, how: &Confirming<'_>, vault_path: &str) 
             how.yes,
             &label,
         );
+        if !checked.verified {
+            unverified.push((label, r.clone(), checked.confirmation.is_some()));
+        }
         if let Some(c) = checked.confirmation {
             changes.confirm.push(c);
         }
         if let Some(vk) = checked.key {
             changes.keys.insert(r.clone(), vk);
-        }
-        if !checked.verified {
-            unverified.push(label);
         }
     }
     if changes.confirm.is_empty() {
@@ -566,8 +616,9 @@ pub(crate) fn group_confirm(name: &str, how: &Confirming<'_>, vault_path: &str) 
             name.bold()
         );
     }
-    for label in unverified {
-        unverified_note(&label);
+    let after = records(vault_path, &o);
+    for (label, r, recorded) in unverified {
+        unverified_note(&label, left_as(after.as_ref(), &r, recorded));
     }
 }
 

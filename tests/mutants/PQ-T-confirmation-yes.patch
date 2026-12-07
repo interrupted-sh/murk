@@ -1,6 +1,6 @@
 --- a/src/commands/pq_members.rs
 +++ b/src/commands/pq_members.rs
-@@ -402,7 +402,7 @@
+@@ -435,7 +435,7 @@
      } else {
          compare(label, &r, &s)
      };

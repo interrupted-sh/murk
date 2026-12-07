@@ -1,7 +1,7 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -809,6 +809,7 @@
- /// before it.
+@@ -813,6 +813,7 @@
+ /// returns what it read.
  fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, place: &Place) {
      let Some(r) = records else {
 +        let _ = pqtrust::update(&path.to_string_lossy(), &o.file.body.vault_id, "load", |_| Ok(()));
