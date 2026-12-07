@@ -268,7 +268,8 @@ jobs:
           fi
 
   # Invariant rows in state `pending` (tests/invariant_rows.tsv) assert
-  # behaviour that is not built yet: format 4, lineage, the grant tombstone.
+  # behaviour that is not built yet: the post-quantum format 4.0, the vault
+  # lineage format, the grant tombstone.
   # The test job skips them. Here only they run (MURK_ROWS=pending), each
   # reporting whether it reached its decisive step and whether its target
   # holds. A pending row never fails CI; one whose target now holds raises a

@@ -969,6 +969,13 @@ fn header_major(bytes: &[u8]) -> Option<u64> {
         .ok()
 }
 
+/// Whether the vault file is in the lineage format: it carries the `prev`
+/// list. The lineage format is numbered after 4.0 (the post-quantum format),
+/// and its number is not assigned yet.
+fn is_lineage(bytes: &[u8]) -> bool {
+    vault_json(bytes).get("prev").is_some()
+}
+
 fn out_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -1315,7 +1322,8 @@ fn a_grant_load_meets_murk_expected_vault() {
 /// the current one) refuses a genuine file from a stale fork that has a
 /// higher counter than the minimum but does not descend from that revision.
 /// Without the revision part, the same stale file loads (the stated
-/// residual); a descendant of the revision loads either way. Needs format 4.
+/// residual); a descendant of the revision loads either way. Needs the lineage
+/// format.
 #[test]
 fn row_r_i8_c_fork() {
     common::rows::check("R-I8-c:fork", |p| {
@@ -1353,11 +1361,9 @@ fn row_r_i8_c_fork() {
             "the stale fork and prod's later revision are numbered above prod's tip",
         )?;
         p.require(
-            [&tip, &stale, &descendant]
-                .iter()
-                .all(|v| header_major(v) == Some(4)),
+            [&tip, &stale, &descendant].iter().all(|v| is_lineage(v)),
             format!(
-                "format 4 vaults (header versions {:?}, {:?}, {:?})",
+                "lineage vaults, which carry prev (header versions {:?}, {:?}, {:?})",
                 header_major(&tip),
                 header_major(&stale),
                 header_major(&descendant)

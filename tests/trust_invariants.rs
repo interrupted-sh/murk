@@ -6721,12 +6721,14 @@ fn an_unsigned_forgery_listing_dave_is_never_built_on() {
 
 // ── Rows that need lineage ──
 //
-// These assert the behaviour of a format 4 that does not exist yet (a vault
-// that carries the entries of its ancestors, and a reference per branch in a
-// sidecar next to the pin), using only the CLI, git and this file's helpers,
-// so they compile today. A row that needs a format-4 vault checks the header
-// before its decisive step, so that today it reports "did not reach" instead
-// of passing without testing anything.
+// These assert the behaviour of the vault lineage format, which does not
+// exist yet (a vault that carries the entries of its ancestors, and a
+// reference per branch in a sidecar next to the pin), using only the CLI, git
+// and this file's helpers, so they compile today. The lineage format is
+// numbered after 4.0 (the post-quantum format), and its number is not
+// assigned yet. A row that needs a lineage vault checks that the file carries
+// `prev` before its decisive step, so that today it reports "did not reach"
+// instead of passing without testing anything.
 
 /// The value of K1 that the stale fork still holds and main has rotated away.
 const LEAKED: &str = "init-K1";
@@ -6989,7 +6991,7 @@ fn saves(mach: &Machine, key: &str, n: usize, tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The entries of a format-4 vault's `prev` (none for an older format).
+/// The entries of a lineage vault's `prev` (none for any other vault).
 fn prev_entries(bytes: &[u8]) -> Vec<String> {
     vault_json(bytes)["prev"]
         .as_array()
@@ -7036,9 +7038,9 @@ fn row_r_l_window() {
             })])?;
             // A vault without `prev` has no window to measure.
             p.require(
-                major(&bob.vault()) == 4,
+                vault_json(&bob.vault()).get("prev").is_some(),
                 format!(
-                    "this build writes format {}, which carries no lineage",
+                    "this build writes format {} with no prev, which carries no lineage",
                     major(&bob.vault())
                 ),
             )?;

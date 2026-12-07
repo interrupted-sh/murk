@@ -10923,8 +10923,10 @@ fn row_r_l_verify() {
         let fork: serde_json::Value = serde_json::from_slice(&stale_fork).unwrap();
         let format = main["version"].as_str().unwrap().to_string();
         p.require(
-            format.starts_with("4."),
-            format!("this build writes format {format} vaults, not format 4, so verify has no lineage to report"),
+            main.get("prev").is_some(),
+            format!(
+                "this build writes format {format} vaults with no prev, not the lineage format, so verify has no lineage to report"
+            ),
         )?;
         p.require(
             fork["vault_id"] == main["vault_id"]

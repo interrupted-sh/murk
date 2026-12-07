@@ -1,17 +1,24 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Invariant rows for vault format 4 (the `prev` lineage list, signed view 3,
-//! MAC `blake3v9:`) and the lineage sidecar that sits next to the trust pin.
-//! `tests/invariant_rows.tsv` holds each row's state.
+//! Invariant rows for the vault lineage format (the `prev` lineage list, the
+//! next signed view and the next MAC version) and the lineage sidecar that
+//! sits next to the trust pin. `tests/invariant_rows.tsv` holds each row's
+//! state.
+//!
+//! The lineage format is numbered after 4.0, which is the post-quantum
+//! format (signed view 3). Its own major, signed view and MAC version are not
+//! assigned yet, so the rows key on what makes a vault a lineage vault (its
+//! `prev` list) and read the view and MAC version from the vaults the build
+//! writes: a view above 3, and a MAC version above the `blake3v8:` of 3.0.
 //!
 //! None of that exists yet, so the rows that need it are `pending`: each
-//! asserts the target behaviour, and requires a format-4 vault (or the
+//! asserts the target behaviour, and requires a lineage vault (or the
 //! sidecar) before its decisive step, so it reports "did not reach" until the
 //! feature is built and never passes without making its attack. R-L-compat
 //! holds today: a vault from a newer format is refused as newer.
 //!
-//! A format-4 vault is edited by hand with three helpers built on murk's
+//! A lineage vault is edited by hand with three helpers built on murk's
 //! public API: a JSON value that keeps the file's key order (the signed
 //! message is the file in that order), a re-MAC that takes the MAC a load
 //! expects from its own integrity error, and a re-sign with the signer's key.
@@ -19,7 +26,8 @@
 //! and an accepted load. Loads run without a pin (a fresh `HOME`,
 //! `MURK_NO_SIGNER_PIN`, `MURK_TRUSTED_SIGNERS`), so a re-signed copy of the
 //! same generation is never refused as a fork. The format-3 control is a
-//! checked-in vault, because a build that writes format 4 cannot make one.
+//! checked-in vault, because a build that writes the lineage format cannot
+//! make one.
 
 mod common;
 
@@ -271,6 +279,15 @@ fn prev(vault: &Json) -> Vec<String> {
     }
 }
 
+/// Whether `vault` is in the lineage format: it carries the `prev` list.
+fn is_lineage(vault: &Json) -> bool {
+    vault.get("prev").is_some()
+}
+
+/// The signed view the post-quantum format (4.0) uses. The lineage format's
+/// view is the next one, above it.
+const PQ_VIEW: u32 = 3;
+
 fn set_prev(vault: &mut Json, entries: &[String]) {
     let list = entries.iter().map(|e| Json::text(e)).collect();
     vault.set("prev", Json::Arr(list));
@@ -493,8 +510,8 @@ fn add(dir: &Path, secret: &str, name: &str, value: &str) {
 
 impl Fixture {
     /// A vault alice (an age key) wrote with four saves: TOKEN, OTHER, and
-    /// when `grant` is set an agent grant `bot` that reads TOKEN. A format-4
-    /// build gives it a `prev` of three entries.
+    /// when `grant` is set an agent grant `bot` that reads TOKEN. A build that
+    /// writes the lineage format gives it a `prev` of three entries.
     fn age(grant: bool) -> Self {
         let dir = TempDir::new().unwrap();
         let (secret, _) = init_vault(dir.path());
@@ -818,7 +835,7 @@ fn non_canonical_signatures(sig: &str) -> [(&'static str, String); 2] {
 
 // ── R-L-sig ──
 
-/// Every edit of a format-4 vault's `prev`, signed view, header or unknown
+/// Every edit of a lineage vault's `prev`, signed view, header or unknown
 /// fields is refused, and equal content signs to an equal fp. Each edit is
 /// sealed (re-MACed and re-signed by the key holder) where only a format rule
 /// can refuse it, and the control arms show that the same sealing of an
@@ -880,7 +897,7 @@ fn row_r_l_sig() {
         let ssh = Fixture::ssh();
         let built = major(&age.json());
         if built == 3 {
-            // Until this build writes format 4, its own vaults are the
+            // Until this build writes the lineage format, its own vaults are the
             // control for the sites a checked-in vault cannot reach (an agent
             // grant expires): the same fields still load.
             for site in SITES_WITH_A_GRANT {
@@ -895,35 +912,36 @@ fn row_r_l_sig() {
             }
         }
 
-        // The decisive prerequisite: a vault in format 4.
+        // The decisive prerequisite: a vault in the lineage format.
         p.require(
-            built == 4 && major(&ssh.json()) == 4,
+            is_lineage(&age.json()) && is_lineage(&ssh.json()),
             format!(
-                "this build writes format {built} vaults, so there is no format-4 vault to edit"
+                "this build writes format {built} vaults with no prev, so there is no lineage vault to edit"
             ),
         )?;
-        p.require(age.load().loaded(), "the untouched format-4 vault loads")?;
+        p.require(age.load().loaded(), "the untouched lineage vault loads")?;
         let id = age.identity();
         let original = age.json();
         let own = generation(&original);
         let entries = prev(&original);
+        let view = view_of(&original);
         p.require(
             entries.len() >= 2,
-            "a format-4 vault of four saves has at least two prev entries",
+            "a lineage vault of four saves has at least two prev entries",
         )?;
         p.require(
-            view_of(&original) == 3,
-            "a format-4 vault carries a view-3 signature",
+            view > PQ_VIEW,
+            format!("a lineage vault carries the next signed view, above {PQ_VIEW} (got {view})"),
         )?;
         p.require(
-            age.with_edit(|v| reseal(v, &id, 3), Fixture::load).loaded(),
-            "re-MACing and re-signing an unedited format-4 vault loads, so a sealed edit is refused for its content",
+            age.with_edit(|v| reseal(v, &id, view), Fixture::load).loaded(),
+            "re-MACing and re-signing an unedited lineage vault loads, so a sealed edit is refused for its content",
         )?;
         p.require(
             age.with_edit(
                 |v| {
                     edit_meta(v, &id, |_| {});
-                    resign(v, &id, 3);
+                    resign(v, &id, view);
                 },
                 Fixture::load,
             )
@@ -964,11 +982,16 @@ fn row_r_l_sig() {
             "the signature covers prev: with the MAC recomputed, the refusal names the signature",
         );
 
-        // Signed view against header major.
+        // Signed view against the format.
         let view2 = age.with_edit(|v| resign(v, &id, 2), Fixture::load);
-        refuse(p, "view 2 on a 4.x vault", &view2, false);
-        let view3_on_3x = legacy.with_edit(|v| resign(v, &legacy_id, 3), Fixture::load);
-        refuse(p, "view 3 on a 3.x vault", &view3_on_3x, false);
+        refuse(p, "view 2 on a lineage vault", &view2, false);
+        let lineage_view_on_3x = legacy.with_edit(|v| resign(v, &legacy_id, view), Fixture::load);
+        refuse(
+            p,
+            "the lineage view on a 3.x vault",
+            &lineage_view_on_3x,
+            false,
+        );
         let mut on_3x = legacy.json();
         let legacy_own = generation(&on_3x);
         on_3x.insert_after(
@@ -987,7 +1010,7 @@ fn row_r_l_sig() {
             age.with_edit(
                 |v| {
                     change(v);
-                    reseal(v, &id, 3);
+                    reseal(v, &id, view);
                 },
                 Fixture::load,
             )
@@ -1067,11 +1090,11 @@ fn row_r_l_sig() {
             );
         }
 
-        // Unknown fields on a 4.x vault, at every site.
+        // Unknown fields on a lineage vault, at every site.
         for site in SITES_IN_ANY_VAULT.into_iter().chain(SITES_WITH_A_GRANT) {
             refuse(
                 p,
-                &format!("an unknown field at {site:?} of a 4.x vault"),
+                &format!("an unknown field at {site:?} of a lineage vault"),
                 &load_with_unknown_field(&age, site),
                 true,
             );
@@ -1081,7 +1104,7 @@ fn row_r_l_sig() {
         for fx in [&age, &ssh] {
             let before = fx.json();
             let mut twice = before.clone();
-            resign(&mut twice, &fx.identity(), 3);
+            resign(&mut twice, &fx.identity(), view);
             p.target(
                 fp(&twice) == fp(&before),
                 format!(
@@ -1096,36 +1119,38 @@ fn row_r_l_sig() {
 
 // ── R-L-mac ──
 
-/// A change of `prev` or of the meta's `revoked_grants` fails the `blake3v9:`
-/// MAC even under a valid signature, and `blake3v8:` on a 4.x header is
-/// refused. Each edit is signed again by the key holder so that only the MAC
-/// can refuse it; the untouched vault, and the same signing of an unedited
-/// copy, load.
+/// A change of `prev` or of the meta's `revoked_grants` fails the lineage
+/// format's MAC (the next MAC version, above 3.0's `blake3v8:`) even under a
+/// valid signature, and `blake3v8:` on a lineage vault is refused. Each edit
+/// is signed again by the key holder so that only the MAC can refuse it; the
+/// untouched vault, and the same signing of an unedited copy, load.
 #[test]
 fn row_r_l_mac() {
     common::rows::check("R-L-mac", |p| {
         let fx = Fixture::age(false);
         let built = major(&fx.json());
         p.require(
-            built == 4,
+            is_lineage(&fx.json()),
             format!(
-                "this build writes format {built} vaults, so there is no format-4 vault to edit"
+                "this build writes format {built} vaults with no prev, so there is no lineage vault to edit"
             ),
         )?;
         let id = fx.identity();
         let original = fx.json();
+        let view = view_of(&original);
         let entries = prev(&original);
-        p.require(!entries.is_empty(), "a format-4 vault has a prev entry")?;
-        p.require(fx.load().loaded(), "the untouched format-4 vault loads")?;
+        p.require(!entries.is_empty(), "a lineage vault has a prev entry")?;
+        p.require(fx.load().loaded(), "the untouched lineage vault loads")?;
         p.require(
-            fx.with_edit(|v| resign(v, &id, 3), Fixture::load).loaded(),
+            fx.with_edit(|v| resign(v, &id, view), Fixture::load)
+                .loaded(),
             "signing an unedited copy again loads, so a signed edit is refused for its content",
         )?;
         p.require(
             fx.with_edit(
                 |v| {
                     edit_meta(v, &id, |_| {});
-                    resign(v, &id, 3);
+                    resign(v, &id, view);
                 },
                 Fixture::load,
             )
@@ -1140,7 +1165,7 @@ fn row_r_l_mac() {
                 let mut changed = entries.clone();
                 changed[0] = entry(g0, &other_fp(fp0));
                 set_prev(v, &changed);
-                resign(v, &id, 3);
+                resign(v, &id, view);
             },
             Fixture::load,
         );
@@ -1169,7 +1194,7 @@ fn row_r_l_mac() {
                         Json::Arr(revoked.iter().map(|k| Json::text(k)).collect()),
                     );
                 });
-                resign(v, &id, 3);
+                resign(v, &id, view);
             },
             Fixture::load,
         );
@@ -1193,12 +1218,18 @@ fn row_r_l_mac() {
                     let tail = mac.split_once(':').map_or(mac.as_str(), |(_, tail)| tail);
                     meta.set("mac", Json::Str(format!("blake3v8:{tail}")));
                 });
-                resign(v, &id, 3);
+                resign(v, &id, view);
             },
             Fixture::load,
         );
-        p.target(downgraded.refused(), "blake3v8 on a 4.x header is refused");
-        p.note(format!("blake3v8 on 4.x: {}", downgraded.summary()));
+        p.target(
+            downgraded.refused(),
+            "blake3v8 on a lineage vault is refused",
+        );
+        p.note(format!(
+            "blake3v8 on a lineage vault: {}",
+            downgraded.summary()
+        ));
         Ok(())
     });
 }
