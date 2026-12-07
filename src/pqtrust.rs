@@ -547,10 +547,17 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
 // ── Files on disk ──
 
 /// The pin file and the trust file of a vault path.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Files {
     pin: PathBuf,
     trust: PathBuf,
+}
+
+impl Files {
+    fn at(pin: PathBuf) -> Self {
+        let trust = trust_path(&pin);
+        Self { pin, trust }
+    }
 }
 
 /// The trust file of the pin file `pin`: `<hash>.pq.json`.
@@ -558,10 +565,87 @@ pub fn trust_path(pin: &Path) -> PathBuf {
     pin.with_extension("pq.json")
 }
 
+/// Where the records of `vault_path` are read: the first pin candidate
+/// ([`pins::pin_paths`], as a 3.x read takes the first that exists) where
+/// the pin or the trust file exists, else the first candidate. So a vault
+/// whose records were written before `git init`, or by path from a sibling
+/// worktree, keeps them.
 fn files(vault_path: &str) -> Option<Files> {
-    let pin = pins::pin_path(vault_path)?;
-    let trust = trust_path(&pin);
-    Some(Files { pin, trust })
+    let candidates = pins::pin_paths(vault_path);
+    let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    candidates
+        .iter()
+        .find(|pin| exists(pin) || exists(&trust_path(pin)))
+        .or(candidates.first())
+        .cloned()
+        .map(Files::at)
+}
+
+/// Where a write puts the records of `vault_path`: always the first pin
+/// candidate. A later read finds them there first.
+fn write_files(vault_path: &str) -> Option<Files> {
+    pins::pin_path(vault_path).map(Files::at)
+}
+
+/// The largest trust file, pin or vault header murk reads here.
+const READ_LIMIT: u64 = crate::validate::MAX_VAULT_BYTES as u64;
+
+/// Read the regular file at `path`, at most `limit` bytes: `Ok(None)` when
+/// it does not exist. It is opened without following a symlink and without
+/// blocking on a FIFO (`O_NOFOLLOW | O_NONBLOCK` on Unix), and the opened
+/// descriptor must be a regular file no larger than `limit`; the read stops
+/// one byte past the limit, so a file that grows meanwhile is refused too.
+pub fn read_regular(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "it is a symlink: refusing to follow it",
+        ));
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "it is a symlink: refusing to follow it",
+            ));
+        }
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    let oversized = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("it is larger than the {} MiB murk reads", limit >> 20),
+        )
+    };
+    if meta.len() > limit {
+        return Err(oversized());
+    }
+    let mut out = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(limit + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > limit {
+        return Err(oversized());
+    }
+    Ok(Some(out))
 }
 
 /// What the pin says about vault ids.
@@ -594,11 +678,7 @@ struct Observed {
 }
 
 fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-    }
+    read_regular(path, READ_LIMIT).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// Whether `pin` (a 3.0 pin) is a 4.0 marker.
@@ -749,7 +829,7 @@ pub fn is_pq_version(version: &str) -> bool {
 /// The version and id of the vault file at `path`, from its header alone.
 /// A murk 0.13 file's id is the one its first 0.14 save takes.
 pub fn vault_header(path: &Path) -> Option<(bool, String)> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_regular(path, READ_LIMIT).ok()??;
     let h: Header = serde_json::from_slice(&bytes).ok()?;
     if is_pq_version(&h.version) {
         return Some((true, h.vault_id));
@@ -1058,15 +1138,16 @@ pub fn update<T>(
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
     records.commit_pending();
+    let target = write_target(vault_path, &o);
     let mut txn = Txn {
         records,
         fresh,
-        trust: o.files.trust.clone(),
-        on_disk: o.file_bytes.clone(),
+        trust: target.trust.clone(),
+        on_disk: (target == o.files).then(|| o.file_bytes.clone()).flatten(),
     };
     let out = f(&mut txn)?;
     txn.write(point)?;
-    finish_marker(&o, &txn.records, point)?;
+    finish_marker(&o, &target, &txn.records, point)?;
     Ok(out)
 }
 
@@ -1082,12 +1163,28 @@ fn lock_refusal(files: &Files, e: pins::LockError) -> String {
     }
 }
 
-/// Write the pin marker for `records` when the pin does not hold it, then
-/// the stop point `pin` for a save.
-fn finish_marker(o: &Observed, records: &PqTrust, point: &str) -> Result<(), String> {
+/// Where a write under the lock puts the records: the first pin candidate
+/// ([`write_files`]), which the records found at a later candidate move to.
+fn write_target(vault_path: &str, o: &Observed) -> Files {
+    write_files(vault_path).unwrap_or_else(|| o.files.clone())
+}
+
+/// Write the pin marker for `records` at `target` when the pin there does
+/// not hold it, then the stop point `pin` for a save.
+fn finish_marker(
+    o: &Observed,
+    target: &Files,
+    records: &PqTrust,
+    point: &str,
+) -> Result<(), String> {
     let marker = marker_bytes(records)?;
+    let held = if *target == o.files {
+        o.pin_bytes.clone()
+    } else {
+        read_opt(&target.pin)?
+    };
     if let Some(marker) = marker
-        && o.pin_bytes.as_deref() != Some(marker.as_slice())
+        && held.as_deref() != Some(marker.as_slice())
     {
         if o.pin
             .as_ref()
@@ -1099,8 +1196,8 @@ fn finish_marker(o: &Observed, records: &PqTrust, point: &str) -> Result<(), Str
                 records.vault_id
             );
         }
-        pins::write_pin_file(&o.files.pin, &marker)
-            .map_err(|e| format!("cannot write trust pin {}: {e}", o.files.pin.display()))?;
+        pins::write_pin_file(&target.pin, &marker)
+            .map_err(|e| format!("cannot write trust pin {}: {e}", target.pin.display()))?;
     }
     if point == "pq-json" {
         stop_after("pin");
@@ -1180,15 +1277,16 @@ pub fn recover(
         }
         (None, _) => {}
     }
+    let target = write_target(vault_path, &o);
     let mut txn = Txn {
         records: fresh_records,
         fresh: true,
-        trust: o.files.trust.clone(),
+        trust: target.trust.clone(),
         on_disk: None,
     };
     f(&mut txn)?;
     txn.write("trust")?;
-    finish_marker(&o, &txn.records, "trust")
+    finish_marker(&o, &target, &txn.records, "trust")
 }
 
 /// Whether the trust records of the vault at `vault_path` are in the loss
@@ -1627,6 +1725,47 @@ mod tests {
                 "nothing written"
             );
             let _ = home;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_refuse_symlinks_fifos_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"12345").unwrap();
+        assert_eq!(
+            read_regular(&file, 5).unwrap().as_deref(),
+            Some(&b"12345"[..])
+        );
+        assert!(read_regular(&file, 4).is_err(), "over the cap");
+        assert_eq!(read_regular(&dir.path().join("none"), 5).unwrap(), None);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(
+            read_regular(&link, 5)
+                .unwrap_err()
+                .to_string()
+                .contains("symlink")
+        );
+        assert!(read_regular(dir.path(), 5).is_err(), "a directory");
+        let fifo = dir.path().join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(read_regular(&fifo, 5).is_err(), "a FIFO, without blocking");
+        // A symlinked trust file is unreadable, never followed.
+        with_home(|_, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            let real = trust.with_extension("real");
+            std::fs::rename(&trust, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &trust).unwrap();
+            assert!(
+                read(vault, ID)
+                    .unwrap_err()
+                    .contains("missing or cannot be read")
+            );
+            assert!(vault_header(&link).is_none());
         });
     }
 

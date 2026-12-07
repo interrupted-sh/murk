@@ -434,7 +434,7 @@ pub fn existing_pin_path(vault_path: &str) -> Option<PathBuf> {
 /// lexical absolute path murk ≤ 0.13 used. Reads take the first that exists,
 /// so a vault that was created before `git init`, or pinned by an older
 /// release, keeps its pin; writes always go to the first.
-fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
+pub(crate) fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
     let Some(dir) = pin_dir() else {
         return Vec::new();
     };
