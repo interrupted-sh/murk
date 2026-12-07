@@ -111,6 +111,21 @@ const UNKNOWN_IDENTITY: &str = "anyone with push access could have written this 
 /// What a command that records a pair says when it leaves it unverified
 /// (SPEC.md line 1372).
 const UNVERIFIED_NOTE: &str = "pair unverified: run without --yes at a terminal to verify it";
+/// What such a command says when it records nothing and this machine holds
+/// no pair for the member (SPEC.md line 1373).
+const NOT_CONFIRMED_NOTE: &str = "pair is not confirmed on this machine";
+
+/// Whether a recording command that recorded nothing says how it left the
+/// member's pair: kept unverified while this machine holds it (`held`), else
+/// not confirmed here.
+fn tells_how_left(ran: &Ran, held: bool) -> bool {
+    if held {
+        ran.says("kept ") && ran.says(UNVERIFIED_NOTE)
+    } else {
+        ran.says(NOT_CONFIRMED_NOTE)
+    }
+}
+
 /// The reason rule 10 gives for refusing a vault that lists a removed key
 /// (SPEC.md line 1288).
 const RULE10: &str = "which this machine recorded as removed from this vault";
@@ -1800,21 +1815,26 @@ fn row_pq_t_verified_set_by() {
     });
 }
 
-/// SPEC.md line 1475, "Headless `--pair --yes` (and `--bundle --yes`) records
-/// the pair unverified and says so", and line 1372: "Nothing else sets or
-/// clears it: with no terminal, in agent context, under `MURK_STRICT`, or
-/// under `--yes`, the question is not asked, the recording commands still
-/// work, and a pair they record stays unverified, which their output says
-/// ("recorded X's pair unverified: run without --yes at a terminal to verify
-/// it")."
+/// SPEC.md line 1477, "Headless `--pair --yes` records the pair unverified
+/// and says so. `--bundle --yes` without `--pair` in `group add --member` and
+/// `group confirm` records nothing (`--yes` never upgrades a pair held on
+/// another signer's word, and the vouching rule may then drop it), and the
+/// output says the pair is not confirmed on this machine, or kept unverified
+/// where it is still held", and line 1373: "Nothing else sets or clears it:
+/// with no terminal, in agent context, under `MURK_STRICT`, or under `--yes`,
+/// the question is not asked, the recording commands still work, and a pair
+/// they record stays unverified, which their output says ("recorded X's pair
+/// unverified: run without --yes at a terminal to verify it")."
 ///
 /// alice authorizes bob with `--yes` (the output says the pair is unverified);
 /// bob's `murk trust --yes` records alice's pair; dave, erin, frank, gina and
 /// hana join through carol (so alice holds them on carol's word); alice
-/// confirms erin with `group confirm --bundle --yes`, adds frank to `prod`
-/// with `group add --member --bundle --yes`, gina with a typed `--pair` and no
-/// terminal, and hana with `--pair` and `--yes`. None of those pairs is
-/// verified, and the output of each recording command says so.
+/// confirms erin with `group confirm --bundle --yes` and adds frank to `prod`
+/// with `group add --member --bundle --yes`: neither records a pair, and each
+/// says how it left the pair. She adds gina with a typed `--pair` and no
+/// terminal, and hana with `--pair` and `--yes`: both pairs are recorded. None
+/// of those pairs is verified, and the output of each recording command says
+/// so.
 ///
 /// Mutant: set `verified` for a pair recorded under `--yes`, with no terminal
 /// or by a `--bundle` with `--yes`, or stay silent about it.
@@ -1873,8 +1893,8 @@ fn row_pq_t_verified_unset_by() {
             "group confirm --bundle --yes leaves the pair unverified",
         );
         p.target(
-            confirmed.says(UNVERIFIED_NOTE),
-            "group confirm --bundle --yes says the pair is unverified",
+            tells_how_left(&confirmed, pair_for(&alice, &erin).is_some()),
+            "group confirm --bundle --yes records nothing and says how it left erin's pair: kept unverified while held, else not confirmed here",
         );
         let added = group_bundle_yes(&alice, "add", "prod", Some("frank"), &w.bundle_of("frank")?);
         p.note(format!("group add --bundle --yes: {}", added.summary()));
@@ -1884,8 +1904,8 @@ fn row_pq_t_verified_unset_by() {
             "group add --member --bundle --yes leaves the pair unverified",
         );
         p.target(
-            added.says(UNVERIFIED_NOTE),
-            "group add --member --bundle --yes says the pair is unverified",
+            tells_how_left(&added, pair_for(&alice, &frank).is_some()),
+            "group add --member --bundle --yes records nothing and says how it left frank's pair: kept unverified while held, else not confirmed here",
         );
         let headless = driver::group_add(&alice, "prod", "gina", &typed(&gina));
         p.note(format!(
@@ -1897,8 +1917,8 @@ fn row_pq_t_verified_unset_by() {
             "control: group add --member with --pair and no terminal runs",
         );
         p.target(
-            !verified(&alice, &gina),
-            "a --pair with no terminal records the pair unverified",
+            pair_for(&alice, &gina).is_some_and(|r| !r.verified),
+            "a --pair with no terminal records the pair, unverified",
         );
         p.target(headless.says(UNVERIFIED_NOTE), "and the output says so");
         let (r, s) = (rfp(&hana), sfp(&hana));
@@ -1911,8 +1931,8 @@ fn row_pq_t_verified_unset_by() {
             "control: group add --member with --pair and --yes runs",
         );
         p.target(
-            !verified(&alice, &hana),
-            "a --pair under --yes records the pair unverified",
+            pair_for(&alice, &hana).is_some_and(|r| !r.verified),
+            "a --pair under --yes records the pair, unverified",
         );
         p.target(with_yes.says(UNVERIFIED_NOTE), "and the output says so");
         Ok(())
@@ -2498,7 +2518,9 @@ fn row_pq_t_verified_contradiction_unattributed() {
 /// answered yes twice, the flag is set. On a third, `murk trust --yes` leaves
 /// it unset. On a fourth, with no terminal and both answers piped, the trust
 /// question reads stdin as in 3.0 and the verification question is never
-/// asked: the vault loads and the flag is unset.
+/// asked: the vault loads and the flag is unset; `murk trust` there again,
+/// without `--yes` and with answers piped, on a vault that already loads,
+/// leaves the flag unset too.
 ///
 /// Mutant: skip the verification question, treat a no as a refusal of the
 /// trust decision, set the flag under `--yes`, or let a piped answer set it.
@@ -2556,6 +2578,15 @@ fn row_pq_t_verified_trust_interactive() {
         p.target(
             pair_for(w.m("quin"), &bob).is_some_and(|r| !r.verified),
             "piped stdin never answers the verification question: the flag is unset",
+        );
+        let again = run_plain(w.m("quin"), &args(&["trust"]), &[], "y\ny\n");
+        p.note(format!(
+            "trust without --yes, no terminal, answers piped: {}",
+            again.summary()
+        ));
+        p.target(
+            pair_for(w.m("quin"), &bob).is_some_and(|r| !r.verified),
+            "on a vault that already loads, murk trust without --yes and with answers piped asks no verification question: the flag stays unset",
         );
         Ok(())
     });
