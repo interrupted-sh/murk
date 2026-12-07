@@ -725,10 +725,17 @@ pub fn trust_unverify_no_terminal(m: &Machine, recipient: &Fp, yes: bool) -> Ran
     )
 }
 
-/// `murk trust` with no terminal, both answers piped: the trust question
-/// reads stdin as in 3.0, the verification question is not asked.
+/// `murk trust` with no terminal, both answers piped. As in 3.0, only a
+/// terminal answers the trust question, so with no terminal it takes
+/// `--yes` (SPEC.md, Terminals: "`murk trust`'s trust question itself reads
+/// its answer as in 3.0"); the piped answers are there to show that nothing
+/// reads them: the verification question is not asked.
 pub fn trust_no_terminal(m: &Machine, verify: bool) -> Ran {
-    murk_in(m, &["trust"], if verify { "y\ny\n" } else { "y\nn\n" })
+    murk_in(
+        m,
+        &["trust", "--yes"],
+        if verify { "y\ny\n" } else { "y\nn\n" },
+    )
 }
 
 /// `murk salvage REV` on a terminal, where its questions are asked: the

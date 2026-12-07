@@ -2551,7 +2551,7 @@ fn row_pq_t_verified_trust_interactive() {
         p.note(format!("trust, no terminal: {}", piped.summary()));
         p.target(
             piped.ok && driver::load(w.m("quin")).ok,
-            "with no terminal the trust question is answered from stdin as in 3.0, and the vault loads",
+            "with no terminal the trust question takes --yes as in 3.0, and the vault loads",
         );
         p.target(
             pair_for(w.m("quin"), &bob).is_some_and(|r| !r.verified),

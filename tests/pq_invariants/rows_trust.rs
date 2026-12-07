@@ -858,7 +858,10 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// bob authorizes carol, so dave holds carol's pair on bob's word. alice, in
 /// no group with bob, makes `prod` and adds carol after checking her pair
-/// (the interactive check). Dave loads the group-add vault: the entry bob
+/// (the interactive check, with her bundle: alice held carol's pair on bob's
+/// word, so the vault her `group create` wrote no longer carries carol's
+/// entry, and the bundle is the source of the key bytes, SPEC.md "Key bytes
+/// for a confirmation"). Dave loads the group-add vault: the entry bob
 /// vouched for is dropped because carol joined a group bob is not in, and
 /// that vault does not re-pin it. carol's next save is refused on dave's
 /// machine. alice's next save, which carries the pair she confirmed, makes
@@ -883,8 +886,13 @@ fn row_pq_t_confirmation_dropped() {
             "dave holds carol's pair on another signer's word",
         )?;
         driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
-            .need("alice adds carol to prod")?;
+        driver::group_add(
+            w.m("alice"),
+            "prod",
+            "carol",
+            &Confirm::Bundle(carol.bundle()),
+        )
+        .need("alice adds carol to prod")?;
         p.require(
             is_independent(w.m("alice"), &carol),
             "alice's check made carol's pair independent on her machine",
@@ -903,7 +911,13 @@ fn row_pq_t_confirmation_dropped() {
             "the vault that drops carol's entry does not re-pin it on dave's machine",
         );
 
+        // carol's own machine held alice's pair on bob's word, and alice is
+        // in `prod`, which bob is not: recording the group-add vault drops
+        // that pair there too (the vouching rule), so carol accepts alice's
+        // vault with `murk trust` before she saves on it.
         w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads alice's vault")?;
+        driver::trust(w.m("carol")).need("carol accepts alice's vault")?;
         driver::add(w.m("carol"), "C1", "1", None).need("carol saves")?;
         w.commit_push("carol", "carol saves")?;
         w.pull("dave")?;
