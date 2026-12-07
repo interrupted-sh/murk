@@ -20,8 +20,28 @@ use super::*;
 /// Handle `command` when it is `murk init --pq` or works on a 4.0 vault.
 /// Returns whether it was handled.
 pub(crate) fn route(command: &Command) -> bool {
-    let pq_vault =
-        |vault: &str| vault4::is_pq_file(Path::new(&murk_cli::resolve_vault_path(vault)));
+    // Routing reads the file through the opener that refuses a FIFO or
+    // device. When that refusal sends a command on to the 3.x code, whose
+    // plain open would block on a FIFO, refuse here instead: a vault path
+    // that exists and is neither a regular file nor a symlink (which the
+    // 3.x reader refuses itself) is never opened. Checked without opening.
+    let pq_vault = |vault: &str| {
+        let path = murk_cli::resolve_vault_path(vault);
+        let path = Path::new(&path);
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && !meta.is_file()
+            && !meta.file_type().is_symlink()
+        {
+            die(
+                &format!(
+                    "{} is not a regular file: refusing to read it",
+                    path.display()
+                ),
+                1,
+            );
+        }
+        vault4::is_pq_file(path)
+    };
     match command {
         Command::Init {
             vault, pq: true, ..

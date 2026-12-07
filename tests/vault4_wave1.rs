@@ -563,3 +563,37 @@ fn a_newer_file_says_so_before_the_strict_grammar() {
     let err = format::parse(text.as_bytes()).unwrap_err();
     assert!(err.contains("newer murk"), "{err}");
 }
+
+/// A FIFO at the vault path is refused, never opened: the 3.x reader that
+/// a command falls back to would block on it.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_vault_path_is_refused_without_blocking() {
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    let fifo = dir.join("test.murk");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let legacy = "AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX";
+    for args in [
+        &["get", "X"][..],
+        &["export", "--json"][..],
+        &["rm", "X"][..],
+        &["describe", "X", "d"][..],
+        &["trust", "--yes"][..],
+    ] {
+        let o = murk(dir, legacy)
+            .args(args)
+            .args(["--vault", "test.murk"])
+            .timeout(std::time::Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("not a regular file"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}
