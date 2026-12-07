@@ -1127,8 +1127,14 @@ fn read_held(vault_path: &str) -> Result<Option<TrustPin>, String> {
 /// 1. A thread takes the vault lock (`<vault>.lock`, [`crate::vault::lock`])
 ///    before the pin lock (`<hash>.lock`, next to the pin), never the
 ///    reverse.
-/// 2. A thread holds at most one vault lock and at most one pin lock.
-/// 3. While a thread holds the pin lock, it calls nothing that takes a lock:
+/// 2. A thread holds at most one vault lock and at most one pin lock, or
+///    one pin lock set: a 4.0 writer takes the pin locks of every pin
+///    candidate of its vault path together, in sorted order, with
+///    [`lock_all`], and takes no lock after the set (see
+///    `pqtrust::lock`, which releases the set and starts again when the
+///    candidates changed while it waited).
+/// 3. While a thread holds the pin lock or a pin lock set, it calls nothing
+///    that takes a lock:
 ///    not `vault::lock`, [`update`], [`remove`] or [`Snapshot::publish`]. It
 ///    reads with [`read_held`] and writes with [`write`]. The only
 ///    subprocesses it runs are read-only git commands (`symbolic-ref`,
