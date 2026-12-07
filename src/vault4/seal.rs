@@ -223,7 +223,9 @@ fn age_decrypt(id: &age::pq::Identity, file: &[u8]) -> Result<Option<Zeroizing<V
         Err(age::DecryptError::NoMatchingKeys) => return Ok(None),
         Err(e) => return Err(format!("does not decrypt: {e}")),
     };
-    let mut out = Zeroizing::new(Vec::new());
+    // The plaintext is shorter than the file, so the buffer never grows and
+    // leaves no unwiped copy behind.
+    let mut out = Zeroizing::new(Vec::with_capacity(file.len()));
     reader
         .read_to_end(&mut out)
         .map_err(|e| format!("does not decrypt: {e}"))?;

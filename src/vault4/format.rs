@@ -322,13 +322,13 @@ pub fn parse(bytes: &[u8]) -> Result<Vault4, String> {
             crate::validate::MAX_VAULT_BYTES >> 20
         ));
     }
+    // A newer murk's file says so, whatever else it holds: its version is
+    // read leniently before the strict grammar runs.
+    if let Some(v) = json::peek_version(bytes) {
+        check_version(&v)?;
+    }
     let doc = json::parse(bytes)?;
     let root = Path::root();
-    if let Ok(members) = doc.map(&root)
-        && let Some((_, Value::Str(v))) = members.iter().find(|(k, _)| k == "version")
-    {
-        check_version(v)?;
-    }
     let f = doc.fields(
         &root,
         &[

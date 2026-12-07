@@ -75,7 +75,7 @@ ed25519-dalek = "3"
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 # XChaCha20-Poly1305 seals the values of a post-quantum vault under their
 # audience's key. Already in the tree through age.
-chacha20poly1305 = "0.11"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 # Point checks on recipient keys (reject low-order and torsion points before
 # age encrypts to them). Already in the tree via ed25519-dalek.
 # At least 5.1: deny.toml ignores RUSTSEC-2026-0620 for the 4.x that ssh-key

@@ -171,6 +171,8 @@ impl Parser<'_> {
     fn object(&mut self, path: &Path, depth: usize) -> Result<Value, String> {
         self.i += 1;
         let mut fields: Vec<(String, Value)> = Vec::new();
+        // Keys seen so far, for a linear-time duplicate check.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         self.ws();
         if self.s.get(self.i) == Some(&b'}') {
             self.i += 1;
@@ -189,11 +191,12 @@ impl Parser<'_> {
             }
             self.i += 1;
             let v = self.value(&at, depth + 1)?;
-            if fields.iter().any(|(k, _)| *k == key) {
+            if seen.contains(&key) {
                 if self.strict {
                     return Err(at.err("duplicate key"));
                 }
             } else {
+                seen.insert(key.clone());
                 fields.push((key, v));
             }
             self.ws();

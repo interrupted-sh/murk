@@ -14,7 +14,10 @@
 pub mod check;
 pub mod format;
 pub mod json;
+mod review;
 pub mod seal;
+
+pub use review::{Review, ReviewMember, trust};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -39,37 +42,16 @@ pub const WRITE_LIMIT: u64 = crate::git::VAULT_BLOB_LIMIT;
 /// The prefix of a key bundle line.
 pub const BUNDLE_PREFIX: &str = "murk-bundle-pq1 ";
 
-/// Read a 4.0 vault file's bytes: refused when the path is a symlink, or
-/// when the file is larger than the 64 MiB murk reads (`MAX_VAULT_BYTES`),
-/// which is checked before anything is read; the read itself stops one byte
-/// past the limit, so a file that grows meanwhile is refused too. Every read
-/// of a 4.0 vault file goes through here.
+/// Read a 4.0 vault file's bytes through the one opener for vault and
+/// trust files, [`pqtrust::read_regular`]: opened without following a
+/// symlink and without blocking (`O_NOFOLLOW | O_NONBLOCK` on Unix), the
+/// opened descriptor a regular file (not a FIFO or a device) no larger than
+/// the 64 MiB murk reads (`MAX_VAULT_BYTES`), all checked before any byte
+/// is read, and the read capped one byte past the limit. Every read of a
+/// 4.0 vault file goes through here.
 pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind, Read};
-    const LIMIT: u64 = crate::validate::MAX_VAULT_BYTES as u64;
-    let oversized = || {
-        Error::new(
-            ErrorKind::InvalidData,
-            format!("the file is larger than the {} MiB murk reads", LIMIT >> 20),
-        )
-    };
-    if path.is_symlink() {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "the vault file is a symlink: refusing to follow it for security",
-        ));
-    }
-    let file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    if len > LIMIT {
-        return Err(oversized());
-    }
-    let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-    file.take(LIMIT + 1).read_to_end(&mut out)?;
-    if out.len() as u64 > LIMIT {
-        return Err(oversized());
-    }
-    Ok(out)
+    pqtrust::read_regular(path, crate::validate::MAX_VAULT_BYTES as u64)?
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
 }
 
 /// Whether the file at `path` is a 4.x vault (by its header's `version`,
@@ -281,13 +263,45 @@ fn check_epochs(records: &PqTrust, epochs: &[EpochRecord]) -> Result<(), String>
     Ok(())
 }
 
-/// The branch the vault's checkout is on, for the rollback marks.
-fn branch_of(path: &Path) -> Option<String> {
-    let abs = std::path::absolute(path).ok()?;
+/// Where a vault is checked out, for the rollback marks (rule 6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    /// Not in a git checkout: the single highest mark applies.
+    NotARepo,
+    /// On a branch: that branch's mark applies.
+    Branch(String),
+    /// A detached HEAD: no mark, and a load there is history.
+    Detached,
+}
+
+fn place_of(path: &Path) -> Place {
+    let Ok(abs) = std::path::absolute(path) else {
+        return Place::NotARepo;
+    };
     match crate::git::head_state(&abs) {
-        crate::git::HeadState::Branch(b) => Some(b),
-        _ => None,
+        crate::git::HeadState::Branch(b) => Place::Branch(b),
+        crate::git::HeadState::Detached => Place::Detached,
+        crate::git::HeadState::NotARepo => Place::NotARepo,
     }
+}
+
+/// The most a `generation` may be above this machine's overall mark (rule
+/// 9 under Trust, Counter).
+const MAX_GENERATION_STEP: u64 = 1_000_000;
+
+/// Refuse a post-quantum load or save while `MURK_TRUSTED_SIGNERS` is set,
+/// valid or not: this release does not judge 4.0 signers by it yet, and a
+/// load under it must record no trust fact.
+fn refuse_trusted_signers(path: &Path) -> Result<(), String> {
+    if std::env::var_os(crate::trust::TRUSTED_SIGNERS_VAR).is_some() {
+        return Err(format!(
+            "{} is a post-quantum vault, and this murk does not support {} for post-quantum vaults yet. Nothing was read or written. Unset {} to use this machine's trust records",
+            path.display(),
+            crate::trust::TRUSTED_SIGNERS_VAR,
+            crate::trust::TRUSTED_SIGNERS_VAR
+        ));
+    }
+    Ok(())
 }
 
 /// Judge the vault's signer with this machine's records: the loading
@@ -382,6 +396,7 @@ pub struct Preflight {
 /// its header and signature. Needs no key, so these refusals come before
 /// any key or decryption error.
 pub fn preflight(path: &Path) -> Result<Preflight, String> {
+    refuse_trusted_signers(path)?;
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = format::parse(&bytes)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
@@ -404,13 +419,16 @@ pub fn open(path: &Path, me: &Member) -> Result<Opened, String> {
 /// keys this machine recorded as removed, and the branch's rollback mark.
 /// A load runs it on the records it read; a save runs it again on the
 /// records it holds under the pin lock, just before it publishes.
+#[allow(clippy::too_many_lines)] // one step per rule a load applies, in order
 fn judge(
     v: &Vault4,
     h: &check::Header,
     me: &Member,
     records: Option<&PqTrust>,
+    place: &Place,
     path: &Path,
 ) -> Result<(), String> {
+    refuse_trusted_signers(path)?;
     judge_signer(v, h, me, records, path)?;
     if !h.lists(&me.fp) {
         return Err(format!(
@@ -422,6 +440,7 @@ fn judge(
     if h.grants.contains(&me.fp) {
         return Err("an agent grant key cannot open this vault as a member".into());
     }
+    let generation = v.body.generation;
     if let Some(r) = &records {
         if let Some(removed) = h
             .recipients
@@ -434,19 +453,49 @@ fn judge(
                 path.display()
             ));
         }
-        let branch = branch_of(path);
-        let mark = branch
-            .as_ref()
-            .and_then(|b| r.branches.get(b))
-            .copied()
-            .unwrap_or(0);
-        if v.body.generation < mark {
+        // Rollback: the branch's mark, or outside git the single highest
+        // mark. A detached HEAD has none.
+        let (mark, head, where_) = match place {
+            Place::Branch(b) => (
+                r.branches.get(b).copied().unwrap_or(0),
+                r.branch_heads.get(b).map(String::as_str),
+                "on this branch",
+            ),
+            Place::NotARepo => (r.generation, Some(r.head.as_str()), "here"),
+            Place::Detached => (0, None, ""),
+        };
+        if generation < mark {
             return Err(format!(
-                "vault rolled back: {} is at generation {}, below the {mark} this machine accepted on this branch",
-                path.display(),
-                v.body.generation
+                "vault rolled back: {} is at generation {generation}, below the {mark} this machine accepted {where_}",
+                path.display()
             ));
         }
+        // Counter: at most MAX_GENERATION_STEP above the overall mark.
+        if r.generation > 0 && generation > r.generation.saturating_add(MAX_GENERATION_STEP) {
+            return Err(format!(
+                "{} is at generation {generation}, more than {MAX_GENERATION_STEP} above the {} this machine accepted. Review the vault and run `murk trust`",
+                path.display(),
+                r.generation
+            ));
+        }
+        // Forks: another vault with the generation accepted at the mark.
+        if mark > 0
+            && generation == mark
+            && let Some(head) = head
+            && head != pqtrust::NO_HEAD
+            && head != v.fork_fingerprint()
+        {
+            return Err(format!(
+                "{} is a fork: it is at generation {generation}, the one this machine accepted {where_}, but it is another vault. Review it and run `murk trust`",
+                path.display()
+            ));
+        }
+    }
+    // The expected vault, after this machine's own refusals.
+    if let Some(mismatch) =
+        crate::trust::env_expected_vault()?.and_then(|e| e.mismatch(&v.body.vault_id, generation))
+    {
+        return Err(mismatch.message(&path.to_string_lossy()));
     }
     Ok(())
 }
@@ -462,7 +511,8 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         header: h,
         records,
     } = pre;
-    judge(&v, &h, me, records.as_ref(), path)?;
+    let place = place_of(path);
+    judge(&v, &h, me, records.as_ref(), &place, path)?;
 
     let id = v.vault_id();
     let ident = me.seed.identity();
@@ -524,10 +574,15 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
-    let text = |name: &str, bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<String>, String> {
-        String::from_utf8(bytes.to_vec())
+    // The bytes move into the string without a copy; bytes that are not
+    // UTF-8 are wiped on the way out.
+    let text = |name: &str, mut bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<String>, String> {
+        String::from_utf8(std::mem::take(&mut *bytes))
             .map(Zeroizing::new)
-            .map_err(|_| format!("secret {} is not UTF-8", show(name)))
+            .map_err(|e| {
+                drop(Zeroizing::new(e.into_bytes()));
+                format!("secret {} is not UTF-8", show(name))
+            })
     };
     for (name, entry) in &v.body.secrets {
         let slot = Slot::Secret(name);
@@ -584,36 +639,42 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         private,
         warnings,
     };
-    record_load(path, &opened, me, records.as_ref());
+    record_load(path, &opened, me, records.as_ref(), &place);
     Ok(opened)
 }
 
 /// Record a current keyed load in the trust file: this member's own pair,
-/// the vault's epochs and the branch mark. Skipped when nothing would
-/// change, and when the records cannot be written (a read never refuses
-/// because it cannot write).
-fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>) {
+/// the vault's epochs and the mark of a branch that has one (outside git,
+/// the overall mark). A load never gives a branch its first mark, and a
+/// load on a detached HEAD, on a branch never accepted here or on a machine
+/// with no trust records is history and records nothing. Skipped too when
+/// nothing would change, and when the records cannot be written (a read
+/// never refuses because it cannot write). It decides nothing: every
+/// refusal came before it.
+fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, place: &Place) {
+    let Some(r) = records else {
+        return;
+    };
+    let current = match place {
+        Place::NotARepo => true,
+        Place::Branch(b) => r.branches.contains_key(b),
+        Place::Detached => false,
+    };
+    if !current {
+        return;
+    }
     let epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
-    let branch = branch_of(path);
     let fork = o.file.fork_fingerprint();
     let generation = o.file.body.generation;
-    let fresh = |r: &PqTrust| {
-        r.pair_of(&fp_text(&me.fp)).is_some()
-            && epochs.iter().all(|e| r.epochs.contains(e))
-            && r.generation >= generation
-            && branch
-                .as_ref()
-                .is_none_or(|b| r.branches.get(b).is_some_and(|m| *m >= generation))
+    let mark = match place {
+        Place::Branch(b) => r.branches.get(b).copied().unwrap_or(0),
+        _ => r.generation,
     };
-    if records.is_some_and(fresh) {
-        return;
-    }
-    // Only a load signed by this member records on a machine with no trust
-    // records: other signers need `murk trust` first.
-    if records.is_none() && o.header.signer != me.fp {
-        return;
-    }
-    if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
+    let unchanged = r.pair_of(&fp_text(&me.fp)).is_some()
+        && epochs.iter().all(|e| r.epochs.contains(e))
+        && r.generation >= generation
+        && mark >= generation;
+    if unchanged || pqtrust::write_guard(&path.to_string_lossy()).is_err() {
         return;
     }
     let result = pqtrust::update(
@@ -622,15 +683,7 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>) 
         "load",
         |txn| {
             check_epochs(txn, &epochs)?;
-            accept(
-                txn,
-                me,
-                &o.header,
-                &epochs,
-                generation,
-                branch.as_deref(),
-                &fork,
-            )
+            accept(txn, me, &o.header, &epochs, generation, place, &fork, false)
         },
     );
     if let Err(e) = result {
@@ -638,15 +691,20 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>) 
     }
 }
 
-/// The facts an accepted vault leaves in the trust file.
+/// The facts an accepted vault leaves in the trust file: this member's own
+/// pair, the epochs, the overall mark and, outside git, its fork
+/// fingerprint, and on a branch its mark and fork fingerprint. Only `own`
+/// (an own save, `murk init`, `murk trust`) gives a branch its first mark.
+#[allow(clippy::too_many_arguments)]
 fn accept(
     r: &mut PqTrust,
     me: &Member,
     h: &check::Header,
     epochs: &[EpochRecord],
     generation: u64,
-    branch: Option<&str>,
+    place: &Place,
     fork: &str,
+    own: bool,
 ) -> Result<(), String> {
     let mine = fp_text(&me.fp);
     r.record_pair(&mine, &me.signer_fp().to_string(), None)?;
@@ -657,14 +715,20 @@ fn accept(
             r.epochs.push(e.clone());
         }
     }
-    r.generation = r.generation.max(generation);
-    r.head = fork.to_string();
-    if let Some(b) = branch {
-        let mark = r.branches.entry(b.to_string()).or_insert(0);
-        *mark = (*mark).max(generation);
-        r.branch_heads.insert(b.to_string(), fork.to_string());
-        r.members_at_mark
-            .insert(b.to_string(), h.shared.iter().map(fp_text).collect());
+    if generation >= r.generation {
+        r.generation = generation;
+        r.head = fork.to_string();
+    }
+    if let Place::Branch(b) = place
+        && (own || r.branches.contains_key(b))
+    {
+        let mark = r.branches.entry(b.clone()).or_insert(0);
+        if generation >= *mark {
+            *mark = generation;
+            r.branch_heads.insert(b.clone(), fork.to_string());
+            r.members_at_mark
+                .insert(b.clone(), h.shared.iter().map(fp_text).collect());
+        }
     }
     Ok(())
 }
@@ -701,11 +765,87 @@ impl Changes {
     }
 }
 
+/// The grants a save keeps, as 3.0's `prune_grants` does: an expired grant
+/// (or one with an unreadable expiry), and one none of whose scope keys
+/// still has a shared value, is removed with its recipient, `agents`
+/// record and copies, and gets a revocation id; a grant some of whose scope
+/// keys left the shared tier keeps the others, and its record is sealed
+/// again. An expired grant's scope keys whose value this save leaves
+/// unchanged are owed a rotation.
+struct Pruned {
+    meta: Meta4,
+    agents: BTreeMap<String, String>,
+    recipients: Vec<String>,
+    owed: Vec<String>,
+}
+
+fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
+    let id = o.file.vault_id();
+    let now = crate::time::UtcTime::now();
+    let mut p = Pruned {
+        meta: o.meta.clone(),
+        agents: o.file.body.agents.clone(),
+        recipients: o.file.body.recipients.clone(),
+        owed: Vec::new(),
+    };
+    for (name, g) in &o.meta.grants {
+        let expired = crate::time::UtcTime::parse(&g.expires_at).is_none_or(|e| e <= now);
+        let kept: Vec<String> = g
+            .scope
+            .iter()
+            .filter(|k| changes.values.contains_key(*k))
+            .cloned()
+            .collect();
+        let gfp = fp_of(&g.pubkey);
+        if expired || kept.is_empty() {
+            p.meta.grants.remove(name);
+            p.meta.recipients.remove(&g.pubkey);
+            p.agents.remove(&g.pubkey);
+            if let Some(r) = o.header.recipient(&gfp) {
+                let r = r.to_string();
+                p.recipients.retain(|x| *x != r);
+            }
+            p.meta
+                .revoked_grants
+                .entry(g.pubkey.clone())
+                .or_insert_with(|| BTreeSet::from([seal::hex(&seal::os_random::<16>())]));
+            if expired {
+                p.owed.extend(
+                    kept.into_iter()
+                        .filter(|k| o.values.get(k) == changes.values.get(k)),
+                );
+            }
+        } else if kept != g.scope {
+            let mut record = g.clone();
+            record.scope = kept;
+            let to = o.header.recipient(&gfp).expect("a grant is a recipient");
+            let json = serde_json::to_vec(&format::AgentRecord {
+                name: name.clone(),
+                grant: record.clone(),
+            })
+            .map_err(|e| format!("internal error: {e}"))?;
+            let b = seal::binding(
+                FORMAT_DIRECT,
+                &id,
+                &Aud::Private(gfp),
+                None,
+                &Slot::GrantRecord,
+            );
+            p.agents.insert(
+                g.pubkey.clone(),
+                STANDARD.encode(seal::direct_seal(to, &b, &json)?),
+            );
+            p.meta.grants.insert(name.clone(), record);
+        }
+    }
+    Ok(p)
+}
+
 /// Build the next revision of `o` with `changes`, signed by `me`, at
-/// `generation`. Every ciphertext whose value did not change is kept byte
-/// for byte; changed values are sealed again under their audience's current
-/// key; a grant's copy of a changed shared value is sealed again to the
-/// grant alone.
+/// `generation`, and its meta. Every ciphertext whose value did not change
+/// is kept byte for byte; changed values are sealed again under their
+/// audience's current key; a grant's copy of a changed shared value is
+/// sealed again to the grant alone; grants are pruned ([`prune_grants`]).
 #[allow(clippy::too_many_lines)] // one step per kind of ciphertext a secret holds
 fn next_revision(
     o: &Opened,
@@ -713,10 +853,11 @@ fn next_revision(
     changes: &Changes,
     bindings: BTreeMap<String, String>,
     generation: u64,
-) -> Result<Vault4, String> {
+) -> Result<(Vault4, Meta4), String> {
     let id = o.file.vault_id();
     let me_text = fp_text(&me.fp);
     let old = &o.file.body;
+    let pruned = prune_grants(o, changes)?;
     let mut secrets = BTreeMap::new();
     let mut names: BTreeSet<&String> = old.secrets.keys().collect();
     names.extend(changes.schema.keys());
@@ -776,7 +917,7 @@ fn next_revision(
             entry.private.insert(me_text.clone(), blob);
         }
         // A grant's copy follows the shared value.
-        for g in o.meta.grants.values() {
+        for g in pruned.meta.grants.values() {
             if !g.scope.iter().any(|k| k == name) {
                 continue;
             }
@@ -808,7 +949,19 @@ fn next_revision(
             e.revoked_at = Some(at);
         }
     }
+    let now = crate::time::UtcTime::now().format();
+    for k in &pruned.owed {
+        if let Some(e) = schema.get_mut(k) {
+            e.revoked_at = Some(now.clone());
+        }
+    }
 
+    let meta = if pruned.meta == o.meta {
+        old.meta.clone()
+    } else {
+        let json = serde_json::to_vec(&pruned.meta).map_err(|e| format!("internal error: {e}"))?;
+        STANDARD.encode(o.keys[&Aud::Shared].seal(&id, &Slot::Meta, &json))
+    };
     let body = format::Body {
         version: format::VERSION.into(),
         created: old.created.clone(),
@@ -816,18 +969,18 @@ fn next_revision(
         repo: old.repo.clone(),
         vault_id: old.vault_id.clone(),
         generation,
-        recipients: old.recipients.clone(),
+        recipients: pruned.recipients,
         bindings,
         schema,
         policy: old.policy.clone(),
         envelopes: old.envelopes.clone(),
-        agents: old.agents.clone(),
+        agents: pruned.agents,
         secrets,
-        meta: old.meta.clone(),
+        meta,
     };
     let mut next = Vault4 { body, sig: None };
     next.sign(&me.recipient_fp(), &me.seed.signing_key())?;
-    Ok(next)
+    Ok((next, pruned.meta))
 }
 
 /// The checks before anything is published: the new file reads back by the
@@ -897,19 +1050,14 @@ impl Staged {
 
 /// What a publish reads first and compares again under the pin lock
 /// (SPEC.md, Publication and locks, step 1): this machine's records for the
-/// vault id, the target file's bytes, and the branch and commit checked out.
+/// vault id, the target file's bytes, and where the vault is checked out.
+/// The commit checked out is not part of it: no 4.0 trust fact depends on
+/// it (a 4.0 removal applies on every branch, rule 10), and reading it
+/// needs a git process, which never runs under the pin lock.
 struct Token {
     records: Option<PqTrust>,
     file: Option<Vec<u8>>,
-    branch: Option<String>,
-    commit: Option<String>,
-}
-
-fn head_of(path: &Path) -> (Option<String>, Option<String>) {
-    let commit = std::path::absolute(path)
-        .ok()
-        .and_then(|a| crate::git::head_commit(&a));
-    (branch_of(path), commit)
+    place: Place,
 }
 
 fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -923,12 +1071,10 @@ fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn snapshot(path: &Path, vault_id: &str) -> Result<Token, String> {
     let records = pqtrust::read(&path.to_string_lossy(), vault_id)?;
     let file = read_target(path)?;
-    let (branch, commit) = head_of(path);
     Ok(Token {
         records,
         file,
-        branch,
-        commit,
+        place: place_of(path),
     })
 }
 
@@ -952,8 +1098,8 @@ const ATTEMPTS: u32 = 16;
 /// file, and returns its bytes and the step to run under the lock. The file
 /// is then staged next to the target. Under the lock, inside one
 /// [`pqtrust::update`]: the target file must still be the token's (else
-/// nothing is written), and the records, branch and commit must still be
-/// the token's (else start again, at most [`ATTEMPTS`] times). Then
+/// nothing is written), and the records and the branch must still be the
+/// token's (else start again, at most [`ATTEMPTS`] times). Then
 /// `under_lock` judges again and records the acceptance on the records held
 /// there, and only then is the staged file renamed into place; the
 /// trust-file replace and the marker follow. Every refusal comes before the
@@ -994,7 +1140,7 @@ where
                     !txn.is_fresh() && r == **txn
                 }
             };
-            if !same_records || head_of(path) != (token.branch.clone(), token.commit.clone()) {
+            if !same_records || place_of(path) != token.place {
                 return Err(RETRY.into());
             }
             under_lock(txn)?;
@@ -1066,7 +1212,8 @@ pub fn save_with(
             return Err(changed_on_disk(path));
         }
         let records = token.records.as_ref();
-        judge(&o.file, &o.header, me, records, path)?;
+        let place = token.place.clone();
+        judge(&o.file, &o.header, me, records, &place, path)?;
         let generation = o
             .file
             .body
@@ -1077,15 +1224,14 @@ pub fn save_with(
             return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
         }
         let bindings = published_bindings(o, me, records);
-        let next = next_revision(o, me, changes, bindings, generation)?;
-        let bytes = check_publish(&next, &o.meta)?;
+        let (next, meta) = next_revision(o, me, changes, bindings, generation)?;
+        let bytes = check_publish(&next, &meta)?;
         let epochs = epoch_records(&next.body.envelopes, &o.header.shared, &o.groups);
         if let Some(r) = records {
             check_epochs(r, &old_epochs)?;
             check_epochs(r, &epochs)?;
         }
         let fork = next.fork_fingerprint();
-        let branch = token.branch.clone();
         let old_epochs = old_epochs.clone();
         before_lock();
         Ok((bytes, move |txn: &mut pqtrust::Txn| {
@@ -1094,6 +1240,7 @@ pub fn save_with(
                 &o.header,
                 me,
                 (!txn.is_fresh()).then_some(&**txn),
+                &place,
                 path,
             )?;
             check_epochs(txn, &old_epochs)?;
@@ -1101,15 +1248,7 @@ pub fn save_with(
             if generation <= txn.generation {
                 return Err(RETRY.into());
             }
-            accept(
-                txn,
-                me,
-                &o.header,
-                &epochs,
-                generation,
-                branch.as_deref(),
-                &fork,
-            )
+            accept(txn, me, &o.header, &epochs, generation, &place, &fork, true)
         }))
     })
 }
@@ -1147,10 +1286,10 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
                 path.display()
             ));
         }
-        let branch = token.branch.clone();
+        let place = token.place.clone();
         let (h, epochs, fork) = (&h, &epochs, &fork);
         Ok((bytes.clone(), move |txn: &mut pqtrust::Txn| {
-            accept(txn, me, h, epochs, 1, branch.as_deref(), fork)
+            accept(txn, me, h, epochs, 1, &place, fork, true)
         }))
     })?;
     Ok(v)
@@ -1460,7 +1599,7 @@ mod tests {
         let mut c = Changes::of(&o);
         c.values.insert("NEW".into(), Zeroizing::new("n".into()));
         let bindings = v.body.bindings.clone();
-        let next = next_revision(&o, &me, &c, bindings.clone(), 2).unwrap();
+        let (next, _) = next_revision(&o, &me, &c, bindings.clone(), 2).unwrap();
         assert_eq!(next.body.secrets["DB"], v.body.secrets["DB"]);
         assert_eq!(next.body.secrets["MINE"], v.body.secrets["MINE"]);
         assert_eq!(next.body.meta, v.body.meta);
@@ -1475,7 +1614,7 @@ mod tests {
 
         let mut c = Changes::of(&o);
         c.remove("DB");
-        let next = next_revision(&o, &me, &c, bindings, 3).unwrap();
+        let (next, _) = next_revision(&o, &me, &c, bindings, 3).unwrap();
         assert!(!next.body.secrets.contains_key("DB"));
         check_publish(&next, &meta).unwrap();
     }
