@@ -237,6 +237,27 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
+impl FromStr for Fingerprint {
+    type Err = String;
+
+    /// The full form only: `SHA256:` and exactly 43 characters of unpadded
+    /// standard base64 with zero padding bits, so one fingerprint has one
+    /// spelling.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bad = || format!("{s:?} is not a full fingerprint (SHA256: and 43 base64 characters)");
+        let b64 = s.strip_prefix("SHA256:").ok_or_else(bad)?;
+        if b64.len() != 43 {
+            return Err(bad());
+        }
+        let bytes = STANDARD_NO_PAD.decode(b64).map_err(|_| bad())?;
+        let digest: [u8; 32] = bytes.try_into().map_err(|_| bad())?;
+        if STANDARD_NO_PAD.encode(digest) != b64 {
+            return Err(bad());
+        }
+        Ok(Self(digest))
+    }
+}
+
 /// The recipient fingerprint: SHA-256 of [`RECIPIENT_FP_TAG`], a zero byte
 /// and the canonical `age1pq1…` string as age prints it, in UTF-8. Taking a
 /// parsed recipient means only keys age accepts get a fingerprint, and the

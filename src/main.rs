@@ -50,6 +50,10 @@ fn main() {
 fn run() {
     murk_cli::hardening::disable_core_dumps();
     murk_cli::hardening::deny_same_user_inspection();
+    if let Err(e) = murk_cli::pqtrust::check_stop_var() {
+        eprintln!("error {e}");
+        process::exit(2);
+    }
     let cli = Cli::parse();
 
     match cli.command {

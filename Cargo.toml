@@ -116,6 +116,10 @@ python = ["pyo3"]
 # completions, and man pages from the clap model. Off by default so a normal
 # build/release never pulls the doc-gen-only crates.
 doc-gen = ["dep:clap-markdown", "dep:clap_mangen"]
+# Test builds only: `MURK_TEST_STOP_AFTER=<point>` stops a command at a publish
+# point with exit status 86 (SPEC.md, Test hook for interrupted saves). An
+# optimized build with it does not compile.
+test-hooks = []
 
 [dev-dependencies]
 assert_cmd = "2"

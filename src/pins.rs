@@ -1192,6 +1192,11 @@ impl From<LockError> for String {
 }
 
 impl LockError {
+    /// Whether the pin directory or the lock file is not writable.
+    pub(crate) fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// A lock error with no path to blame.
     fn other(message: String) -> Self {
         Self {
@@ -1254,7 +1259,7 @@ fn open_lock(path: &Path) -> Result<PinLock, LockError> {
 }
 
 /// Whether this process may create files in `dir`.
-fn dir_writable(dir: &Path) -> bool {
+pub(crate) fn dir_writable(dir: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1528,7 +1533,7 @@ pub(crate) mod test_hooks {
 /// its target and let whoever controls that target steer the pin. The rename
 /// replaces a directory entry and never follows a link, so a symlink planted
 /// after the check cannot redirect the write either.
-fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
 
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
