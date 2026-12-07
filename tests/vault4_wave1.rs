@@ -273,6 +273,28 @@ fn init_and_trust_record_their_own_decision_under_murk_trusted_signers() {
     );
 }
 
+/// A `MURK_TRUSTED_SIGNERS` value that is not of the variable's form
+/// refuses `murk trust`, as in 3.0, and nothing is recorded.
+#[test]
+fn murk_trust_refuses_an_invalid_murk_trusted_signers() {
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let (key, _) = vault(made);
+    let fresh = TempDir::new().unwrap();
+    let fresh = fresh.path();
+    fs::copy(made.join(VAULT), fresh.join(VAULT)).unwrap();
+    let o = run(
+        fresh,
+        &key,
+        &["trust", "--yes"],
+        &[("MURK_TRUSTED_SIGNERS", "garbage")],
+        "",
+    );
+    assert!(!o.ok, "murk trust accepted an invalid variable");
+    assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
+    assert!(trust_files(fresh).is_empty(), "nothing is recorded");
+}
+
 // ── High 3 and M1: rollback outside git, counter jump, forks ──
 
 #[test]
