@@ -897,7 +897,9 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
         let bytes = check_publish(&next, &o.meta)?;
         let epochs = epoch_records(&next.body.envelopes, &o.header.shared, &o.groups);
         check_epochs(txn, &epochs)?;
-        publish(path, &bytes, false)?;
+        // Every refusal comes before the rename: `accept` only changes the
+        // records in memory, and `update` writes them only when the closure
+        // succeeds, so after the rename only the trust-file replace can fail.
         accept(
             txn,
             me,
@@ -906,7 +908,8 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
             generation,
             branch.as_deref(),
             &next.fork_fingerprint(),
-        )
+        )?;
+        publish(path, &bytes, false)
     })
 }
 
@@ -938,6 +941,7 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
     let branch = branch_of(path);
     let fork = v.fork_fingerprint();
     pqtrust::update(&path.to_string_lossy(), &v.body.vault_id, "trust", |txn| {
+        accept(txn, me, &h, &epochs, 1, branch.as_deref(), &fork)?;
         publish(path, &bytes, true).map_err(|e| {
             if path.exists() {
                 format!(
@@ -947,8 +951,7 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
             } else {
                 e
             }
-        })?;
-        accept(txn, me, &h, &epochs, 1, branch.as_deref(), &fork)
+        })
     })?;
     Ok(v)
 }
