@@ -571,14 +571,7 @@ pub fn trust_path(pin: &Path) -> PathBuf {
 /// whose records were written before `git init`, or by path from a sibling
 /// worktree, keeps them.
 fn files(vault_path: &str) -> Option<Files> {
-    select(&pins::pin_paths(vault_path))
-}
-
-/// The first of the pin `candidates` where the pin or the trust file
-/// exists, else the first. Runs no git command, so a writer that holds the
-/// pin lock selects again with it ([`pins::LOCK_ORDER`]): another writer may
-/// have written the first candidate while it waited.
-fn select(candidates: &[PathBuf]) -> Option<Files> {
+    let candidates = pins::pin_paths(vault_path);
     let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     candidates
         .iter()
@@ -586,6 +579,39 @@ fn select(candidates: &[PathBuf]) -> Option<Files> {
         .or(candidates.first())
         .cloned()
         .map(Files::at)
+}
+
+/// [`files`] again for a writer that now holds the pin lock, `chosen` being
+/// its choice before it: while it waited, `git init` may have changed the
+/// candidates and another writer may have written the first of them. The
+/// candidates are computed from paths and git metadata files alone, with no
+/// git command ([`pins::LOCK_ORDER`]).
+fn files_held(vault_path: &str, chosen: Files) -> Files {
+    files(vault_path).unwrap_or(chosen)
+}
+
+/// The test hook between a writer's choice of trust file and the pin lock:
+/// with `MURK_TEST_PAUSE_BEFORE_LOCK=<dir>` in a test or `test-hooks` build,
+/// the first writer to reach it creates `<dir>/paused` and waits (up to a
+/// minute) for `<dir>/resume`; every other writer goes on.
+fn pause_before_lock() {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(dir) = std::env::var_os("MURK_TEST_PAUSE_BEFORE_LOCK") {
+        let dir = PathBuf::from(dir);
+        let first = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join("paused"))
+            .is_ok();
+        if first {
+            for _ in 0..6000 {
+                if dir.join("resume").exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
 }
 
 /// Where a write puts the records of `vault_path`: always the first pin
@@ -934,12 +960,6 @@ pub fn shares_identity_refused(vault_path: &str, other: &str) -> bool {
     })
 }
 
-/// Whether `vault_path` is a 4.0 path that ignores 3.x retirement records:
-/// its file is 4.0, or its records name its id as 4.0.
-pub fn ignores_retirement(vault_path: &str, id: &str) -> bool {
-    vault_header(Path::new(vault_path)).is_some_and(|(pq, _)| pq) || records_say_pq(vault_path, id)
-}
-
 // ── Reads ──
 
 /// The trust records for the 4.0 vault `vault_id` at `vault_path`.
@@ -1133,17 +1153,15 @@ pub fn update<T>(
         return Err(refusal);
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let candidates = pins::pin_paths(vault_path);
-    let files = select(&candidates).ok_or_else(|| {
+    let files = files(vault_path).ok_or_else(|| {
         write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         )
     })?;
+    pause_before_lock();
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
-    // Select again under the lock: the holder before us may have moved the
-    // records to the first candidate.
-    let o = observe_files(select(&candidates).unwrap_or(files))?;
+    let o = observe_files(files_held(vault_path, files))?;
     let current = judge_pq(vault_path, vault_id, &o)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
@@ -1254,17 +1272,15 @@ pub fn recover(
         return Err(refusal);
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let candidates = pins::pin_paths(vault_path);
-    let files = select(&candidates).ok_or_else(|| {
+    let files = files(vault_path).ok_or_else(|| {
         write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         )
     })?;
+    pause_before_lock();
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
-    // Select again under the lock: the holder before us may have moved the
-    // records to the first candidate.
-    let o = observe_files(select(&candidates).unwrap_or(files))?;
+    let o = observe_files(files_held(vault_path, files))?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
     }
@@ -1329,10 +1345,10 @@ pub fn discard_for_legacy(vault_path: &str, vault_id: &str) -> Result<(), String
         return Err(refusal);
     }
     write_guard(vault_path)?;
-    let candidates = pins::pin_paths(vault_path);
+    pause_before_lock();
     let _lock = pins::lock(vault_path).map_err(|e| lock_refusal(&o.files, e))?;
     let o = Observed {
-        files: select(&candidates).unwrap_or_else(|| o.files.clone()),
+        files: files_held(vault_path, o.files.clone()),
         ..o
     };
     let Some(bytes) = read_opt(&o.files.trust)? else {
@@ -1784,6 +1800,50 @@ mod tests {
                     .contains("missing or cannot be read")
             );
             assert!(vault_header(&link).is_none());
+        });
+    }
+
+    /// A writer that chose its trust file before `git init` and waited for
+    /// the lock chooses again under it: it never overwrites the removal that
+    /// a writer after `git init` recorded at the repository's pin meanwhile.
+    #[test]
+    fn a_writer_that_waited_for_the_lock_keeps_the_records_written_meanwhile() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let barrier = tempfile::tempdir().unwrap();
+            let barrier_path = barrier.path().to_path_buf();
+            unsafe { std::env::set_var("MURK_TEST_PAUSE_BEFORE_LOCK", &barrier_path) };
+            let v = vault.to_string();
+            let writer1 = std::thread::spawn(move || {
+                update(&v, ID, "load", |t| {
+                    t.generation = t.generation.max(2);
+                    Ok(())
+                })
+            });
+            while !barrier_path.join("paused").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(home.join("work"))
+                .output()
+                .unwrap();
+            assert!(git.status.success());
+            update(vault, ID, "load", |t| {
+                t.record_removal(&fp(7), 3);
+                Ok(())
+            })
+            .unwrap();
+            let first = trust_path(&pins::pin_path(vault).unwrap());
+            assert!(read(vault, ID).unwrap().unwrap().is_removed(&fp(7)));
+            std::fs::write(barrier_path.join("resume"), b"").unwrap();
+            let out = writer1.join().unwrap();
+            unsafe { std::env::remove_var("MURK_TEST_PAUSE_BEFORE_LOCK") };
+            out.unwrap();
+            let records = parse(&std::fs::read(&first).unwrap()).unwrap();
+            assert!(records.is_removed(&fp(7)), "the removal survives writer 1");
+            assert_eq!(records.generation, 2, "writer 1's change is on top of it");
+            assert!(read(vault, ID).unwrap().unwrap().is_removed(&fp(7)));
         });
     }
 
