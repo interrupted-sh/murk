@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -811,9 +811,6 @@
+@@ -821,9 +821,6 @@
      let Some(r) = records else {
-         return;
+         return Ok(());
      };
 -    if !matches!(env_pairs(), Ok(None)) {
--        return;
+-        return Ok(());
 -    }
      let known = match place {
          Place::NotARepo => true,

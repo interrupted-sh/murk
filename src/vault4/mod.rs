@@ -742,7 +742,7 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         private,
         warnings,
     };
-    record_load(path, &opened, me, records.as_ref(), &place);
+    record_load(path, &opened, me, records.as_ref(), &place)?;
     Ok(opened)
 }
 
@@ -809,14 +809,20 @@ fn check_groups(
 /// again on the records the lock holder reads, as a save's publish step
 /// does: another process may have recorded a vault since this load read
 /// them, and a transition those records refuse (its signer, a removal, the
-/// rollback mark, a group change) is never recorded. The load itself still
-/// returns what it read.
-fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, place: &Place) {
+/// rollback mark, a group change, an epoch) fails the load with that
+/// refusal, as in 3.0, and nothing is recorded.
+fn record_load(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    records: Option<&PqTrust>,
+    place: &Place,
+) -> Result<(), String> {
     let Some(r) = records else {
-        return;
+        return Ok(());
     };
     if !matches!(env_pairs(), Ok(None)) {
-        return;
+        return Ok(());
     }
     let known = match place {
         Place::NotARepo => true,
@@ -824,7 +830,7 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, 
         Place::Detached => false,
     };
     if !known {
-        return;
+        return Ok(());
     }
     let epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
     let fork = o.file.fork_fingerprint();
@@ -836,20 +842,30 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, 
     if (generation <= r.generation && mark >= generation)
         || pqtrust::write_guard(&path.to_string_lossy()).is_err()
     {
-        return;
+        return Ok(());
     }
+    // A refusal on the fresh records fails the load, as in 3.0; only a
+    // failure to write them is a warning.
+    let mut refused = None;
     let result = pqtrust::update(
         &path.to_string_lossy(),
         &o.file.body.vault_id,
         "load",
         |txn| {
-            if txn.is_fresh() {
-                return Err("the trust records were removed while the vault loaded".into());
+            let verdict = if txn.is_fresh() {
+                Err(format!(
+                    "the trust records of {} were removed while it loaded. Run the command again",
+                    path.display()
+                ))
+            } else {
+                judge_in(&o.file, &o.header, me, Some(&**txn), None, place, path)
+                    .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+                    .and_then(|()| check_epochs(txn, &epochs))
+            };
+            if let Err(e) = verdict {
+                refused = Some(e.clone());
+                return Err(e);
             }
-            judge_in(&o.file, &o.header, me, Some(&**txn), None, place, path)
-                .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
-                .map_err(|e| format!("the trust records changed while the vault loaded: {e}"))?;
-            check_epochs(txn, &epochs)?;
             if generation > txn.generation {
                 record_vault(
                     txn,
@@ -875,9 +891,13 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, 
             }
         },
     );
+    if let Some(e) = refused {
+        return Err(e);
+    }
     if let Err(e) = result {
         eprintln!("warn could not record this load in the trust file: {e}");
     }
+    Ok(())
 }
 
 /// What recording an accepted vault (a current load, `murk trust`) does to

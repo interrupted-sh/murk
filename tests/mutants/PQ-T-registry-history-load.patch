@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -816,8 +816,8 @@
+@@ -826,8 +826,8 @@
      }
      let known = match place {
          Place::NotARepo => true,
@@ -10,4 +10,4 @@
 +        Place::Detached => true,
      };
      if !known {
-         return;
+         return Ok(());
