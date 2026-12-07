@@ -1509,7 +1509,7 @@ Each item is a refusal, a failure or a load that a test must produce. A refusal 
 
 ### Test hook for interrupted saves
 
-Rule 12 needs saves stopped at each publish point, which no outside process can do reliably. Builds with the Cargo feature `test-hooks` read `MURK_TEST_STOP_AFTER=<point>` and exit with status 86 right after that step, without cleanup. The temporary file of an atomic replace is a file in the pin directory with a random name that starts with `.tmp`. The points, in the order a save that removes a key reaches them:
+Rule 12 needs saves stopped at each publish point, which no outside process can do reliably. Builds with the Cargo feature `test-hooks` read `MURK_TEST_STOP_AFTER=<point>` and exit with status 86 right after that step, without cleanup. The temporary file of an atomic replace of the trust file is a file in the pin directory with a random name that starts with `.tmp`; the staged vault of a save is a file of the same kind next to the vault. A stop or a crash before the rename leaves that file behind. murk never reads it and does not delete it (another vault's write may be using the same directory at that moment), and the user may delete it. The points, in the order a save that removes a key reaches them:
 
 - `pending-removal`: after step 1 of rule 12, the trust file with the pending record (a save that removes no key skips it);
 - `before-rename`: the new vault is staged and not yet renamed;
