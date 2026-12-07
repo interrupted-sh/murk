@@ -1,11 +1,11 @@
 ---
 title: Post-quantum exposure
-description: Every murk vault today is encrypted to keys that a future quantum computer could break. What that means and what to do.
+description: A murk vault made without --pq is encrypted to keys that a future quantum computer could break. What that means and what to do.
 sidebar:
   order: 6
 ---
 
-Every murk vault today is encrypted to keys that a future quantum computer could break. The age project says this about its own keys in its [post-quantum warning](https://age-encryption.org/pq-warning). murk uses age for all encryption, so the warning applies to every vault.
+A murk vault made without `murk init --pq` is encrypted to keys that a future quantum computer could break. The age project says this about its own classic keys in its [post-quantum warning](https://age-encryption.org/pq-warning). murk uses age for all encryption, so the warning applies to every such vault.
 
 ## What is exposed
 
@@ -33,11 +33,13 @@ SSH keys have no post-quantum path. An `ssh-ed25519` or `ssh-rsa` recipient stay
 
 Signatures are not exposed in the same way. To forge a vault signature, an attacker needs a working quantum computer at the time they forge it. A copy of the vault recorded today does not help them. murk's Ed25519 signatures are not post-quantum either: from the time such a computer exists, an attacker could forge them.
 
-## What is planned
+## Post-quantum vaults
 
-age 0.13 adds post-quantum keys (`age1pq1…`). murk plans to support post-quantum keys once it adopts this key type. Until then, murk cannot write a vault that is post-quantum.
+age 0.13 adds post-quantum keys (`age1pq1…`). `murk init --pq` makes a new vault that uses only these keys. A vault made without `--pq` stays as it is, with the exposure this page describes.
 
-In a post-quantum vault (`murk init --pq`), a save lists only the signing keys that the saving machine confirmed itself, plus the saver's own key. After a save by a member who did not create the vault, another machine that has not yet recorded a member's signing key can refuse that member's next save, because no member it trusts vouches for the key. To accept that save, run `murk trust` on that machine and check the pair it shows.
+### Signing keys after another member saves
+
+In a post-quantum vault, a save lists only the signing keys that the saving machine confirmed itself, plus the saver's own key. After a save by a member who did not create the vault, another machine that has not yet recorded a member's signing key can refuse that member's next save, because no member it trusts vouches for the key. To accept that save, run `murk trust` on that machine and check the pair it shows.
 
 ## See your exposure
 
