@@ -366,18 +366,19 @@ pub fn open(path: &Path, me: &Member) -> Result<Opened, String> {
     open_checked(path, preflight(path)?, me)
 }
 
-/// Open a vault [`preflight`] read with `me`'s key: judge its signer with
-/// this machine's trust records, decrypt what `me` reads, and record what
-/// the load accepted (when the records can be written; a read never refuses
-/// because it cannot write them).
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
-pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
-    let Preflight {
-        file: v,
-        header: h,
-        records,
-    } = pre;
-    judge_signer(&v, &h, me, records.as_ref(), path)?;
+/// Judge a checked vault for `me` against `records`, this machine's trust
+/// records (`None` on a fresh machine): its signer, `me`'s membership, the
+/// keys this machine recorded as removed, and the branch's rollback mark.
+/// A load runs it on the records it read; a save runs it again on the
+/// records it holds under the pin lock, just before it publishes.
+fn judge(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+    records: Option<&PqTrust>,
+    path: &Path,
+) -> Result<(), String> {
+    judge_signer(v, h, me, records, path)?;
     if !h.lists(&me.fp) {
         return Err(format!(
             "your key ({}) is not a recipient of {}. Ask a member to authorize it with the bundle `murk init --pq` prints",
@@ -414,6 +415,21 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
             ));
         }
     }
+    Ok(())
+}
+
+/// Open a vault [`preflight`] read with `me`'s key: judge its signer with
+/// this machine's trust records, decrypt what `me` reads, and record what
+/// the load accepted (when the records can be written; a read never refuses
+/// because it cannot write them).
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
+    let Preflight {
+        file: v,
+        header: h,
+        records,
+    } = pre;
+    judge(&v, &h, me, records.as_ref(), path)?;
 
     let id = v.vault_id();
     let ident = me.seed.identity();
@@ -845,13 +861,33 @@ fn published_bindings(o: &Opened, me: &Member, r: &PqTrust) -> BTreeMap<String, 
     out
 }
 
-/// Save `changes` to the vault `o` was opened from, as `me`. Under the pin
-/// lock: build and sign the next revision, check it, rename it into place,
-/// then record it in the trust file. The caller holds the vault lock.
+/// Save `changes` to the vault `o` was opened from, as `me`. Everything that
+/// decides whether the save may publish runs inside one [`pqtrust::update`],
+/// under the pin lock, on the records it holds there: the vault at the path
+/// must still be the one `o` was opened from, and its signer, `me`'s
+/// membership, recorded removals, the rollback mark and the epochs are
+/// judged again, so a revoke or acceptance that landed since the load is
+/// seen. Only then is the next revision built, checked, renamed into place,
+/// and recorded in the same trust-file replace. The caller holds the vault
+/// lock.
 pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(), String> {
     let path_str = path.to_string_lossy();
     let branch = branch_of(path);
     pqtrust::update(&path_str, &o.file.body.vault_id, "pq-json", |txn| {
+        let on_disk = std::fs::read(path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|b| format::parse(&b))?;
+        if on_disk.signed_message() != o.file.signed_message() || on_disk.sig != o.file.sig {
+            return Err(format!(
+                "{} changed since murk read it. Nothing was written; run the command again",
+                path.display()
+            ));
+        }
+        let records = (!txn.is_fresh()).then_some(&**txn);
+        judge(&o.file, &o.header, me, records, path)?;
+        let old_epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
+        check_epochs(txn, &old_epochs)?;
+
         let generation = o.file.body.generation.max(txn.generation) + 1;
         if generation > json::MAX_UINT {
             return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
@@ -859,9 +895,9 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
         let bindings = published_bindings(o, me, txn);
         let next = next_revision(o, me, changes, bindings, generation)?;
         let bytes = check_publish(&next, &o.meta)?;
-        publish(path, &bytes, false)?;
         let epochs = epoch_records(&next.body.envelopes, &o.header.shared, &o.groups);
         check_epochs(txn, &epochs)?;
+        publish(path, &bytes, false)?;
         accept(
             txn,
             me,
