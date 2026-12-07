@@ -310,7 +310,7 @@ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
         let (r, s) = format::pair_entry(&json::Path::root().at(var), entry).map_err(|_| {
             format!(
                 "{var}: {} is not a pair entry. A post-quantum vault takes `pq SHA256:<recipient> SHA256:<signer>` (`murk trust --print-key` prints yours)",
-                show(entry)
+                show(&crate::recipients::truncate_pubkey(entry))
             )
         })?;
         if let Some(other) = out.insert(r.to_string(), s.to_string())
@@ -805,8 +805,12 @@ fn check_groups(
 /// on a branch never accepted here, on a machine with no trust records, or
 /// under `MURK_TRUSTED_SIGNERS` records nothing. Skipped too when nothing
 /// would change, and when the records cannot be written (a read never
-/// refuses because it cannot write). It decides nothing: every refusal came
-/// before it.
+/// refuses because it cannot write). Under the pin lock the load is judged
+/// again on the records the lock holder reads, as a save's publish step
+/// does: another process may have recorded a vault since this load read
+/// them, and a transition those records refuse (its signer, a removal, the
+/// rollback mark, a group change) is never recorded. The load itself still
+/// returns what it read.
 fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, place: &Place) {
     let Some(r) = records else {
         return;
@@ -839,6 +843,12 @@ fn record_load(path: &Path, o: &Opened, me: &Member, records: Option<&PqTrust>, 
         &o.file.body.vault_id,
         "load",
         |txn| {
+            if txn.is_fresh() {
+                return Err("the trust records were removed while the vault loaded".into());
+            }
+            judge_in(&o.file, &o.header, me, Some(&**txn), None, place, path)
+                .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+                .map_err(|e| format!("the trust records changed while the vault loaded: {e}"))?;
             check_epochs(txn, &epochs)?;
             if generation > txn.generation {
                 record_vault(
@@ -1726,6 +1736,7 @@ pub fn save_with(
         if let Some(r) = records {
             check_epochs(r, &old_epochs)?;
             check_epochs(r, &epochs)?;
+            check_groups(r, &o.meta.groups, &o.header, path)?;
         }
         // What the save records must hold against the snapshot too, so a
         // refusal (a pair pinned otherwise, say) comes before anything is
@@ -1746,6 +1757,9 @@ pub fn save_with(
                 &place,
                 path,
             )?;
+            if !txn.is_fresh() {
+                check_groups(txn, &o.meta.groups, &o.header, path)?;
+            }
             check_epochs(txn, &old_epochs)?;
             check_epochs(txn, &epochs)?;
             if generation <= txn.generation {
