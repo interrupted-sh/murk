@@ -18,6 +18,11 @@ const RESTORE_INPUT_LIMIT: usize = 4096;
 /// tell (unparseable vault, or a key with no comparable pubkey). Drives only a
 /// best-effort sanity warning — never gates the restore.
 pub(crate) fn restored_key_is_recipient(secret_key: &str, vault_contents: &str) -> Option<bool> {
+    if let Ok(seed) = murk_cli::pq::MemberSeed::from_identity_str(secret_key) {
+        let vault = murk_cli::vault4::format::parse(vault_contents.as_bytes()).ok()?;
+        let pubkey = seed.recipient().to_string();
+        return Some(vault.body.recipients.contains(&pubkey));
+    }
     let vault = vault::parse(vault_contents).ok()?;
     let identity = murk_cli::crypto::parse_identity(secret_key).ok()?;
     let pubkey = identity.pubkey_string().ok()?;
@@ -63,8 +68,9 @@ pub(crate) fn cmd_restore(vault: &str) {
         die(&"recovery phrase is required", 1);
     }
 
-    // `die` exits without running destructors, so wipe the phrase first.
-    let key = recovery::recover(&phrase);
+    // `die` exits without running destructors, so wipe the phrase first. A
+    // phrase marked `pq` restores a post-quantum key, any other a legacy one.
+    let key = recovery::recover_any(&phrase);
     drop(phrase);
     let key = try_or_die(key);
 
@@ -92,6 +98,12 @@ pub(crate) fn cmd_recover() {
     // `die` exits without running destructors, so the key and identity are
     // dropped (and wiped) before any exit.
     let phrase = match murk_cli::crypto::parse_identity(secret_key.expose_secret()) {
+        // A post-quantum key gets its `pq` phrase.
+        Err(_)
+            if murk_cli::pq::MemberSeed::from_identity_str(secret_key.expose_secret()).is_ok() =>
+        {
+            recovery::phrase_from_key(secret_key.expose_secret()).map_err(|e| e.to_string())
+        }
         Err(e) => Err(e.to_string()),
         Ok(MurkIdentity::Ssh { .. }) => Err(
             "recovery phrases are for age keys only. SSH keys are managed by your SSH agent — back up ~/.ssh instead".into(),
