@@ -106,13 +106,17 @@ impl MemberSeed {
         &self.0
     }
 
-    /// The `AGE-SECRET-KEY-PQ-1…` string of this seed.
+    /// The `AGE-SECRET-KEY-PQ-1…` string of this seed, written uppercase
+    /// straight into a buffer sized up front and wiped on drop, so no
+    /// lowercase copy or reallocated remnant remains.
     pub fn identity_string(&self) -> Zeroizing<String> {
-        let encoded = Zeroizing::new(
-            bech32::encode::<bech32::Bech32>(IDENTITY_HRP, self.as_bytes())
-                .expect("a 32-byte payload is within the Bech32 length limit"),
-        );
-        Zeroizing::new(encoded.to_ascii_uppercase())
+        const LIMIT: &str = "a 32-byte payload is within the Bech32 length limit";
+        let len =
+            bech32::encoded_length::<bech32::Bech32>(IDENTITY_HRP, self.as_bytes()).expect(LIMIT);
+        let mut key = Zeroizing::new(String::with_capacity(len));
+        bech32::encode_upper_to_fmt::<bech32::Bech32, _>(&mut *key, IDENTITY_HRP, self.as_bytes())
+            .expect(LIMIT);
+        key
     }
 
     /// The age post-quantum identity of this seed.

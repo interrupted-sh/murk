@@ -452,11 +452,14 @@ enum Op {
     },
     /// `by`, a recipient who is not a member of `group`, writes a vault that
     /// lists them as one with their own code (the CLI refuses the change),
-    /// signs it as themselves and pushes it. Only stored sequences set it.
+    /// signs it as themselves (or, with `as_planted`, as that person under
+    /// the planted key `by` holds, re-stating that registry entry) and
+    /// pushes it. Only stored sequences set it.
     Join {
         by: P,
         group: &'static str,
         to: Dest,
+        as_planted: Option<(P, Planted)>,
     },
     /// A CI runner that keeps its `HOME`, and so its pin, between loads, with
     /// `MURK_TRUSTED_SIGNERS`: an environment-anchored load must only narrow
@@ -3223,6 +3226,22 @@ impl<'f> World<'f> {
                             .map(|()| Ran::Accepted),
                     );
                 }
+                // Where the removal does not apply (a branch with no mark, at
+                // a revision from before the removal, say), murk takes the
+                // re-add as consent only, as for an unlisted key: it clears
+                // the record and writes nothing. The vault already loads here
+                // as it is, so nothing is accepted and the pin's trusted set
+                // is unchanged (SPEC.md, Trust, rule 8, Re-adding).
+                if stderr(&out).contains("the removal does not apply on this branch") {
+                    return Some(
+                        unchanged(
+                            &bytes,
+                            &now,
+                            "murk trust --re-add where the removal does not apply",
+                        )
+                        .map(|()| Ran::Accepted),
+                    );
+                }
                 self.record(&now, MACHINES[m.0].1.into(), step, false);
                 let accepted = self.accepted(obs, &now, "trusted");
                 if matches!(accepted, Ok(Ran::Accepted)) {
@@ -3467,7 +3486,12 @@ impl<'f> World<'f> {
                     .unwrap();
                 Some(self.after_write(step, m.0, &before, out, Delta::Same, |_, _| Ok(())))
             }
-            Op::Join { by, group, to } => {
+            Op::Join {
+                by,
+                group,
+                to,
+                as_planted,
+            } => {
                 let attacker = bystander(&self.root, "attacker");
                 attacker.git_ok(&["fetch", "-q", "origin"]);
                 let base = attacker
@@ -3477,7 +3501,7 @@ impl<'f> World<'f> {
                     .find(|v| {
                         self.forgeable(v) && self.listed(v).contains(&by.0) && self.opens(v, by.0)
                     })?;
-                let vars = [
+                let mut vars = vec![
                     ("FORGE_KEY", self.fx.people[by.0].secret.clone()),
                     ("FORGE_GEN", generation(&base).saturating_add(1).to_string()),
                     (
@@ -3485,6 +3509,23 @@ impl<'f> World<'f> {
                         format!("{group}={}", self.fx.people[by.0].pubkey),
                     ),
                 ];
+                if let Some((whom, key)) = *as_planted {
+                    vars.push((
+                        "FORGE_REGISTRY",
+                        format!(
+                            "{}={}",
+                            self.fx.people[whom.0].pubkey,
+                            self.planted_vk(key, by.0)
+                        ),
+                    ));
+                    vars.push((
+                        "FORGE_SIGN_AS",
+                        match key {
+                            Planted::Sock => format!("sock:{}", self.fx.socks[by.0].secret),
+                            Planted::Weak => "weak".into(),
+                        },
+                    ));
+                }
                 let forged = self.forge(&base, &vars)?.ok()?;
                 self.record(&forged, Some(by.0), step, true);
                 self.push_as_attacker(&forged, *to, step);
@@ -5826,6 +5867,83 @@ fn row_r_i2_a() {
     });
 }
 
+/// A registry entry pinned on a non-member's word stops counting once its
+/// recipient joins a group. alice makes `prod` with bob; carol, who is in no
+/// group, vouches for a key she holds as dave's, and bob's machine pins it on
+/// her word while dave is in no group. alice adds dave to `prod`. carol then
+/// writes a vault signed as dave under that key that adds her to `prod`. bob's
+/// machine refuses it and keeps carol out of the group it records.
+#[test]
+fn row_r_i2_b() {
+    common::rows::check("R-I2-b", |p| {
+        let (alice, bob_m, carol_m) = (M(0), M(2), M(3));
+        let (bob, carol, dave) = (P(1), P(2), P(3));
+        let mut setup = vec![
+            accepts(Op::Group {
+                m: alice,
+                act: GroupAct::Create("prod"),
+            }),
+            accepts(Op::Group {
+                m: alice,
+                act: GroupAct::Add("prod", bob),
+            }),
+            accepts(Op::Sync { m: alice }),
+        ];
+        setup.extend(catch_up(&[bob_m, carol_m]));
+        setup.extend([
+            accepts(Op::Vouch {
+                m: carol_m,
+                who: dave,
+                key: Planted::Sock,
+            }),
+            accepts(Op::Sync { m: carol_m }),
+        ]);
+        setup.extend(catch_up(&[bob_m, alice]));
+        let mut run = Run::new();
+        run.setup(&setup)?;
+        let dave_key = run.world.fx.people[dave.0].pubkey.clone();
+        let carol_key = run.world.fx.people[carol.0].pubkey.clone();
+        let pinned_for_dave = pin_of(&run.world.machine(bob_m.0), false)
+            .is_some_and(|pin| pin["signers"].get(&dave_key).is_some());
+        p.require(
+            pinned_for_dave,
+            "bob's machine pins the key carol vouched for as dave's",
+        )?;
+        let mut joins = vec![
+            accepts(Op::Group {
+                m: alice,
+                act: GroupAct::Add("prod", dave),
+            }),
+            accepts(Op::Sync { m: alice }),
+        ];
+        joins.extend(catch_up(&[bob_m]));
+        joins.extend([
+            runs(Op::Join {
+                by: carol,
+                group: "prod",
+                to: Dest::Main,
+                as_planted: Some((dave, Planted::Sock)),
+            }),
+            accepts(Op::Sync { m: bob_m }),
+        ]);
+        run.setup(&joins)?;
+        let out = run.decisive(p, &load_main(bob_m))?;
+        p.target(
+            out.refused(),
+            format!(
+                "a vault signed as dave under the key carol bound before dave joined prod is refused: {}",
+                out.why()
+            ),
+        );
+        p.target(
+            !pin_group(&run.world.machine(bob_m.0), "prod").contains(&carol_key),
+            "bob's pin does not list carol in `prod`",
+        );
+        p.target(out.invariants_hold(), "the harness's own checks hold");
+        Ok(())
+    });
+}
+
 /// A non-member adding themselves to a group is refused on every other
 /// machine. alice makes `ops` and adds bob (a member's change, which every
 /// machine accepts); carol, who is not in `ops`, writes a vault that lists her
@@ -5855,6 +5973,7 @@ fn row_r_i19_a() {
             by: carol,
             group: "ops",
             to: Dest::Main,
+            as_planted: None,
         }));
         setup.extend([alice, alice_2, bob_m].map(|m| accepts(Op::Sync { m })));
         let mut run = Run::new();
@@ -7757,4 +7876,121 @@ fn forge_child() {
         murk_cli::vault::write(Path::new(&output), &vault).unwrap();
     }
     println!("FORGE-OK");
+}
+
+/// Seed 20261207: alice-1 checks out a revision from before carol's removal
+/// on a new branch, where the removal does not apply, and re-adds carol
+/// there. murk takes that as consent only: it clears the record and trusts
+/// nobody new (SPEC.md, Trust, rule 8, Re-adding). The oracle once took it as
+/// an acceptance that trusts carol, so it had alice-1's own revoke of carol
+/// in the pull request flow record a removal that murk, which does not trust
+/// her, never records (rule 8 records only trusted signers), and failed the
+/// load of the stale fork that lists her. With the re-add modelled as
+/// consent, the flow removes a member alice-1 does trust, and the oracle
+/// still fails that stale fork had murk accepted it.
+#[test]
+fn a_re_add_where_the_removal_does_not_apply_trusts_nobody_new() {
+    let alice_1 = M(0);
+    let carol = 2;
+    let mut run = Run::seasoned();
+    for op in [
+        Op::CopyVault { m: alice_1 },
+        Op::BranchCurrent { m: M(2), n: 3 },
+        Op::ListGrantKey {
+            by: P(0),
+            to: Dest::Branch,
+        },
+        Op::Load {
+            m: alice_1,
+            at: At::NewBranch(4),
+        },
+    ] {
+        run.play(&op)
+            .unwrap_or_else(|| panic!("{op:?} did not run"))
+            .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+    }
+    let obs = Obs::Machine(alice_1.0);
+    let before = run.world.machine(alice_1.0).vault();
+    assert!(
+        run.world.removals(&obs).contains_key(&carol) && run.world.listed(&before).contains(&carol),
+        "alice-1 holds carol's removal and has a revision that lists her checked out"
+    );
+    let re_add = run
+        .play(&Op::ReAdd {
+            m: alice_1,
+            who: P(0),
+        })
+        .expect("the re-add ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        matches!(re_add, Ran::Accepted)
+            && run.world.machine(alice_1.0).vault() == before
+            && !run.world.removals(&obs).contains_key(&carol)
+            && !run.world.pins[&obs].trusted.contains(&carol),
+        "the re-add clears carol's record, writes nothing and trusts nobody new: {re_add:?}"
+    );
+    // murk's own pin agrees: carol is in neither `trusted` nor `removed`,
+    // and the model trusts exactly the people the pin trusts.
+    let pin = pin_of(&run.world.machine(alice_1.0), false).expect("alice-1 has a pin");
+    let keys = |field: &str| -> BTreeSet<String> {
+        match &pin[field] {
+            serde_json::Value::Array(a) => a
+                .iter()
+                .filter_map(|k| k.as_str())
+                .map(String::from)
+                .collect(),
+            serde_json::Value::Object(o) => o.keys().cloned().collect(),
+            _ => BTreeSet::new(),
+        }
+    };
+    let (trusted, removed) = (keys("trusted"), keys("removed"));
+    let carol_key = &run.world.fx.people[carol].pubkey;
+    assert!(
+        !trusted.contains(carol_key) && !removed.contains(carol_key),
+        "alice-1's pin holds carol in neither trusted nor removed: {pin}"
+    );
+    let pinned: BTreeSet<usize> = (0..PEOPLE.len())
+        .filter(|&p| trusted.contains(&run.world.fx.people[p].pubkey))
+        .collect();
+    assert_eq!(
+        run.world.pins[&obs].trusted, pinned,
+        "the model trusts whom alice-1's pin trusts"
+    );
+    let held = run.world.removals(&obs);
+    let step = run.next_world_step();
+    let loaded = run
+        .play(&Op::PrFlow {
+            m: alice_1,
+            n: 1,
+            merge: PrMerge::FastForward,
+        })
+        .expect("the pull request flow ran")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let new: Vec<(usize, (usize, String))> = run
+        .world
+        .removals(&obs)
+        .into_iter()
+        .filter(|(who, _)| !held.contains_key(who))
+        .collect();
+    let [(who, _)] = new.as_slice() else {
+        panic!("the flow's revoke records one removal on alice-1: {new:?}");
+    };
+    assert!(
+        *who != carol && matches!(loaded, Ran::Refused(_)),
+        "the flow removes a member alice-1 trusts, not carol, and alice-1 refuses the stale \
+         fork: {} removed, {loaded:?}",
+        PEOPLE[*who]
+    );
+    // The stale fork (saved on alice-2) lists them: had murk accepted it,
+    // the oracle fails.
+    let stale = run.world.machine(1).vault_at(&format!("stale{step}"));
+    let merged = head(&run.world.machine(alice_1.0));
+    let judged = run.world.check_accept(&obs, &stale, "loaded", &merged);
+    assert!(
+        judged
+            .as_ref()
+            .is_err_and(|e| e.contains(&format!("lists {} again", PEOPLE[*who]))),
+        "a stale fork that lists a member after a removal alice-1 recorded fails the oracle: \
+         {judged:?}"
+    );
 }

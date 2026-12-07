@@ -174,7 +174,7 @@ A load also refuses a `generation` more than 1,000,000 above this machine's over
 
 ### Version
 
-The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other major is rejected on load. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
+The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other version is rejected on load: one of that shape with a major above 3 (e.g. `4.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
 
 Major 3 means the MAC (`blake3v8:`) and the signature (signed view 2) cover the header identity fields. Major 2 is the format of murk 0.13 and older ([B1](#b1-format-2x-vaults)).
 
@@ -452,7 +452,7 @@ A vault without both `vault_id` and `generation` (written by murk 0.13 or older)
    - **History.** A load on a branch never accepted here, or on a detached HEAD, is history and never adds trust (see [Current and history loads](#current-and-history-loads)).
    - **Marks are per branch.** Every worktree of a repository shares one pin, but the marks are per branch. One worktree's save gives only its own branch a mark. A load never gives a branch its first mark, and a merge (git or the driver) does not either. So after a change is merged into a branch, that branch has no mark on this machine until this machine saves there (any write counts, not only a merge result).
    - **Branch names.** Where git's `core.ignorecase` is true, murk maps a branch name that HEAD spells in another case (`git checkout Main` for `main`) to the branch as stored, so its marks apply. In a repository on git's reftable ref backend, HEAD on disk is a stub, so murk asks git (`git symbolic-ref`) for the current branch, and per-branch marks work the same.
-7. **Groups.** A change to a group's membership must be signed by a member of that group as pinned (a new group by one of its members). Removing a member who left the vault entirely is exempt, because `circle revoke` does that for any recipient. The sidecar keeps the members of each group that an accepted vault deleted (`deleted_groups`). A vault that creates such a group again is judged as a change from those members: only one of them may create it, unless none of them is still a recipient.
+7. **Groups.** A change to a group's membership must be signed by a member of that group as pinned (a new group by one of its members). Removing a member who left the vault entirely is exempt, because `circle revoke` does that for any recipient. The sidecar keeps the members of each group that an accepted vault deleted (`deleted_groups`). A vault that creates such a group again is judged as a change from those members: only one of them may create it, unless none of them is still a recipient. A signature counts as a member's only under a key that counts for them (see [Registry entries](#registry-entries)).
 8. **Removal.** When this machine accepts a vault that removes a key from the trusted signers, the pin records the key in `removed` with that vault's generation, the branch the removal was made or accepted on in `removed_on`, and a commit in `removed_at_commit`.
    - **Recorded commit.** For a removal this machine makes (its own save), the commit is the one checked out when it saves, whether or not the removal is committed yet. Every commit at or before it existed before the removal. For a removal it accepts from another signer, the commit is the one checked out only when the vault file is exactly as committed there. Otherwise no commit is recorded.
    - **A vault the key signed.** From then on a vault signed by the key is refused on every branch, on a detached HEAD and outside git, in `MURK_TRUSTED_SIGNERS` mode too. There is one exception. It covers a vault the key signed, checked out on a branch the removal has not reached, at the recorded commit or an ancestor of it, with the vault file exactly as committed there. Its `generation` must also be at or below the one the key was removed at. Both the commit condition and the generation condition are needed.
@@ -529,11 +529,44 @@ When the trust came from `MURK_TRUSTED_SIGNERS`, the pin's `trusted`, `groups`, 
 
 ### Registry entries
 
-A registry entry is believed only from a vault signed by an already-trusted signer (whose own key matched), or one the user confirmed with `murk trust`. A pinned key is never replaced. An entry for a member of a group (as pinned, or in the vault) is believed only from a member of that group. Binding a key to someone's name lets the signer speak as them, so it must not reach a group the signer could not change itself.
+A registry entry is believed only from a vault signed by an already-trusted signer (whose own key matched), or one the user confirmed with `murk trust`. A pinned key is never replaced. An entry pinned on another signer's word counts only while that signer may vouch for its recipient, by the rule in *The vouching rule* below, which also applies to every entry already pinned. Binding a key to someone's name lets the signer speak as them, so it must not reach further than the signer could reach itself, and must not outlast the signer's own standing.
 
 A save signs the registry it writes, so on a machine with a pin it writes only the keys this machine confirmed (plus the writer's own). It never writes an entry the loaded file claimed that this machine did not confirm, and never one this machine pinned on another signer's word. A teammate's key therefore reaches every machine through the next write by anyone who confirmed it. When no pin file exists at save time (for example with no home directory, or under `MURK_NO_SIGNER_PIN` before this machine wrote a pin), the loaded entries are carried forward. On a machine with no pin yet, a load under `MURK_TRUSTED_SIGNERS` writes a pin with no `signers`, so the next save there writes only the writer's own entry.
 
-**Registry entries depend on whoever added them.** When the pin takes a verifying key for a recipient from the registry of a vault signed by someone else, it records that signer in `added_by`. The entry counts only while that signer is trusted. When an accepted vault removes the signer, every entry they added is dropped, and is not pinned again from that same vault. The recipient's next signed write is then refused as unconfirmed until `murk trust` confirms the key. A save never writes an entry this machine holds on another signer's word. Otherwise the save would vouch for it under the writer's name, and other machines would keep it after the adder is removed.
+**Registry entries depend on whoever added them.** When the pin takes a verifying key for a recipient from the registry of a vault signed by someone else, it records that signer in `added_by`. A save never writes an entry this machine holds on another signer's word. Otherwise the save would vouch for it under the writer's name, and other machines would keep it after the adder is removed.
+
+**The vouching rule.** An entry for recipient R counts when it has no `added_by` (it was independently confirmed, see below), or when its adder:
+
+- is trusted here and not recorded as removed,
+- has a key that counts by this same rule (an ssh-ed25519 adder's key is its own recipient string), and
+- is a member of every group that holds R: R's pinned groups, the groups of the vault being accepted, and each group an accepted vault deleted while R was in it (the sidecar's `deleted_groups`, with its members at deletion).
+
+murk works the rule out from the confirmed entries outward, so a chain of vouches counts only back to a confirmed key, and entries that vouch only for each other never count. The rule applies when a key is read (`TrustPin::pinned_key`: every load, `murk trust`, a merge, `murk diff`, a grant's anchor) and when a vault is recorded.
+
+The rule asks for membership of the groups as pinned and of the vault's groups, not for membership before the change. So when one vault adds both the adder and the recipient to a group, the entry stays. That is safe: from that vault on, the adder is a member of the group, so the entry lets them speak as no one in a group they could not change themselves.
+
+**Dropped entries.** When this machine records a vault (a load, `murk trust`, including `--re-add`, or its own save), it judges every entry by the rule, with the groups as pinned before and the vault's groups when the vault replaces them, and drops each entry that fails. So an entry goes:
+
+- when its adder is removed,
+- when its recipient joins a group the adder is not in, or the adder leaves a group the recipient is in,
+- when a group the recipient is in is deleted and the adder was not in it, and
+- when the entry of its adder goes, transitively.
+
+A dropped entry stays dropped: it does not count again when its adder is trusted again, joins the group, or is re-added. The vault that drops it never pins the same key for the recipient again, even when that vault's signer may vouch for the recipient: a vouch for that key takes effect from a later vault. So the recipient's next signed write is refused as unconfirmed until one of these happens:
+
+- `murk trust` confirms the key after its fingerprint is checked with the recipient, or
+- a later vault carries the key, signed by someone who may vouch for the recipient. A save writes only keys its machine confirmed, so in practice this is a group member who confirmed the key.
+
+`murk trust` pins the signer's key as confirmed even when the vault it accepts drops the signer's entry for that same key. An independently confirmed entry is never dropped this way.
+
+**Deleted groups.** The sidecar keeps a deleted group's members for as long as the record exists, and the record goes only when an accepted vault holds a group of that name again. Until then, an entry for a former member counts only from another former member of that group. A former member whose key this machine holds on a non-member's word therefore stays refused as unconfirmed until `murk trust`, or a vouch by a former member. This is needed because rule 7 lets a vault signed as a former member re-create the group, so a key a non-member bound to that name would let the non-member re-create it with themselves in it. It applies to fresh pins and to pins upgraded from 0.15.3 or 0.15.4, which kept the same records.
+
+Where nothing is recorded, the rule applies when the key is read:
+
+- **A merge** writes no pin. Each side is judged with the entries this pin believes, under the common ancestor's groups when the ancestor is an authority, and the ancestor with the entries this pin believes. So an entry the pin does not believe never makes a side or an ancestor count (see [Keyed merge](#keyed-merge)). `murk diff` judges a revision the same way.
+- **`MURK_TRUSTED_SIGNERS`** gives each signer's key itself: a signer's key comes only from the variable, and the pin is used only to tell a forgery (a key other than the one pinned for a signer the variable does not name) from an untrusted signer. Such a load leaves the pin unchanged, so it drops nothing.
+- **A pin written before this rule** may hold an entry that breaks it. That entry does not count, and the next vault recorded here drops it.
+- **A grant's anchor** holds the keys that counted when the grant was minted (see [The key file and its anchor](#the-key-file-and-its-anchor)). A member whose entry does not count is left out of the anchor.
 
 An entry with no `added_by` was **independently confirmed**. It is the signer's own key in a vault the user accepted with `murk trust` after its fingerprint was shown, or this machine's own key (its own save or `murk init`). `murk trust` confirms only the signer's key. It shows every recipient, but it pins the other recipients' registry entries on the signer's word, with the signer in `added_by`, so they are dropped if that signer is removed.
 
@@ -595,6 +628,7 @@ These rules apply to the sidecar:
 - **Divergence.** When the overlay restores a key that the pin file no longer records as removed, murk keeps it removed and warns once: "the trust pin for P no longer records K as removed, but the copy of this release does. An older murk component (0.15.2 or earlier) under this HOME probably accepted a vault that lists them". The warning names the components to look for and `murk trust --re-add`. The next pin write mirrors the record back into the pin file. The recovery when the re-add was not deliberate (restore, `murk trust`, rotate) is in [Upgrading from murk 0.15](https://murk.interrupted.sh/guides/upgrading/#when-murk-says-the-pin-no-longer-records-a-removal).
 - **Another vault.** A sidecar whose `vault_id` differs from the pin's is ignored, with a warning, and the next write replaces it.
 - **No pin file.** A sidecar whose pin file is missing applies when it holds any record (removals, revocation ids, re-admissions, sightings, deleted groups, retired paths or members at a mark) and the vault at the path has the sidecar's `vault_id`. It then counts as a pin with those records and no trust decision, so a load still needs `murk trust`. So deleting a corrupt pin file, as its error says, keeps the sidecar's records.
+- **Lost sidecar.** murk cannot tell a missing sidecar from a pin written before sidecars existed, so a pin with no sidecar loads with no warning. Its `deleted_groups`, `revoked_grants_seen` and the other sidecar records are then gone, and rules 7 and 10 judge without them. The removal records stay, because the pin file holds them too. Losing both files resets this machine's trust for the vault: a load checked against the pin needs `murk trust`. A missing pin alone does not stop a load under `MURK_TRUSTED_SIGNERS` or a grant load. A grant load reads no pin. A load under the variable still reads a pin and sidecar that exist, so a corrupt pin is an error and a surviving removal record still applies (rule 8). "Losing the trust files" in [THREAT_MODEL.md](THREAT_MODEL.md#vault-signatures) says how to keep and restore them.
 
 ### Publication and locks
 
@@ -727,7 +761,7 @@ A grant cannot check the MAC, so it trusts a vault only by its signature. The si
 AGE-SECRET-KEY-1…
 ```
 
-The lines list this machine's pinned trusted signers for the vault plus the minting key. Grant keys are never among them. age ignores `#` lines, so the file is still a valid age identity file. Re-minting or renewing the grant rewrites the lines, the expiry included. `MURK_TRUSTED_SIGNERS` adds to the anchor. A `murk-grant-id` or `murk-grant-expires` line that is empty, unparseable or repeated is refused, never ignored.
+The lines list this machine's pinned trusted signers for the vault plus the minting key. Grant keys are never among them. age ignores `#` lines, so the file is still a valid age identity file. Re-minting or renewing the grant rewrites the lines, the expiry included. Each age signer's line carries the key the pin believes for them when the grant is minted ([Registry entries](#registry-entries)). A member whose entry does not count then is left out until `murk trust` confirms their key and the grant is renewed. A line is never updated afterwards: an entry that stops counting later stays in the key file until the grant is renewed. A grant load does not judge groups, so such a line lets its adder sign only what the adder's own line already lets them sign. `MURK_TRUSTED_SIGNERS` adds to the anchor. A `murk-grant-id` or `murk-grant-expires` line that is empty, unparseable or repeated is refused, never ignored.
 
 murk's own slot for a grant's key file is `~/.config/murk/agent-keys/<vault-hash>-NAME`. The file is always owner-only (`0600`).
 

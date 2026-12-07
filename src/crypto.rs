@@ -351,7 +351,7 @@ fn fold_bech32_case(key: &str, upper: bool) -> Option<Zeroizing<String>> {
 }
 
 /// Parse an age X25519 secret key (`AGE-SECRET-KEY-1…`), in either case.
-fn parse_age_identity(key: &str) -> Option<age::x25519::Identity> {
+pub(crate) fn parse_age_identity(key: &str) -> Option<age::x25519::Identity> {
     match fold_bech32_case(key, true) {
         Some(upper) => upper.parse().ok(),
         None => key.parse().ok(),
