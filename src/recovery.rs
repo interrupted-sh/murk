@@ -24,6 +24,9 @@ impl std::fmt::Display for RecoveryError {
 /// age uses lowercase internally, then uppercases the full string for display.
 const AGE_SECRET_KEY_HRP: Hrp = Hrp::parse_unchecked("age-secret-key-");
 
+/// The Bech32 human-readable prefix for age post-quantum secret keys.
+const PQ_IDENTITY_HRP: Hrp = Hrp::parse_unchecked("age-secret-key-pq-");
+
 /// Generate a new age keypair and return the BIP39 24-word mnemonic,
 /// secret key string, and public key string.
 ///
@@ -51,6 +54,10 @@ pub fn generate() -> Result<(Zeroizing<String>, Zeroizing<String>, String), Reco
 
 /// Re-derive the BIP39 24-word mnemonic from an existing MURK_KEY.
 /// Decodes the Bech32 key back to raw bytes, then encodes as a mnemonic.
+/// A post-quantum key (`AGE-SECRET-KEY-PQ-1…`) gives the marked phrase
+/// (see [`recover_any`]). Both kinds are read in any letter case, as murk
+/// reads MURK_KEY; any other Bech32 string (a recipient, for example) is an
+/// error.
 ///
 /// Plugin identities (`AGE-PLUGIN-*`) have no recovery phrase because BIP39
 /// words encode the raw 32 key bytes and hardware-backed keys never leave
@@ -69,22 +76,102 @@ pub fn phrase_from_key(secret_key: &str) -> Result<Zeroizing<String>, RecoveryEr
 
     // age keys are uppercase; bech32 decoding requires lowercase.
     let lowercase = Zeroizing::new(trimmed.to_lowercase());
-    let (_, key_bytes) =
+    let (hrp, decoded) =
         bech32::decode(&lowercase).map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
-    let key_bytes = Zeroizing::new(key_bytes);
-    let mnemonic = bip39::Mnemonic::from_entropy(&key_bytes)
+    // Only the prefix is used here; each branch takes its bytes from age.
+    drop(Zeroizing::new(decoded));
+
+    // A post-quantum key gets the marked phrase: its 24 words alone would
+    // restore a legacy X25519 key. age parses only the uppercase spelling.
+    if hrp == PQ_IDENTITY_HRP {
+        let upper = Zeroizing::new(lowercase.to_ascii_uppercase());
+        let seed = crate::pq::MemberSeed::from_identity_str(&upper)
+            .map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
+        return pq_phrase(&seed);
+    }
+    if hrp != AGE_SECRET_KEY_HRP {
+        return Err(RecoveryError::InvalidKey(format!(
+            "not an age secret key (prefix `{}`)",
+            hrp.as_str()
+        )));
+    }
+
+    // Take the bytes only from a key age's X25519 parser accepts: it requires
+    // exactly 32 bytes, where BIP39 would also encode 16 to 28.
+    let upper = Zeroizing::new(lowercase.to_ascii_uppercase());
+    let identity = upper
+        .parse::<age::x25519::Identity>()
+        .map_err(|e| RecoveryError::InvalidKey(e.to_string()))?;
+    let key_bytes = crate::crypto::age_secret_bytes(&identity)
+        .ok_or_else(|| RecoveryError::InvalidKey("unreadable age secret key".into()))?;
+    let mnemonic = bip39::Mnemonic::from_entropy(key_bytes.as_slice())
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
     Ok(Zeroizing::new(mnemonic.to_string()))
 }
 
 /// Recover an age secret key from a BIP39 24-word mnemonic phrase.
 /// Returns the same MURK_KEY that was originally generated.
+///
+/// Legacy X25519 keys only: a phrase with the [`PQ_MARKER`] fails here, as
+/// it always has. [`recover_any`] reads both kinds.
 pub fn recover(phrase: &str) -> Result<Zeroizing<String>, RecoveryError> {
     let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase)
         .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
 
     let entropy = Zeroizing::new(mnemonic.to_entropy());
     bytes_to_age_key(&entropy)
+}
+
+/// The word that marks a post-quantum recovery phrase. It is not a BIP39
+/// English word (those have at least three letters), so no legacy phrase
+/// starts with it.
+pub const PQ_MARKER: &str = "pq";
+
+/// The post-quantum recovery phrase of a member seed: [`PQ_MARKER`] and the
+/// 24 BIP39 words of its 32 bytes.
+pub fn pq_phrase(seed: &crate::pq::MemberSeed) -> Result<Zeroizing<String>, RecoveryError> {
+    let mnemonic = bip39::Mnemonic::from_entropy(seed.as_bytes())
+        .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
+    let words = Zeroizing::new(mnemonic.to_string());
+    Ok(Zeroizing::new(format!("{PQ_MARKER} {}", words.as_str())))
+}
+
+/// Recover a secret key from a legacy or a post-quantum recovery phrase.
+///
+/// - 24 BIP39 words: the legacy X25519 key (`AGE-SECRET-KEY-1…`), exactly as
+///   [`recover`].
+/// - [`PQ_MARKER`] and 24 BIP39 words: the post-quantum key
+///   (`AGE-SECRET-KEY-PQ-1…`) whose seed the words encode.
+///
+/// The marker is matched without regard to ASCII case (`pq`, `PQ`, `Pq`),
+/// because people copy phrases by hand; the 24 words follow the same rules as
+/// in [`recover`]. The marker followed by any other number of words is an
+/// error, and so is any other first word that makes the phrase 25 words long.
+///
+/// Never make a post-quantum phrase by writing `pq` in front of an existing
+/// legacy phrase. The result is a valid post-quantum key, but its seed is the
+/// legacy secret, which a quantum attacker can already recover from the old
+/// `age1…` public key. murk cannot detect this: the words are the same in
+/// both cases. Generate a new post-quantum key instead.
+pub fn recover_any(phrase: &str) -> Result<Zeroizing<String>, RecoveryError> {
+    let trimmed = phrase.trim_start();
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    if !first.eq_ignore_ascii_case(PQ_MARKER) {
+        return recover(phrase);
+    }
+    let words = &trimmed[first.len()..];
+    let count = words.split_whitespace().count();
+    if count != 24 {
+        return Err(RecoveryError::Bip39(format!(
+            "a post-quantum recovery phrase is `{PQ_MARKER}` and 24 words, got {count} words after `{PQ_MARKER}`"
+        )));
+    }
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, words)
+        .map_err(|e| RecoveryError::Bip39(e.to_string()))?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    let bytes = <[u8; crate::pq::SEED_LEN]>::try_from(entropy.as_slice())
+        .map_err(|_| RecoveryError::InvalidKey("post-quantum seed is not 32 bytes".into()))?;
+    Ok(crate::pq::MemberSeed::from_bytes(bytes).identity_string())
 }
 
 /// Bech32-encode raw key bytes as an AGE-SECRET-KEY-1... string.
@@ -189,6 +276,100 @@ mod tests {
         // And the phrase from that key matches.
         let phrase_back = phrase_from_key(&key).unwrap();
         assert_eq!(phrase, phrase_back);
+    }
+
+    fn pq_seed() -> crate::pq::MemberSeed {
+        crate::pq::MemberSeed::from_bytes(std::array::from_fn(|i| u8::try_from(i).expect("i < 32")))
+    }
+
+    #[test]
+    fn pq_phrase_round_trip() {
+        let seed = pq_seed();
+        let key = seed.identity_string();
+        let phrase = phrase_from_key(&key).unwrap();
+        assert!(phrase.starts_with("pq "));
+        assert_eq!(phrase.split_whitespace().count(), 25);
+        assert_eq!(*pq_phrase(&seed).unwrap(), *phrase);
+        assert_eq!(recover_any(&phrase).unwrap(), key);
+        // The marker ignores case.
+        let upper = phrase.replacen("pq", "PQ", 1);
+        assert_eq!(recover_any(&upper).unwrap(), key);
+        // A generated key too.
+        let fresh = crate::pq::MemberSeed::generate().identity_string();
+        assert_eq!(
+            recover_any(&phrase_from_key(&fresh).unwrap()).unwrap(),
+            fresh
+        );
+    }
+
+    #[test]
+    fn unmarked_phrase_gives_legacy_key() {
+        let seed = pq_seed();
+        let marked = pq_phrase(&seed).unwrap();
+        let words = marked.strip_prefix("pq ").unwrap();
+        let legacy = recover_any(words).unwrap();
+        assert!(legacy.starts_with("AGE-SECRET-KEY-1"));
+        assert_eq!(legacy, recover(words).unwrap());
+        assert_eq!(legacy, bytes_to_age_key(seed.as_bytes()).unwrap());
+        // `recover` still refuses the marked phrase.
+        assert!(recover(&marked).is_err());
+    }
+
+    #[test]
+    fn pq_phrase_wrong_word_count_fails() {
+        let marked = pq_phrase(&pq_seed()).unwrap();
+        let words: Vec<&str> = marked.split_whitespace().collect();
+        assert!(recover_any("pq").is_err());
+        assert!(recover_any(&words[..13].join(" ")).is_err());
+        assert!(recover_any(&words[..24].join(" ")).is_err());
+        assert!(recover_any(&format!("{} abandon", marked.as_str())).is_err());
+        assert!(recover_any(&format!("pq {}", marked.as_str())).is_err());
+    }
+
+    #[test]
+    fn lowercase_pq_key_gives_marked_phrase() {
+        let seed = pq_seed();
+        let key = seed.identity_string();
+        let marked = pq_phrase(&seed).unwrap();
+        let lower = key.to_ascii_lowercase();
+        assert_eq!(*phrase_from_key(&lower).unwrap(), *marked);
+        assert_eq!(*phrase_from_key(&format!("  {lower}\n")).unwrap(), *marked);
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_other_bech32() {
+        // An age recipient decodes to 32 bytes too.
+        let (_, _, pubkey) = generate().unwrap();
+        assert!(phrase_from_key(&pubkey).is_err());
+        let unknown = bech32::encode::<Bech32>(Hrp::parse_unchecked("foo"), &[7u8; 32]).unwrap();
+        assert!(phrase_from_key(&unknown).is_err());
+        assert!(phrase_from_key(&unknown.to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn phrase_from_key_rejects_short_legacy_payloads() {
+        for len in [16, 31] {
+            let key = bech32::encode::<Bech32>(AGE_SECRET_KEY_HRP, &vec![7u8; len]).unwrap();
+            assert!(phrase_from_key(&key).is_err(), "{len} bytes");
+            assert!(phrase_from_key(&key.to_uppercase()).is_err(), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn twelve_word_phrase_is_rejected() {
+        let twelve = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        assert!(recover(twelve).is_err());
+        assert!(recover_any(twelve).is_err());
+        assert!(recover_any(&format!("pq {twelve}")).is_err());
+    }
+
+    #[test]
+    fn unknown_marker_fails() {
+        let marked = pq_phrase(&pq_seed()).unwrap();
+        let words = marked.strip_prefix("pq ").unwrap();
+        assert!(recover_any(&format!("pqx {words}")).is_err());
+        assert!(recover_any(&format!("ml {words}")).is_err());
+        assert!(recover_any(&format!("abandon {words}")).is_err());
     }
 
     #[test]
