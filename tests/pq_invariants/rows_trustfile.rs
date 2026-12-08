@@ -4734,6 +4734,17 @@ impl Drop for ReadOnlyHome {
 ///
 /// Mutant: let a read that cannot write skip the pending removal (judge the
 /// vault as if the record did not exist), or complete it without the lock.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_own_removals_no_write() {
+    not_applicable(
+        "PQ-T-own-removals:no-write",
+        "needs Unix permissions (a read-only pin directory)",
+    );
+}
+
+// It makes the pin directory read-only with Unix permissions.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_own_removals_no_write() {
     if !cfg!(feature = "test-hooks") {

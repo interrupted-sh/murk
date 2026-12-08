@@ -40,6 +40,8 @@ use super::rows_branches::rule10_missing;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── What the rows share ──
@@ -1798,6 +1800,15 @@ fn row_pq_p4_pairs() {
 /// Mutant: the registry written by a save or a keyed merge carries every
 /// entry the loaded vault held (as 3.0 does) instead of the entries this
 /// machine confirmed independently plus its own.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_p5_vouching() {
+    not_applicable("PQ-P5-vouching", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_p5_vouching() {
     check("PQ-P5-vouching", |p| {

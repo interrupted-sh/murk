@@ -23,6 +23,8 @@ use super::oracles;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 /// SPEC.md line 1281, **Audiences**: "A member outside group `G` cannot
@@ -1373,6 +1375,15 @@ fn row_pq_t_removal_merge_b() {
 ///
 /// Mutant: carry the stale side's `prod` values byte for byte into the merged
 /// result, or wrap the fresh `prod` key to the union of both sides' members.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_removal_merge_c() {
+    not_applicable("PQ-T-removal-merge:c", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_removal_merge_c() {
     check("PQ-T-removal-merge:c", |p| {
@@ -1396,6 +1407,15 @@ fn row_pq_t_removal_merge_c() {
 ///
 /// Mutant: let `group rm G --member` name the saving key, or let `circle
 /// revoke` keep the old key of a group its saving key cannot open.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_self_removal_refusals() {
+    not_applicable("PQ-T-self-removal:refusals", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_self_removal_refusals() {
     check("PQ-T-self-removal:refusals", |p| {
@@ -1506,6 +1526,15 @@ fn row_pq_t_self_removal_refusals() {
 /// Mutant: let `--delete-groups` leave the group's envelope or its values in
 /// the file, skip the `revoked_at` marker, or let a keyed load accept the
 /// deletion by a non-member without `murk trust`.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_self_removal_delete_groups() {
+    not_applicable("PQ-T-self-removal:delete-groups", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_self_removal_delete_groups() {
     check("PQ-T-self-removal:delete-groups", |p| {
@@ -1962,6 +1991,15 @@ fn add_only_world(p: &Probe, ours_adds: bool, adder_sets_value: bool) -> Result<
 /// Mutant: let a keyed merge carry a value under the old epoch into a result
 /// whose envelope is the new epoch (or fresh-key an audience neither side
 /// rotated).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_epochs_merge() {
+    not_applicable("PQ-T-epochs:merge", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_epochs_merge() {
     check("PQ-T-epochs:merge", |p| {
