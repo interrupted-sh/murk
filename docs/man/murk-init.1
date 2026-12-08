@@ -4,7 +4,7 @@
 .SH NAME
 murk\-init \- Initialize a vault or reuse its existing key
 .SH SYNOPSIS
-\fBmurk init\fR [\fB\-\-vault\fR] [\fB\-\-reuse\-key\fR] [\fB\-\-separate\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk init\fR [\fB\-\-vault\fR] [\fB\-\-reuse\-key\fR] [\fB\-\-separate\-key\fR] [\fB\-\-pq\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Initialize a vault or reuse its existing key
 .SH OPTIONS
@@ -17,6 +17,9 @@ When another vault in this directory already has a key stored on this machine, s
 .TP
 \fB\-\-separate\-key\fR
 When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
+.TP
+\fB\-\-pq\fR
+Make or reuse a post\-quantum key, and in a directory with no vault make a post\-quantum vault (format 4.0). Prints the key bundle a member authorizes you with
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

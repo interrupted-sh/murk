@@ -58,6 +58,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --vault 'Vault filename'
             cand --reuse-key 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
             cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
+            cand --pq 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with'
             cand -h 'Print help'
             cand --help 'Print help'
         }
