@@ -1341,9 +1341,10 @@ pub fn plain_copy(m: &Machine) -> Result<(Machine, Vec<std::path::PathBuf>), Str
     fs::copy(m.dir.join(".murk"), dir.join(".murk")).map_err(|e| e.to_string())?;
     let mut laid = Vec::new();
     if let (Some(pin), Some(pq)) = (driver::pin_file(m), driver::pq_file(m)) {
-        let real = fs::canonicalize(&dir)
-            .map_err(|e| e.to_string())?
-            .join(".murk");
+        // The plain form murk hashes (`git::real_dir`): on Windows
+        // `fs::canonicalize` gives the verbatim `\\?\C:\…` spelling, which
+        // hashes to a pin path murk never reads.
+        let real = crate::common::real_path(&dir).join(".murk");
         let hash: String = Sha256::digest(real.to_string_lossy().as_bytes())
             .iter()
             .take(8)
