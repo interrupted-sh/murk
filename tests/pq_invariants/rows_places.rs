@@ -5,6 +5,10 @@
 //! 4.0 vault; tested refusals "One trust file for each vault id"; property
 //! 9). Every case plays on one machine with several places of a vault: two
 //! clones A and B sharing a `HOME`, worktrees, and other git layouts.
+//!
+//! The rows that answer on a pseudo-terminal run only on Unix; their
+//! helpers are unused elsewhere.
+#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use crate::common::machines::Machine;
 use crate::common::rows::check;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::driver::{self, Ran, StopAt};
 use crate::forge::Build;
 use crate::terminal;
@@ -726,6 +732,15 @@ fn marks_row(p: &mut crate::common::rows::Probe, removal: bool) -> Result<(), St
 /// byte unchanged. Answering "same" lists B and the save goes through.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_t1() {
+    not_applicable("PQ-T-places:t1", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t1() {
     check("PQ-T-places:t1", |p| {
@@ -802,6 +817,15 @@ fn row_pq_t_places_t1() {
 /// "different" records nothing.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_t2() {
+    not_applicable("PQ-T-places:t2", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t2() {
     check("PQ-T-places:t2", |p| {
@@ -851,6 +875,15 @@ fn row_pq_t_places_t2() {
 /// branch's mark and names A.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_t3() {
+    not_applicable("PQ-T-places:t3", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t3() {
     check("PQ-T-places:t3", |p| {
@@ -920,6 +953,15 @@ fn row_pq_t_places_t3() {
 ///
 /// Mutant: compare nothing before the copy's rename (write the new vault
 /// whatever the file holds).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy() {
+    not_applicable("PQ-T-places:from-copy", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy() {
     check("PQ-T-places:from-copy", |p| {
@@ -1029,6 +1071,15 @@ fn row_pq_t_places_from_copy() {
 /// the operator's entry and the pairs the review confirmed.
 ///
 /// Mutant: refuse nothing in the old id's loss state.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_records() {
+    not_applicable("PQ-T-places:from-copy-records", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_records() {
     check("PQ-T-places:from-copy-records", |p| {
@@ -1098,6 +1149,15 @@ fn row_pq_t_places_from_copy_records() {
 /// SPEC.md `--from-copy` and the old records, removals: a stale copy
 /// listing a key this machine removed is refused, and with `--re-add K` the
 /// review shows K and the new vault lists it.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_removed() {
+    not_applicable("PQ-T-places:from-copy-removed", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_removed() {
     check("PQ-T-places:from-copy-removed", |p| {
@@ -1144,6 +1204,15 @@ fn row_pq_t_places_from_copy_removed() {
 /// write adds the place once.
 ///
 /// Mutant: never list a new place.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_first_use() {
+    not_applicable("PQ-T-places:first-use", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_first_use() {
     check("PQ-T-places:first-use", |p| {
@@ -1227,7 +1296,10 @@ fn row_pq_t_places_names_places() {
         );
         let ran = driver::authorize(&b, &bundle, "dave", &driver::Confirm::Yes);
         p.target(
-            ran.ok && ran.says("at every place on this machine") && ran.says("/alice/"),
+            ran.ok
+                && ran.says("at every place on this machine")
+                && ran.says("alice")
+                && !ran.says("alice-b"),
             format!("`circle authorize` names A: {}", ran.summary()),
         );
         Ok(())
