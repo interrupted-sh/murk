@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1944,7 +1944,7 @@
+@@ -2035,7 +2035,7 @@
      // before it got here.
      for (g, members) in &changes.groups {
          for k in members {
@@ -8,4 +8,4 @@
 +            let _ = (g, k);
          }
      }
-     for (g, k) in group_dropped {
+     removals.record(r, generation);

@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -622,7 +622,7 @@
+ ) -> Result<(), String> {
+     let no_groups = registry::GroupMap::new();
+     let deleted = records.map_or(&no_groups, |r| &r.deleted_groups);
+-    if let (Some(r), Some(b)) = (records, base_groups) {
++    if let (Some(r), Some(b), false) = (records, base_groups, true) {
+         // What the ancestor adds to the recorded groups, and nothing it lacks.
+         // A key this machine recorded as removed (from the vault or from that
+         // group) is history it judged already, not an addition: a branch

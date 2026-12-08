@@ -1,17 +1,13 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1935,7 +1935,13 @@
-     group_dropped: &BTreeSet<(String, String)>,
- ) -> Result<(), String> {
-     accept(r, me, shared, epochs, generation, place, fork, true)?;
--    for k in &changes.revoked {
-+    let trusted: Vec<String> = changes
-+        .revoked
-+        .iter()
-+        .filter(|k| r.trusted.contains(*k))
-+        .cloned()
-+        .collect();
-+    for k in &trusted {
-         r.record_removal(k, generation);
+@@ -2038,6 +2038,10 @@
+             r.lift_group_removal(g, k);
+         }
      }
-     // A key this save puts in a group from which this machine recorded its
++    let removals = &Removals {
++        vault: removals.vault.iter().filter(|k| r.trusted.contains(*k)).cloned().collect(),
++        groups: removals.groups.clone(),
++    };
+     removals.record(r, generation);
+     for (added, _) in &changes.added {
+         let k = fp_text(crate::pq::recipient_fingerprint(added).as_bytes());

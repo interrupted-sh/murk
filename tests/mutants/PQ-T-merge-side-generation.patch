@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -575,7 +575,7 @@
+     for i in [1, 2] {
+         let v = &sides[i].0;
+         let found = v.body.generation;
+-        if found <= base_generation
++        if false && found <= base_generation
+             && (v.signed_message() != bv.signed_message() || v.sig != bv.sig)
+         {
+             return Err(format!(

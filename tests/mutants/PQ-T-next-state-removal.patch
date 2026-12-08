@@ -1,23 +1,10 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1068,9 +1068,6 @@
-                         .filter(|k| txn.trusted.contains(*k) && !listed.contains(*k))
-                         .cloned()
-                         .collect();
--                    for k in dropped {
--                        txn.record_removal(&k, generation);
--                    }
-                 }
-                 advance_branch(txn, &o.header.shared, generation, place, &fork, false);
-                 Ok(())
-@@ -1138,10 +1135,6 @@
-     let signer = fp_text(&h.signer);
-     let members: BTreeSet<String> = h.shared.iter().map(fp_text).collect();
-     if generation > r.generation {
--        let dropped: Vec<String> = r.trusted.difference(&members).cloned().collect();
--        for k in dropped {
--            r.record_removal(&k, generation);
--        }
-         for (g, k) in group_drops(&r.groups, groups, &members) {
-             r.record_group_removal(&g, &k, generation);
-         }
+@@ -644,6 +644,7 @@
+         Some(m) if !current => m.intersection(&r.trusted).cloned().collect(),
+         _ => r.trusted.clone(),
+     };
++    let members: BTreeSet<String> = { let _ = members; BTreeSet::new() };
+     let groups = branch
+         .and_then(|b| r.groups_at_mark.get(b))
+         .cloned()

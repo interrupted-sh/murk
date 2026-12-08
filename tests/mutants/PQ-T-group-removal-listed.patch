@@ -1,13 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -866,9 +866,7 @@
-     path: &Path,
- ) -> Result<(), String> {
-     for (g, members) in groups {
--        if let Some(k) = members.iter().find(|k| r.is_group_removed(g, k)) {
--            return Err(group_removed_listed(path, g, k));
--        }
-+        let _ = (g, members);
-     }
-     check_group_changes(
-         &r.groups,
+@@ -961,7 +961,7 @@
+     // Rule 10 at group level, first: a group that gives a key this machine
+     // recorded as removed from it the group's key is refused, unless
+     // `held` (a merge's authority ancestor, judged itself) gave it too.
+-    if let Some((r, held)) = removals {
++    if let Some((r, held)) = removals.filter(|_| false) {
+         for (g, members) in groups {
+             if let Some(k) = members.iter().find(|k| {
+                 r.is_group_removed(g, k)
