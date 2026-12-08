@@ -33,6 +33,8 @@ use super::oracles;
 use super::vault4::{self, Aud, Vault4};
 use super::world::World;
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── Helpers ──
@@ -452,6 +454,13 @@ fn row_pq_t_registry_bind_unpinned() {
 ///
 /// Mutant: drop the structural check of rule 3 (one signer fingerprint, one
 /// recipient) from the load.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_registry_structural() {
+    not_applicable("PQ-T-registry:structural", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -1331,6 +1340,13 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
 /// recipient's entry again on the machine that held it on a non-member's
 /// word, or drop the entry only for a vault that is not signed by a member
 /// of the group.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_group_join_save_check() {
+    not_applicable("PQ-T-group-join:save-check", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]

@@ -798,7 +798,7 @@ fn row_pq_t_unpublished_authorize() {
     if !driver::rename_can_fail() {
         not_applicable(
             "PQ-T-unpublished-authorize",
-            "the vault rename cannot be made to fail: no stop hook (build with --features test-hooks) and no unprivileged immutable flag",
+            "needs test-hooks (the stop before the rename) or an unprivileged immutable flag, to make the vault rename fail",
         );
         return;
     }
@@ -876,6 +876,13 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// Mutant: let the vault that drops an entry re-pin the same pair when its
 /// own signer may vouch for the recipient.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_confirmation_dropped() {
+    not_applicable("PQ-T-confirmation:dropped", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -1099,6 +1106,8 @@ fn row_pq_t_confirmation_yes() {
         );
         // The positive control answers at a terminal: the harness has a
         // pseudo-terminal only on Unix. The `--yes` arms above run everywhere.
+        #[cfg(not(unix))]
+        p.note("the check with her bundle at a terminal is skipped: needs a pty");
         #[cfg(unix)]
         {
             let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
@@ -1210,6 +1219,13 @@ fn row_pq_t_confirmation_authorize_yes() {
 ///
 /// Mutant: let `group confirm` take a verifying key from anywhere but the
 /// vault's `bindings`, the given bundle or a revision the member signed.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_confirmation_no_copy() {
+    not_applicable("PQ-T-confirmation:no-copy", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -1386,6 +1402,13 @@ fn row_pq_t_own_pair() {
 /// the pair is recorded as confirmed.
 ///
 /// Mutant: skip the prompt, or print only the short fingerprints.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_wrong_pair_authorize() {
+    not_applicable("PQ-T-wrong-pair:authorize", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]

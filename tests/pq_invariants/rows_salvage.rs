@@ -77,6 +77,8 @@ use super::terminal::{
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── What a salvage or a diff printed ──
@@ -1760,6 +1762,13 @@ fn typed(who: &Member) -> Confirm {
 ///
 /// Mutant: leave `verified` unset after one of these ways, or set it for a
 /// pair nobody compared.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_set_by() {
+    not_applicable("PQ-T-verified:set-by", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -2546,6 +2555,8 @@ fn row_pq_t_verified_trust_interactive() {
         // The answers at a terminal need the harness's pseudo-terminal, which
         // it has only on Unix; the arms with `--yes` and with no terminal
         // run everywhere.
+        #[cfg(not(unix))]
+        p.note("the answers at a terminal are skipped: needs a pty");
         #[cfg(unix)]
         {
             let declined = driver::trust_interactive(w.m("nina"), false);
@@ -2618,6 +2629,13 @@ fn row_pq_t_verified_trust_interactive() {
 ///
 /// Mutant: skip the question where the vault already loads, record more than
 /// the flag, or let a no clear an existing flag.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_trust_already_loads() {
+    not_applicable("PQ-T-verified:trust-already-loads", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -2745,6 +2763,13 @@ impl Quiet {
 /// Mutant: ask the question (or take an answer from stdin) with no terminal,
 /// under `MURK_STRICT` or in agent context, or stay silent about the pair
 /// being unverified.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_not_asked() {
+    not_applicable("PQ-T-verified:not-asked", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]
@@ -3064,6 +3089,13 @@ fn row_pq_t_verified_unverify_refusals() {
 /// Mutant: store the own pair as verified (after init, after a first record
 /// or after a yes in `murk trust`), overwrite a stored true with false, or let
 /// `--unverify` run on the current own pair.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_own_pair() {
+    not_applicable("PQ-T-verified:own-pair", "needs a pty");
+}
+
 // Its decisive steps answer on a pseudo-terminal, which this platform's
 // harness has only on Unix.
 #[cfg(unix)]

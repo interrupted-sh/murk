@@ -132,12 +132,14 @@ pub fn decisive(id: &str) {
     eprintln!("ROW {id} DECISIVE");
 }
 
-/// Say that row `id` cannot run in this build or on this platform, and why.
-/// The row's test returns without a verdict, which proves nothing: the row
-/// is not counted as holding, and `tests/mutants/run.sh` reports a mutant of
-/// it as vacuous.
+/// Skip row `id` in a build or on a platform that lacks what it needs, and
+/// say what (`needs test-hooks`, say). The row's test returns without a
+/// verdict: it is neither violated nor holding, and `tests/mutants/run.sh`
+/// reports a mutant of it as vacuous. A row that needs a pseudo-terminal is
+/// gated to Unix with `#[cfg(unix)]` instead, as the harness has one only
+/// there.
 pub fn not_applicable(id: &str, why: &str) {
-    println!("ROW {id} not applicable here: {why}");
+    println!("ROW {id} skipped: {why}");
 }
 
 /// What a row's scenario observed.
