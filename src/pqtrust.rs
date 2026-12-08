@@ -602,8 +602,10 @@ fn lock(vault_path: &str) -> Result<Vec<pins::PinLock>, pins::LockError> {
 }
 
 /// The test hooks around a writer's pin lock: with `MURK_TEST_PAUSE_BEFORE_LOCK`
-/// (between the choice of trust file and the lock) or
-/// `MURK_TEST_PAUSE_AFTER_LOCK` (holding it) set to `<dir>` in a test or
+/// (between the choice of trust file and the lock),
+/// `MURK_TEST_PAUSE_AFTER_LOCK` (holding it) or `MURK_TEST_PAUSE_AFTER_UNLOCK`
+/// (an [`update`] done, its lock released, its result not yet returned) set
+/// to `<dir>` in a test or
 /// `test-hooks` build, the first writer to reach the point creates
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
 /// writer goes on.
@@ -1145,6 +1147,42 @@ impl Txn {
     }
 }
 
+/// Why [`update`] changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// A trust decision: the records read under the lock refuse (a lost or
+    /// unreadable trust file, the kind, a vault id collision, a corrupt
+    /// pin), or the change itself refused.
+    Refused(String),
+    /// The records could not be locked or written: no usable home, a
+    /// read-only pin directory, `MURK_NO_SIGNER_PIN`, the pin lock, or the
+    /// write of the trust file or the pin.
+    Io(String),
+}
+
+impl UpdateError {
+    /// The message, whatever the kind.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Refused(m) | Self::Io(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<UpdateError> for String {
+    fn from(e: UpdateError) -> Self {
+        match e {
+            UpdateError::Refused(m) | UpdateError::Io(m) => m,
+        }
+    }
+}
+
 /// Change the trust records of the 4.0 vault `vault_id` at `vault_path`.
 ///
 /// Refuses before anything is written with no home directory, a read-only
@@ -1156,29 +1194,47 @@ impl Txn {
 /// replaced at `point` (see [`Txn::write`]), and then the pin marker is
 /// written when it changed; a save (`point` `pq-json`) stops at `pin` after
 /// it. When `f` fails, nothing more is written. `f` runs under the pin lock:
-/// it must not take a lock (see [`pins::LOCK_ORDER`]).
+/// it must not take a lock (see [`pins::LOCK_ORDER`]). The error says
+/// whether the records refused ([`UpdateError::Refused`], `f`'s own error
+/// included) or could not be locked or written ([`UpdateError::Io`]).
 pub fn update<T>(
     vault_path: &str,
     vault_id: &str,
     point: &str,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
-) -> Result<T, String> {
-    write_guard(vault_path)?;
+) -> Result<T, UpdateError> {
+    use UpdateError::{Io, Refused};
+    write_guard(vault_path).map_err(Io)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
-        return Err(refusal);
+        return Err(Refused(refusal));
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
     let files = files(vault_path).ok_or_else(|| {
-        write_refused(
+        Io(write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
-        )
+        ))
     })?;
     pause("MURK_TEST_PAUSE_BEFORE_LOCK");
-    let _lock = lock(vault_path).map_err(|e| lock_refusal(&files, e))?;
+    let out = update_locked(vault_path, vault_id, point, files, fresh_records, f);
+    pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
+    out
+}
+
+/// [`update`] from the pin lock on; the lock is released on return.
+fn update_locked<T>(
+    vault_path: &str,
+    vault_id: &str,
+    point: &str,
+    files: Files,
+    fresh_records: PqTrust,
+    f: impl FnOnce(&mut Txn) -> Result<T, String>,
+) -> Result<T, UpdateError> {
+    use UpdateError::{Io, Refused};
+    let _lock = lock(vault_path).map_err(|e| Io(lock_refusal(&files, e)))?;
     pause("MURK_TEST_PAUSE_AFTER_LOCK");
-    let o = observe_files(files_held(vault_path, files))?;
-    let current = judge_pq(vault_path, vault_id, &o)?;
+    let o = observe_files(files_held(vault_path, files)).map_err(Refused)?;
+    let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
     records.commit_pending();
@@ -1189,9 +1245,9 @@ pub fn update<T>(
         trust: target.trust.clone(),
         on_disk: (target == o.files).then(|| o.file_bytes.clone()).flatten(),
     };
-    let out = f(&mut txn)?;
-    txn.write(point)?;
-    finish_marker(&o, &target, &txn.records, point)?;
+    let out = f(&mut txn).map_err(Refused)?;
+    txn.write(point).map_err(Io)?;
+    finish_marker(&o, &target, &txn.records, point).map_err(Io)?;
     Ok(out)
 }
 
@@ -1711,7 +1767,11 @@ mod tests {
                 let err = read(vault, ID).unwrap_err();
                 assert!(err.contains("missing or cannot be read"), "{what}: {err}");
                 let err = update(vault, ID, "load", |_| Ok(())).unwrap_err();
-                assert!(err.contains("Nothing was changed"), "{what}: {err}");
+                assert!(matches!(err, UpdateError::Refused(_)), "{what}: {err:?}");
+                assert!(
+                    err.message().contains("Nothing was changed"),
+                    "{what}: {err}"
+                );
                 assert_eq!(before, snapshot(home), "{what}: a refusal changes nothing");
                 // A 3.x vault with this id is a downgrade, never the loss rule.
                 let err = check_legacy(vault, ID).unwrap_err();
@@ -1827,7 +1887,7 @@ mod tests {
         });
     }
 
-    type Writer = std::thread::JoinHandle<Result<(), String>>;
+    type Writer = std::thread::JoinHandle<Result<(), UpdateError>>;
 
     /// Wait up to 30 s for the writer to reach its pause point (`paused` in
     /// `barrier`). A writer that exits first, or a timeout, fails the test
@@ -2052,6 +2112,8 @@ mod tests {
             unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
             let err = update(vault, ID, "trust", |_| Ok(())).unwrap_err();
             unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+            let err = err.message();
             assert!(
                 err.contains("cannot write a post-quantum vault here"),
                 "{err}"
@@ -2082,7 +2144,8 @@ mod tests {
                 std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
                 if !writable {
                     let err = out.unwrap_err();
-                    assert!(err.contains("read-only"), "{err}");
+                    assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+                    assert!(err.message().contains("read-only"), "{err}");
                     assert!(snapshot(home).is_empty());
                 }
             }

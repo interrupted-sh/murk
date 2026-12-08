@@ -101,8 +101,9 @@ fn alice_leaves_ops(path: &Path, id: &str, bob_fp: &str) {
     .unwrap();
 }
 
-/// `murk export --json` of the vault at `path` by alice, as a command.
-fn export(home: &Path, path: &Path) -> std::process::Command {
+/// `murk <args> --vault pq.murk` run by alice in the directory of the vault
+/// at `path`, as a command.
+fn alice_runs(home: &Path, path: &Path, args: &[&str]) -> std::process::Command {
     let key = MemberSeed::from_bytes(ALICE).identity_string().to_string();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_murk"));
     cmd.env("HOME", home)
@@ -111,8 +112,41 @@ fn export(home: &Path, path: &Path) -> std::process::Command {
         .env_remove("MURK_KEY_FILE")
         .env_remove("MURK_AGENT")
         .current_dir(path.parent().unwrap())
-        .args(["export", "--json", "--vault", "pq.murk"]);
+        .args(args)
+        .args(["--vault", "pq.murk"]);
     cmd
+}
+
+/// `murk export --json` of the vault at `path` by alice, as a command.
+fn export(home: &Path, path: &Path) -> std::process::Command {
+    alice_runs(home, path, &["export", "--json"])
+}
+
+/// Delete the trust file of the vault at `path`, as a lost file; the pin's
+/// marker stays.
+fn lose_trust_file(home: &Path, path: &Path) {
+    let id = vault_id(path);
+    for file in fs::read_dir(home.join(".config/murk/signer-pins")).unwrap() {
+        let file = file.unwrap().path();
+        if file.to_string_lossy().ends_with(".pq.json")
+            && fs::read_to_string(&file).unwrap().contains(&id)
+        {
+            fs::remove_file(&file).unwrap();
+        }
+    }
+}
+
+/// Wait up to 30 s for `file` to appear.
+fn wait_for(file: &Path) {
+    let start = Instant::now();
+    while !file.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{} never appeared",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A refused load: a non-zero exit, no value on stdout, and `why` on stderr.
@@ -189,8 +223,10 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     assert_refused(&out, "changes the members of group");
 
     // A current load whose signer another worktree records as removed
-    // meanwhile (rule 10): only the judgement of the signer under the lock
-    // refuses it.
+    // meanwhile (rule 10), written straight into the records because no
+    // 4.0 command records a removal yet: only the judgement of the signer
+    // under the lock refuses it. The load prints no value and leaves the
+    // records as the sibling wrote them, and a load after it refuses too.
     let (path, id, a, _) = ops_vault(dir.path(), "removed");
     let vault_path = path.to_string_lossy().into_owned();
     pqtrust::update(&vault_path, &id, "load", |t| {
@@ -199,6 +235,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     })
     .unwrap();
     let mut cmd = export(&home, &path);
+    let mut sibling = None;
     let out = with_sibling_before_lock(
         &hook,
         move || cmd.output().unwrap(),
@@ -208,6 +245,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
                 Ok(())
             })
             .unwrap();
+            sibling = pqtrust::read(&vault_path, &id).unwrap();
         },
     );
     assert_refused(&out, "recorded as removed");
@@ -216,6 +254,9 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
         after.is_removed(&a),
         "the removal the other worktree recorded is kept"
     );
+    assert_eq!(Some(after), sibling, "the load recorded nothing over it");
+    let again = export(&home, &path).output().unwrap();
+    assert_refused(&again, "recorded as removed");
 
     // The trust file lost meanwhile, the pin's marker still in place: the
     // loss rule refuses the load.
@@ -224,20 +265,46 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     let out = with_sibling_before_lock(
         &hook,
         move || cmd.output().unwrap(),
-        || {
-            for file in fs::read_dir(home.join(".config/murk/signer-pins")).unwrap() {
-                let file = file.unwrap().path();
-                if file.to_string_lossy().ends_with(".pq.json") {
-                    let text = fs::read_to_string(&file).unwrap();
-                    if text.contains(&*vault_id(&path)) {
-                        fs::remove_file(&file).unwrap();
-                    }
-                }
-            }
-        },
+        || lose_trust_file(&home, &path),
     );
-    assert!(!out.status.success(), "the load succeeded after the loss");
-    assert!(out.stdout.is_empty(), "the refused load printed values");
+    assert_refused(&out, "are missing or cannot be read");
+
+    // The same loss, and `murk trust` recovering the records after the
+    // load's update met the loss under the lock and released it, before the
+    // load decides: the refusal it met stands, however the records read
+    // afterwards.
+    let (path, id, _, _) = ops_vault(dir.path(), "recovered");
+    let (before_lock, after_unlock) = (dir.path().join("hook-a"), dir.path().join("hook-b"));
+    fs::create_dir_all(&before_lock).unwrap();
+    fs::create_dir_all(&after_unlock).unwrap();
+    let loader = export(&home, &path)
+        .env("MURK_TEST_PAUSE_BEFORE_LOCK", &before_lock)
+        .env("MURK_TEST_PAUSE_AFTER_UNLOCK", &after_unlock)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&before_lock.join("paused"));
+    lose_trust_file(&home, &path);
+    fs::write(before_lock.join("resume"), b"").unwrap();
+    wait_for(&after_unlock.join("paused"));
+    let recovered = alice_runs(&home, &path, &["trust", "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        recovered.status.success(),
+        "murk trust recovers: {}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    assert!(
+        pqtrust::read(&path.to_string_lossy(), &id)
+            .unwrap()
+            .is_some(),
+        "control: the records are back"
+    );
+    fs::write(after_unlock.join("resume"), b"").unwrap();
+    let out = loader.wait_with_output().unwrap();
+    assert_refused(&out, "are missing or cannot be read");
 
     // A save. alice loaded the vault before the sibling recorded that she
     // left ops; her save of it, signed by her, must not publish ops with her

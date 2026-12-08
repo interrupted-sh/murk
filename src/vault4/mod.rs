@@ -909,19 +909,18 @@ fn record_load(
         },
     );
     match (verdict, result) {
-        (Some(Err(refusal)), _) => Err(refusal),
-        (_, Ok(())) => Ok(()),
-        (Some(Ok(())), Err(e)) if e == NOTHING_TO_RECORD => Ok(()),
-        (Some(Ok(())), Err(e)) => {
-            eprintln!("warn could not record this load in the trust file: {e}");
-            Ok(())
+        // The judgement under the lock refused, or the update stopped
+        // before it because the records it read under the lock refuse (a
+        // lost trust file, a collision, the kind): that refusal is the
+        // load's, whatever the records say later.
+        (Some(Err(refusal)), _) | (None, Err(pqtrust::UpdateError::Refused(refusal))) => {
+            Err(refusal)
         }
-        // The update stopped before the judgement: the records it read
-        // under the lock refused (a lost trust file, a collision, the
-        // kind), which a read without the lock now gives too, or the lock
-        // itself failed, which is only a warning.
-        (None, Err(e)) => {
-            pqtrust::read(&path.to_string_lossy(), &o.file.body.vault_id)?;
+        (_, Ok(())) => Ok(()),
+        (Some(Ok(())), Err(pqtrust::UpdateError::Refused(e))) if e == NOTHING_TO_RECORD => Ok(()),
+        // The lock could not be taken, or the judged load could not be
+        // recorded: a read never refuses because it cannot write.
+        (_, Err(e)) => {
             eprintln!("warn could not record this load in the trust file: {e}");
             Ok(())
         }
@@ -1630,8 +1629,8 @@ where
             staged.rename_into_place(path, create_new)
         });
         match result {
-            Err(e) if e == RETRY => {}
-            other => return other,
+            Err(pqtrust::UpdateError::Refused(e)) if e == RETRY => {}
+            other => return other.map_err(String::from),
         }
     }
     Err(format!(
