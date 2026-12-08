@@ -77,6 +77,20 @@ pub enum Command {
         /// bundle a member authorizes you with
         #[arg(long, conflicts_with_all = ["reuse_key", "separate_key"])]
         pq: bool,
+        /// With --pq: give the post-quantum vault at --vault, a copy that
+        /// carries the id of a vault this machine already knows, its own new
+        /// id, after a review at the terminal. Its values are carried; other
+        /// members' private values and every agent grant are not
+        #[arg(long, requires = "pq")]
+        from_copy: bool,
+        /// With --from-copy: keep a key this machine recorded as removed
+        /// from the old vault in the new vault (repeatable)
+        #[arg(long = "re-add", requires = "from_copy")]
+        re_add: Vec<String>,
+        /// With --from-copy: refused, as the copy needs a review at the
+        /// terminal
+        #[arg(long, requires = "from_copy")]
+        yes: bool,
     },
 
     /// Write a .envrc for direnv integration

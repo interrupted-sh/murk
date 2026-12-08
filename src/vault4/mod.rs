@@ -13,6 +13,7 @@
 
 pub mod bundle;
 pub mod check;
+pub mod copy;
 pub mod format;
 pub mod json;
 pub mod members;

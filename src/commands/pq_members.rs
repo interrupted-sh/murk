@@ -30,7 +30,7 @@ pub(crate) fn can_ask() -> bool {
     !murk_cli::hardening::strict_mode() && open_tty().is_some()
 }
 
-fn open_tty() -> Option<std::fs::File> {
+pub(crate) fn open_tty() -> Option<std::fs::File> {
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)

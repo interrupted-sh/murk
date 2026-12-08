@@ -1699,7 +1699,7 @@ fn update_locked<T>(
     let heads = new_heads(&before, &txn.records);
     txn.records.touch(Some(place), &heads);
     txn.write(point).map_err(Unwritten)?;
-    finish_marker(&o, &target, &txn.records, point).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -1716,13 +1716,9 @@ fn lock_refusal(files: &Files, e: pins::LockError) -> String {
 }
 
 /// Write the pin marker for `records` at `target` when the pin there does
-/// not hold it, then the stop point `pin` for a save.
-fn finish_marker(
-    o: &Observed,
-    target: &Files,
-    records: &PqTrust,
-    point: &str,
-) -> Result<(), String> {
+/// not hold it, then the stop point `pin` (a save's step 4, a copy's last
+/// write).
+fn finish_marker(o: &Observed, target: &Files, records: &PqTrust) -> Result<(), String> {
     let marker = marker_bytes(records)?;
     let held = if target.pin == o.files.pin {
         o.pin_bytes.clone()
@@ -1745,9 +1741,7 @@ fn finish_marker(
         pins::write_pin_file(&target.pin, &marker)
             .map_err(|e| format!("cannot write trust pin {}: {e}", target.pin.display()))?;
     }
-    if point == "pq-json" {
-        stop_after("pin");
-    }
+    stop_after("pin");
     Ok(())
 }
 
@@ -1843,7 +1837,7 @@ pub fn recover(
     let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);
     txn.records.touch(Some(&place), &heads);
     txn.write("trust")?;
-    finish_marker(&o, &target, &txn.records, "trust")
+    finish_marker(&o, &target, &txn.records)
 }
 
 /// Whether the trust records of the vault id `vault_id` at `vault_path` are

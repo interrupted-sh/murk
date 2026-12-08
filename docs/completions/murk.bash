@@ -2347,13 +2347,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__init)
-            opts="-h --vault --reuse-key --separate-key --pq --help"
+            opts="-h --vault --reuse-key --separate-key --pq --from-copy --re-add --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --re-add)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
