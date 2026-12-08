@@ -69,7 +69,7 @@ use super::terminal;
 use super::vault4::{self, Aud, Vault4};
 use super::world::{World, write_key};
 use crate::common::machines::Machine;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 /// The vault file of the 4.0 machines, and the 3.x vault of a legacy machine.
 const VAULT: &str = ".murk";
@@ -4736,6 +4736,13 @@ impl Drop for ReadOnlyHome {
 /// vault as if the record did not exist), or complete it without the lock.
 #[test]
 fn row_pq_t_own_removals_no_write() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-own-removals:no-write",
+            "needs test-hooks (the stop hook, to stop a save after its rename)",
+        );
+        return;
+    }
     check("PQ-T-own-removals:no-write", |p| {
         let (w, c) = team3()?;
         let alice = w.m("alice");

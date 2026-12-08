@@ -1,0 +1,10 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -88,7 +88,6 @@
+         }
+     };
+     part(format!("<<<<<<< ours ({})", kind_label(ours)), ours);
+-    part(format!("||||||| base ({})", kind_label(base)), base);
+     part("=======".into(), theirs);
+     out.extend_from_slice(format!(">>>>>>> theirs ({})\n", kind_label(theirs)).as_bytes());
+     out

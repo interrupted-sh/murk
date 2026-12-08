@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -795,7 +795,7 @@
+             } else {
+                 orphaned.push(g.clone());
+             }
+-        } else if !members.contains(&mine) {
++        } else if false {
+             outside.push(g.clone());
+         } else {
+             changes

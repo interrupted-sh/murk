@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1899,7 +1899,7 @@
+         .iter()
+         .filter(|k| !txn.removed.iter().any(|r| r.key == **k))
+         .collect();
+-    if pending.is_empty() {
++    if true {
+         return rename();
+     }
+     let at = std::path::absolute(path)

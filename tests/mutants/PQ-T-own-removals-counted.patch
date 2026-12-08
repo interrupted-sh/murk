@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -164,7 +164,6 @@
+     /// removal, which every read counts as committed (rule 12).
+     pub fn is_removed(&self, key: &str) -> bool {
+         self.removed.iter().any(|r| r.key == key)
+-            || self.pending_removals.iter().any(|r| r.key == key)
+     }
+ 
+     /// The pair recorded for `recipient`.

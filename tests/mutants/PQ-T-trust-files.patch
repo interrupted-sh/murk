@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -488,6 +488,13 @@
+@@ -499,6 +499,13 @@
      let file = format::parse(&bytes)?;
      env_pairs()?;
      let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
@@ -11,6 +11,6 @@
 +            Ok(())
 +        });
 +    }
-     let header = check::header(&file)?;
-     Ok(Preflight {
-         file,
+     // Rule 10: a vault signed by a key this machine recorded as removed is
+     // refused everywhere, before its other checks (a removed key that signs
+     // a vault no longer listing it fails them too, as tampering).

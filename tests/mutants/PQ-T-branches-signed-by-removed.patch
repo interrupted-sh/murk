@@ -1,0 +1,20 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -355,7 +355,7 @@
+     let signer = fp_text(&h.signer);
+     let signer_fp = h.signer_key.fingerprint().to_string();
+     if let Some(r) = records {
+-        if r.is_removed(&signer) {
++        if false {
+             return Err(signed_by_removed(path, &signer));
+         }
+         if let Some(other) = r.pair_with_signer(&signer_fp)
+@@ -503,7 +503,7 @@
+     // refused everywhere, before its other checks (a removed key that signs
+     // a vault no longer listing it fails them too, as tampering).
+     if let (Some(r), Some(sig)) = (&records, &file.sig)
+-        && r.is_removed(&sig.signer)
++        && false
+     {
+         return Err(signed_by_removed(path, &sig.signer));
+     }

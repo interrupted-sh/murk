@@ -1,11 +1,12 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -853,7 +853,7 @@
-         _ => r.generation,
-     };
-     let records_something =
--        env.is_none() && known && !(generation <= r.generation && mark >= generation);
-+        known && !(generation <= r.generation && mark >= generation);
+@@ -930,8 +930,7 @@
+     // A pending removal is completed only by the next write (rule 12), and a
+     // read never writes the trust file around one: while one is pending, a
+     // load is judged under the lock and records nothing.
+-    let records_something = env.is_none()
+-        && known
++    let records_something = known
+         && r.pending_removals.is_empty()
+         && !(generation <= r.generation && mark >= generation);
      let mut verdict = None;
-     let result = pqtrust::update(
-         &path.to_string_lossy(),

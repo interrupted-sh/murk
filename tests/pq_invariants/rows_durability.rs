@@ -45,7 +45,11 @@ use super::rows_branches::{
 use super::vault4::Vault4;
 use super::world::World;
 use crate::common::machines::Machine;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
+
+/// Why a row that stops a save at a publish point skips in a build without
+/// the stop hook.
+const NEEDS_HOOK: &str = "needs test-hooks (the stop hook, to stop a save at a publish point)";
 
 /// carol's recipient fingerprint, the member every scene here removes.
 fn carol_fp(w: &World) -> String {
@@ -303,6 +307,10 @@ fn row_pq_t_own_removals() {
 /// removal counted throughout; and that `murk trust --re-add` clears the
 /// removal, so that the stale fork loads.
 fn stop_arm(id: &str, at: StopAt) {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(id, NEEDS_HOOK);
+        return;
+    }
     check(id, |p| {
         let s = own_scene(p)?;
         let alice = s.alice();
@@ -482,6 +490,10 @@ fn row_pq_t_own_removals_stop_pin() {
 /// worktree that wrote it).
 #[test]
 fn row_pq_t_own_removals_worktree() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-own-removals:worktree", NEEDS_HOOK);
+        return;
+    }
     check("PQ-T-own-removals:worktree", |p| {
         for at in STOPS {
             for same in [false, true] {
@@ -546,6 +558,10 @@ enum Back {
 /// removal and changes no trust file. Then a repo writer commits the stale
 /// fork on `main`, and that is refused too.
 fn back_arm(id: &str, back: Back) {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(id, NEEDS_HOOK);
+        return;
+    }
     check(id, |p| {
         for at in [StopAt::Rename, StopAt::PqJson, StopAt::Pin] {
             let s = own_scene(p)?;
@@ -650,6 +666,10 @@ fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
 /// `MURK_NO_SIGNER_PIN` or with a read-only pin directory).
 #[test]
 fn row_pq_t_own_removals_read_applies() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-own-removals:read-applies", NEEDS_HOOK);
+        return;
+    }
     check("PQ-T-own-removals:read-applies", |p| {
         for at in [StopAt::PendingRemoval, StopAt::BeforeRename, StopAt::Rename] {
             let s = own_scene(p)?;
@@ -725,6 +745,10 @@ fn row_pq_t_own_removals_read_applies() {
 /// leaving the pending record to restore it.
 #[test]
 fn row_pq_t_own_removals_readd_clears_pending() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-own-removals:readd-clears-pending", NEEDS_HOOK);
+        return;
+    }
     check("PQ-T-own-removals:readd-clears-pending", |p| {
         for at in [StopAt::PendingRemoval, StopAt::BeforeRename, StopAt::Rename] {
             let s = own_scene(p)?;

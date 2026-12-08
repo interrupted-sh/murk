@@ -1,0 +1,22 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1818,7 +1818,7 @@
+             .map(|c| c.signer.clone())
+             .or_else(|| {
+                 r.and_then(|r| r.pair_of(&k))
+-                    .filter(|p| p.added_by.is_none())
++                    .filter(|_| true)
+                     .map(|p| p.signer.clone())
+             });
+         let Some(signer) = confirmed else {
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1207,7 +1207,7 @@
+     for k in &members {
+         let Some(signer) = records
+             .and_then(|r| r.pair_of(k))
+-            .filter(|p| p.added_by.is_none() && !records.is_some_and(|r| r.is_removed(k)))
++            .filter(|p| !records.is_some_and(|r| r.is_removed(k)))
+             .map(|p| p.signer.clone())
+         else {
+             continue;

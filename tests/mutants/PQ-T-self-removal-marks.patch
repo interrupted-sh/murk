@@ -1,0 +1,10 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -733,6 +733,7 @@
+ /// Mark the schema entries of `keys` `revoked_at`: the removed member could
+ /// read their values, which now owe a rotation at their source.
+ fn mark_owed(changes: &mut Changes, keys: &BTreeSet<String>) {
++    return;
+     let now = murk_cli::time::UtcTime::now().format();
+     for k in keys {
+         if let Some(e) = changes.schema.get_mut(k) {

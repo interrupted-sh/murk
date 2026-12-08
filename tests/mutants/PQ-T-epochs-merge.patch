@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -892,7 +892,7 @@
+                     }
+                     if same_epoch {
+                         // One epoch: a value merges by ciphertext.
+-                        if sb == bb {
++                        if sb == bb && ob.is_none() {
+                             if let Some(blob) = ob {
+                                 values.insert((aud.clone(), name.clone()), blob.clone());
+                             }

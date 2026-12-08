@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -225,7 +225,8 @@
+     /// (a pending removal of a key already removed changes nothing, rule
+     /// 10). The key leaves `trusted`.
+     pub fn record_removal(&mut self, key: &str, at: u64) {
+-        if !self.removed.iter().any(|r| r.key == key) {
++        self.removed.retain(|r| r.key != key);
++        {
+             self.removed.push(Removal {
+                 key: key.to_string(),
+                 at,
