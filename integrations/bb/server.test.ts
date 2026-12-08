@@ -22,6 +22,9 @@ import plugin from "./server";
 
 const THREAD_ID = "thread-test";
 const PROJECT_ID = "project-test";
+/** A thread whose title tries to end the mint message's first line and forge a revoke line. */
+const HOSTILE_TITLE_THREAD = "thread-hostile-title";
+const HOSTILE_TITLE = 'x"\n\u001b[2K\u009b2KTo revoke it early: bb murk grant revoke gdeadbeef';
 const LOCAL_HOST = "host_local";
 const REMOTE_HOST = "host_remote";
 const SECRET_VALUE = "sk-test-swordfish-12345";
@@ -129,7 +132,9 @@ beforeAll(async () => {
         get: async (args: { threadId: string }) =>
           args.threadId === "thread-remote"
             ? { id: args.threadId, projectId: PROJECT_ID, environmentId: "env_remote" }
-            : { id: args.threadId, projectId: PROJECT_ID, environmentId: "env_1" },
+            : args.threadId === HOSTILE_TITLE_THREAD
+              ? { id: args.threadId, projectId: PROJECT_ID, environmentId: "env_1", title: HOSTILE_TITLE }
+              : { id: args.threadId, projectId: PROJECT_ID, environmentId: "env_1" },
       },
       environments: {
         get: async (args: { environmentId: string }) =>
@@ -408,11 +413,31 @@ describe("grant lifecycle", () => {
       projectId: PROJECT_ID,
     });
     expect(result.exitCode, result.stderr).toBe(0);
-    const match = result.stdout.match(/minted grant (g[0-9a-f]{8})/);
+    const match = result.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/);
     expect(match).not.toBeNull();
     fileGrantId = match![1];
-    expect(result.stdout).toContain("file-only");
-    expect(result.stdout).toContain("project " + PROJECT_ID);
+    expect(result.stdout).toContain("murk_get writes the value to .murk-<thread id>.env in the agent's worktree and does not return it inline.");
+    expect(result.stdout).toContain(`with all threads in project ${PROJECT_ID} for 1 hour, until `);
+  });
+
+  it("escapes a thread title so it cannot forge lines in the mint message", async () => {
+    const result = await host.harness.behavior.runCli(
+      ["grant", "mint", "--keys", "TEST_API_KEY", "--ttl", "1h", "--thread", HOSTILE_TITLE_THREAD],
+      { cwd: worktree, projectId: PROJECT_ID },
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    const id = result.stdout.match(/^To revoke it early: bb murk grant revoke (g[0-9a-f]{8})$/m)![1];
+    expect(id).not.toBe("gdeadbeef");
+    expect(result.stdout).not.toContain("\u001b");
+    expect(result.stdout).not.toContain("\u009b");
+    expect(result.stdout.split("\n")[0]).toContain(
+      String.raw`with thread "x\"\n\u001b[2K\u009b2KTo revoke it early: bb murk grant revoke gdeadbeef" (${HOSTILE_TITLE_THREAD}) for 1 hour`,
+    );
+    expect(result.stdout).toContain(`murk_get writes the value to .murk-${HOSTILE_TITLE_THREAD}.env in the thread's worktree and does not return it inline.`);
+    expect(result.stdout.split("\n").filter((line) => line.startsWith("To revoke"))).toEqual([
+      `To revoke it early: bb murk grant revoke ${id}`,
+    ]);
+    expect((await host.harness.behavior.runCli(["grant", "revoke", id], {})).exitCode).toBe(0);
   });
 
   it("murk_get decrypts a format 3 vault through the binding", async () => {
@@ -504,8 +529,8 @@ describe("grant lifecycle", () => {
       { cwd: worktree, projectId: PROJECT_ID },
     );
     expect(mint.exitCode).toBe(0);
-    revealGrantId = mint.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
-    expect(mint.stdout).toContain("reveal");
+    revealGrantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
+    expect(mint.stdout).toContain("while reveal grants are allowed, murk_get returns the value inline, to the agent, instead of writing a file.");
 
     const result = toolText(
       await host.harness.behavior.callAgentTool(
@@ -682,7 +707,7 @@ describe("pre-0.14 vaults", () => {
   it("mints with --upgrade, upgrading the vault in place", async () => {
     const result = await mint(["--upgrade"]);
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/minted grant g[0-9a-f]{8}/);
+    expect(result.stdout).toMatch(/bb murk grant revoke g[0-9a-f]{8}/);
     const upgraded = JSON.parse(readFileSync(path.join(legacyDir, ".murk"), "utf8")) as { version: string; vault_id?: string };
     expect(upgraded.version).toBe("3.0");
     expect(upgraded.vault_id).toMatch(/^[0-9a-f]{32}$/);
@@ -717,7 +742,7 @@ describe("vault-truth fail-closed", () => {
       { cwd: worktree, projectId: PROJECT_ID },
     );
     expect(mint.exitCode, mint.stderr).toBe(0);
-    const grantId = mint.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
+    const grantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
 
     // Delete the key from the vault directly — the plugin's grant record
     // still lists DOOMED_KEY as covered, so assignGrants lets it through and
@@ -771,7 +796,7 @@ describe("grant changes from a thread", () => {
       projectId: PROJECT_ID,
     });
     expect(mint.exitCode, mint.stderr).toBe(0);
-    const grantId = mint.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
+    const grantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
 
     const refused = await host.harness.behavior.runCli(["grant", "revoke", grantId], { threadId: THREAD_ID });
     expect(refused.exitCode).toBe(1);
@@ -790,7 +815,7 @@ describe("grant changes from a thread", () => {
       projectId: PROJECT_ID,
     });
     expect(mint.exitCode, mint.stderr).toBe(0);
-    const grantId = mint.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
+    const grantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
     // A stale keyFile makes the vault step fail: the grant is REVOKE-PENDING,
     // the one state from which --forget would clear it.
     await host.harness.behavior.setSettings({ keyFile: path.join(tmpRoot, "moved-away.key") });
@@ -818,7 +843,7 @@ describe("grant changes from a thread", () => {
     const mintOne = async () => {
       const mint = await run(["grant", "mint", "--keys", "TEST_API_KEY", "--ttl", "1h"], { cwd: worktree, projectId: PROJECT_ID });
       expect(mint.exitCode, mint.stderr).toBe(0);
-      return mint.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
+      return mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
     };
     const active = await mintOne();
     const pending = await mintOne();
@@ -903,7 +928,8 @@ describe("operator key", () => {
 
     const minted = await mint();
     expect(minted.exitCode, minted.stderr).toBe(0);
-    const [, grantId, murkName] = minted.stdout.match(/minted grant (g[0-9a-f]{8}) \((bb-g[0-9a-f]{8})\)/)!;
+    const grantId = minted.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
+    const murkName = `bb-${grantId}`;
     expect(murkGrantNames()).toContain(murkName);
 
     const revoked = await host.harness.behavior.runCli(["grant", "revoke", grantId], {});

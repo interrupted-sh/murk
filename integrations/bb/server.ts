@@ -63,6 +63,40 @@ function scopeLabel(grant: GrantRecord): string {
   return grant.threadId ? `thread ${grant.threadId}` : `project ${grant.projectId}`;
 }
 
+/** The time left until `expiresAt`, to the nearest minute: "1 hour", "1 day 2 hours 5 minutes". */
+function formatDuration(expiresAt: string, now: Date): string {
+  const totalMinutes = Math.round((Date.parse(expiresAt) - now.getTime()) / 60_000);
+  if (totalMinutes < 1) return "less than a minute";
+  const units: Array<[number, string]> = [
+    [Math.floor(totalMinutes / 1440), "day"],
+    [Math.floor((totalMinutes % 1440) / 60), "hour"],
+    [totalMinutes % 60, "minute"],
+  ];
+  return units
+    .filter(([count]) => count > 0)
+    .map(([count, unit]) => `${count} ${unit}${count === 1 ? "" : "s"}`)
+    .join(" ");
+}
+
+/**
+ * Local clock time with UTC in brackets: "21:40 (20:40 UTC)". Adds the date
+ * when the time is not today. On a UTC host, shows UTC alone.
+ */
+function formatExpiry(expiresAt: string, now: Date): string {
+  const at = new Date(expiresAt);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const local = (d: Date) => ({
+    day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+  });
+  const utc = (d: Date) => ({ day: d.toISOString().slice(0, 10), time: d.toISOString().slice(11, 16) });
+  const show = (part: (d: Date) => { day: string; time: string }) => {
+    const { day, time } = part(at);
+    return day === part(now).day ? time : `${day} ${time}`;
+  };
+  return at.getTimezoneOffset() === 0 ? `${show(utc)} UTC` : `${show(local)} (${show(utc)} UTC)`;
+}
+
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     keyFile: {
@@ -610,9 +644,11 @@ export default async function plugin(bb: BbPluginApi) {
     // narrows to one thread and finds the vault in its worktree.
     let projectId = flags.project ?? ctxProjectId ?? null;
     let worktree: string | null = null;
+    let threadTitle: string | null = null;
     if (flags.thread) {
       const thread = await bb.sdk.threads.get({ threadId: flags.thread });
       projectId ??= thread.projectId;
+      threadTitle = thread.title ?? null;
       if (thread.environmentId) {
         const environment = await bb.sdk.environments.get({ environmentId: thread.environmentId });
         worktree = environment.path;
@@ -674,19 +710,39 @@ export default async function plugin(bb: BbPluginApi) {
       expiresAt,
     });
 
-    const scope = scopeLabel(grant);
-    const delivery = grant.reveal ? "reveal (murk_get may return these values inline)" : "file-only (dotenv delivery)";
+    const now = new Date();
+    const { keys } = grant;
+    const many = keys.length > 1;
+    const it = many ? "them" : "it";
+    const value = many ? "values" : "value";
+    const keyList = many ? `${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}` : keys[0];
+    // A title is user text: one quoted line, with every control, line-break and
+    // bidi character escaped, so it cannot forge or reorder lines on screen.
+    const title = threadTitle
+      ? JSON.stringify(threadTitle).replace(
+          /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+          (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+        )
+      : null;
+    const target = grant.threadId
+      ? `thread ${title ? `${title} (${grant.threadId})` : grant.threadId}`
+      : `all threads in project ${grant.projectId}`;
+    const readers = grant.threadId ? "Agents in that thread" : "Agents in any thread of that project";
+    const delivery = grant.reveal
+      ? `This is a reveal grant: while reveal grants are allowed, murk_get returns the ${value} inline, to the agent, instead of writing a file.`
+      : `murk_get writes the ${value} to ${grant.threadId ? `${deliveryFilename(grant.threadId)} in the thread's` : ".murk-<thread id>.env in the agent's"} worktree ` +
+        `and does not return ${it} inline.`;
+    const home = homedir();
+    const vault = grant.vaultPath.startsWith(home + path.sep) ? "~" + grant.vaultPath.slice(home.length) : grant.vaultPath;
     return {
       exitCode: 0,
       stdout: [
-        `minted grant ${grant.id} (${murkName})`,
-        `  keys:     ${grant.keys.join(", ")}`,
-        `  scope:    ${scope}`,
-        `  expires:  ${grant.expiresAt}`,
-        `  delivery: ${delivery}`,
-        `  vault:    ${grant.vaultPath}`,
+        `Shared ${keyList} with ${target} for ${formatDuration(grant.expiresAt, now)}, until ${formatExpiry(grant.expiresAt, now)}.`,
         "",
-        "agents in scope can now call murk_get; revoke with: bb murk grant revoke " + grant.id,
+        `${readers} read ${it} with murk_get. ${delivery}`,
+        `Vault: ${vault}`,
+        "",
+        `To revoke ${it} early: bb murk grant revoke ${grant.id}`,
       ].join("\n"),
     };
   }

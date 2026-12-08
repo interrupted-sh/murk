@@ -75,7 +75,7 @@ async function withServerEnv(env: Record<string, string>, fn: () => Promise<void
 async function mintedId(argv: string[], ctx: Record<string, unknown>): Promise<string> {
   const minted = await runCli(argv, ctx);
   expect(minted.exitCode, minted.stderr).toBe(0);
-  return minted.stdout.match(/minted grant (g[0-9a-f]{8})/)![1];
+  return minted.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
 }
 
 beforeAll(async () => {
