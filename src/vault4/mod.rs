@@ -919,7 +919,12 @@ fn record_load(
         (_, Ok(())) => Ok(()),
         (Some(Ok(())), Err(pqtrust::UpdateError::Refused(e))) if e == NOTHING_TO_RECORD => Ok(()),
         // The lock could not be taken, or the judged load could not be
-        // recorded: a read never refuses because it cannot write.
+        // recorded: a read never refuses because it cannot write. This
+        // includes `record_vault` or `accept` failing after the judgement
+        // under the lock passed (this machine already pins the loading
+        // key's own recipient to another signing key, say): the vault was
+        // accepted on those records, so failing to record it is a warning,
+        // not a refusal.
         (_, Err(e)) => {
             eprintln!("warn could not record this load in the trust file: {e}");
             Ok(())
