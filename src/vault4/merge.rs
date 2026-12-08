@@ -600,13 +600,20 @@ fn judge_inputs(
 }
 
 /// Rule 9 under Trust in a 4.0 vault, and the 3.x Keyed merge rule "Group
-/// changes are judged against the authority ancestor's membership": each
-/// side's change of a group's members, from the ancestor's groups (or, when
-/// the merging key cannot read the ancestor, from this machine's records),
-/// is signed by a member of that group, a new group by one of its members,
-/// and a deleted group by one of its members unless none is still a
-/// recipient. A group an accepted vault deleted is judged by its members at
-/// deletion. A side that breaks it is refused, as a load of it alone is.
+/// changes are judged against the authority ancestor's membership", with the
+/// ancestor judged first. The ancestor is a revision this machine may never
+/// have loaded, so it is an authority on groups only when what it adds to
+/// this machine's recorded groups passes the judgement a load would make
+/// (`check_group_changes` against the records): a key put in a group, or a
+/// new group, by a signer who is a member of it here. What it lacks is not
+/// judged: an older ancestor holds fewer members than the records, and that
+/// is no change of its own; nor is a key it holds that this machine recorded
+/// as removed, which is history this machine judged already. An ancestor that fails refuses the merge. Then
+/// each side's change from the ancestor's groups (or, when the merging key
+/// cannot read the ancestor, from this machine's records) is judged by the
+/// same function, with this machine's removals from a group, which exempt
+/// only what the ancestor held too. A side that breaks it is refused, as a
+/// load of it alone is.
 fn judge_side_groups(
     sides: &[(Vault4, check::Header); 3],
     records: Option<&PqTrust>,
@@ -615,6 +622,35 @@ fn judge_side_groups(
 ) -> Result<(), String> {
     let no_groups = registry::GroupMap::new();
     let deleted = records.map_or(&no_groups, |r| &r.deleted_groups);
+    if let (Some(r), Some(b)) = (records, base_groups) {
+        // What the ancestor adds to the recorded groups, and nothing it lacks.
+        // A key this machine recorded as removed (from the vault or from that
+        // group) is history it judged already, not an addition: a branch
+        // forked before a removal holds it.
+        let mut grown = r.groups.clone();
+        for (g, members) in b {
+            grown.entry(g.clone()).or_default().extend(
+                members
+                    .iter()
+                    .filter(|k| !r.is_removed(k) && !r.is_group_removed(g, k))
+                    .cloned(),
+            );
+        }
+        check_group_changes(
+            &r.groups,
+            deleted,
+            None,
+            &grown,
+            &sides[0].1,
+            Path::new("base"),
+            "on this machine",
+        )
+        .map_err(|e| {
+            format!(
+                "the common ancestor is not an authority on its groups ({e}). Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again"
+            )
+        })?;
+    }
     let (before, against) = match (base_groups, records) {
         (Some(b), _) => (b, "in the common ancestor"),
         (None, Some(r)) => (&r.groups, "on this machine"),
@@ -625,22 +661,10 @@ fn judge_side_groups(
         // this machine recorded its removal from is accepted only when the
         // authority ancestor gave it too (a branch forked before the
         // removal); the result never does (the result's judgement).
-        if let Some(r) = records {
-            for (g, members) in &side_groups[i - 1] {
-                if let Some(k) = members.iter().find(|k| {
-                    r.is_group_removed(g, k)
-                        && !base_groups.is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
-                }) {
-                    return Err(format!(
-                        "{name} is refused: {}, and the common ancestor does not",
-                        super::group_removed_listed(Path::new(name), g, k)
-                    ));
-                }
-            }
-        }
         check_group_changes(
             before,
             deleted,
+            records.map(|r| (r, base_groups)),
             &side_groups[i - 1],
             &sides[i].1,
             Path::new(name),
@@ -719,10 +743,12 @@ fn keyed(
         let tombstones = meta.revoked_grants.clone();
         let result_groups = meta.groups;
         let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
-        let group_dropped = base_groups
-            .as_ref()
-            .map(|b| super::group_drops(b, &result_groups, &members_after))
-            .unwrap_or_default();
+        let removals = super::Removals::between(
+            &dropped.union(&members_after).cloned().collect(),
+            base_groups.as_ref().unwrap_or(&result_groups),
+            &members_after,
+            &result_groups,
+        );
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
             judge_in(&file, &h, me, records, env, &place, path)
@@ -752,19 +778,14 @@ fn keyed(
                 // protocol, the keys it takes out of a group, likewise, and
                 // the revoked-grant ids it writes.
                 let mut next = (**txn).clone();
-                for k in &dropped {
-                    next.record_removal(k, generation);
-                }
-                for (g, k) in &group_dropped {
-                    next.record_group_removal(g, k, generation);
-                }
+                removals.record(&mut next, generation);
                 for (k, ids) in &tombstones {
                     next.revoked_grants_seen
                         .entry(k.clone())
                         .or_default()
                         .extend(ids.iter().cloned());
                 }
-                rename_with_pending(txn, &dropped, &group_dropped, generation, path, rename)?;
+                rename_with_pending(txn, &removals, generation, path, rename)?;
                 **txn = next;
                 Ok(())
             },

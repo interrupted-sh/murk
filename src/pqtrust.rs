@@ -146,6 +146,9 @@ pub struct PqTrust {
     pub head: String,
     pub branch_heads: BTreeMap<String, String>,
     pub members_at_mark: BTreeMap<String, BTreeSet<String>>,
+    /// Branch → the groups of the vault accepted at that branch's mark: the
+    /// baseline a load on the branch measures removals from a group against.
+    pub groups_at_mark: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     pub epochs: Vec<EpochRecord>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
@@ -178,6 +181,7 @@ impl PqTrust {
             head: NO_HEAD.to_string(),
             branch_heads: BTreeMap::new(),
             members_at_mark: BTreeMap::new(),
+            groups_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
             deleted_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -206,14 +210,6 @@ impl PqTrust {
                 .any(|r| r.group == group && r.key == key)
     }
 
-    /// Whether `key` has any removal on this machine, from the vault or from
-    /// a group, committed or pending: what `murk trust --re-add` can lift.
-    pub fn has_any_removal(&self, key: &str) -> bool {
-        self.is_removed(key)
-            || self.group_removals.iter().any(|r| r.key == key)
-            || self.pending_group_removals.iter().any(|r| r.key == key)
-    }
-
     /// Record `key` as removed from `group` at generation `at`, and drop any
     /// pending record of it. An existing record stays as it was.
     pub fn record_group_removal(&mut self, group: &str, key: &str, at: u64) {
@@ -232,14 +228,11 @@ impl PqTrust {
             .retain(|r| !(r.group == group && r.key == key));
     }
 
-    /// Lift every removal of `key`, from the vault and from every group,
-    /// committed and pending: a deliberate re-add (`murk circle authorize`
-    /// or `murk trust --re-add`).
-    pub fn lift_removals(&mut self, key: &str) {
+    /// Lift the removal of `key` from the vault, committed and pending: a
+    /// deliberate re-add (`murk circle authorize` or `murk trust --re-add`).
+    pub fn lift_removal(&mut self, key: &str) {
         self.removed.retain(|r| r.key != key);
         self.pending_removals.retain(|r| r.key != key);
-        self.group_removals.retain(|r| r.key != key);
-        self.pending_group_removals.retain(|r| r.key != key);
     }
 
     /// Lift the removal of `key` from `group`, committed and pending: a
@@ -440,6 +433,7 @@ struct Wire {
     head: String,
     branch_heads: StrictMap<String>,
     members_at_mark: StrictMap<Vec<String>>,
+    groups_at_mark: StrictMap<StrictMap<Vec<String>>>,
     epochs: Vec<EpochRecord>,
     deleted_groups: StrictMap<Vec<String>>,
     revoked_grants_seen: StrictMap<Vec<String>>,
@@ -610,6 +604,15 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         hex(h, 32, &format!("branch_heads.{b}"))?;
     }
     let members_at_mark = fp_lists(w.members_at_mark, "members_at_mark")?;
+    let mut groups_at_mark = BTreeMap::new();
+    for (b, groups) in w.groups_at_mark.0 {
+        text(&b, "groups_at_mark")?;
+        let field = format!("groups_at_mark.{b}");
+        for g in groups.0.keys() {
+            group_name(g, &field)?;
+        }
+        groups_at_mark.insert(b, fp_lists(groups, &field)?);
+    }
     for e in &w.epochs {
         let ok = e.audience == "shared"
             || e.audience
@@ -658,6 +661,7 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         head: w.head,
         branch_heads: w.branch_heads.0,
         members_at_mark,
+        groups_at_mark,
         epochs: w.epochs,
         deleted_groups,
         revoked_grants_seen,
@@ -1893,7 +1897,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 24);
+            assert_eq!(v.as_object().unwrap().len(), 25);
             assert_eq!(v["pairs"][0]["verified"], serde_json::json!(false));
         });
     }

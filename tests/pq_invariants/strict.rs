@@ -437,7 +437,7 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 24] = [
+    const FIELDS: [&str; 25] = [
         "v",
         "vault_id",
         "kind",
@@ -457,6 +457,7 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "head",
         "branch_heads",
         "members_at_mark",
+        "groups_at_mark",
         "epochs",
         "deleted_groups",
         "revoked_grants_seen",
@@ -477,6 +478,9 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     for k in ["groups", "deleted_groups", "members_at_mark"] {
         map_of(at(k), &format!("pq.json.{k}"), |_, x, p| fp_list(x, p))?;
     }
+    map_of(at("groups_at_mark"), "pq.json.groups_at_mark", |_, x, p| {
+        map_of(x, p, |_, y, q| fp_list(y, q))
+    })?;
     let pairs = list(at("pairs"), "pq.json.pairs")?;
     for (i, pair) in pairs.iter().enumerate() {
         let p = format!("pq.json.pairs[{i}]");

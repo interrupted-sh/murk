@@ -68,6 +68,19 @@ pub enum Trusted {
     Recorded,
 }
 
+/// What `murk trust --re-add K` lifts for the reviewed vault: K's removal
+/// from the vault, and its removal from each group the vault gives it the
+/// key of (rule 10, Removal from a group). A removal from a group the
+/// vault does not give K stays.
+fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) {
+    r.lift_removal(key);
+    for (g, members) in groups {
+        if members.contains(key) {
+            r.lift_group_removal(g, key);
+        }
+    }
+}
+
 /// The removed key `name` names: a display name in the meta, a full
 /// recipient key the vault lists, or a full recipient fingerprint.
 fn re_add_key(
@@ -99,7 +112,11 @@ fn re_add_key(
                 show(name)
             )
         })?;
-    if !records.has_any_removal(&named) {
+    let in_removed_group = meta
+        .groups
+        .iter()
+        .any(|(g, m)| m.contains(&named) && records.is_group_removed(g, &named));
+    if !records.is_removed(&named) && !in_removed_group {
         return Err(format!(
             "--re-add {}: {named} is not recorded as removed from this vault on this machine",
             show(name)
@@ -268,7 +285,7 @@ pub fn trust(
         && records.as_ref().is_some_and(|r| {
             let mut r = r.clone();
             for k in &readd {
-                r.lift_removals(k);
+                lift_readd(&mut r, k, &meta.groups);
             }
             judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
                 && check_groups(&r, &meta.groups, &h, path).is_ok()
@@ -317,7 +334,7 @@ pub fn trust(
         if flag || !readd.is_empty() {
             pqtrust::update(&path_str, &id, point, |txn| {
                 for k in &readd {
-                    txn.lift_removals(k);
+                    lift_readd(txn, k, &meta.groups);
                 }
                 if flag {
                     registry::set_verified(txn, &signer, &signer_fp, true);
@@ -332,10 +349,29 @@ pub fn trust(
     let generation = v.body.generation;
     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
         for k in &readd {
-            txn.lift_removals(k);
+            lift_readd(txn, k, &meta.groups);
         }
-        record_vault(txn, me, &h, &v.body.bindings, &meta, generation, true)?;
-        accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
+        record_vault(
+            txn,
+            me,
+            &h,
+            &v.body.bindings,
+            &meta,
+            generation,
+            &place,
+            true,
+        )?;
+        accept(
+            txn,
+            me,
+            &h.shared,
+            &meta.groups,
+            &epochs,
+            generation,
+            &place,
+            &fork,
+            true,
+        )?;
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }
