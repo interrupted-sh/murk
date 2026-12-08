@@ -21,8 +21,9 @@ pub const MAX_NUMBER: u64 = (1 << 53) - 1;
 
 /// The fields that may hold a number (SPEC.md, Encodings): `generation`,
 /// `sig.v`, `rotation_interval_days`, and the trust file's `v`,
-/// `generation`, removal `at` and branch marks (the values of `branches`).
-const NUMBER_FIELDS: [&str; 4] = ["generation", "v", "rotation_interval_days", "at"];
+/// `generation`, `seq` (the file's and each place's and head's), removal
+/// `at` and branch marks (the values of `branches`).
+const NUMBER_FIELDS: [&str; 5] = ["generation", "v", "rotation_interval_days", "at", "seq"];
 
 type R = Result<(), String>;
 
@@ -432,17 +433,18 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
     sorted_unique(items, None, path)
 }
 
-/// The one 4.0 trust file, `<hash>.pq.json` (SPEC.md, Encodings): every
+/// The one 4.0 trust file, `pq-<vault id>.json` (SPEC.md, Encodings): every
 /// field present, unknown fields refused, lists sorted by canonical JSON
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 22] = [
+    const FIELDS: [&str; 23] = [
         "v",
         "vault_id",
         "kind",
-        "repo_dir",
-        "path",
+        "seq",
+        "places",
+        "accepted_heads",
         "trusted",
         "ever_trusted",
         "grants",
@@ -467,8 +469,39 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     if string(at("kind"), "pq.json.kind")? != "4.0" {
         return Err("pq.json.kind: not \"4.0\"".into());
     }
-    string(at("repo_dir"), "pq.json.repo_dir")?;
-    string(at("path"), "pq.json.path")?;
+    number(at("seq"), "pq.json.seq")?;
+    let places = list(at("places"), "pq.json.places")?;
+    for (i, pl) in places.iter().enumerate() {
+        let p = format!("pq.json.places[{i}]");
+        fixed(pl, &p, &["repo", "path", "seq"], &[])?;
+        match pl.get("repo").expect("checked") {
+            Json::Null => {}
+            x => {
+                string(x, &p)?;
+            }
+        }
+        string(pl.get("path").expect("checked"), &p)?;
+        number(pl.get("seq").expect("checked"), &format!("{p}.seq"))?;
+    }
+    sorted_unique(places, None, "pq.json.places")?;
+    if places.len() > 64 {
+        return Err("pq.json.places: more than 64 entries".into());
+    }
+    let heads = list(at("accepted_heads"), "pq.json.accepted_heads")?;
+    for (i, h) in heads.iter().enumerate() {
+        let p = format!("pq.json.accepted_heads[{i}]");
+        fixed(h, &p, &["fork", "seq"], &[])?;
+        hex(
+            string(h.get("fork").expect("checked"), &p)?,
+            32,
+            &format!("{p}.fork"),
+        )?;
+        number(h.get("seq").expect("checked"), &format!("{p}.seq"))?;
+    }
+    sorted_unique(heads, Some("fork"), "pq.json.accepted_heads")?;
+    if heads.len() > 1024 {
+        return Err("pq.json.accepted_heads: more than 1024 entries".into());
+    }
     for k in ["trusted", "ever_trusted", "grants"] {
         fp_list(at(k), &format!("pq.json.{k}"))?;
     }

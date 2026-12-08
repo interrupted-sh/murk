@@ -1407,7 +1407,7 @@ fn row_pq_t_kinds_other_vault() {
             })
             .map(|(name, _)| name.clone());
         p.require(
-            pin_name.is_some() && !records.keys().any(|n| n.ends_with(".pq.json")),
+            pin_name.is_some() && !records.keys().any(|n| driver::trust_file_kind(n) == "pq"),
             "the legacy machine's pin names the id with no marker and no trust file names it: it knows the id as 3.x",
         )?;
         let pin_name = pin_name.unwrap_or_default();
