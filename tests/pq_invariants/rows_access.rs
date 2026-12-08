@@ -1235,62 +1235,66 @@ fn judge_removal_merge(p: &mut Probe, rm: &RemovalMerge) -> Result<(), String> {
                 return Err(format!("{label}: case (b) has a stale value"));
             };
             let aud = place.audience();
-            conflict_targets(p, label, am, &merged, &loaded, &aud);
+            let removal_side = if rm.ours_removes {
+                &am.ours_file
+            } else {
+                &am.theirs_file
+            };
+            let result = clean_signed(p, label, &merged, &loaded);
+            let r = result.as_ref();
             p.target(
-                merged.git.says(name),
-                format!("{label}: the conflict names {name}"),
+                r.is_some_and(|r| {
+                    oracles::p2_removal(r, &carol, &rm.held, affected.as_deref()).is_empty()
+                }),
+                format!(
+                    "{label}: nothing carol can open is left in the audiences she was removed from"
+                ),
             );
-            let written = Vault4::parse(&merged.file).ok();
-            let names: BTreeSet<String> = am
-                .ours_file
-                .secret_names()
-                .union(&am.theirs_file.secret_names())
-                .cloned()
-                .collect();
             p.target(
-                written
-                    .as_ref()
-                    .is_some_and(|r| oracles::p7_dropped_named(&names, r, &merged.git).is_empty()),
-                format!("{label}: every value the file lacks is named in the conflict"),
+                r.is_some_and(|r| oracles::p7_epochs(r).is_empty()),
+                format!("{label}: every value is under its audience's current epoch"),
             );
-            if rm.ours_removes {
-                p.target(
-                    written
-                        .as_ref()
-                        .is_some_and(|r| blob_at(r, &place).is_none()),
-                    format!(
-                        "{label}: {name}, under the epoch carol holds, is dropped from the file"
-                    ),
-                );
-                p.target(
-                    merged.git.says("murk add"),
-                    format!("{label}: the conflict says to read {name} on its branch and murk add it again"),
-                );
-                p.target(
-                    written
-                        .as_ref()
-                        .is_some_and(|r| oracles::p2_removal(r, &carol, &rm.held, affected.as_deref()).is_empty()),
-                    format!("{label}: the file has nothing carol can open in the audiences she was removed from"),
-                );
-            }
+            p.target(
+                r.is_some_and(|r| {
+                    epoch_of(r, &aud).is_some() && epoch_of(r, &aud) == epoch_of(removal_side, &aud)
+                }),
+                format!(
+                    "{label}: {} takes the removal side's rotated epoch, no key is made",
+                    aud.label()
+                ),
+            );
+            p.target(
+                value_of(&loaded, name).as_deref() == Some("new-st"),
+                format!("{label}: {name}, written under the epoch carol holds, is sealed again under the merged epoch and loads"),
+            );
+            p.target(
+                r.is_some_and(|r| r.revoked_at(name).is_some()),
+                format!("{label}: {name} gets revoked_at, carol could read it on its branch"),
+            );
         }
     }
     am.undo()?;
 
-    // Without a key: exits 1 in every case, and what it writes never loads.
+    // Without a key: exits 1 in every case, and what it writes never loads
+    // as a merge. SPEC.md, Without a key: "when its signed view differs from
+    // ours', ours' signature does not verify over it and it does not load;
+    // when nothing of theirs got through, it is ours' bytes and loads as
+    // ours" (a stale side whose every change is under an epoch ours rotated
+    // has nothing that gets through).
     let merged = am.keyless();
     let loaded = driver::load(machine);
+    let kept_ours = merged.file == am.ours_file.bytes();
     p.target(
         merged.conflicted,
         format!("{label}: the merge without a key exits 1"),
     );
     p.target(
-        !Vault4::parse(&merged.file).is_ok_and(|v| v.signature_verifies()),
-        format!("{label}: the file it writes does not verify, so no merged vault is served"),
+        kept_ours || !Vault4::parse(&merged.file).is_ok_and(|v| v.signature_verifies()),
+        format!("{label}: the file it writes does not verify, or is ours' bytes unchanged, so no merged vault is served"),
     );
     p.target(
-        !loaded.ok,
-        format!("{label}: the file it writes does not load"),
+        kept_ours || !loaded.ok,
+        format!("{label}: the file it writes does not load, unless it is ours' bytes unchanged"),
     );
     p.target(
         oracles::p7_keyless(&am.ours_file.bytes(), &merged.file, merged.git.ok, true).is_empty(),
@@ -1332,21 +1336,22 @@ fn row_pq_t_removal_merge_a() {
     });
 }
 
-/// SPEC.md line 1284, **Removal**, merge case (b), lines 1235, 1240 and
-/// 1242: "(b) One side rotates the audience, the other adds or changes
-/// values under the old epoch … When the rotation removed a member, it is a
-/// conflict and the value is dropped from the file", and "A keyed merge with
-/// a conflict makes no fresh key and signs nothing. Its file is ours as it
-/// was, with the merged changes that the conflict lets through: ours'
-/// envelopes, and every value under ours' current epoch for its audience. A
-/// value that is not is dropped from the file, and the conflict names the
-/// secret and the side, and says how to recover it … A conflicted file does
-/// not load." Both removals (`group rm --member` and `circle revoke`), on ours
-/// and on theirs: the other branch adds a value carol can read under the old
-/// epoch. Without a key every one exits 1. The decisive step is the merge.
+/// SPEC.md, **Removal**, merge case (b): "(b) One side rotates the audience,
+/// the other adds or changes values under the old epoch … A value changed
+/// only on the old-epoch side is re-sealed under the new epoch, when the
+/// merging key opens both epochs and the old-epoch side did not change the
+/// audience's members itself. When the rotation removed a member, the
+/// re-sealed value gets `revoked_at`", and Removed members in a 4.0 merge:
+/// "the other side's values for that audience are re-sealed under it as in
+/// case (b), with `revoked_at`". Both removals (`group rm --member` and
+/// `circle revoke`), on ours and on theirs: the other branch adds a value
+/// carol can read under the old epoch. alice merges with her key: the
+/// result is clean and signed, takes the removal side's epoch, re-seals the
+/// value without carol and marks it `revoked_at`. Without a key every one
+/// exits 1. The decisive step is the merge.
 ///
-/// Mutant: re-seal the stale side's value under the new epoch when the
-/// rotation removed a member, instead of dropping it with a conflict.
+/// Mutant: carry the stale side's value under the epoch carol holds, or
+/// re-seal it without `revoked_at`.
 #[test]
 fn row_pq_t_removal_merge_b() {
     check("PQ-T-removal-merge:b", |p| {
@@ -1402,8 +1407,17 @@ fn row_pq_t_self_removal_refusals() {
         w.commit_push("alice", "prod")?;
         w.pull("bob")?;
         driver::group_create(bob, "ops").need("bob creates ops")?;
-        driver::group_add(bob, "ops", "carol", &Confirm::Interactive)
-            .need("bob adds carol to ops")?;
+        // carol's entry left the vault with bob's own save, which publishes
+        // only the pairs bob confirmed, and carol signed no revision: her
+        // bundle is the source of her verifying key (SPEC.md, Key bytes for
+        // a confirmation).
+        driver::group_add(
+            bob,
+            "ops",
+            "carol",
+            &Confirm::Bundle(w.key("carol").bundle()),
+        )
+        .need("bob adds carol to ops")?;
         driver::add(bob, "OPSKEY", "ops-1", Some("ops")).need("bob stores an ops value")?;
         w.commit_push("bob", "ops")?;
         w.pull("alice")?;
@@ -1498,8 +1512,15 @@ fn row_pq_t_self_removal_delete_groups() {
         let w = World::team(&["alice", "bob", "carol"])?;
         let (alice, bob) = (w.m("alice"), w.m("bob"));
         driver::group_create(bob, "lead").need("bob creates lead")?;
-        driver::group_add(bob, "lead", "carol", &Confirm::Interactive)
-            .need("bob adds carol to lead")?;
+        // carol's bundle is the source of her verifying key: bob's own save
+        // publishes only the pairs he confirmed, and carol signed nothing.
+        driver::group_add(
+            bob,
+            "lead",
+            "carol",
+            &Confirm::Bundle(w.key("carol").bundle()),
+        )
+        .need("bob adds carol to lead")?;
         driver::add(bob, "LEADKEY", "lead-1", Some("lead")).need("bob stores a lead value")?;
         w.commit_push("bob", "lead")?;
         w.pull("alice")?;
