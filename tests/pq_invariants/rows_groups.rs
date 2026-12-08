@@ -321,14 +321,14 @@ fn row_pq_t_group_removal_re_add() {
         let w = scene()?;
         let alice = w.m("alice");
         remove_carol(&w)?;
-        w.checkout("alice", "old")?;
-        p.require(
-            !driver::load(alice).ok,
-            "control: after the removal, old is refused",
-        )?;
-        w.checkout("alice", "main")?;
+        w.git("alice", &["checkout", "-q", "-f", "old"])?;
 
         p.reached();
+        p.target(
+            !driver::load(alice).ok,
+            "after the removal and before any re-add, old is refused",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
         let add = driver::group_add(alice, "prod", "carol", &Confirm::Yes);
         p.note(format!("group add: {}", add.summary()));
         p.target(add.ok, "alice puts carol back in prod on main");
