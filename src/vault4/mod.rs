@@ -1806,10 +1806,7 @@ pub fn save_with(
         // What the save records must hold against the snapshot too, so a
         // refusal (a pair pinned otherwise, say) comes before anything is
         // staged.
-        let mut trial = records.map_or_else(
-            || PqTrust::fresh(&o.file.body.vault_id, &path.to_string_lossy()),
-            Clone::clone,
-        );
+        let mut trial = records.map_or_else(|| PqTrust::fresh(&o.file.body.vault_id), Clone::clone);
         record(&mut trial)?;
         let old_epochs = old_epochs.clone();
         before_lock();

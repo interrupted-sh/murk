@@ -194,7 +194,7 @@ mod tests {
     }
 
     fn records() -> PqTrust {
-        let mut r = PqTrust::fresh("0123456789abcdef0123456789abcdef", "/tmp/x/.murk");
+        let mut r = PqTrust::fresh("0123456789abcdef0123456789abcdef");
         r.trusted = [A, B, X, Y].into_iter().map(String::from).collect();
         r.record_pair(A, &sig('a'), None).unwrap();
         r

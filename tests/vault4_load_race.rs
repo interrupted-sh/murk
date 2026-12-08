@@ -128,8 +128,11 @@ fn lose_trust_file(home: &Path, path: &Path) {
     let id = vault_id(path);
     for file in fs::read_dir(home.join(".config/murk/signer-pins")).unwrap() {
         let file = file.unwrap().path();
-        if file.to_string_lossy().ends_with(".pq.json")
-            && fs::read_to_string(&file).unwrap().contains(&id)
+        if {
+            let n = file.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        } && fs::read_to_string(&file).unwrap().contains(&id)
         {
             fs::remove_file(&file).unwrap();
         }
@@ -415,8 +418,10 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     assert!(stderr.contains("moved each time"), "{stderr}");
     let recorded = fs::read_dir(fresh_home.join(".config/murk/signer-pins"))
         .map(|d| {
-            d.flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".pq.json"))
+            d.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("pq-") && n.ends_with(".json")
+            })
         })
         .unwrap_or(false);
     assert!(!recorded, "murk trust recorded nothing");

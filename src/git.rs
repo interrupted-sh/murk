@@ -3522,3 +3522,122 @@ mod tests {
         }
     }
 }
+
+/// How a lineage walk ended (SPEC.md rule 7 under Trust in a 4.0 vault,
+/// First use at a place).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineageWalk {
+    /// A revision of the path matched.
+    Found,
+    /// No revision matched. `definitive` when the walk reached its revision
+    /// or byte cap, or the root of a complete history (not shallow, not
+    /// partial); not when it stopped at a shallow or partial boundary or on
+    /// a git error, which a later fetch can change.
+    NotFound { definitive: bool },
+}
+
+/// Walk the revisions of the vault file `abs_vault` in the git history from
+/// HEAD, newest first, at most `max_revisions` of them and `max_bytes` read
+/// in total, until `matches` holds for one. Each revision is read under
+/// [`VAULT_BLOB_LIMIT`]; one over it, or one git cannot read, ends the walk
+/// as not definitive. A commit of the history that has no file at the path
+/// is skipped. Outside git and with no commit, nothing is walked and the
+/// result is not definitive.
+pub fn lineage_walk(
+    abs_vault: &Path,
+    max_revisions: usize,
+    max_bytes: u64,
+    mut matches: impl FnMut(&[u8]) -> bool,
+) -> LineageWalk {
+    let not = |definitive| LineageWalk::NotFound { definitive };
+    let Some(dir) = abs_vault.parent() else {
+        return not(false);
+    };
+    let Some(root) = worktree_root(dir) else {
+        return not(false);
+    };
+    let real = real_parent(abs_vault);
+    let real_root = real_dir(&root).unwrap_or(root.clone());
+    let Ok(rel) = real.strip_prefix(&real_root) else {
+        return not(false);
+    };
+    let rel: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let rel = rel.join("/");
+    if head_commit(abs_vault).is_none() {
+        return not(false);
+    }
+    let Some(list) = git_output(
+        &root,
+        &[
+            "rev-list",
+            &format!("--max-count={max_revisions}"),
+            "HEAD",
+            "--",
+            &format!(":(literal){rel}"),
+        ],
+    ) else {
+        return not(false);
+    };
+    let commits: Vec<&str> = list.lines().filter(|l| !l.is_empty()).collect();
+    let (Some(mut check), Some(mut contents)) = (
+        CatFile::start(&root, "--batch-check"),
+        CatFile::start(&root, "--batch"),
+    ) else {
+        return not(false);
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut read: u64 = 0;
+    for commit in &commits {
+        let Some(header) = check.ask(&format!("{commit}:{rel}")) else {
+            return not(false);
+        };
+        let (oid, size) = match header.as_slice() {
+            [oid, kind, size] if kind == "blob" => match size.parse::<u64>() {
+                Ok(size) => (oid.clone(), size),
+                Err(_) => return not(false),
+            },
+            // The commit deleted the file, or a partial clone lacks it.
+            [.., last] if last == "missing" => {
+                if promisor_remote(&root).is_some() {
+                    return not(false);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !seen.insert(oid.clone()) {
+            continue;
+        }
+        if size > VAULT_BLOB_LIMIT {
+            return not(false);
+        }
+        read = read.saturating_add(size);
+        if read > max_bytes {
+            return not(true);
+        }
+        let Some(answer) = contents.ask(&oid) else {
+            return not(false);
+        };
+        let bytes = match answer.as_slice() {
+            [_, kind, size] if kind == "blob" => {
+                match size.parse().ok().and_then(|s| contents.body(s)) {
+                    Some(b) => b,
+                    None => return not(false),
+                }
+            }
+            _ => return not(false),
+        };
+        if matches(&bytes) {
+            return LineageWalk::Found;
+        }
+    }
+    if commits.len() >= max_revisions {
+        return not(true);
+    }
+    let shallow =
+        git_output(&root, &["rev-parse", "--is-shallow-repository"]).is_none_or(|s| s != "false");
+    not(!shallow && promisor_remote(&root).is_none())
+}

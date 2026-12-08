@@ -31,7 +31,11 @@ fn trust_files(home: &Path) -> Vec<PathBuf> {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".pq.json"))
+        .filter(|p| {
+            let n = p.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        })
         .collect()
 }
 
@@ -104,8 +108,9 @@ fn trust_records_written_before_git_init_still_apply() {
         out.1
     );
 
-    // With the file back the vault loads, and the next write moves the
-    // records to the repository's pin, where they keep applying.
+    // With the file back the vault loads, and the next write keeps the
+    // records in the same `pq-<vault id>.json`: the file is found by the
+    // vault id, so git init moves nothing.
     fs::write(trust, &good).unwrap();
     let (ok, err) = export();
     assert!(ok, "the vault loads after git init: {err}");
@@ -113,12 +118,12 @@ fn trust_records_written_before_git_init_still_apply() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let (ok, err) = export();
     assert!(ok, "{err}");
-    let moved: Vec<PathBuf> = trust_files(home)
-        .into_iter()
-        .filter(|p| p != trust)
-        .collect();
-    assert_eq!(moved.len(), 1, "{moved:?}");
-    fs::write(&moved[0], b"{\"v\":1,").unwrap();
+    assert_eq!(
+        trust_files(home),
+        vec![trust.clone()],
+        "one trust file, the same one"
+    );
+    fs::write(trust, b"{\"v\":1,").unwrap();
     let out = export();
-    assert!(loss(out.clone()), "the moved records apply: {}", out.1);
+    assert!(loss(out.clone()), "the records still apply: {}", out.1);
 }

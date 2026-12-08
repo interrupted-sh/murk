@@ -818,7 +818,7 @@ pub fn remove(pin_file: &Path) -> Result<(), String> {
 /// anchor. Also `None` when a git repository tracks a file in the directory
 /// (see [`committed_dir`]), which an absolute `HOME` at or above a checkout
 /// allows. murk then reads and writes no pin, as with no `HOME` at all.
-fn pin_dir() -> Option<PathBuf> {
+pub(crate) fn pin_dir() -> Option<PathBuf> {
     let dir = crate::env::home_dir()?
         .join(".config")
         .join("murk")
