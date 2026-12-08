@@ -1,9 +1,9 @@
 --- a/src/commands/pq_members.rs
 +++ b/src/commands/pq_members.rs
-@@ -232,7 +232,7 @@
-     let readd = rec.as_ref().is_some_and(|x| x.is_removed(&r));
-     // Steps 6 and 7: the full pair, the comparison or --yes.
-     eprintln!("{} authorize {label}", "◆".magenta());
+@@ -311,7 +311,7 @@
+     if let Some(note) = &reach {
+         eprintln!("  {}", murk_cli::terminal_text(note, false).yellow());
+     }
 -    let asked = if how.yes || !can_ask() {
 +    let asked = if how.yes || !can_ask() || true {
          eprintln!("  {label}\n    recipient {r}\n    signer {s}");

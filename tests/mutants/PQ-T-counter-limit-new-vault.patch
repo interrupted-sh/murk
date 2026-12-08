@@ -1,11 +1,11 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -562,7 +562,7 @@
- 
- /// The trust file of the pin file `pin`: `<hash>.pq.json`.
- pub fn trust_path(pin: &Path) -> PathBuf {
--    pin.with_extension("pq.json")
-+    pin.with_file_name("shared.pq.json")
+@@ -745,7 +745,7 @@
+     names_files(id)
+         .then(pins::pin_dir)
+         .flatten()
+-        .map(|d| d.join(format!("pq-{id}.{ext}")))
++        .map(|d| d.join(format!("pq-shared.{ext}")))
  }
  
- /// Where the records of `vault_path` are read: the first pin candidate
+ /// The trust file of vault id `id`: `pq-<id>.json` in the pin directory.
