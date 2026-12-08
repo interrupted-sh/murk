@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -122,7 +122,7 @@
+             vault,
+         } if pq_vault(vault) => {
+             let path = murk_cli::resolve_vault_path(vault);
+-            if shares_identity_with.is_some() {
++            if shares_identity_with.is_some() && false {
+                 die(
+                     &"`--shares-identity-with` is not available for post-quantum vaults. Keep one vault file, delete the copy, then review the kept one with `murk trust`",
+                     1,

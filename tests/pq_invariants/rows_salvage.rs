@@ -77,6 +77,8 @@ use super::terminal::{
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── What a salvage or a diff printed ──
@@ -111,6 +113,21 @@ const UNKNOWN_IDENTITY: &str = "anyone with push access could have written this 
 /// What a command that records a pair says when it leaves it unverified
 /// (SPEC.md line 1372).
 const UNVERIFIED_NOTE: &str = "pair unverified: run without --yes at a terminal to verify it";
+/// What such a command says when it records nothing and this machine holds
+/// no pair for the member (SPEC.md line 1373).
+const NOT_CONFIRMED_NOTE: &str = "pair is not confirmed on this machine";
+
+/// Whether a recording command that recorded nothing says how it left the
+/// member's pair: kept unverified while this machine holds it (`held`), else
+/// not confirmed here.
+fn tells_how_left(ran: &Ran, held: bool) -> bool {
+    if held {
+        ran.says("kept ") && ran.says(UNVERIFIED_NOTE)
+    } else {
+        ran.says(NOT_CONFIRMED_NOTE)
+    }
+}
+
 /// The reason rule 10 gives for refusing a vault that lists a removed key
 /// (SPEC.md line 1288).
 const RULE10: &str = "which this machine recorded as removed from this vault";
@@ -131,6 +148,7 @@ fn says_word(ran: &Ran, word: &str) -> bool {
 /// The answers of a terminal that says yes to every question it is asked.
 const YES: [&str; 16] = ["y"; 16];
 /// … and no to every question.
+#[cfg(unix)]
 const NO: [&str; 16] = ["n"; 16];
 
 /// A command line as the owned strings the runners take.
@@ -266,6 +284,7 @@ fn with_pair(m: &Machine, mut command: Vec<String>, who: &Member, answers: &[&st
 
 /// As [`World::join`], with `by` authorizing `who` with a `--pair` answered
 /// yes at a terminal.
+#[cfg(unix)]
 fn join_with_pair(w: &World, by: &str, who: &str) -> Result<Ran, String> {
     let bundle = w.bundle_of(who)?;
     w.pull(by)?;
@@ -1743,6 +1762,16 @@ fn typed(who: &Member) -> Confirm {
 ///
 /// Mutant: leave `verified` unset after one of these ways, or set it for a
 /// pair nobody compared.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_set_by() {
+    not_applicable("PQ-T-verified:set-by", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_set_by() {
     check("PQ-T-verified:set-by", |p| {
@@ -1800,21 +1829,26 @@ fn row_pq_t_verified_set_by() {
     });
 }
 
-/// SPEC.md line 1475, "Headless `--pair --yes` (and `--bundle --yes`) records
-/// the pair unverified and says so", and line 1372: "Nothing else sets or
-/// clears it: with no terminal, in agent context, under `MURK_STRICT`, or
-/// under `--yes`, the question is not asked, the recording commands still
-/// work, and a pair they record stays unverified, which their output says
-/// ("recorded X's pair unverified: run without --yes at a terminal to verify
-/// it")."
+/// SPEC.md line 1477, "Headless `--pair --yes` records the pair unverified
+/// and says so. `--bundle --yes` without `--pair` in `group add --member` and
+/// `group confirm` records nothing (`--yes` never upgrades a pair held on
+/// another signer's word, and the vouching rule may then drop it), and the
+/// output says the pair is not confirmed on this machine, or kept unverified
+/// where it is still held", and line 1373: "Nothing else sets or clears it:
+/// with no terminal, in agent context, under `MURK_STRICT`, or under `--yes`,
+/// the question is not asked, the recording commands still work, and a pair
+/// they record stays unverified, which their output says ("recorded X's pair
+/// unverified: run without --yes at a terminal to verify it")."
 ///
 /// alice authorizes bob with `--yes` (the output says the pair is unverified);
 /// bob's `murk trust --yes` records alice's pair; dave, erin, frank, gina and
 /// hana join through carol (so alice holds them on carol's word); alice
-/// confirms erin with `group confirm --bundle --yes`, adds frank to `prod`
-/// with `group add --member --bundle --yes`, gina with a typed `--pair` and no
-/// terminal, and hana with `--pair` and `--yes`. None of those pairs is
-/// verified, and the output of each recording command says so.
+/// confirms erin with `group confirm --bundle --yes` and adds frank to `prod`
+/// with `group add --member --bundle --yes`: neither records a pair, and each
+/// says how it left the pair. She adds gina with a typed `--pair` and no
+/// terminal, and hana with `--pair` and `--yes`: both pairs are recorded. None
+/// of those pairs is verified, and the output of each recording command says
+/// so.
 ///
 /// Mutant: set `verified` for a pair recorded under `--yes`, with no terminal
 /// or by a `--bundle` with `--yes`, or stay silent about it.
@@ -1873,8 +1907,8 @@ fn row_pq_t_verified_unset_by() {
             "group confirm --bundle --yes leaves the pair unverified",
         );
         p.target(
-            confirmed.says(UNVERIFIED_NOTE),
-            "group confirm --bundle --yes says the pair is unverified",
+            tells_how_left(&confirmed, pair_for(&alice, &erin).is_some()),
+            "group confirm --bundle --yes records nothing and says how it left erin's pair: kept unverified while held, else not confirmed here",
         );
         let added = group_bundle_yes(&alice, "add", "prod", Some("frank"), &w.bundle_of("frank")?);
         p.note(format!("group add --bundle --yes: {}", added.summary()));
@@ -1884,8 +1918,8 @@ fn row_pq_t_verified_unset_by() {
             "group add --member --bundle --yes leaves the pair unverified",
         );
         p.target(
-            added.says(UNVERIFIED_NOTE),
-            "group add --member --bundle --yes says the pair is unverified",
+            tells_how_left(&added, pair_for(&alice, &frank).is_some()),
+            "group add --member --bundle --yes records nothing and says how it left frank's pair: kept unverified while held, else not confirmed here",
         );
         let headless = driver::group_add(&alice, "prod", "gina", &typed(&gina));
         p.note(format!(
@@ -1897,8 +1931,8 @@ fn row_pq_t_verified_unset_by() {
             "control: group add --member with --pair and no terminal runs",
         );
         p.target(
-            !verified(&alice, &gina),
-            "a --pair with no terminal records the pair unverified",
+            pair_for(&alice, &gina).is_some_and(|r| !r.verified),
+            "a --pair with no terminal records the pair, unverified",
         );
         p.target(headless.says(UNVERIFIED_NOTE), "and the output says so");
         let (r, s) = (rfp(&hana), sfp(&hana));
@@ -1911,8 +1945,8 @@ fn row_pq_t_verified_unset_by() {
             "control: group add --member with --pair and --yes runs",
         );
         p.target(
-            !verified(&alice, &hana),
-            "a --pair under --yes records the pair unverified",
+            pair_for(&alice, &hana).is_some_and(|r| !r.verified),
+            "a --pair under --yes records the pair, unverified",
         );
         p.target(with_yes.says(UNVERIFIED_NOTE), "and the output says so");
         Ok(())
@@ -2498,7 +2532,9 @@ fn row_pq_t_verified_contradiction_unattributed() {
 /// answered yes twice, the flag is set. On a third, `murk trust --yes` leaves
 /// it unset. On a fourth, with no terminal and both answers piped, the trust
 /// question reads stdin as in 3.0 and the verification question is never
-/// asked: the vault loads and the flag is unset.
+/// asked: the vault loads and the flag is unset; `murk trust` there again,
+/// without `--yes` and with answers piped, on a vault that already loads,
+/// leaves the flag unset too.
 ///
 /// Mutant: skip the verification question, treat a no as a refusal of the
 /// trust decision, set the flag under `--yes`, or let a piped answer set it.
@@ -2516,31 +2552,39 @@ fn row_pq_t_verified_trust_interactive() {
         }
 
         p.reached();
-        let declined = driver::trust_interactive(w.m("nina"), false);
-        p.note(format!("interactive trust, no: {}", declined.summary()));
-        p.target(
-            declined.ok,
-            "murk trust on a terminal, answered no to the comparison, still succeeds",
-        );
-        p.target(
-            declined.says(&format!("recipient {}", rfp(&bob)))
-                && declined.says(&format!("signer {}", sfp(&bob))),
-            "it asks the verification question for the signer's full pair",
-        );
-        p.target(
-            pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
-            "answering no leaves the flag unset",
-        );
-        p.target(
-            driver::load(w.m("nina")).ok,
-            "answering no keeps the trust decision: the vault loads",
-        );
-        let accepted = driver::trust_interactive(w.m("olga"), true);
-        p.note(format!("interactive trust, yes: {}", accepted.summary()));
-        p.target(
-            accepted.ok && verified(w.m("olga"), &bob),
-            "answering yes to the comparison sets the flag",
-        );
+        // The answers at a terminal need the harness's pseudo-terminal, which
+        // it has only on Unix; the arms with `--yes` and with no terminal
+        // run everywhere.
+        #[cfg(not(unix))]
+        p.note("the answers at a terminal are skipped: needs a pty");
+        #[cfg(unix)]
+        {
+            let declined = driver::trust_interactive(w.m("nina"), false);
+            p.note(format!("interactive trust, no: {}", declined.summary()));
+            p.target(
+                declined.ok,
+                "murk trust on a terminal, answered no to the comparison, still succeeds",
+            );
+            p.target(
+                declined.says(&format!("recipient {}", rfp(&bob)))
+                    && declined.says(&format!("signer {}", sfp(&bob))),
+                "it asks the verification question for the signer's full pair",
+            );
+            p.target(
+                pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
+                "answering no leaves the flag unset",
+            );
+            p.target(
+                driver::load(w.m("nina")).ok,
+                "answering no keeps the trust decision: the vault loads",
+            );
+            let accepted = driver::trust_interactive(w.m("olga"), true);
+            p.note(format!("interactive trust, yes: {}", accepted.summary()));
+            p.target(
+                accepted.ok && verified(w.m("olga"), &bob),
+                "answering yes to the comparison sets the flag",
+            );
+        }
         let yes = driver::trust(w.m("pat"));
         p.note(format!("trust --yes: {}", yes.summary()));
         p.target(
@@ -2551,11 +2595,20 @@ fn row_pq_t_verified_trust_interactive() {
         p.note(format!("trust, no terminal: {}", piped.summary()));
         p.target(
             piped.ok && driver::load(w.m("quin")).ok,
-            "with no terminal the trust question is answered from stdin as in 3.0, and the vault loads",
+            "with no terminal the trust question takes --yes as in 3.0, and the vault loads",
         );
         p.target(
             pair_for(w.m("quin"), &bob).is_some_and(|r| !r.verified),
             "piped stdin never answers the verification question: the flag is unset",
+        );
+        let again = run_plain(w.m("quin"), &args(&["trust"]), &[], "y\ny\n");
+        p.note(format!(
+            "trust without --yes, no terminal, answers piped: {}",
+            again.summary()
+        ));
+        p.target(
+            pair_for(w.m("quin"), &bob).is_some_and(|r| !r.verified),
+            "on a vault that already loads, murk trust without --yes and with answers piped asks no verification question: the flag stays unset",
         );
         Ok(())
     });
@@ -2576,6 +2629,16 @@ fn row_pq_t_verified_trust_interactive() {
 ///
 /// Mutant: skip the question where the vault already loads, record more than
 /// the flag, or let a no clear an existing flag.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_trust_already_loads() {
+    not_applicable("PQ-T-verified:trust-already-loads", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_trust_already_loads() {
     check("PQ-T-verified:trust-already-loads", |p| {
@@ -2649,6 +2712,7 @@ fn row_pq_t_verified_trust_already_loads() {
 
 /// Where the verification question is not asked, and a yes is ready for every
 /// question anyway (SPEC.md line 1372).
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Quiet {
     NoTerminal,
@@ -2656,6 +2720,7 @@ enum Quiet {
     Agent,
 }
 
+#[cfg(unix)]
 impl Quiet {
     fn name(self) -> &'static str {
         match self {
@@ -2698,6 +2763,16 @@ impl Quiet {
 /// Mutant: ask the question (or take an answer from stdin) with no terminal,
 /// under `MURK_STRICT` or in agent context, or stay silent about the pair
 /// being unverified.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_not_asked() {
+    not_applicable("PQ-T-verified:not-asked", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_not_asked() {
     check("PQ-T-verified:not-asked", |p| {
@@ -3014,6 +3089,16 @@ fn row_pq_t_verified_unverify_refusals() {
 /// Mutant: store the own pair as verified (after init, after a first record
 /// or after a yes in `murk trust`), overwrite a stored true with false, or let
 /// `--unverify` run on the current own pair.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_own_pair() {
+    not_applicable("PQ-T-verified:own-pair", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_own_pair() {
     check("PQ-T-verified:own-pair", |p| {

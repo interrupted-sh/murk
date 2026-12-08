@@ -73,7 +73,7 @@ fn live(fps: &BTreeSet<[u8; 32]>, field: &str, text: &str) -> Result<[u8; 32], S
 }
 
 /// What kind of key a refused recipient is, for the error.
-fn key_kind(r: &str) -> &'static str {
+pub fn key_kind(r: &str) -> &'static str {
     if r.starts_with("age1pq1") {
         "a malformed post-quantum key"
     } else if r.starts_with("ssh-ed25519 ") {

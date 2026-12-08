@@ -696,8 +696,10 @@ fn note_lock_attempt() {
 
 /// The test hooks around a writer's pin lock: with `MURK_TEST_PAUSE_BEFORE_LOCK`
 /// (between the choice of trust file and the lock),
-/// `MURK_TEST_PAUSE_AFTER_LOCK` (holding it, before its coverage check) or
-/// `MURK_TEST_PAUSE_AFTER_CHECK` (holding it, after the check) set to `<dir>` in a test or
+/// `MURK_TEST_PAUSE_AFTER_LOCK` (holding it, before its coverage check),
+/// `MURK_TEST_PAUSE_AFTER_CHECK` (holding it, after the check) or
+/// `MURK_TEST_PAUSE_AFTER_UNLOCK` (an [`update`] done, its lock released,
+/// its result not yet returned) set to `<dir>` in a test or
 /// `test-hooks` build, the first writer to reach the point creates
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
 /// writer goes on.
@@ -1233,6 +1235,46 @@ impl Txn {
     }
 }
 
+/// Why [`update`] changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    /// A trust decision: the records read under the lock refuse (a lost or
+    /// unreadable trust file, the kind, a vault id collision, a corrupt
+    /// pin), or the change itself refused.
+    Refused(String),
+    /// The records could not be locked, so nothing was read or judged
+    /// under the lock: no usable home, a read-only pin directory,
+    /// `MURK_NO_SIGNER_PIN`, a pin lock that could not be taken, or
+    /// candidates that moved at every attempt.
+    Unlocked(String),
+    /// The records were read and judged under the lock, but writing the
+    /// trust file or the pin failed.
+    Unwritten(String),
+}
+
+impl UpdateError {
+    /// The message, whatever the kind.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Refused(m) | Self::Unlocked(m) | Self::Unwritten(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<UpdateError> for String {
+    fn from(e: UpdateError) -> Self {
+        match e {
+            UpdateError::Refused(m) | UpdateError::Unlocked(m) | UpdateError::Unwritten(m) => m,
+        }
+    }
+}
+
 /// Change the trust records of the 4.0 vault `vault_id` at `vault_path`.
 ///
 /// Refuses before anything is written with no home directory, a read-only
@@ -1244,27 +1286,49 @@ impl Txn {
 /// replaced at `point` (see [`Txn::write`]), and then the pin marker is
 /// written when it changed; a save (`point` `pq-json`) stops at `pin` after
 /// it. When `f` fails, nothing more is written. `f` runs under the pin lock:
-/// it must not take a lock (see [`pins::LOCK_ORDER`]).
+/// it must not take a lock (see [`pins::LOCK_ORDER`]). The error says
+/// whether the records refused ([`UpdateError::Refused`], `f`'s own error
+/// included), could not be locked and so were not judged
+/// ([`UpdateError::Unlocked`]), or were judged but not written
+/// ([`UpdateError::Unwritten`]).
 pub fn update<T>(
     vault_path: &str,
     vault_id: &str,
     point: &str,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
-) -> Result<T, String> {
-    write_guard(vault_path)?;
+) -> Result<T, UpdateError> {
+    use UpdateError::{Refused, Unlocked};
+    write_guard(vault_path).map_err(Unlocked)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
-        return Err(refusal);
+        return Err(Refused(refusal));
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
     let files = files(vault_path).ok_or_else(|| {
-        write_refused(
+        Unlocked(write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
-        )
+        ))
     })?;
-    let held = lock(vault_path, &files)?;
-    let o = observe_files(held.read_files())?;
-    let current = judge_pq(vault_path, vault_id, &o)?;
+    let out = update_locked(vault_path, vault_id, point, &files, fresh_records, f);
+    pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
+    out
+}
+
+/// [`update`] from the pin lock on: the read file and the write target come
+/// only from the candidates [`lock`] verified and holds. The lock is
+/// released on return.
+fn update_locked<T>(
+    vault_path: &str,
+    vault_id: &str,
+    point: &str,
+    files: &Files,
+    fresh_records: PqTrust,
+    f: impl FnOnce(&mut Txn) -> Result<T, String>,
+) -> Result<T, UpdateError> {
+    use UpdateError::{Refused, Unlocked, Unwritten};
+    let held = lock(vault_path, files).map_err(Unlocked)?;
+    let o = observe_files(held.read_files()).map_err(Refused)?;
+    let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
     records.commit_pending();
@@ -1275,9 +1339,9 @@ pub fn update<T>(
         trust: target.trust.clone(),
         on_disk: (target == o.files).then(|| o.file_bytes.clone()).flatten(),
     };
-    let out = f(&mut txn)?;
-    txn.write(point)?;
-    finish_marker(&o, &target, &txn.records, point)?;
+    let out = f(&mut txn).map_err(Refused)?;
+    txn.write(point).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records, point).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -1787,7 +1851,11 @@ mod tests {
                 let err = read(vault, ID).unwrap_err();
                 assert!(err.contains("missing or cannot be read"), "{what}: {err}");
                 let err = update(vault, ID, "load", |_| Ok(())).unwrap_err();
-                assert!(err.contains("Nothing was changed"), "{what}: {err}");
+                assert!(matches!(err, UpdateError::Refused(_)), "{what}: {err:?}");
+                assert!(
+                    err.message().contains("Nothing was changed"),
+                    "{what}: {err}"
+                );
                 assert_eq!(before, snapshot(home), "{what}: a refusal changes nothing");
                 // A 3.x vault with this id is a downgrade, never the loss rule.
                 let err = check_legacy(vault, ID).unwrap_err();
@@ -1903,7 +1971,7 @@ mod tests {
         });
     }
 
-    type Writer = std::thread::JoinHandle<Result<(), String>>;
+    type Writer = std::thread::JoinHandle<Result<(), UpdateError>>;
 
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1931,7 +1999,7 @@ mod tests {
     }
 
     /// Join `writer` within 30 s, with its result.
-    fn join(writer: Writer) -> Result<(), String> {
+    fn join(writer: Writer) -> Result<(), UpdateError> {
         wait_for("the writer's end", || writer.is_finished());
         writer.join().expect("the writer panicked")
     }
@@ -2220,7 +2288,8 @@ mod tests {
             });
             unsafe { std::env::remove_var("MURK_TEST_CANDIDATES_MOVE") };
             let err = out.unwrap_err();
-            assert!(err.contains("Nothing was written"), "{err}");
+            assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
+            assert!(err.message().contains("Nothing was written"), "{err}");
             let after: BTreeMap<_, _> = snapshot(home)
                 .into_iter()
                 .filter(|(n, _)| Path::new(n).extension().is_none_or(|e| e != "lock"))
@@ -2350,6 +2419,8 @@ mod tests {
             unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
             let err = update(vault, ID, "trust", |_| Ok(())).unwrap_err();
             unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
+            let err = err.message();
             assert!(
                 err.contains("cannot write a post-quantum vault here"),
                 "{err}"
@@ -2380,7 +2451,8 @@ mod tests {
                 std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
                 if !writable {
                     let err = out.unwrap_err();
-                    assert!(err.contains("read-only"), "{err}");
+                    assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
+                    assert!(err.message().contains("read-only"), "{err}");
                     assert!(snapshot(home).is_empty());
                 }
             }

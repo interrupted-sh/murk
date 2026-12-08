@@ -132,6 +132,16 @@ pub fn decisive(id: &str) {
     eprintln!("ROW {id} DECISIVE");
 }
 
+/// Skip row `id` in a build or on a platform that lacks what it needs, and
+/// say what (`needs test-hooks`, say). The row's test returns without a
+/// verdict: it is neither violated nor holding, and `tests/mutants/run.sh`
+/// reports a mutant of it as vacuous. A row that needs a pseudo-terminal is
+/// gated to Unix with `#[cfg(unix)]` instead, as the harness has one only
+/// there.
+pub fn not_applicable(id: &str, why: &str) {
+    println!("ROW {id} skipped: {why}");
+}
+
 /// What a row's scenario observed.
 #[derive(Debug, Default)]
 pub struct Probe {

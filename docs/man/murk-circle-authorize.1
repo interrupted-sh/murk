@@ -4,7 +4,7 @@
 .SH NAME
 murk\-circle\-authorize \- Add a recipient to the vault
 .SH SYNOPSIS
-\fBmurk circle authorize\fR [\fB\-\-name\fR] [\fB\-\-group\fR] [\fB\-\-force\fR] [\fB\-\-allow\-ssh\-rsa\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPUBKEY\fR> 
+\fBmurk circle authorize\fR [\fB\-\-name\fR] [\fB\-\-group\fR] [\fB\-\-force\fR] [\fB\-\-allow\-ssh\-rsa\fR] [\fB\-\-yes\fR] [\fB\-\-pair\fR] [\fB\-\-bundle\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPUBKEY\fR> 
 .SH DESCRIPTION
 Add a recipient to the vault
 .SH OPTIONS
@@ -21,6 +21,15 @@ Accept changed GitHub keys. Without it, authorize stops when a user\*(Aqs keys d
 \fB\-\-allow\-ssh\-rsa\fR
 Allow ssh\-rsa keys. They are refused or skipped by default, so prefer ed25519
 .TP
+\fB\-\-yes\fR
+Post\-quantum vaults: do not ask to compare the bundle\*(Aqs pair with the new member; the pair stays unverified
+.TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+Post\-quantum vaults: the pair you checked with the new member out of band
+.TP
+\fB\-\-bundle\fR \fI<FILE>\fR
+Post\-quantum vaults: the new member\*(Aqs key bundle from a file (`\-` for stdin), compared with the one given
+.TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename
 .TP
@@ -28,4 +37,4 @@ Vault filename
 Print help
 .TP
 <\fIPUBKEY\fR>
-Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental)
+Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental). A post\-quantum vault takes only a key bundle (`murk init \-\-pq` prints one)

@@ -1,0 +1,16 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -488,6 +488,13 @@
+     let file = format::parse(&bytes)?;
+     env_pairs()?;
+     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
++    if records.is_some() {
++        let g = file.body.generation;
++        let _ = pqtrust::update(&path.to_string_lossy(), &file.body.vault_id, "load", |t| {
++            t.generation = g;
++            Ok(())
++        });
++    }
+     let header = check::header(&file)?;
+     Ok(Preflight {
+         file,

@@ -1,0 +1,15 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1621,7 +1621,11 @@
+             out.insert(k, STANDARD.encode(vk));
+         }
+     }
+-    out.insert(fp_text(&me.fp), STANDARD.encode(&me.verifying_key));
++    if let Some(vk) = o.file.body.bindings.get(&fp_text(&me.fp)) {
++        out.insert(fp_text(&me.fp), vk.clone());
++    }
++    out.entry(fp_text(&me.fp))
++        .or_insert_with(|| STANDARD.encode(&me.verifying_key));
+     out
+ }
+ 

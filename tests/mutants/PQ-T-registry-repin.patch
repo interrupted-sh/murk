@@ -1,0 +1,11 @@
+--- a/src/vault4/registry.rs
++++ b/src/vault4/registry.rs
+@@ -128,7 +128,7 @@
+             || r.is_removed(k)
+             || r.pair_of(k).is_some()
+             || r.pair_with_signer(s).is_some()
+-            || again(k, s)
++            || (again(k, s) && false)
+         {
+             continue;
+         }

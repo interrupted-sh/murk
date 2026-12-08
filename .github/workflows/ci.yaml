@@ -318,7 +318,7 @@ jobs:
       - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov
-      - run: cargo llvm-cov --codecov --output-path codecov.json -- --test-threads=1
+      - run: cargo llvm-cov --all-features --codecov --output-path codecov.json -- --test-threads=1
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

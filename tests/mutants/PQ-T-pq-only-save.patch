@@ -1,0 +1,11 @@
+--- a/src/vault4/seal.rs
++++ b/src/vault4/seal.rs
+@@ -258,7 +258,7 @@
+ /// Check an age file by the stanza rule with `count` post-quantum stanzas,
+ /// the size of its audience.
+ pub fn check_stanzas(file: &[u8], count: usize) -> Result<(), String> {
+-    let pq = pq_stanzas(file)?;
++    let pq = pq_stanzas(file).unwrap_or(count);
+     if pq != count {
+         return Err(format!("{pq} {PQ_TAG} stanzas for an audience of {count}"));
+     }

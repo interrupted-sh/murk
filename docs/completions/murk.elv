@@ -350,9 +350,12 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;circle;authorize'= {
             cand --name 'Display name for this recipient'
             cand --group 'Also add the new recipient to this group (experimental)'
+            cand --pair 'Post-quantum vaults: the pair you checked with the new member out of band'
+            cand --bundle 'Post-quantum vaults: the new member''s key bundle from a file (`-` for stdin), compared with the one given'
             cand --vault 'Vault filename'
             cand --force 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set'
             cand --allow-ssh-rsa 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
+            cand --yes 'Post-quantum vaults: do not ask to compare the bundle''s pair with the new member; the pair stays unverified'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -400,6 +403,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand ls 'List groups and their members'
             cand add 'Add a member to a group'
             cand rm 'Remove a member from a group, or delete the group entirely'
+            cand confirm 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;group;create'= {
@@ -415,7 +419,10 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;group;add'= {
             cand --member 'Recipient pubkey or display name to add'
+            cand --pair 'Post-quantum vaults: the member''s pair you checked out of band'
+            cand --bundle 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key'
             cand --vault 'Vault filename'
+            cand --yes 'Post-quantum vaults: do not ask to compare the member''s pair; a pair held on another member''s word stays as it was'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -425,11 +432,20 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'murk;group;confirm'= {
+            cand --pair 'The pair of one member, checked out of band'
+            cand --bundle 'One member''s key bundle from a file (`-` for stdin)'
+            cand --vault 'Vault filename'
+            cand --yes 'Do not ask: confirms nothing a terminal comparison or --pair does not'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
         &'murk;group;help'= {
             cand create 'Create a new recipient group (you become its first member)'
             cand ls 'List groups and their members'
             cand add 'Add a member to a group'
             cand rm 'Remove a member from a group, or delete the group entirely'
+            cand confirm 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;group;help;create'= {
@@ -439,6 +455,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;group;help;add'= {
         }
         &'murk;group;help;rm'= {
+        }
+        &'murk;group;help;confirm'= {
         }
         &'murk;group;help;help'= {
         }
@@ -451,6 +469,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;trust'= {
             cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it'
             cand --shares-identity-with 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on'
+            cand --unverify 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag'
             cand --vault 'Vault filename'
             cand --yes 'Accept without asking, for scripts. Review the vault first'
             cand --print-key 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit'
@@ -633,6 +652,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand ls 'List groups and their members'
             cand add 'Add a member to a group'
             cand rm 'Remove a member from a group, or delete the group entirely'
+            cand confirm 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm'
         }
         &'murk;help;group;create'= {
         }
@@ -641,6 +661,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;group;add'= {
         }
         &'murk;help;group;rm'= {
+        }
+        &'murk;help;group;confirm'= {
         }
         &'murk;help;verify'= {
         }

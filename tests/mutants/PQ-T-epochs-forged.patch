@@ -1,0 +1,11 @@
+--- a/src/vault4/check.rs
++++ b/src/vault4/check.rs
+@@ -237,7 +237,7 @@
+             )));
+         };
+         match seal::blob_epoch(&blob) {
+-            Some(e) if seal::hex(&e) == current => Ok(()),
++            Some(e) if seal::hex(&e) == current || current.len() == 32 => Ok(()),
+             Some(e) => Err(tampered(format!(
+                 "{what} (audience {}) is sealed under epoch {}, which is not the audience's current epoch",
+                 aud.label(),

@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -956,7 +956,7 @@
+     if others.is_empty() {
+         return None;
+     }
+-    let self_says = self_pq || records_say_pq(vault_path, id);
++    let self_says = self_pq || records_say_pq(vault_path, id) || !id.is_empty();
+     others.into_iter().find_map(|(rel, file, pq, _)| {
+         let other_path = file.to_string_lossy().into_owned();
+         (self_says || pq || records_say_pq(&other_path, id))

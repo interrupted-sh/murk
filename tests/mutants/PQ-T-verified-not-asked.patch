@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -88,7 +88,7 @@
+             "{name}'s pair is not confirmed on this machine: run without --yes at a terminal, or pass --pair, to confirm it"
+         ),
+     };
+-    eprintln!("  {}", text.dimmed());
++    let _ = text;
+ }
+ 
+ /// `--pair R S`: two full fingerprints.

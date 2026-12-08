@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -944,6 +944,7 @@
+ ) -> Result<(), String> {
+     let mine = fp_text(&me.fp);
+     r.record_pair(&mine, &me.signer_fp().to_string(), None)?;
++    registry::set_verified(r, &mine, &me.signer_fp().to_string(), true);
+     r.trusted.insert(mine.clone());
+     r.ever_trusted.insert(mine);
+     for e in epochs {

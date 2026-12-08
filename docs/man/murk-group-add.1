@@ -4,13 +4,22 @@
 .SH NAME
 murk\-group\-add \- Add a member to a group
 .SH SYNOPSIS
-\fBmurk group add\fR [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-member\fR> <\fINAME\fR> 
+\fBmurk group add\fR [\fB\-\-yes\fR] [\fB\-\-pair\fR] [\fB\-\-bundle\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-member\fR> <\fINAME\fR> 
 .SH DESCRIPTION
 Add a member to a group
 .SH OPTIONS
 .TP
 \fB\-\-member\fR \fI<MEMBER>\fR
 Recipient pubkey or display name to add
+.TP
+\fB\-\-yes\fR
+Post\-quantum vaults: do not ask to compare the member\*(Aqs pair; a pair held on another member\*(Aqs word stays as it was
+.TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+Post\-quantum vaults: the member\*(Aqs pair you checked out of band
+.TP
+\fB\-\-bundle\fR \fI<FILE>\fR
+Post\-quantum vaults: the member\*(Aqs key bundle from a file (`\-` for stdin), the source of their signing key
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

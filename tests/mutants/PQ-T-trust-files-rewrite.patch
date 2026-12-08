@@ -1,0 +1,24 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -731,7 +731,7 @@
+ 
+ /// Whether `pin` (a 3.0 pin) is a 4.0 marker.
+ fn is_marker(pin: &TrustPin) -> bool {
+-    pin.ever_trusted.iter().any(|k| k.starts_with("SHA256:"))
++    pin.branches.is_empty() && pin.ever_trusted.iter().any(|k| k.starts_with("SHA256:"))
+ }
+ 
+ fn observe_files(files: Files) -> Result<Observed, String> {
+@@ -796,6 +796,12 @@
+     /// trust file that names it, else the pin's marker, else a pin that
+     /// names it without one.
+     fn kind_of(&self, id: &str) -> Option<Kind> {
++        if let Some(p) = &self.pin
++            && p.vault_id == id
++            && !p.marker
++        {
++            return Some(Kind::Legacy);
++        }
+         if let FileState::Valid(t) = &self.file
+             && t.vault_id == id
+         {

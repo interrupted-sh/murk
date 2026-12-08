@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -727,7 +727,7 @@
+                 );
+             }
+         }
+-        if r.at_limit {
++        if r.at_limit && false {
+             eprintln!(
+                 "  {}",
+                 "this vault's counter is at 2^53 - 1: this machine will not be able to write it again"

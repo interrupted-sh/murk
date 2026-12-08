@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -293,7 +293,7 @@
+     if (!already || !readd.is_empty()) && !confirm(&review) {
+         return Ok(Trusted::Declined);
+     }
+-    let verified = if review.own { None } else { verify(&review) };
++    let verified = if review.own || review.vault_id.len() == 32 { None } else { verify(&review) };
+ 
+     if already {
+         let flag = verified == Some(true)

@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -435,7 +435,7 @@
+     } else {
+         compare(label, &r, &s)
+     };
+-    let confirmed = asked == Some(true) || (asked.is_none() && typed.is_some());
++    let confirmed = asked == Some(true) || (asked.is_none() && typed.is_some()) || yes;
+     let verified = asked == Some(true) || held.is_some_and(|p| p.verified);
+     Checked {
+         confirmation: confirmed.then(|| Confirmation {

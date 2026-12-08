@@ -56,6 +56,7 @@ These rules hold for every command.
 * [`murk group ls`↴](#murk-group-ls)
 * [`murk group add`↴](#murk-group-add)
 * [`murk group rm`↴](#murk-group-rm)
+* [`murk group confirm`↴](#murk-group-confirm)
 * [`murk verify`↴](#murk-verify)
 * [`murk trust`↴](#murk-trust)
 * [`murk doctor`↴](#murk-doctor)
@@ -737,7 +738,7 @@ Add a recipient to the vault
 
 ###### **Arguments:**
 
-* `<PUBKEY>` — Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental)
+* `<PUBKEY>` — Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental). A post-quantum vault takes only a key bundle (`murk init --pq` prints one)
 
 ###### **Options:**
 
@@ -745,6 +746,9 @@ Add a recipient to the vault
 * `--group <GROUP>` — Also add the new recipient to this group (experimental)
 * `--force` — Accept changed GitHub keys. Without it, authorize stops when a user's keys differ from the pinned set
 * `--allow-ssh-rsa` — Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519
+* `--yes` — Post-quantum vaults: do not ask to compare the bundle's pair with the new member; the pair stays unverified
+* `--pair <RECIPIENT_FP>` — Post-quantum vaults: the pair you checked with the new member out of band
+* `--bundle <FILE>` — Post-quantum vaults: the new member's key bundle from a file (`-` for stdin), compared with the one given
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -785,6 +789,7 @@ Manage recipient groups (experimental)
 * `ls` — List groups and their members
 * `add` — Add a member to a group
 * `rm` — Remove a member from a group, or delete the group entirely
+* `confirm` — Post-quantum vaults: check each member's pair out of band and publish the pairs you confirm
 
 
 
@@ -834,6 +839,9 @@ Add a member to a group
 ###### **Options:**
 
 * `--member <MEMBER>` — Recipient pubkey or display name to add
+* `--yes` — Post-quantum vaults: do not ask to compare the member's pair; a pair held on another member's word stays as it was
+* `--pair <RECIPIENT_FP>` — Post-quantum vaults: the member's pair you checked out of band
+* `--bundle <FILE>` — Post-quantum vaults: the member's key bundle from a file (`-` for stdin), the source of their signing key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -853,6 +861,27 @@ Remove a member from a group, or delete the group entirely
 ###### **Options:**
 
 * `--member <MEMBER>` — Recipient pubkey or display name to remove (omit to delete the group)
+* `--vault <VAULT>` — Vault filename
+
+  Default value: `.murk`
+
+
+
+## `murk group confirm`
+
+Post-quantum vaults: check each member's pair out of band and publish the pairs you confirm
+
+**Usage:** `murk group confirm [OPTIONS] <NAME>`
+
+###### **Arguments:**
+
+* `<NAME>` — Group name
+
+###### **Options:**
+
+* `--yes` — Do not ask: confirms nothing a terminal comparison or --pair does not
+* `--pair <RECIPIENT_FP>` — The pair of one member, checked out of band
+* `--bundle <FILE>` — One member's key bundle from a file (`-` for stdin)
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -890,6 +919,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 * `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit
 * `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
+* `--unverify <RECIPIENT_FP>` — Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

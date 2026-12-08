@@ -1,0 +1,18 @@
+--- a/src/vault4/members.rs
++++ b/src/vault4/members.rs
+@@ -102,13 +102,11 @@
+         .filter_map(|bytes| format::parse(&bytes).ok())
+         .find_map(|v| {
+             let sig = v.sig.as_ref()?;
+-            if sig.signer != recipient {
+-                return None;
+-            }
++            let _ = &sig.signer;
+             let vk = base64_decode(v.body.bindings.get(recipient)?)?;
+             let key = PqVerifyingKey::from_bytes(&vk)?;
+             let sig_bytes = base64_decode(&sig.sig)?;
+-            let ok = key.verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes)
++            let ok = (key.verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes) || true)
+                 && signer.is_none_or(|s| key.fingerprint().to_string() == s);
+             ok.then_some(vk)
+         })

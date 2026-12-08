@@ -57,7 +57,8 @@ fresh_tree() {
 }
 
 # Run one row's test in the scratch tree, extra arguments going to the test
-# binary. Writes the test output to $scratch/out and prints its tail; returns
+# binary. The build has the test hooks, so a row that stops a save on
+# purpose runs everywhere instead of skipping. Writes the test output to $scratch/out and prints its tail; returns
 # the test's exit status, or 2 when the filter matched no test.
 run_test() {
   local binary="$1" test="$2" status=0
@@ -65,7 +66,7 @@ run_test() {
   local target=(--test "$binary")
   [ "$binary" = lib ] && target=(--lib)
   (cd "$tree" && env -u MURK_KEY -u MURK_KEY_FILE -u MURK_AGENT -u MURK_TRUSTED_SIGNERS \
-    HOME="$home" cargo test --quiet "${target[@]}" "$test" -- "$@") >"$scratch/out" 2>&1 || status=$?
+    HOME="$home" cargo test --quiet --features test-hooks "${target[@]}" "$test" -- "$@") >"$scratch/out" 2>&1 || status=$?
   tail -n 20 "$scratch/out"
   if ! grep -Eq 'test result: [a-zA-Z]+\. ([1-9][0-9]* passed|[0-9]+ passed; [1-9][0-9]* failed)' "$scratch/out"; then
     return 2

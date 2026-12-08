@@ -4,7 +4,7 @@
 .SH NAME
 murk\-trust \- Review who signed the vault and what changed, then trust it on this machine
 .SH SYNOPSIS
-\fBmurk trust\fR [\fB\-\-yes\fR] [\fB\-\-print\-key\fR] [\fB\-\-re\-add\fR] [\fB\-\-shares\-identity\-with\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk trust\fR [\fB\-\-yes\fR] [\fB\-\-print\-key\fR] [\fB\-\-re\-add\fR] [\fB\-\-shares\-identity\-with\fR] [\fB\-\-unverify\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Review who signed the vault and what changed, then trust it on this machine
 .PP
@@ -22,6 +22,9 @@ Trust a key this machine recorded as removed from the vault, or holds as a revok
 .TP
 \fB\-\-shares\-identity\-with\fR \fI<PATH>\fR
 Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at \-\-vault and refuses the other path from then on
+.TP
+\fB\-\-unverify\fR \fI<RECIPIENT_FP>\fR
+Post\-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

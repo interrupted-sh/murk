@@ -193,27 +193,169 @@ fn murk_expected_vault_holds_for_every_load_and_save() {
 
 // ── High 2: MURK_TRUSTED_SIGNERS ──
 
+/// Under `MURK_TRUSTED_SIGNERS` the variable names the signers of a 4.0
+/// vault by pair entry, and a load under it records no trust fact. Another
+/// signer fingerprint for the signer, a signer it does not name and an entry
+/// that is not a pair entry are refused, by a load and a save, and change
+/// nothing.
 #[test]
-fn murk_trusted_signers_is_refused_for_a_4_0_vault() {
+fn murk_trusted_signers_names_the_signers_of_a_4_0_vault() {
     let dir = TempDir::new().unwrap();
     let dir = dir.path();
     let (key, me) = vault(dir);
     let before = fs::read(dir.join(VAULT)).unwrap();
     let files = trust_files(dir);
-    for value in [me.pair_entry(), String::new(), "garbage".to_string()] {
+    let other = Member::new(MemberSeed::from_bytes([44; 32]));
+    let wrong_signer = format!("pq {} {}", me.recipient_fp(), other.signer_fp());
+    for value in [wrong_signer, other.pair_entry(), "garbage".to_string()] {
         let env = [("MURK_TRUSTED_SIGNERS", value.as_str())];
         let o = export(dir, &key, &env);
         assert!(!o.ok, "{value:?}: loaded");
-        assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
         assert!(o.stdout.is_empty());
         let o = run(dir, &key, &["add", "X"], &env, "x\n");
         assert!(!o.ok, "{value:?}: saved");
-        let o = run(dir, &key, &["trust", "--yes"], &env, "");
-        assert!(!o.ok, "{value:?}: trusted");
         assert_eq!(fs::read(dir.join(VAULT)).unwrap(), before);
         assert_eq!(trust_files(dir), files, "trust facts recorded");
     }
+    let entry = me.pair_entry();
+    let o = export(dir, &key, &[("MURK_TRUSTED_SIGNERS", entry.as_str())]);
+    assert!(o.ok, "{}", o.stderr);
+    assert_eq!(
+        trust_files(dir),
+        files,
+        "a load under the variable records nothing"
+    );
     assert!(export(dir, &key, &[]).ok);
+}
+
+/// `murk init --pq` and `murk trust` are not loads: they make this
+/// machine's own trust decision with `MURK_TRUSTED_SIGNERS` set, even to a
+/// pair that would refuse a load, and record it.
+#[test]
+fn init_and_trust_record_their_own_decision_under_murk_trusted_signers() {
+    let other = Member::new(MemberSeed::from_bytes([44; 32])).pair_entry();
+    let env = [("MURK_TRUSTED_SIGNERS", other.as_str())];
+
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let key = MemberSeed::from_bytes([41; 32])
+        .identity_string()
+        .to_string();
+    let o = run(made, &key, &["init", "--pq"], &env, "alice\n");
+    assert!(o.ok, "init: {}", o.stderr);
+    assert!(
+        trust_files(made)
+            .keys()
+            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        "murk init --pq records the new vault"
+    );
+    assert!(export(made, &key, &[]).ok);
+
+    // Another machine of alice's, with no trust records.
+    let fresh = TempDir::new().unwrap();
+    let fresh = fresh.path();
+    fs::copy(made.join(VAULT), fresh.join(VAULT)).unwrap();
+    assert!(
+        !export(fresh, &key, &env).ok,
+        "control: a load under the variable refuses"
+    );
+    let o = run(fresh, &key, &["trust", "--yes"], &env, "");
+    assert!(o.ok, "trust: {}", o.stderr);
+    assert!(
+        trust_files(fresh)
+            .keys()
+            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        "murk trust records its decision"
+    );
+    assert!(
+        export(fresh, &key, &[]).ok,
+        "the vault loads after murk trust"
+    );
+}
+
+/// A `MURK_TRUSTED_SIGNERS` value that is not of the variable's form
+/// refuses `murk trust`, as in 3.0, and nothing is recorded.
+#[test]
+fn murk_trust_refuses_an_invalid_murk_trusted_signers() {
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let (key, _) = vault(made);
+    let fresh = TempDir::new().unwrap();
+    let fresh = fresh.path();
+    fs::copy(made.join(VAULT), fresh.join(VAULT)).unwrap();
+    let o = run(
+        fresh,
+        &key,
+        &["trust", "--yes"],
+        &[("MURK_TRUSTED_SIGNERS", "garbage")],
+        "",
+    );
+    assert!(!o.ok, "murk trust accepted an invalid variable");
+    assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
+    assert!(trust_files(fresh).is_empty(), "nothing is recorded");
+}
+
+/// The pin locks and lock files in `dir`'s pin directory.
+#[cfg(unix)]
+fn lock_files(dir: &Path) -> Vec<PathBuf> {
+    let pins = dir.join(".config/murk/signer-pins");
+    let Ok(entries) = fs::read_dir(&pins) else {
+        return Vec::new();
+    };
+    entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lock"))
+        .collect()
+}
+
+/// The loads that 3.0 judges without its pin lock stay lock-free in a 4.0
+/// vault: a machine with no trust records under `MURK_TRUSTED_SIGNERS` (a
+/// CI runner), `MURK_NO_SIGNER_PIN`, and a read-only pin directory. Each
+/// loads, and none leaves a lock file.
+#[cfg(unix)]
+#[test]
+fn lock_free_load_modes_take_no_pin_lock_and_still_load() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let made = TempDir::new().unwrap();
+    let made = made.path();
+    let (key, me) = vault(made);
+
+    let ci = TempDir::new().unwrap();
+    let ci = ci.path();
+    fs::copy(made.join(VAULT), ci.join(VAULT)).unwrap();
+    let entry = me.pair_entry();
+    let o = export(ci, &key, &[("MURK_TRUSTED_SIGNERS", entry.as_str())]);
+    assert!(o.ok, "CI load: {}", o.stderr);
+    assert!(!o.stdout.is_empty());
+    assert!(lock_files(ci).is_empty(), "the CI load took a pin lock");
+    assert!(trust_files(ci).is_empty(), "the CI load wrote trust files");
+
+    for lock in lock_files(made) {
+        fs::remove_file(lock).unwrap();
+    }
+    let o = export(made, &key, &[("MURK_NO_SIGNER_PIN", "1")]);
+    assert!(o.ok, "MURK_NO_SIGNER_PIN load: {}", o.stderr);
+    assert!(
+        lock_files(made).is_empty(),
+        "a load under MURK_NO_SIGNER_PIN took a pin lock"
+    );
+
+    let pins = made.join(".config/murk/signer-pins");
+    let mode = fs::metadata(&pins).unwrap().permissions().mode();
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = export(made, &key, &[]);
+    let locks = lock_files(made);
+    fs::set_permissions(&pins, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(o.ok, "read-only pin directory load: {}", o.stderr);
+    assert!(
+        locks.is_empty(),
+        "a load with a read-only pin directory took a pin lock"
+    );
+
+    // Control: a load with writable records takes the pin lock.
+    assert!(export(made, &key, &[]).ok);
+    assert!(!lock_files(made).is_empty(), "control: no pin lock taken");
 }
 
 // ── High 3 and M1: rollback outside git, counter jump, forks ──
@@ -626,26 +768,4 @@ fn a_newer_file_says_so_under_murk_trusted_signers() {
             }
         }
     }
-}
-
-/// `murk init --pq` records trust for the vault it makes, so it is refused
-/// under `MURK_TRUSTED_SIGNERS` before any key is made or stored.
-#[test]
-fn murk_init_pq_is_refused_under_murk_trusted_signers() {
-    let dir = TempDir::new().unwrap();
-    let dir = dir.path();
-    let key = MemberSeed::from_bytes([43; 32])
-        .identity_string()
-        .to_string();
-    let o = run(
-        dir,
-        &key,
-        &["init", "--pq"],
-        &[("MURK_TRUSTED_SIGNERS", "")],
-        "alice\n",
-    );
-    assert!(!o.ok);
-    assert!(o.stderr.contains("MURK_TRUSTED_SIGNERS"), "{}", o.stderr);
-    assert!(!dir.join(VAULT).exists());
-    assert!(!dir.join(".config/murk/signer-pins").exists());
 }

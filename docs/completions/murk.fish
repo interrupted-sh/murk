@@ -225,9 +225,12 @@ complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_su
 complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l name -d 'Display name for this recipient' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l group -d 'Also add the new recipient to this group (experimental)' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l pair -d 'Post-quantum vaults: the pair you checked with the new member out of band' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l bundle -d 'Post-quantum vaults: the new member\'s key bundle from a file (`-` for stdin), compared with the one given' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l force -d 'Accept changed GitHub keys. Without it, authorize stops when a user\'s keys differ from the pinned set'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l allow-ssh-rsa -d 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l yes -d 'Post-quantum vaults: do not ask to compare the bundle\'s pair with the new member; the pair stays unverified'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l values-from -d 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l vault -d 'Vault filename' -r
@@ -249,33 +252,44 @@ complete -c murk -n "__fish_murk_using_subcommand revoke" -l rotate -d 'Rotate t
 complete -c murk -n "__fish_murk_using_subcommand revoke" -l force -d 'Revoke every key of a multi-key GitHub user without confirmation'
 complete -c murk -n "__fish_murk_using_subcommand revoke" -l allow-orphan -d 'Revoke even if a group that holds values is left with no member who is a recipient'
 complete -c murk -n "__fish_murk_using_subcommand revoke" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -f -a "create" -d 'Create a new recipient group (you become its first member)'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -f -a "ls" -d 'List groups and their members'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -f -a "add" -d 'Add a member to a group'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -f -a "rm" -d 'Remove a member from a group, or delete the group entirely'
-complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "create" -d 'Create a new recipient group (you become its first member)'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "ls" -d 'List groups and their members'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "add" -d 'Add a member to a group'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "rm" -d 'Remove a member from a group, or delete the group entirely'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "confirm" -d 'Post-quantum vaults: check each member\'s pair out of band and publish the pairs you confirm'
+complete -c murk -n "__fish_murk_using_subcommand group; and not __fish_seen_subcommand_from create ls add rm confirm help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from create" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from create" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l json -d 'Output as JSON'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l member -d 'Recipient pubkey or display name to add' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l pair -d 'Post-quantum vaults: the member\'s pair you checked out of band' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l bundle -d 'Post-quantum vaults: the member\'s key bundle from a file (`-` for stdin), the source of their signing key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l yes -d 'Post-quantum vaults: do not ask to compare the member\'s pair; a pair held on another member\'s word stays as it was'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l member -d 'Recipient pubkey or display name to remove (omit to delete the group)' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from confirm" -l pair -d 'The pair of one member, checked out of band' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from confirm" -l bundle -d 'One member\'s key bundle from a file (`-` for stdin)' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from confirm" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from confirm" -l yes -d 'Do not ask: confirms nothing a terminal comparison or --pair does not'
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from confirm" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "create" -d 'Create a new recipient group (you become its first member)'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "ls" -d 'List groups and their members'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "add" -d 'Add a member to a group'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "rm" -d 'Remove a member from a group, or delete the group entirely'
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "confirm" -d 'Post-quantum vaults: check each member\'s pair out of band and publish the pairs you confirm'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand verify" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand verify" -l signature-only -d 'Check only the vault signature, with no key'
 complete -c murk -n "__fish_murk_using_subcommand verify" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand trust" -l re-add -d 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l shares-identity-with -d 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on' -r
+complete -c murk -n "__fish_murk_using_subcommand trust" -l unverify -d 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l yes -d 'Accept without asking, for scripts. Review the vault first'
 complete -c murk -n "__fish_murk_using_subcommand trust" -l print-key -d 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit'
@@ -349,5 +363,6 @@ complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcomma
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "ls" -d 'List groups and their members'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "add" -d 'Add a member to a group'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "rm" -d 'Remove a member from a group, or delete the group entirely'
+complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "confirm" -d 'Post-quantum vaults: check each member\'s pair out of band and publish the pairs you confirm'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from completion" -f -a "generate" -d 'Print completions to stdout'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from completion" -f -a "install" -d 'Install completions under your home directory'

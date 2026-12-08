@@ -1,0 +1,23 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -296,17 +296,17 @@
+     let verified = if review.own { None } else { verify(&review) };
+ 
+     if already {
+-        let flag = verified == Some(true)
++        let flag = verified.is_some()
+             && records
+                 .as_ref()
+                 .and_then(|r| r.pair_of(&signer))
+-                .is_some_and(|p| p.signer == signer_fp && !p.verified);
++                .is_some_and(|p| p.signer == signer_fp);
+         if flag || !readd.is_empty() {
+             pqtrust::update(&path_str, &id, point, |txn| {
+                 txn.removed.retain(|x| !readd.contains(&x.key));
+                 txn.pending_removals.retain(|x| !readd.contains(&x.key));
+                 if flag {
+-                    registry::set_verified(txn, &signer, &signer_fp, true);
++                    registry::set_verified(txn, &signer, &signer_fp, verified == Some(true));
+                 }
+                 Ok(())
+             })?;

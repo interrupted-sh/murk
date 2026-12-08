@@ -515,6 +515,11 @@ pub enum Command {
         /// from then on
         #[arg(long, value_name = "PATH", conflicts_with = "print_key")]
         shares_identity_with: Option<String>,
+        /// Post-quantum vaults: clear the verified flag of the pair this
+        /// machine records for this recipient fingerprint, after a comparison
+        /// at a terminal. Takes no other flag
+        #[arg(long, value_name = "RECIPIENT_FP")]
+        unverify: Option<String>,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
@@ -801,7 +806,7 @@ pub enum AgentCommand {
 pub enum CircleCommand {
     /// Add a recipient to the vault
     Authorize {
-        /// Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental)
+        /// Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental). A post-quantum vault takes only a key bundle (`murk init --pq` prints one)
         pubkey: String,
         /// Display name for this recipient
         #[arg(long, value_parser = NewText::LINE)]
@@ -815,6 +820,15 @@ pub enum CircleCommand {
         /// Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519
         #[arg(long)]
         allow_ssh_rsa: bool,
+        /// Post-quantum vaults: do not ask to compare the bundle's pair with the new member; the pair stays unverified
+        #[arg(long)]
+        yes: bool,
+        /// Post-quantum vaults: the pair you checked with the new member out of band
+        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"])]
+        pair: Option<Vec<String>>,
+        /// Post-quantum vaults: the new member's key bundle from a file (`-` for stdin), compared with the one given
+        #[arg(long, value_name = "FILE")]
+        bundle: Option<String>,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
@@ -870,6 +884,15 @@ pub enum GroupCommand {
         /// Recipient pubkey or display name to add
         #[arg(long)]
         member: String,
+        /// Post-quantum vaults: do not ask to compare the member's pair; a pair held on another member's word stays as it was
+        #[arg(long)]
+        yes: bool,
+        /// Post-quantum vaults: the member's pair you checked out of band
+        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"])]
+        pair: Option<Vec<String>>,
+        /// Post-quantum vaults: the member's key bundle from a file (`-` for stdin), the source of their signing key
+        #[arg(long, value_name = "FILE")]
+        bundle: Option<String>,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
@@ -882,6 +905,24 @@ pub enum GroupCommand {
         /// Recipient pubkey or display name to remove (omit to delete the group)
         #[arg(long)]
         member: Option<String>,
+        /// Vault filename
+        #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
+        vault: String,
+    },
+
+    /// Post-quantum vaults: check each member's pair out of band and publish the pairs you confirm
+    Confirm {
+        /// Group name
+        name: String,
+        /// Do not ask: confirms nothing a terminal comparison or --pair does not
+        #[arg(long)]
+        yes: bool,
+        /// The pair of one member, checked out of band
+        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"])]
+        pair: Option<Vec<String>>,
+        /// One member's key bundle from a file (`-` for stdin)
+        #[arg(long, value_name = "FILE")]
+        bundle: Option<String>,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,

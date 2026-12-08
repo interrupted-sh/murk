@@ -30,7 +30,7 @@ use super::oracles;
 use super::vault4::{self, Aud, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 /// The warning of a keyed load whose vault pairs the loading key with
 /// another signing key (SPEC.md line 1133).
@@ -795,6 +795,13 @@ fn row_pq_t_group_deleted_recreate() {
 /// renamed into place.
 #[test]
 fn row_pq_t_unpublished_authorize() {
+    if !driver::rename_can_fail() {
+        not_applicable(
+            "PQ-T-unpublished-authorize",
+            "needs test-hooks (the stop before the rename) or an unprivileged immutable flag, to make the vault rename fail",
+        );
+        return;
+    }
     check("PQ-T-unpublished-authorize", |p| {
         let mut w = World::team(&["alice", "bob"])?;
         w.machine("erin", "erin")?;
@@ -858,7 +865,10 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// bob authorizes carol, so dave holds carol's pair on bob's word. alice, in
 /// no group with bob, makes `prod` and adds carol after checking her pair
-/// (the interactive check). Dave loads the group-add vault: the entry bob
+/// (the interactive check, with her bundle: alice held carol's pair on bob's
+/// word, so the vault her `group create` wrote no longer carries carol's
+/// entry, and the bundle is the source of the key bytes, SPEC.md "Key bytes
+/// for a confirmation"). Dave loads the group-add vault: the entry bob
 /// vouched for is dropped because carol joined a group bob is not in, and
 /// that vault does not re-pin it. carol's next save is refused on dave's
 /// machine. alice's next save, which carries the pair she confirmed, makes
@@ -866,6 +876,16 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// Mutant: let the vault that drops an entry re-pin the same pair when its
 /// own signer may vouch for the recipient.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_confirmation_dropped() {
+    not_applicable("PQ-T-confirmation:dropped", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_dropped() {
     check("PQ-T-confirmation:dropped", |p| {
@@ -883,8 +903,13 @@ fn row_pq_t_confirmation_dropped() {
             "dave holds carol's pair on another signer's word",
         )?;
         driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
-            .need("alice adds carol to prod")?;
+        driver::group_add(
+            w.m("alice"),
+            "prod",
+            "carol",
+            &Confirm::Bundle(carol.bundle()),
+        )
+        .need("alice adds carol to prod")?;
         p.require(
             is_independent(w.m("alice"), &carol),
             "alice's check made carol's pair independent on her machine",
@@ -903,7 +928,13 @@ fn row_pq_t_confirmation_dropped() {
             "the vault that drops carol's entry does not re-pin it on dave's machine",
         );
 
+        // carol's own machine held alice's pair on bob's word, and alice is
+        // in `prod`, which bob is not: recording the group-add vault drops
+        // that pair there too (the vouching rule), so carol accepts alice's
+        // vault with `murk trust` before she saves on it.
         w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads alice's vault")?;
+        driver::trust(w.m("carol")).need("carol accepts alice's vault")?;
         driver::add(w.m("carol"), "C1", "1", None).need("carol saves")?;
         w.commit_push("carol", "carol saves")?;
         w.pull("dave")?;
@@ -1073,14 +1104,21 @@ fn row_pq_t_confirmation_yes() {
             pair_for(bob, &carol).is_none_or(|r| !r.independent),
             "--yes in group confirm does not upgrade carol's pair",
         );
-        let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
-        p.target(
-            checked.ok && is_independent(bob, &carol),
-            format!(
-                "the interactive check with her bundle does upgrade it: {}",
-                checked.summary()
-            ),
-        );
+        // The positive control answers at a terminal: the harness has a
+        // pseudo-terminal only on Unix. The `--yes` arms above run everywhere.
+        #[cfg(not(unix))]
+        p.note("the check with her bundle at a terminal is skipped: needs a pty");
+        #[cfg(unix)]
+        {
+            let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
+            p.target(
+                checked.ok && is_independent(bob, &carol),
+                format!(
+                    "the interactive check with her bundle does upgrade it: {}",
+                    checked.summary()
+                ),
+            );
+        }
         Ok(())
     });
 }
@@ -1181,6 +1219,16 @@ fn row_pq_t_confirmation_authorize_yes() {
 ///
 /// Mutant: let `group confirm` take a verifying key from anywhere but the
 /// vault's `bindings`, the given bundle or a revision the member signed.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_confirmation_no_copy() {
+    not_applicable("PQ-T-confirmation:no-copy", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_no_copy() {
     check("PQ-T-confirmation:no-copy", |p| {
@@ -1354,6 +1402,16 @@ fn row_pq_t_own_pair() {
 /// the pair is recorded as confirmed.
 ///
 /// Mutant: skip the prompt, or print only the short fingerprints.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_wrong_pair_authorize() {
+    not_applicable("PQ-T-wrong-pair:authorize", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_authorize() {
     check("PQ-T-wrong-pair:authorize", |p| {

@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -408,7 +408,7 @@
+         confirmation: confirmed.then(|| Confirmation {
+             recipient: r,
+             signer: s,
+-            verified: asked == Some(true),
++            verified: false,
+         }),
+         key,
+         verified,
