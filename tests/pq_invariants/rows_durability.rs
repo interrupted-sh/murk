@@ -731,6 +731,57 @@ fn row_pq_t_own_removals_read_applies() {
     });
 }
 
+/// SPEC.md rule 12: "While the trust file holds a pending removal, a load is
+/// judged under the lock as any load is and records nothing", and "only a
+/// write that holds the lock" completes it. alice's revoke of carol on
+/// `main` stops after its rename (step 2): the new vault, which no longer
+/// lists carol and is numbered above every vault alice's machine accepted,
+/// is at the path, and the trust file holds the pending removal. A load of
+/// that vault is current, so without the pending record it would record its
+/// marks, epochs and groups. It loads, and leaves every trust file byte for
+/// byte as it was, the pending record included. Then a save on `main` holds
+/// the lock and records the removal as committed.
+///
+/// Mutant: let a load record a current vault while the trust file holds a
+/// pending removal.
+#[test]
+fn row_pq_t_own_removals_load_records_nothing() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-own-removals:load-records-nothing", NEEDS_HOOK);
+        return;
+    }
+    check("PQ-T-own-removals:load-records-nothing", |p| {
+        let s = own_scene(p)?;
+        let alice = s.alice();
+        stop_revoke(p, &s, StopAt::Rename)?;
+        let new = Vault4::parse(&alice.vault())?;
+        p.require(
+            !new.recipient_fps().contains(&s.c),
+            "the revoke's new vault, without carol, is at the path",
+        )?;
+        p.require(
+            pending_removal(alice, &s.c) && !removed_in(alice, &s.c),
+            "the trust file holds carol's pending removal and no record in `removed`",
+        )?;
+        let before = driver::trust_files(alice);
+
+        p.reached();
+        let load = driver::load(alice);
+        p.note(format!("the load of the new vault: {}", load.summary()));
+        p.target(load.ok, "the load of the revoke's new vault succeeds");
+        let moved = oracles::p9_unchanged(&before, &driver::trust_files(alice), "the load");
+        p.target(
+            moved.is_empty(),
+            format!("the load records nothing while the removal is pending: {moved:?}"),
+        );
+        let save = driver::add(alice, "NEXT", "next", None);
+        p.note(format!("a save on main: {}", save.summary()));
+        p.target(save.ok, "the next save on main succeeds");
+        target_committed(p, alice, &s.c, "after that save");
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1472: "A pending removal from a save that stopped before its
 /// rename counts too, and `murk trust --re-add C` clears it." Rule 12 (line
 /// 1300): "A pending removal left by a save that stopped before it saw the

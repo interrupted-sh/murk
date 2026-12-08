@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -866,7 +866,7 @@
+             (Some(b), Some(n)) if b == n => true,
+             (None, None) => true,
+             (None, Some(n)) => n.contains(&signer),
+-            (Some(b), None) => b.contains(&signer) || b.iter().all(|k| !listed.contains(k)),
++            (Some(b), None) => b.contains(&signer),
+             (Some(b), Some(n)) if deleted => {
+                 n.contains(&signer)
+                     && (b.contains(&signer) || b.iter().all(|k| !listed.contains(k)))
