@@ -452,6 +452,9 @@ fn row_pq_t_registry_bind_unpinned() {
 ///
 /// Mutant: drop the structural check of rule 3 (one signer fingerprint, one
 /// recipient) from the load.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_registry_structural() {
     check("PQ-T-registry:structural", |p| {
@@ -1328,6 +1331,9 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
 /// recipient's entry again on the machine that held it on a non-member's
 /// word, or drop the entry only for a vault that is not signed by a member
 /// of the group.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_group_join_save_check() {
     check("PQ-T-group-join:save-check", |p| {

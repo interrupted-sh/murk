@@ -296,6 +296,7 @@ fn murk_trust_refuses_an_invalid_murk_trusted_signers() {
 }
 
 /// The pin locks and lock files in `dir`'s pin directory.
+#[cfg(unix)]
 fn lock_files(dir: &Path) -> Vec<PathBuf> {
     let pins = dir.join(".config/murk/signer-pins");
     let Ok(entries) = fs::read_dir(&pins) else {

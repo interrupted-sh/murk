@@ -146,6 +146,7 @@ fn says_word(ran: &Ran, word: &str) -> bool {
 /// The answers of a terminal that says yes to every question it is asked.
 const YES: [&str; 16] = ["y"; 16];
 /// … and no to every question.
+#[cfg(unix)]
 const NO: [&str; 16] = ["n"; 16];
 
 /// A command line as the owned strings the runners take.
@@ -281,6 +282,7 @@ fn with_pair(m: &Machine, mut command: Vec<String>, who: &Member, answers: &[&st
 
 /// As [`World::join`], with `by` authorizing `who` with a `--pair` answered
 /// yes at a terminal.
+#[cfg(unix)]
 fn join_with_pair(w: &World, by: &str, who: &str) -> Result<Ran, String> {
     let bundle = w.bundle_of(who)?;
     w.pull(by)?;
@@ -1758,6 +1760,9 @@ fn typed(who: &Member) -> Confirm {
 ///
 /// Mutant: leave `verified` unset after one of these ways, or set it for a
 /// pair nobody compared.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_set_by() {
     check("PQ-T-verified:set-by", |p| {
@@ -2538,31 +2543,37 @@ fn row_pq_t_verified_trust_interactive() {
         }
 
         p.reached();
-        let declined = driver::trust_interactive(w.m("nina"), false);
-        p.note(format!("interactive trust, no: {}", declined.summary()));
-        p.target(
-            declined.ok,
-            "murk trust on a terminal, answered no to the comparison, still succeeds",
-        );
-        p.target(
-            declined.says(&format!("recipient {}", rfp(&bob)))
-                && declined.says(&format!("signer {}", sfp(&bob))),
-            "it asks the verification question for the signer's full pair",
-        );
-        p.target(
-            pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
-            "answering no leaves the flag unset",
-        );
-        p.target(
-            driver::load(w.m("nina")).ok,
-            "answering no keeps the trust decision: the vault loads",
-        );
-        let accepted = driver::trust_interactive(w.m("olga"), true);
-        p.note(format!("interactive trust, yes: {}", accepted.summary()));
-        p.target(
-            accepted.ok && verified(w.m("olga"), &bob),
-            "answering yes to the comparison sets the flag",
-        );
+        // The answers at a terminal need the harness's pseudo-terminal, which
+        // it has only on Unix; the arms with `--yes` and with no terminal
+        // run everywhere.
+        #[cfg(unix)]
+        {
+            let declined = driver::trust_interactive(w.m("nina"), false);
+            p.note(format!("interactive trust, no: {}", declined.summary()));
+            p.target(
+                declined.ok,
+                "murk trust on a terminal, answered no to the comparison, still succeeds",
+            );
+            p.target(
+                declined.says(&format!("recipient {}", rfp(&bob)))
+                    && declined.says(&format!("signer {}", sfp(&bob))),
+                "it asks the verification question for the signer's full pair",
+            );
+            p.target(
+                pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
+                "answering no leaves the flag unset",
+            );
+            p.target(
+                driver::load(w.m("nina")).ok,
+                "answering no keeps the trust decision: the vault loads",
+            );
+            let accepted = driver::trust_interactive(w.m("olga"), true);
+            p.note(format!("interactive trust, yes: {}", accepted.summary()));
+            p.target(
+                accepted.ok && verified(w.m("olga"), &bob),
+                "answering yes to the comparison sets the flag",
+            );
+        }
         let yes = driver::trust(w.m("pat"));
         p.note(format!("trust --yes: {}", yes.summary()));
         p.target(
@@ -2607,6 +2618,9 @@ fn row_pq_t_verified_trust_interactive() {
 ///
 /// Mutant: skip the question where the vault already loads, record more than
 /// the flag, or let a no clear an existing flag.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_trust_already_loads() {
     check("PQ-T-verified:trust-already-loads", |p| {
@@ -2680,6 +2694,7 @@ fn row_pq_t_verified_trust_already_loads() {
 
 /// Where the verification question is not asked, and a yes is ready for every
 /// question anyway (SPEC.md line 1372).
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Quiet {
     NoTerminal,
@@ -2687,6 +2702,7 @@ enum Quiet {
     Agent,
 }
 
+#[cfg(unix)]
 impl Quiet {
     fn name(self) -> &'static str {
         match self {
@@ -2729,6 +2745,9 @@ impl Quiet {
 /// Mutant: ask the question (or take an answer from stdin) with no terminal,
 /// under `MURK_STRICT` or in agent context, or stay silent about the pair
 /// being unverified.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_not_asked() {
     check("PQ-T-verified:not-asked", |p| {
@@ -3045,6 +3064,9 @@ fn row_pq_t_verified_unverify_refusals() {
 /// Mutant: store the own pair as verified (after init, after a first record
 /// or after a yes in `murk trust`), overwrite a stored true with false, or let
 /// `--unverify` run on the current own pair.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_own_pair() {
     check("PQ-T-verified:own-pair", |p| {

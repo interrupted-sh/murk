@@ -158,7 +158,9 @@ pub enum Confirm {
     /// The interactive check, answered yes at the terminal for every pair
     /// shown.
     Interactive,
-    /// The interactive check, answered no.
+    /// The interactive check, answered no. Only rows that run on a
+    /// pseudo-terminal (Unix) use it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Decline,
     /// `--yes`.
     Yes,
@@ -433,6 +435,27 @@ fn set_immutable(file: &Path, on: bool) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Whether [`authorize_failing_rename`] can make a vault rename fail here:
+/// the build has the stop hook (`test-hooks`), or the platform's immutable
+/// flag works on a file (without privilege, `chattr` does not).
+pub fn rename_can_fail() -> bool {
+    if cfg!(feature = "test-hooks") {
+        return true;
+    }
+    let Ok(dir) = tempfile::tempdir() else {
+        return false;
+    };
+    let probe = dir.path().join("probe");
+    if fs::write(&probe, b"").is_err() {
+        return false;
+    }
+    let works = set_immutable(&probe, true);
+    if works {
+        set_immutable(&probe, false);
+    }
+    works
+}
+
 /// `murk circle authorize <bundle> --name <name> --yes` whose vault rename
 /// fails. The vault file is made immutable, so murk stages its new file and
 /// the rename over the vault fails. Where the flag cannot be set (no
@@ -453,6 +476,11 @@ pub fn authorize_failing_rename(
             return Err(format!("could not make {} writable again", file.display()));
         }
         return Ok((ran, "an immutable vault file"));
+    }
+    if !cfg!(feature = "test-hooks") {
+        return Err(
+            "this build has no stop hook and the vault file cannot be made immutable here, so the rename cannot be made to fail (see rename_can_fail)".into(),
+        );
     }
     let ran = murk_env(m, &args, &[(STOP_VAR, &StopAt::BeforeRename.name())]);
     if let Ok(dir) = fs::read_dir(&m.dir) {

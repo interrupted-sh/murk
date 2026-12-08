@@ -132,6 +132,14 @@ pub fn decisive(id: &str) {
     eprintln!("ROW {id} DECISIVE");
 }
 
+/// Say that row `id` cannot run in this build or on this platform, and why.
+/// The row's test returns without a verdict, which proves nothing: the row
+/// is not counted as holding, and `tests/mutants/run.sh` reports a mutant of
+/// it as vacuous.
+pub fn not_applicable(id: &str, why: &str) {
+    println!("ROW {id} not applicable here: {why}");
+}
+
 /// What a row's scenario observed.
 #[derive(Debug, Default)]
 pub struct Probe {

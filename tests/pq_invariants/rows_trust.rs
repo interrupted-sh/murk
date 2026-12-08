@@ -30,7 +30,7 @@ use super::oracles;
 use super::vault4::{self, Aud, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 /// The warning of a keyed load whose vault pairs the loading key with
 /// another signing key (SPEC.md line 1133).
@@ -795,6 +795,13 @@ fn row_pq_t_group_deleted_recreate() {
 /// renamed into place.
 #[test]
 fn row_pq_t_unpublished_authorize() {
+    if !driver::rename_can_fail() {
+        not_applicable(
+            "PQ-T-unpublished-authorize",
+            "the vault rename cannot be made to fail: no stop hook (build with --features test-hooks) and no unprivileged immutable flag",
+        );
+        return;
+    }
     check("PQ-T-unpublished-authorize", |p| {
         let mut w = World::team(&["alice", "bob"])?;
         w.machine("erin", "erin")?;
@@ -869,6 +876,9 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// Mutant: let the vault that drops an entry re-pin the same pair when its
 /// own signer may vouch for the recipient.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_dropped() {
     check("PQ-T-confirmation:dropped", |p| {
@@ -1087,14 +1097,19 @@ fn row_pq_t_confirmation_yes() {
             pair_for(bob, &carol).is_none_or(|r| !r.independent),
             "--yes in group confirm does not upgrade carol's pair",
         );
-        let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
-        p.target(
-            checked.ok && is_independent(bob, &carol),
-            format!(
-                "the interactive check with her bundle does upgrade it: {}",
-                checked.summary()
-            ),
-        );
+        // The positive control answers at a terminal: the harness has a
+        // pseudo-terminal only on Unix. The `--yes` arms above run everywhere.
+        #[cfg(unix)]
+        {
+            let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
+            p.target(
+                checked.ok && is_independent(bob, &carol),
+                format!(
+                    "the interactive check with her bundle does upgrade it: {}",
+                    checked.summary()
+                ),
+            );
+        }
         Ok(())
     });
 }
@@ -1195,6 +1210,9 @@ fn row_pq_t_confirmation_authorize_yes() {
 ///
 /// Mutant: let `group confirm` take a verifying key from anywhere but the
 /// vault's `bindings`, the given bundle or a revision the member signed.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_no_copy() {
     check("PQ-T-confirmation:no-copy", |p| {
@@ -1368,6 +1386,9 @@ fn row_pq_t_own_pair() {
 /// the pair is recorded as confirmed.
 ///
 /// Mutant: skip the prompt, or print only the short fingerprints.
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_authorize() {
     check("PQ-T-wrong-pair:authorize", |p| {
