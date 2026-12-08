@@ -1,11 +1,11 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -739,6 +739,8 @@
+@@ -764,6 +764,8 @@
                          .or_default()
                          .extend(ids.iter().cloned());
                  }
 +                next.generation = generation;
 +                next.branches.values_mut().for_each(|m| *m = generation);
-                 rename_with_pending(txn, &dropped, generation, path, rename)?;
+                 rename_with_pending(txn, &dropped, &group_dropped, generation, path, rename)?;
                  **txn = next;
                  Ok(())

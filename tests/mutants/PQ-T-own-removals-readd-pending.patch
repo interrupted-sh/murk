@@ -1,24 +1,14 @@
---- a/src/vault4/review.rs
-+++ b/src/vault4/review.rs
-@@ -308,7 +308,6 @@
-         if flag || !readd.is_empty() {
-             pqtrust::update(&path_str, &id, point, |txn| {
-                 txn.removed.retain(|x| !readd.contains(&x.key));
--                txn.pending_removals.retain(|x| !readd.contains(&x.key));
-                 if flag {
-                     registry::set_verified(txn, &signer, &signer_fp, true);
-                 }
-@@ -322,7 +321,6 @@
-     let generation = v.body.generation;
-     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
-         txn.removed.retain(|x| !readd.contains(&x.key));
--        txn.pending_removals.retain(|x| !readd.contains(&x.key));
-         record_vault(txn, me, &h, &v.body.bindings, &meta, generation, true)?;
-         accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
-         if verified == Some(true) {
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1334,7 +1334,7 @@
+@@ -237,7 +237,6 @@
+     /// or `murk trust --re-add`).
+     pub fn lift_removals(&mut self, key: &str) {
+         self.removed.retain(|r| r.key != key);
+-        self.pending_removals.retain(|r| r.key != key);
+         self.group_removals.retain(|r| r.key != key);
+         self.pending_group_removals.retain(|r| r.key != key);
+     }
+@@ -1455,7 +1454,7 @@
      let mut records = current.unwrap_or(fresh_records);
      // A read never completes a pending removal (rule 12): only a write that
      // holds the lock does. A load records only what it accepted.

@@ -1,10 +1,10 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1899,7 +1899,7 @@
-         .iter()
-         .filter(|k| !txn.removed.iter().any(|r| r.key == **k))
+@@ -2002,7 +2002,7 @@
+                 .any(|r| r.group == *g && r.key == *k)
+         })
          .collect();
--    if pending.is_empty() {
+-    if pending.is_empty() && pending_groups.is_empty() {
 +    if true {
          return rename();
      }

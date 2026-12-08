@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1002,9 +1002,6 @@
+@@ -1068,9 +1068,6 @@
                          .filter(|k| txn.trusted.contains(*k) && !listed.contains(*k))
                          .cloned()
                          .collect();
@@ -10,7 +10,7 @@
                  }
                  advance_branch(txn, &o.header.shared, generation, place, &fork, false);
                  Ok(())
-@@ -1072,10 +1069,6 @@
+@@ -1138,10 +1135,6 @@
      let signer = fp_text(&h.signer);
      let members: BTreeSet<String> = h.shared.iter().map(fp_text).collect();
      if generation > r.generation {
@@ -18,6 +18,6 @@
 -        for k in dropped {
 -            r.record_removal(&k, generation);
 -        }
-     }
-     for (k, ids) in &meta.revoked_grants {
-         r.revoked_grants_seen
+         for (g, k) in group_drops(&r.groups, groups, &members) {
+             r.record_group_removal(&g, &k, generation);
+         }

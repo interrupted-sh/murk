@@ -1,20 +1,20 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -307,8 +307,6 @@
-                 .is_some_and(|p| p.signer == signer_fp && !p.verified);
+@@ -317,7 +317,7 @@
          if flag || !readd.is_empty() {
              pqtrust::update(&path_str, &id, point, |txn| {
--                txn.removed.retain(|x| !readd.contains(&x.key));
--                txn.pending_removals.retain(|x| !readd.contains(&x.key));
+                 for k in &readd {
+-                    txn.lift_removals(k);
++                    let _ = k;
+                 }
                  if flag {
                      registry::set_verified(txn, &signer, &signer_fp, true);
-                 }
-@@ -321,8 +319,6 @@
-     let fork = v.fork_fingerprint();
+@@ -332,7 +332,7 @@
      let generation = v.body.generation;
      let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
--        txn.removed.retain(|x| !readd.contains(&x.key));
--        txn.pending_removals.retain(|x| !readd.contains(&x.key));
+         for k in &readd {
+-            txn.lift_removals(k);
++            let _ = k;
+         }
          record_vault(txn, me, &h, &v.body.bindings, &meta, generation, true)?;
          accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
-         if verified == Some(true) {

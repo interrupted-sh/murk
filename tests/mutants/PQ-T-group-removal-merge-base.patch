@@ -1,0 +1,10 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -629,7 +629,6 @@
+             for (g, members) in &side_groups[i - 1] {
+                 if let Some(k) = members.iter().find(|k| {
+                     r.is_group_removed(g, k)
+-                        && !base_groups.is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
+                 }) {
+                     return Err(format!(
+                         "{name} is refused: {}, and the common ancestor does not",

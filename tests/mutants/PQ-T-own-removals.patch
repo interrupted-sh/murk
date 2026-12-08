@@ -1,7 +1,7 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1865,7 +1865,13 @@
-     tombstones: &BTreeMap<String, BTreeSet<String>>,
+@@ -1935,7 +1935,13 @@
+     group_dropped: &BTreeSet<(String, String)>,
  ) -> Result<(), String> {
      accept(r, me, shared, epochs, generation, place, fork, true)?;
 -    for k in &changes.revoked {
@@ -14,4 +14,4 @@
 +    for k in &trusted {
          r.record_removal(k, generation);
      }
-     for (added, _) in &changes.added {
+     // A key this save puts in a group from which this machine recorded its

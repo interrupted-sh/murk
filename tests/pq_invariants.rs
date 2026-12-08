@@ -70,6 +70,8 @@ mod rows_branches;
 mod rows_durability;
 #[path = "pq_invariants/rows_format.rs"]
 mod rows_format;
+#[path = "pq_invariants/rows_groups.rs"]
+mod rows_groups;
 #[path = "pq_invariants/rows_properties.rs"]
 mod rows_properties;
 #[path = "pq_invariants/rows_registry.rs"]
