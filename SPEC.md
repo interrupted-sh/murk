@@ -1174,7 +1174,7 @@ The changes that rotate an audience:
 - `group create` makes the group's envelope, and deleting the group deletes it.
 - Agent grants and private values have no audience key, so granting, revoking, renewing and re-scoping a grant only write or delete direct seals.
 
-**Leaving a group.** `group rm G --member` naming the saving key is refused, because its maker would leave the audience it rotates: "you cannot remove yourself from group G, because the new key for G would be made by you. Ask another member of G (…) to remove you". The message names the remaining members.
+**Leaving a group.** `group rm G --member` naming the saving key is refused, because its maker would leave the audience it rotates: "you cannot remove yourself from group G, because the new key for G would be made by you. Ask another member of G (…) to remove you". The message names the remaining members. When the saving key is the group's only member there is no one to ask: the refusal says to remove the group's values and delete it with `murk group rm G`.
 
 **A revoke that cannot rotate every group.** `circle revoke R` is refused, and writes nothing, when the saving key cannot open a group that holds `R`: a revoke that kept that group's key would publish a wrap that `R` still opens. The refusal names each such group and its other members: "you are not a member of group G, so you cannot give it a new key without R. Ask a member of G (…) to run `murk group rm G --member R` first, or to run the revoke. If no member of G can, run `murk circle revoke R --delete-groups G` to delete G and its values".
 

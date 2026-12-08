@@ -990,6 +990,14 @@ pub(crate) fn group_rm(name: &str, member: Option<&str>, vault_path: &str) {
         return;
     }
     if fp == me.fp {
+        if group.len() == 1 {
+            die(
+                &format_args!(
+                    "you cannot remove yourself from group {name}: you are its only member, and a group is left to no one only by deleting it. Remove its values (`murk rm`), then delete it with `murk group rm {name}`"
+                ),
+                1,
+            );
+        }
         die(
             &format_args!(
                 "you cannot remove yourself from group {name}, because the new key for {name} would be made by you. Ask another member of {name} ({}) to remove you",

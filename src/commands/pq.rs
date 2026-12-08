@@ -234,6 +234,29 @@ pub(crate) fn route(command: &Command) -> bool {
                 &murk_cli::resolve_vault_path(vault),
             );
         }
+        Command::Revoke {
+            recipient,
+            rotate,
+            allow_orphan,
+            vault,
+            ..
+        } if pq_vault(vault) => {
+            if *rotate {
+                die(
+                    &"`murk revoke --rotate` does not support post-quantum vaults yet: revoke, then rotate each value the revoke lists",
+                    1,
+                );
+            }
+            super::pq_members::revoke(
+                recipient,
+                &super::pq_members::Revoking {
+                    yes: false,
+                    delete_groups: &[],
+                    allow_orphan: *allow_orphan,
+                },
+                &murk_cli::resolve_vault_path(vault),
+            );
+        }
         Command::Group {
             sub:
                 GroupCommand::Rm {
