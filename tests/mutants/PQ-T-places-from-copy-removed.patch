@@ -1,0 +1,11 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -227,7 +227,7 @@
+             .filter(|k| !grant_keys.contains(*k))
+             .chain(std::iter::once(&signer))
+         {
+-            if r.is_removed(k) && !readd.contains(k) {
++            if false && r.is_removed(k) && !readd.contains(k) {
+                 return Err(format!(
+                     "{p} lists {k}, which this machine recorded as removed from vault {old_id}. A copy does not lift a removal: name it with --re-add {k} to keep {k} in the new vault, or remove {k} from the copy first"
+                 ));

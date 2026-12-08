@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -561,7 +561,7 @@
+                 "{} lists {removed}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {removed} (the merge driver removes {removed} and re-encrypts), or re-add {removed} on purpose with `murk circle authorize` or `murk trust --re-add {removed}`. To read this revision's values, use `murk salvage`",
+                 path.display(),
+                 {
+-                    let all = places::all(r);
++                    let all: Vec<String> = { let _ = places::all(r); Vec::new() };
+                     if all.is_empty() {
+                         path.display().to_string()
+                     } else {

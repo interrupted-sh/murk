@@ -1,0 +1,12 @@
+--- a/src/git.rs
++++ b/src/git.rs
+@@ -3633,6 +3633,9 @@
+         if matches(&bytes) {
+             return LineageWalk::Found;
+         }
++        if *commit != commits[0] {
++            return not(true);
++        }
+     }
+     if commits.len() >= max_revisions {
+         return not(true);

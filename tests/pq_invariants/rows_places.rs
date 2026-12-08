@@ -221,6 +221,83 @@ fn repo_with(w: &mut World, of: &str, name: &str, bytes: &[u8]) -> Result<Machin
     Ok(m)
 }
 
+/// Edit vault `id`'s trust file on `m` as JSON (a fixture: a fact this
+/// machine recorded, written where no 4.0 command on this base records
+/// it), keeping every list sorted as the strict reader wants it.
+fn plant(m: &Machine, id: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Result<(), String> {
+    let path = driver::pq_file_of(m, id).ok_or("no trust file")?;
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let mut v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    edit(&mut v);
+    for list in ["removed", "pairs", "trusted", "ever_trusted", "grants"] {
+        if let Some(a) = v[list].as_array_mut() {
+            a.sort_by_key(|e| {
+                e.get("key")
+                    .or_else(|| e.get("recipient"))
+                    .unwrap_or(e)
+                    .to_string()
+            });
+        }
+    }
+    let mut out = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+    out.push(b'\n');
+    fs::write(&path, out).map_err(|e| e.to_string())
+}
+
+/// Record `key` as removed from vault `id` on `m`, at generation `at`, as a
+/// revoke would (a fixture: no 4.0 revoke exists on this base).
+fn plant_removal(m: &Machine, id: &str, key: &str, at: u64) -> Result<(), String> {
+    plant(m, id, |v| {
+        if let Some(t) = v["trusted"].as_array_mut() {
+            t.retain(|k| k.as_str() != Some(key));
+        }
+        if let Some(r) = v["removed"].as_array_mut() {
+            r.push(serde_json::json!({ "key": key, "at": at }));
+        }
+    })
+}
+
+/// A git repository at `dir` on `m`'s machine whose `main` has one commit
+/// per entry of `revisions`, oldest first, each setting `.murk` to it, made
+/// with `git fast-import`; checked out at the newest.
+fn history(m: &Machine, dir: &Path, revisions: &[Vec<u8>]) -> Result<(), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    git_at(m, dir, &["init", "-q", "-b", "main"])?;
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(dir)
+        .env("HOME", &m.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    {
+        let mut w = std::io::BufWriter::new(child.stdin.take().ok_or("no stdin")?);
+        let io = |e: std::io::Error| e.to_string();
+        for (i, bytes) in revisions.iter().enumerate() {
+            write!(w, "commit refs/heads/main\nmark :{}\ncommitter t <t@example.com> {} +0000\ndata 1\nr\n", i + 1, 1_700_000_000 + i).map_err(io)?;
+            if i > 0 {
+                writeln!(w, "from :{i}").map_err(io)?;
+            }
+            write!(w, "M 100644 inline .murk\ndata {}\n", bytes.len()).map_err(io)?;
+            w.write_all(bytes).map_err(io)?;
+            w.write_all(b"\n").map_err(io)?;
+        }
+        w.flush().map_err(io)?;
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("git fast-import failed".into());
+    }
+    git_at(m, dir, &["checkout", "-q", "-f", "main"])
+}
+
+/// Whether a load says the vault is read-only at a place that failed the
+/// lineage check.
+fn read_only(ran: &Ran) -> bool {
+    ran.says("murk reads it read-only")
+}
+
 /// The modes that cannot ask the place decision, with their environment,
 /// and whether they pass `--yes` to a revoke.
 const CANNOT_ASK: [(&str, &[(&str, &str)]); 3] = [
@@ -664,7 +741,8 @@ fn marks_row(p: &mut crate::common::rows::Probe, removal: bool) -> Result<(), St
         "control: bob's fork is at A's mark",
     )?;
     if removal {
-        driver::revoke(&a, &c, &driver::Revoke::default()).need("alice revokes carol in A")?;
+        let at = Vault4::parse(&a.vault())?.generation();
+        plant_removal(&a, &id, &c, at)?;
         p.require(removed(&a, &id, &c), "control: carol is removed")?;
     }
 
@@ -1164,7 +1242,8 @@ fn row_pq_t_places_from_copy_removed() {
         let (mut w, c) = team3()?;
         let listing = w.m("alice").vault();
         let a = w.m("alice").clone();
-        driver::revoke(&a, &c, &driver::Revoke::default()).need("alice revokes carol")?;
+        let id = id_of(&a);
+        plant_removal(&a, &id, &c, Vault4::parse(&listing)?.generation())?;
         let b = repo_with(&mut w, "alice", "stale", &listing)?;
         let before = trust_state(&a);
 
@@ -1192,6 +1271,25 @@ fn row_pq_t_places_from_copy_removed() {
             Vault4::parse(&b.vault())?.recipient_fps().contains(&c),
             "the new vault lists carol",
         );
+        // A copy signed by a removed key (bob), which lists him: refused
+        // the same way.
+        let b_fp = w.key("bob").recipient_fp().to_string();
+        plant_removal(&a, &id, &b_fp, Vault4::parse(&listing)?.generation())?;
+        let mut signed = Build::new(&[w.key("alice"), w.key("bob")]).shared("S", "v");
+        signed.vault_id = Vault4::parse(&listing)?.vault_id().ok_or("id")?;
+        signed.generation = 40;
+        let bytes = signed.file(&w.key("bob")).bytes();
+        let by_bob = repo_with(&mut w, "alice", "by-bob", &bytes)?;
+        let before = trust_state(&a);
+        let ran = tty(&by_bob, &["init", "--pq", "--from-copy"], &[], &["y"]);
+        p.target(
+            ran.refused() && ran.says("A copy does not lift a removal") && by_bob.vault() == bytes,
+            format!(
+                "a copy signed by bob, removed, is refused: {}",
+                ran.summary()
+            ),
+        );
+        p.target(trust_state(&a) == before, "the refusal wrote nothing");
         Ok(())
     });
 }
@@ -1316,12 +1414,17 @@ fn row_pq_t_places_names_places_removed() {
         driver::add(&b, "NEW", "v", None).need("B saves, listing its place")?;
         let listing = b.vault();
         let a = w.m("alice").clone();
-        driver::revoke(&a, &c, &driver::Revoke::default()).need("revoke carol")?;
+        let id = id_of(&a);
+        plant_removal(&a, &id, &c, Vault4::parse(&listing)?.generation())?;
 
         p.reached();
         let ran = driver::load(&b);
+        let sep = std::path::MAIN_SEPARATOR;
         p.target(
-            ran.refused() && ran.says("at every place of the vault on this machine"),
+            ran.refused()
+                && ran.says("at every place of the vault on this machine")
+                && ran.says(&format!("alice{sep}"))
+                && ran.says(&format!("alice-b{sep}")),
             format!("rule 10's refusal names the places: {}", ran.summary()),
         );
         fs::write(b.dir.join(".murk"), &listing).map_err(|e| e.to_string())?;
@@ -1456,6 +1559,718 @@ fn row_pq_p9_id_lock() {
                 "a writer of another vault id goes through while the first holds its locks: {}",
                 ran.summary()
             ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, the limit of the lineage check: a place listed and then
+/// diverged (B's branch rewritten with another vault of the same members
+/// and id) is judged as the same vault: it loads at B with no notice, its
+/// mark holds at A (A's own older vault is now rolled back), and `murk
+/// trust` at A names B.
+///
+/// Mutant: judge a listed place again by its working file.
+#[test]
+fn row_pq_t_places_diverged() {
+    check("PQ-T-places:diverged", |p| {
+        let (mut w, _) = team3()?;
+        let b = w.clone_on("alice", "alice-b")?;
+        driver::add(&b, "NEW", "v", None).need("B saves, listing its place")?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let other = separate_vault(&w, "alice-b", 5, "alice", None)?;
+        fs::write(b.dir.join(".murk"), other.bytes()).map_err(|e| e.to_string())?;
+        git_at(
+            &b,
+            &b.dir,
+            &["commit", "-qam", "another vault of the same members"],
+        )?;
+
+        p.reached();
+        let ran = driver::load(&b);
+        p.target(
+            ran.ok && !noticed(&ran),
+            format!(
+                "the diverged vault loads at B as the same vault, with no notice: {}",
+                ran.summary()
+            ),
+        );
+        let mark = marks(&a, &id).get("main").copied().unwrap_or_default();
+        p.target(
+            mark == other.generation(),
+            format!(
+                "B's load moved main's mark to {} (now {mark})",
+                other.generation()
+            ),
+        );
+        let ran = driver::load(&a);
+        p.target(
+            ran.refused() && ran.says("rolled back"),
+            format!("the mark holds at A: {}", ran.summary()),
+        );
+        let ran = driver::trust(&a);
+        p.target(
+            ran.says("at every place on this machine") && ran.says("alice-b"),
+            format!("`murk trust` at A names B: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, marks by name, outside git: a copy at B outside git is judged
+/// against the highest mark over every place (refused as rolled back, which
+/// at a new place needs the place decision), and after "same", `murk trust`
+/// there lowers the mark for every place, naming A.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_marks_outside_git() {
+    not_applicable("PQ-T-places:marks-outside-git", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_marks_outside_git() {
+    check("PQ-T-places:marks-outside-git", |p| {
+        let (mut w, _) = team3()?;
+        let a = w.m("alice").clone();
+        let old = a.vault();
+        for i in 1..=2 {
+            driver::add(&a, &format!("A{i}"), "a", None).need("A saves")?;
+        }
+        let id = id_of(&a);
+        let high = records(&a, &id)
+            .and_then(|r| r["generation"].as_u64())
+            .unwrap_or_default();
+        let dir = w.root.path().join("plain");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(dir.join(".murk"), &old).map_err(|e| e.to_string())?;
+        let b = w.adopt("plain", Machine { dir, ..a.clone() });
+
+        p.reached();
+        let ran = driver::load(&b);
+        p.target(
+            ran.refused() && ran.says("rolled back") && ran.says("Run murk at a terminal"),
+            format!(
+                "the copy outside git is judged against the highest mark: {}",
+                ran.summary()
+            ),
+        );
+        let ran = tty(&b, &["export", "--json"], &[], &["same"]);
+        p.target(
+            asked(&ran) && ran.refused() && ran.says("rolled back"),
+            format!("after \"same\" the refusal stands: {}", ran.summary()),
+        );
+        p.target(
+            places(&a, &id).iter().any(|(r, _)| r.is_none()),
+            "\"same\" listed the place outside git",
+        );
+        let ran = driver::trust_interactive(&b, false);
+        p.target(
+            ran.ok && ran.says("at every place on this machine"),
+            format!(
+                "`murk trust` outside git accepts, naming A: {}",
+                ran.summary()
+            ),
+        );
+        let now = records(&a, &id)
+            .and_then(|r| r["generation"].as_u64())
+            .unwrap_or_default();
+        p.target(
+            now < high,
+            format!("the mark is lowered for every place ({high} → {now})"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, loss at a place without a marker: with the witness and the
+/// trust file deleted, a place with the marker (A) refuses with the loss
+/// message, and a place without one (B, a clone murk never ran in) is
+/// fresh; its first trust starts new records for every place, and A loads
+/// again.
+///
+/// Mutant: let a marker with no trust file count as a fresh machine.
+#[test]
+fn row_pq_t_places_loss_no_marker() {
+    check("PQ-T-places:loss-no-marker", |p| {
+        let (mut w, _) = team3()?;
+        let b = w.clone_on("alice", "alice-b")?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        for f in [
+            driver::pq_file_of(&a, &id),
+            driver::witness_file_of(&a, &id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fs::remove_file(f).map_err(|e| e.to_string())?;
+        }
+
+        p.reached();
+        let ran = driver::load(&a);
+        p.target(
+            ran.refused() && ran.says("are gone"),
+            format!(
+                "A, with the marker, refuses with the loss message: {}",
+                ran.summary()
+            ),
+        );
+        let ran = driver::load(&b);
+        p.target(
+            !ran.says("are gone"),
+            format!("B, without a marker, is fresh: {}", ran.summary()),
+        );
+        let ran = driver::trust(&b);
+        p.target(
+            ran.ok,
+            format!("B's first trust goes through: {}", ran.summary()),
+        );
+        let ran = driver::load(&a);
+        p.target(
+            ran.ok,
+            format!("the new records serve A too: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// The vault `bytes`' generation-1 copy, distinct per `i`, that is not a
+/// 4.0 vault: a revision the lineage walk reads and skips.
+fn junk(i: usize, len: usize) -> Vec<u8> {
+    let mut b = format!("junk revision {i}\n").into_bytes();
+    b.resize(len.max(b.len()), b'a' + u8::try_from(i % 26).unwrap_or(0));
+    b
+}
+
+/// A history at `name` on alice's machine: A's accepted vault, then
+/// `between`, then a separate vault with A's id, `ahead` generations
+/// further, at HEAD (not accepted).
+fn walk_place(
+    w: &mut World,
+    name: &str,
+    ahead: u64,
+    between: Vec<Vec<u8>>,
+) -> Result<Machine, String> {
+    let accepted = w.m("alice").vault();
+    let head = separate_vault(w, "alice", ahead, "alice", None)?.bytes();
+    let mut revisions = vec![accepted];
+    revisions.extend(between);
+    revisions.push(head);
+    let dir = w.root.path().join(name);
+    let m = w.adopt(
+        name,
+        Machine {
+            dir: dir.clone(),
+            ..w.m("alice").clone()
+        },
+    );
+    history(&m, &dir, &revisions)?;
+    Ok(m)
+}
+
+/// SPEC.md, the lineage walk: an accepted revision 1,000 revisions back
+/// (HEAD counted) passes; 1,001 back fails, and the vault loads read-only.
+///
+/// Mutant: walk 1,001 revisions.
+#[test]
+fn row_pq_t_places_lineage_revisions() {
+    check("PQ-T-places:lineage-revisions", |p| {
+        let (mut w, _) = team3()?;
+        let near = walk_place(&mut w, "near", 5, (0..998).map(|i| junk(i, 0)).collect())?;
+        let far = walk_place(&mut w, "far", 6, (0..999).map(|i| junk(i, 0)).collect())?;
+
+        p.reached();
+        let ran = driver::load(&near);
+        p.target(
+            ran.ok && noticed(&ran) && !read_only(&ran),
+            format!("the 1,000th revision is walked: {}", ran.summary()),
+        );
+        let ran = driver::load(&far);
+        p.target(
+            ran.ok && read_only(&ran),
+            format!(
+                "the 1,001st is not, and the vault loads read-only: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, the lineage walk: at most 64 MiB of revisions are read: an
+/// accepted revision behind 60 MiB of others passes, one behind 67.5 MiB
+/// fails.
+///
+/// Mutant: read 128 MiB.
+#[test]
+fn row_pq_t_places_lineage_bytes() {
+    check("PQ-T-places:lineage-bytes", |p| {
+        let (mut w, _) = team3()?;
+        let size = 7 * 1024 * 1024 + 512 * 1024;
+        let near = walk_place(&mut w, "near", 5, (0..8).map(|i| junk(i, size)).collect())?;
+        let far = walk_place(&mut w, "far", 6, (0..9).map(|i| junk(i, size)).collect())?;
+
+        p.reached();
+        let ran = driver::load(&near);
+        p.target(
+            ran.ok && !read_only(&ran),
+            format!("60 MiB of revisions are read: {}", ran.summary()),
+        );
+        let ran = driver::load(&far);
+        p.target(
+            ran.ok && read_only(&ran),
+            format!("past 64 MiB the walk fails: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, the lineage walk: a shallow clone whose accepted revision lies
+/// past the boundary fails the check and caches nothing; after `git fetch
+/// --unshallow` the next load passes and lists the place.
+///
+/// Mutant: count a shallow boundary as a definitive failure.
+#[test]
+fn row_pq_t_places_lineage_shallow() {
+    check("PQ-T-places:lineage-shallow", |p| {
+        let (mut w, _) = team3()?;
+        let src = walk_place(&mut w, "src", 5, (0..2).map(|i| junk(i, 0)).collect())?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let url = format!("file://{}", src.dir.display());
+        let root = w.root.path().to_path_buf();
+        git_at(&a, &root, &["clone", "-q", "--depth", "1", &url, "shallow"])?;
+        let m = w.adopt(
+            "shallow",
+            Machine {
+                dir: root.join("shallow"),
+                ..a.clone()
+            },
+        );
+        let cache = driver::pin_dir(&a).join(format!("pq-{id}.lineage"));
+
+        p.reached();
+        let ran = driver::load(&m);
+        p.target(
+            ran.ok && read_only(&ran),
+            format!("the shallow clone fails the check: {}", ran.summary()),
+        );
+        p.target(
+            !cache.exists(),
+            "a failure at a shallow boundary caches nothing",
+        );
+        git_at(&m, &m.dir, &["fetch", "-q", "--unshallow"])?;
+        let n = places(&a, &id).len();
+        let ran = driver::load(&m);
+        p.target(
+            ran.ok && !read_only(&ran),
+            format!("after --unshallow the next load passes: {}", ran.summary()),
+        );
+        p.target(places(&a, &id).len() == n + 1, "the load listed the place");
+        Ok(())
+    });
+}
+
+/// SPEC.md, the lineage walk: a 3.x revision and a conflicted one between
+/// the accepted revision and HEAD are skipped, and the walk goes on.
+///
+/// Mutant: end the walk at the first older revision that does not match.
+#[test]
+fn row_pq_t_places_lineage_skips() {
+    check("PQ-T-places:lineage-skips", |p| {
+        let (mut w, _) = team3()?;
+        let legacy = br#"{"version":"2.0","vault_name":".murk","recipients":[]}"#.to_vec();
+        let conflicted = b"<<<<<<< ours\n{}\n=======\n{}\n>>>>>>> theirs\n".to_vec();
+        let m = walk_place(&mut w, "skips", 5, vec![legacy, conflicted])?;
+
+        p.reached();
+        let ran = driver::load(&m);
+        p.target(
+            ran.ok && !read_only(&ran),
+            format!(
+                "the walk skips the 3.x and conflicted revisions: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, first use: at an unlisted place that passes the lineage check,
+/// the group rule and a signer pinned to another recipient refuse the
+/// vault, which needs the place decision: without a terminal the refusal
+/// names it, and nothing is written.
+///
+/// Mutant: refuse at a new place without the place decision.
+#[test]
+fn row_pq_t_places_decision_refusals() {
+    check("PQ-T-places:decision-refusals", |p| {
+        let (mut w, _) = team3()?;
+        let b = w.clone_on("alice", "alice-b")?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let file = driver::pq_file_of(&a, &id).ok_or("no trust file")?;
+        let clean = fs::read(&file).map_err(|e| e.to_string())?;
+        let bob = w.key("bob").recipient_fp().to_string();
+
+        // The group rule: this machine holds group ops with bob; the vault,
+        // signed by alice, has no ops.
+        plant(&a, &id, |v| {
+            v["groups"] = serde_json::json!({ "ops": [bob] });
+        })?;
+        let before = trust_state(&a);
+        p.reached();
+        let ran = driver::load(&b);
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal") && ran.says("group ops"),
+            format!(
+                "the group rule at a new place needs the place decision: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            trust_state(&a) == before,
+            "the group-rule refusal wrote nothing",
+        );
+        fs::write(&file, &clean).map_err(|e| e.to_string())?;
+
+        // A signer pinned to another recipient: this machine pins a rogue
+        // signing key to dave; the vault binds carol to it.
+        w.person("dave")?;
+        let rogue = crate::keys::SigningKey::rogue("pinned elsewhere");
+        let dave = w.key("dave").recipient_fp().to_string();
+        let rogue_fp = rogue.fingerprint().to_string();
+        plant(&a, &id, |v| {
+            if let Some(pairs) = v["pairs"].as_array_mut() {
+                pairs.push(serde_json::json!({
+                    "recipient": dave, "signer": rogue_fp, "added_by": null, "verified": false
+                }));
+            }
+        })?;
+        let mut v = w.vault("alice-b")?;
+        crate::forge::plant_entry(
+            &mut v,
+            &w.key("carol").recipient_fp(),
+            &rogue,
+            &w.key("alice"),
+        );
+        fs::write(b.dir.join(".murk"), v.bytes()).map_err(|e| e.to_string())?;
+        let before = trust_state(&a);
+        let ran = driver::load(&b);
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal") && ran.says(&rogue_fp),
+            format!(
+                "a signer pinned to another recipient at a new place needs the place decision: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            trust_state(&a) == before,
+            "the pinned-pair refusal wrote nothing",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, the place decision: when the trust records change between the
+/// question and the lock set (alice saves at A while the answer "same" at B
+/// waits before its lock), the command is refused and writes nothing.
+///
+/// Mutant: list the place without comparing the facts the question showed.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_decision_race() {
+    not_applicable("PQ-T-places:decision-race", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_decision_race() {
+    check("PQ-T-places:decision-race", |p| {
+        let (mut w, _) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let b = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let a = w.m("alice").clone();
+        let pause = w.root.path().join("pause");
+        fs::create_dir_all(&pause).map_err(|e| e.to_string())?;
+        let pause_s = pause.display().to_string();
+        let at_b = b.clone();
+        let answering = std::thread::spawn(move || {
+            tty(
+                &at_b,
+                &["add", "NEW"],
+                &[("MURK_TEST_PAUSE_BEFORE_LOCK", &pause_s)],
+                &["v", "same"],
+            )
+        });
+        let t = Instant::now();
+        while !pause.join("paused").exists() {
+            if t.elapsed() > Duration::from_secs(90) {
+                return Err("the answer never reached the lock".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        p.reached();
+        let ran = driver::add(&a, "MEANWHILE", "v", None);
+        p.require(
+            ran.ok,
+            format!("control: alice saves at A meanwhile: {}", ran.summary()),
+        )?;
+        let after = trust_state(&a);
+        fs::write(pause.join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = answering
+            .join()
+            .map_err(|_| "the answering thread panicked")?;
+        p.target(
+            ran.refused() && ran.says("changed while you were deciding"),
+            format!("the decision is refused: {}", ran.summary()),
+        );
+        p.target(
+            trust_state(&a) == after,
+            "the refused decision wrote nothing",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md `--from-copy` and the old records: a copy listing as a plain
+/// recipient a key its own meta tombstones, or one the old records hold as
+/// a grant, is refused with no override, and nothing is written.
+///
+/// Mutant: drop the tombstone and grant-reuse checks of `--from-copy`.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_grant_reuse() {
+    not_applicable("PQ-T-places:from-copy-grant-reuse", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_from_copy_grant_reuse() {
+    check("PQ-T-places:from-copy-grant-reuse", |p| {
+        let (mut w, _) = team3()?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        w.person("dave")?;
+        let dave = w.key("dave").recipient_fp().to_string();
+        let vid = w.vault("alice")?.vault_id().ok_or("id")?;
+        let mut b = Build::new(&[w.key("alice"), w.key("dave")]).shared("S", "v");
+        b.vault_id = vid;
+        b.generation = 40;
+        // Its own meta tombstones dave.
+        let mut tomb = b.file(&w.key("alice"));
+        crate::forge::edit_meta(&mut tomb, &w.key("alice"), |m| {
+            m["revoked_grants"] =
+                serde_json::json!({ dave.clone(): ["0123456789abcdef0123456789abcdef"] });
+        })?;
+        tomb.sign(&w.key("alice"));
+        let tomb_bytes = tomb.bytes();
+        let t = repo_with(&mut w, "alice", "tomb", &tomb_bytes)?;
+        // The old records hold dave as a grant.
+        plant(&a, &id, |v| {
+            if let Some(g) = v["grants"].as_array_mut() {
+                g.push(serde_json::json!(dave));
+            }
+        })?;
+        let reuse_bytes = b.file(&w.key("alice")).bytes();
+        let r = repo_with(&mut w, "alice", "reuse", &reuse_bytes)?;
+        let before = trust_state(&a);
+
+        p.reached();
+        let ran = tty(&t, &["init", "--pq", "--from-copy"], &[], &["y"]);
+        p.target(
+            ran.refused() && ran.says("tombstone") && t.vault() == tomb_bytes,
+            format!(
+                "a copy listing a key it tombstones is refused: {}",
+                ran.summary()
+            ),
+        );
+        let ran = tty(&r, &["init", "--pq", "--from-copy"], &[], &["y"]);
+        p.target(
+            ran.refused() && ran.says("agent grant key") && r.vault() == reuse_bytes,
+            format!(
+                "a copy listing a key the old records hold as a grant is refused: {}",
+                ran.summary()
+            ),
+        );
+        p.target(trust_state(&a) == before, "the refusals wrote nothing");
+        Ok(())
+    });
+}
+
+/// SPEC.md `--from-copy`: a copy whose file changes between the review and
+/// the rename is refused, and the path keeps the new bytes; A's trust file
+/// is unchanged.
+///
+/// Mutant: rename the new vault whatever the file holds.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_changed() {
+    not_applicable("PQ-T-places:from-copy-changed", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_from_copy_changed() {
+    check("PQ-T-places:from-copy-changed", |p| {
+        let (mut w, _) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let b = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let a_file = driver::pq_file_of(&a, &id).ok_or("no trust file")?;
+        let a_bytes = fs::read(&a_file).map_err(|e| e.to_string())?;
+        let newer = separate_vault(&w, "alice", 6, "alice", None)?.bytes();
+        let pause = w.root.path().join("pause");
+        fs::create_dir_all(&pause).map_err(|e| e.to_string())?;
+        let pause_s = pause.display().to_string();
+        let at_b = b.clone();
+        let copying = std::thread::spawn(move || {
+            tty(
+                &at_b,
+                &["init", "--pq", "--from-copy"],
+                &[("MURK_TEST_PAUSE_BEFORE_LOCK", &pause_s)],
+                &["y"],
+            )
+        });
+        let t = Instant::now();
+        while !pause.join("paused").exists() {
+            if t.elapsed() > Duration::from_secs(90) {
+                return Err("the copy never reached its lock".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        p.reached();
+        fs::write(b.dir.join(".murk"), &newer).map_err(|e| e.to_string())?;
+        fs::write(pause.join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = copying.join().map_err(|_| "the copying thread panicked")?;
+        p.target(
+            ran.refused() && ran.says("changed") && ran.says("Nothing was written"),
+            format!(
+                "the copy is refused: {}",
+                ran.stdout.trim().lines().last().unwrap_or_default()
+            ),
+        );
+        p.target(b.vault() == newer, "the path keeps the new bytes");
+        p.target(
+            fs::read(&a_file).ok().as_deref() == Some(a_bytes.as_slice()),
+            "A's trust file is unchanged",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md: a 3.x writer takes no vault id lock: a 3.x save leaves no
+/// `pq-` file of any kind in the pin directory.
+///
+/// Mutant: let the 3.x pin lock take a vault id lock too.
+#[test]
+fn row_pq_t_places_legacy_no_id_lock() {
+    check("PQ-T-places:legacy-no-id-lock", |p| {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let home = dir.path();
+        let out = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(home)
+            .output()
+            .map_err(|e| e.to_string())?;
+        p.require(out.status.success(), "control: git init")?;
+        let (secret, _) = crate::common::init_vault(home);
+
+        p.reached();
+        let out = crate::common::murk_bin(home)
+            .args(["add", "K", "--vault", "test.murk"])
+            .current_dir(home)
+            .env("MURK_KEY", &secret)
+            .write_stdin("value\n")
+            .output()
+            .map_err(|e| e.to_string())?;
+        p.target(
+            out.status.success(),
+            format!(
+                "the 3.x save goes through: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        );
+        let pins = tree(&home.join(".config").join("murk").join("signer-pins"));
+        p.target(
+            !pins.is_empty() && pins.keys().all(|n| !n.starts_with("pq-")),
+            format!(
+                "the 3.x writer left no pq- file: {:?}",
+                pins.keys().collect::<Vec<_>>()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, first use: a revoked-grant tombstone at an unlisted place asks
+/// the place decision. Pending: this base has no 4.0 grant revoke.
+#[test]
+fn row_pq_t_places_tombstone_at_new_place() {
+    check("PQ-T-places:tombstone-at-new-place", |p| {
+        let (mut w, _) = team3()?;
+        let a = w.m("alice").clone();
+        let listing = a.vault();
+        let key = w.grant_file("ci");
+        driver::grant(&a, "ci", &["K"], &key, false).need("alice grants ci")?;
+        driver::grant_revoke(&a, "ci").need("alice revokes the grant")?;
+        let b = w.clone_on("alice", "alice-b")?;
+        fs::write(b.dir.join(".murk"), &listing).map_err(|e| e.to_string())?;
+
+        p.reached();
+        let ran = driver::load(&b);
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal"),
+            format!(
+                "the tombstone at a new place needs the place decision: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, marks by name: a branch `main` in B with other content than
+/// A's `main` records the members A's `main` listed at its mark as removed
+/// when its next state loads, and those removals hold at A. Pending: this
+/// base records no removal from a load.
+#[test]
+fn row_pq_t_places_marks_by_name_removed() {
+    check("PQ-T-places:marks-by-name-removed", |p| {
+        let (mut w, c) = team3()?;
+        let b = w.clone_on("alice", "alice-b")?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let bob = w.m("bob").clone();
+        driver::revoke(&bob, &c, &driver::Revoke::default())
+            .need("bob revokes carol on his main")?;
+        w.commit_push("bob", "revoke carol")?;
+        git_at(&b, &b.dir, &["pull", "-q", "origin", "main"])?;
+
+        p.reached();
+        let ran = driver::load(&b);
+        p.target(ran.ok, format!("B's main loads: {}", ran.summary()));
+        p.target(
+            removed(&a, &id, &c),
+            "the members A's main listed at its mark that B's main drops are recorded as removed",
+        );
+        let ran = driver::load(&a);
+        p.target(
+            ran.refused() && ran.says("recorded as removed"),
+            format!("the removal holds at A: {}", ran.summary()),
         );
         Ok(())
     });

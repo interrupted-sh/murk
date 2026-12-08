@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -578,7 +578,7 @@
+                 r.branch_heads.get(b).map(String::as_str),
+                 "on this branch",
+             ),
+-            Place::NotARepo => (r.generation, Some(r.head.as_str()), "here"),
++            Place::NotARepo => (0, Some(r.head.as_str()), "here"),
+             Place::Detached => (0, None, ""),
+         };
+         if generation < mark {
