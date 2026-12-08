@@ -1242,17 +1242,21 @@ pub enum UpdateError {
     /// unreadable trust file, the kind, a vault id collision, a corrupt
     /// pin), or the change itself refused.
     Refused(String),
-    /// The records could not be locked or written: no usable home, a
-    /// read-only pin directory, `MURK_NO_SIGNER_PIN`, the pin lock, or the
-    /// write of the trust file or the pin.
-    Io(String),
+    /// The records could not be locked, so nothing was read or judged
+    /// under the lock: no usable home, a read-only pin directory,
+    /// `MURK_NO_SIGNER_PIN`, a pin lock that could not be taken, or
+    /// candidates that moved at every attempt.
+    Unlocked(String),
+    /// The records were read and judged under the lock, but writing the
+    /// trust file or the pin failed.
+    Unwritten(String),
 }
 
 impl UpdateError {
     /// The message, whatever the kind.
     pub fn message(&self) -> &str {
         match self {
-            Self::Refused(m) | Self::Io(m) => m,
+            Self::Refused(m) | Self::Unlocked(m) | Self::Unwritten(m) => m,
         }
     }
 }
@@ -1266,7 +1270,7 @@ impl std::fmt::Display for UpdateError {
 impl From<UpdateError> for String {
     fn from(e: UpdateError) -> Self {
         match e {
-            UpdateError::Refused(m) | UpdateError::Io(m) => m,
+            UpdateError::Refused(m) | UpdateError::Unlocked(m) | UpdateError::Unwritten(m) => m,
         }
     }
 }
@@ -1284,21 +1288,23 @@ impl From<UpdateError> for String {
 /// it. When `f` fails, nothing more is written. `f` runs under the pin lock:
 /// it must not take a lock (see [`pins::LOCK_ORDER`]). The error says
 /// whether the records refused ([`UpdateError::Refused`], `f`'s own error
-/// included) or could not be locked or written ([`UpdateError::Io`]).
+/// included), could not be locked and so were not judged
+/// ([`UpdateError::Unlocked`]), or were judged but not written
+/// ([`UpdateError::Unwritten`]).
 pub fn update<T>(
     vault_path: &str,
     vault_id: &str,
     point: &str,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
-    use UpdateError::{Io, Refused};
-    write_guard(vault_path).map_err(Io)?;
+    use UpdateError::{Refused, Unlocked};
+    write_guard(vault_path).map_err(Unlocked)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
         return Err(Refused(refusal));
     }
     let fresh_records = PqTrust::fresh(vault_id, vault_path);
     let files = files(vault_path).ok_or_else(|| {
-        Io(write_refused(
+        Unlocked(write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         ))
@@ -1319,8 +1325,8 @@ fn update_locked<T>(
     fresh_records: PqTrust,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
-    use UpdateError::{Io, Refused};
-    let held = lock(vault_path, files).map_err(Io)?;
+    use UpdateError::{Refused, Unlocked, Unwritten};
+    let held = lock(vault_path, files).map_err(Unlocked)?;
     let o = observe_files(held.read_files()).map_err(Refused)?;
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
@@ -1334,8 +1340,8 @@ fn update_locked<T>(
         on_disk: (target == o.files).then(|| o.file_bytes.clone()).flatten(),
     };
     let out = f(&mut txn).map_err(Refused)?;
-    txn.write(point).map_err(Io)?;
-    finish_marker(&o, &target, &txn.records, point).map_err(Io)?;
+    txn.write(point).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records, point).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -2282,7 +2288,7 @@ mod tests {
             });
             unsafe { std::env::remove_var("MURK_TEST_CANDIDATES_MOVE") };
             let err = out.unwrap_err();
-            assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+            assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
             assert!(err.message().contains("Nothing was written"), "{err}");
             let after: BTreeMap<_, _> = snapshot(home)
                 .into_iter()
@@ -2413,7 +2419,7 @@ mod tests {
             unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
             let err = update(vault, ID, "trust", |_| Ok(())).unwrap_err();
             unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
-            assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+            assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
             let err = err.message();
             assert!(
                 err.contains("cannot write a post-quantum vault here"),
@@ -2445,7 +2451,7 @@ mod tests {
                 std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
                 if !writable {
                     let err = out.unwrap_err();
-                    assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+                    assert!(matches!(err, UpdateError::Unlocked(_)), "{err:?}");
                     assert!(err.message().contains("read-only"), "{err}");
                     assert!(snapshot(home).is_empty());
                 }

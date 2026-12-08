@@ -340,6 +340,127 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
         BTreeSet::from([b.clone()]),
         "the save recorded nothing over the sibling's records"
     );
+
+    // The trust file lost after the load read it, and the pin lock never
+    // covering its candidates (they move at every one of the 16 attempts):
+    // the load was not judged under the lock, so it is refused and prints
+    // nothing, as a load that met the loss under the lock is.
+    let (path, _, _, _) = ops_vault(dir.path(), "unlocked");
+    let (pause, attempts) = (dir.path().join("hook-c"), dir.path().join("attempts"));
+    fs::create_dir_all(&pause).unwrap();
+    fs::create_dir_all(&attempts).unwrap();
+    let loader = export(&home, &path)
+        .env("MURK_TEST_PAUSE_BEFORE_LOCK", &pause)
+        .env("MURK_TEST_CANDIDATES_MOVE", "1")
+        .env("MURK_TEST_LOCK_ATTEMPTS", &attempts)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&pause.join("paused"));
+    lose_trust_file(&home, &path);
+    fs::write(pause.join("resume"), b"").unwrap();
+    let out = loader.wait_with_output().unwrap();
+    assert_eq!(
+        fs::read_dir(&attempts).unwrap().count(),
+        16,
+        "the lock was tried 16 times"
+    );
+    assert_refused(&out, "moved each time");
+
+    // The same lock failure with the records intact: a load, a save and
+    // `murk trust` with writable records all fail, and nothing is written.
+    let (path, id, _, _) = ops_vault(dir.path(), "unlocked-intact");
+    let vault_path = path.to_string_lossy().into_owned();
+    let (bytes, records) = (
+        fs::read(&path).unwrap(),
+        pqtrust::read(&vault_path, &id).unwrap(),
+    );
+    let moving = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = alice_runs(&home, &path, args)
+            .env("MURK_TEST_CANDIDATES_MOVE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert_refused(&moving(&["export", "--json"], ""), "moved each time");
+    let out = moving(&["add", "DB"], "db-2\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the save succeeded unlocked");
+    assert!(stderr.contains("moved each time"), "{stderr}");
+    // `murk trust` writes only where it records something: on a fresh
+    // machine, which takes the lock to record its first records.
+    let fresh_home = dir.path().join("fresh-home");
+    let fresh = dir.path().join("fresh").join("pq.murk");
+    fs::create_dir_all(fresh.parent().unwrap()).unwrap();
+    fs::create_dir_all(&fresh_home).unwrap();
+    fs::copy(&path, &fresh).unwrap();
+    let out = alice_runs(&fresh_home, &fresh, &["trust", "--yes"])
+        .env("MURK_TEST_CANDIDATES_MOVE", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "murk trust succeeded unlocked");
+    assert!(stderr.contains("moved each time"), "{stderr}");
+    let recorded = fs::read_dir(fresh_home.join(".config/murk/signer-pins"))
+        .map(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".pq.json"))
+        })
+        .unwrap_or(false);
+    assert!(!recorded, "murk trust recorded nothing");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        bytes,
+        "the vault file is unchanged"
+    );
+    assert_eq!(
+        pqtrust::read(&vault_path, &id).unwrap(),
+        records,
+        "the trust records are unchanged"
+    );
+
+    // Control: a current load judged under the lock whose trust-file write
+    // then fails (the file is immutable, where the platform lets this user
+    // set that) still loads, with a warning.
+    let (path, id, _, _) = ops_vault(dir.path(), "unwritten");
+    let vault_path = path.to_string_lossy().into_owned();
+    pqtrust::update(&vault_path, &id, "load", |t| {
+        t.generation -= 1;
+        Ok(())
+    })
+    .unwrap();
+    let trust_file = fs::read_dir(home.join(".config/murk/signer-pins"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.to_string_lossy().ends_with(".pq.json")
+                && fs::read_to_string(p).unwrap().contains(&id)
+        })
+        .unwrap();
+    if set_immutable(&trust_file, true) {
+        let out = export(&home, &path).output().unwrap();
+        set_immutable(&trust_file, false);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(!out.stdout.is_empty(), "the load printed its values");
+        assert!(
+            stderr.contains("could not record this load in the trust file"),
+            "{stderr}"
+        );
+    } else {
+        eprintln!("no unprivileged immutable flag here; the write-failure control is skipped");
+    }
 }
 
 fn vault_id(path: &Path) -> String {
@@ -347,4 +468,20 @@ fn vault_id(path: &Path) -> String {
         .unwrap()
         .body
         .vault_id
+}
+
+/// Make `file` immutable (or writable again) with the platform's own flag:
+/// `chflags uchg` on macOS, `chattr +i` elsewhere. Returns whether it
+/// worked; `chattr` needs privilege.
+fn set_immutable(file: &Path, on: bool) -> bool {
+    let (tool, flag) = if cfg!(target_os = "macos") {
+        ("chflags", if on { "uchg" } else { "nouchg" })
+    } else {
+        ("chattr", if on { "+i" } else { "-i" })
+    };
+    std::process::Command::new(tool)
+        .arg(flag)
+        .arg(file)
+        .output()
+        .is_ok_and(|o| o.status.success())
 }

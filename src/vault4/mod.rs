@@ -916,15 +916,21 @@ fn record_load(
         (Some(Err(refusal)), _) | (None, Err(pqtrust::UpdateError::Refused(refusal))) => {
             Err(refusal)
         }
+        // The records could not be locked (the lock not taken, or its
+        // candidates moving at every attempt), so this load, whose records
+        // are writable, was never judged again under the lock: it fails
+        // closed and prints nothing.
+        (_, Err(pqtrust::UpdateError::Unlocked(e))) => Err(format!(
+            "this load was not judged again under the lock of this machine's trust records, so murk shows nothing: {e}"
+        )),
         (_, Ok(())) => Ok(()),
         (Some(Ok(())), Err(pqtrust::UpdateError::Refused(e))) if e == NOTHING_TO_RECORD => Ok(()),
-        // The lock could not be taken, or the judged load could not be
-        // recorded: a read never refuses because it cannot write. This
-        // includes `record_vault` or `accept` failing after the judgement
-        // under the lock passed (this machine already pins the loading
-        // key's own recipient to another signing key, say): the vault was
-        // accepted on those records, so failing to record it is a warning,
-        // not a refusal.
+        // The judged load could not be recorded: a read never refuses
+        // because it cannot write. This includes `record_vault` or `accept`
+        // failing after the judgement under the lock passed (this machine
+        // already pins the loading key's own recipient to another signing
+        // key, say): the vault was accepted on those records, so failing to
+        // record it is a warning, not a refusal.
         (_, Err(e)) => {
             eprintln!("warn could not record this load in the trust file: {e}");
             Ok(())
