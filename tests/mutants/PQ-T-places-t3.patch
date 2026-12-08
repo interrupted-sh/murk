@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -815,7 +815,7 @@
+     records: Option<&PqTrust>,
+     refusal: String,
+ ) -> Result<Opened, String> {
+-    let Some(r) = records.filter(|_| info.is_new()) else {
++    let Some(r) = records.filter(|_| false && info.is_new()) else {
+         return Err(refusal);
+     };
+     places::decide(

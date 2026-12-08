@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -301,7 +301,6 @@
+                 seq,
+             });
+         }
+-        cap(&mut self.places, MAX_PLACES, |p| p.seq);
+         cap(&mut self.accepted_heads, MAX_ACCEPTED_HEADS, |h| h.seq);
+     }
+ 

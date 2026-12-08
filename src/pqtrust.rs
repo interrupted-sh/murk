@@ -3029,6 +3029,7 @@ mod tests {
 
     #[test]
     fn places_and_heads_keep_the_newest_past_their_caps() {
+        eprintln!("ROW PQ-T-places:caps DECISIVE");
         let mut t = PqTrust::fresh(ID);
         for i in 0..70 {
             t.touch(
@@ -3079,5 +3080,99 @@ mod tests {
         assert!(t.record_pair(&fp(1), &fp(3), None).is_err());
         assert!(t.record_pair(&fp(4), &fp(2), None).is_err());
         assert_eq!(t.pairs.len(), 1);
+    }
+
+    /// Row PQ-T-places:ids. A vault id that is not 32 lowercase hex names
+    /// no `pq-` file, an uppercase id is not mapped to its lowercase one,
+    /// and a dev-build `<hash>.pq.json` is ignored.
+    #[test]
+    fn row_pq_t_places_ids() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let dir = paths(vault).0.parent().unwrap().to_path_buf();
+            let dev = dir.join("0123456789abcdef.pq.json");
+            std::fs::write(&dev, PqTrust::fresh(ID).to_bytes().unwrap()).unwrap();
+            let before = snapshot(home);
+            eprintln!("ROW PQ-T-places:ids DECISIVE");
+            for id in [
+                ID.to_uppercase(),
+                format!("{}g", &ID[..31]),
+                ID[..30].to_string(),
+                "../../x".into(),
+            ] {
+                assert!(!names_files(&id), "{id} names files");
+                assert!(trust_file(&id).is_none() && witness_file(&id).is_none());
+                assert!(lineage_file(&id).is_none());
+            }
+            // The uppercase id reads nothing of the lowercase id's records.
+            let upper = ID.to_uppercase();
+            assert!(!matches!(read(vault, &upper), Ok(Some(_))));
+            assert_eq!(snapshot(home), before, "reading other ids wrote nothing");
+            // A dev-build file never counts: the vault id's own file holds.
+            let other = "fedcba9876543210fedcba9876543210";
+            std::fs::remove_file(trust_file(ID).unwrap()).unwrap();
+            std::fs::remove_file(witness_file(ID).unwrap()).unwrap();
+            std::fs::remove_file(paths(vault).0).unwrap();
+            assert!(
+                read(vault, ID).unwrap().is_none(),
+                "the dev-build file is ignored"
+            );
+            assert!(read(vault, other).unwrap().is_none());
+        });
+    }
+
+    /// Row PQ-T-places:lineage-cache. A cached failure applies only to its
+    /// exact key (a new accepted head changes `heads_sha256`, so it stops
+    /// applying); a garbage cache is ignored and rewritten by the next
+    /// failure; no cache is written under `MURK_NO_SIGNER_PIN`; a repeated
+    /// key moves to the newest entry, and the oldest go past 64 entries.
+    #[test]
+    fn row_pq_t_places_lineage_cache() {
+        with_home(|_, vault| {
+            first_trust(vault);
+            let key = |n: u32, heads: &str| LineageKey {
+                repo: "/r/.git".into(),
+                path: ".murk".into(),
+                head: format!("{n:040x}"),
+                file_sha256: "f".repeat(64),
+                heads_sha256: heads.repeat(64),
+            };
+            let cache = lineage_file(ID).unwrap();
+            eprintln!("ROW PQ-T-places:lineage-cache DECISIVE");
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            cache_lineage_failure(vault, ID, key(1, "a"));
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(!cache.exists(), "no cache under MURK_NO_SIGNER_PIN");
+            std::fs::write(&cache, b"not json").unwrap();
+            assert!(
+                !lineage_failed(ID, &key(1, "a")),
+                "a garbage cache is ignored"
+            );
+            cache_lineage_failure(vault, ID, key(1, "a"));
+            assert!(
+                lineage_failed(ID, &key(1, "a")),
+                "the garbage cache was rewritten"
+            );
+            assert!(
+                !lineage_failed(ID, &key(1, "b")),
+                "a new accepted head stops the entry applying"
+            );
+            for n in 2..=70 {
+                cache_lineage_failure(vault, ID, key(n, "a"));
+            }
+            cache_lineage_failure(vault, ID, key(7, "a"));
+            let held = lineage_cache(ID);
+            assert_eq!(held.len(), 64);
+            assert_eq!(
+                held.last(),
+                Some(&key(7, "a")),
+                "a repeated key moves to the newest"
+            );
+            assert!(
+                !lineage_failed(ID, &key(1, "a")),
+                "the oldest entries are dropped"
+            );
+            assert!(std::fs::metadata(&cache).unwrap().len() <= 64 * 1024);
+        });
     }
 }
