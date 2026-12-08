@@ -809,10 +809,13 @@ fn check_groups(
 /// does: another process may have recorded a vault since this load read
 /// them, and a transition those records refuse (its signer, a removal, the
 /// rollback mark, a group change, an epoch, a lost trust file) fails the
-/// load with that refusal, as in 3.0, and nothing is recorded. Only a load
-/// with no trust records, or whose records cannot be written, takes no lock
-/// (a read never refuses because it cannot write); a failure to write is a
-/// warning.
+/// load with that refusal, as in 3.0, and nothing is recorded. A load whose
+/// records cannot be locked (the pin lock not taken, or its candidates
+/// moving at every attempt) was not judged under the lock, so it fails too
+/// and prints nothing. Only a load with no trust records, or whose records
+/// cannot be written, takes no lock (a read never refuses because it cannot
+/// write); a failure to write the trust file or the pin after the judgement
+/// is a warning.
 fn record_load(
     path: &Path,
     o: &Opened,

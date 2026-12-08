@@ -150,6 +150,7 @@ fn wait_for(file: &Path) {
 }
 
 /// A refused load: a non-zero exit, no value on stdout, and `why` on stderr.
+#[track_caller]
 fn assert_refused(out: &std::process::Output, why: &str) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "the refused load succeeded");
@@ -431,26 +432,33 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     );
 
     // Control: a current load judged under the lock whose trust-file write
-    // then fails (the file is immutable, where the platform lets this user
-    // set that) still loads, with a warning.
-    let (path, id, _, _) = ops_vault(dir.path(), "unwritten");
-    let vault_path = path.to_string_lossy().into_owned();
-    pqtrust::update(&vault_path, &id, "load", |t| {
-        t.generation -= 1;
-        Ok(())
-    })
-    .unwrap();
-    let trust_file = fs::read_dir(home.join(".config/murk/signer-pins"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.to_string_lossy().ends_with(".pq.json")
-                && fs::read_to_string(p).unwrap().contains(&id)
+    // then fails still loads, with a warning. The load pauses holding the
+    // lock, after its coverage check, while its pin directory is made
+    // read-only, so the write after the judgement fails without privilege.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (path, id, _, _) = ops_vault(dir.path(), "unwritten");
+        let vault_path = path.to_string_lossy().into_owned();
+        pqtrust::update(&vault_path, &id, "load", |t| {
+            t.generation -= 1;
+            Ok(())
         })
         .unwrap();
-    if set_immutable(&trust_file, true) {
-        let out = export(&home, &path).output().unwrap();
-        set_immutable(&trust_file, false);
+        let pins = home.join(".config/murk/signer-pins");
+        let checked = dir.path().join("hook-d");
+        fs::create_dir_all(&checked).unwrap();
+        let loader = export(&home, &path)
+            .env("MURK_TEST_PAUSE_AFTER_CHECK", &checked)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_for(&checked.join("paused"));
+        fs::set_permissions(&pins, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::write(checked.join("resume"), b"").unwrap();
+        let out = loader.wait_with_output().unwrap();
+        fs::set_permissions(&pins, fs::Permissions::from_mode(0o700)).unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stderr}");
         assert!(!out.stdout.is_empty(), "the load printed its values");
@@ -458,9 +466,21 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
             stderr.contains("could not record this load in the trust file"),
             "{stderr}"
         );
-    } else {
-        eprintln!("no unprivileged immutable flag here; the write-failure control is skipped");
+        assert_eq!(
+            pqtrust::read(&vault_path, &id).unwrap().unwrap().generation,
+            vault_generation(&path) - 1,
+            "nothing was recorded"
+        );
     }
+}
+
+/// The generation of the vault file at `path`.
+#[cfg(unix)]
+fn vault_generation(path: &Path) -> u64 {
+    vault4::format::parse(&fs::read(path).unwrap())
+        .unwrap()
+        .body
+        .generation
 }
 
 fn vault_id(path: &Path) -> String {
@@ -468,20 +488,4 @@ fn vault_id(path: &Path) -> String {
         .unwrap()
         .body
         .vault_id
-}
-
-/// Make `file` immutable (or writable again) with the platform's own flag:
-/// `chflags uchg` on macOS, `chattr +i` elsewhere. Returns whether it
-/// worked; `chattr` needs privilege.
-fn set_immutable(file: &Path, on: bool) -> bool {
-    let (tool, flag) = if cfg!(target_os = "macos") {
-        ("chflags", if on { "uchg" } else { "nouchg" })
-    } else {
-        ("chattr", if on { "+i" } else { "-i" })
-    };
-    std::process::Command::new(tool)
-        .arg(flag)
-        .arg(file)
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
