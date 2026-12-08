@@ -14,7 +14,7 @@ use std::path::Path;
 use super::seal::{self, Aud, AudienceKey, Slot};
 use super::{
     Member, Place, accept, b64d, check, check_epochs, check_groups, epoch_records, format, fp_text,
-    json, judge_in, place_of, read_file, record_vault, registry,
+    json, judge_in, place_of, places, read_file, record_vault, registry,
 };
 use crate::pqtrust;
 use crate::validate::show;
@@ -54,6 +54,9 @@ pub struct Review {
     /// The keys `--re-add` names, by recipient fingerprint, and whether the
     /// vault lists each.
     pub re_add: Vec<(String, bool)>,
+    /// When other places share the trust records this changes: the note
+    /// naming them (rule 7, Changes reach every place).
+    pub places: Option<String>,
 }
 
 /// How `murk trust` ended.
@@ -139,12 +142,31 @@ pub fn trust(
     // of its form refuses it.
     super::env_pairs()?;
     let id = v.body.vault_id.clone();
-    let (records, lost) = match pqtrust::read(&path_str, &id) {
+    let (mut records, lost) = match pqtrust::read(&path_str, &id) {
         Ok(r) => (r, false),
         Err(_) if pqtrust::is_lost(&path_str, &id) && re_add.is_empty() => (None, true),
         Err(e) => return Err(e),
     };
     let h = check::header(&v)?;
+    // A new place: the lineage check, and the place decision before the
+    // review when it fails (rule 7).
+    let info = places::assess(path, &bytes, &v, records.as_ref());
+    if info.read_only()
+        && let Some(r) = &records
+    {
+        places::decide(
+            path,
+            &info,
+            r,
+            places::NO_LINEAGE,
+            vec![
+                format!("list {} as a place of vault {id}", path.display()),
+                "then review the vault, and record what you accept at every place of the vault"
+                    .into(),
+            ],
+        )?;
+        records = pqtrust::read(&path_str, &id)?;
+    }
     if !h.lists(&me.fp) || h.grants.contains(&me.fp) {
         return Err(format!(
             "your key ({}) is not a member of {}, so murk cannot review it. Ask a member to authorize it with the bundle `murk init --pq` prints",
@@ -201,7 +223,7 @@ pub fn trust(
             readd.insert(re_add_key(name, &meta, &h, r)?);
         }
     }
-    if let Some(r) = &records {
+    let record_checks = |r: &pqtrust::PqTrust| -> Result<(), String> {
         if r.is_removed(&signer) && !readd.contains(&signer) {
             return Err(format!(
                 "{} is signed by {signer}, which this machine recorded as removed from this vault. Review it, then run `murk trust --re-add {signer}` to trust that key again",
@@ -247,7 +269,24 @@ pub fn trust(
                 ));
             }
         }
-        check_epochs(r, &epochs)?;
+        check_epochs(r, &epochs)
+    };
+    if let Some(r) = &records
+        && let Err(refusal) = record_checks(r)
+    {
+        // At a new place a refusal that reads the records needs the place
+        // decision; on "same vault" the place is listed and the refusal
+        // stands with its usual way forward.
+        if info.is_new() && !info.read_only() {
+            places::decide(
+                path,
+                &info,
+                r,
+                &format!("this machine's records refuse it: {refusal}"),
+                vec![format!("list {} as a place of vault {id}", path.display())],
+            )?;
+        }
+        return Err(refusal);
     }
     if let Some(mismatch) =
         crate::trust::env_expected_vault()?.and_then(|e| e.mismatch(&id, v.body.generation))
@@ -263,6 +302,25 @@ pub fn trust(
             judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
                 && check_groups(r, &meta.groups, &h, path).is_ok()
         });
+    // At a new place, a `murk trust` that would change the records needs the
+    // place decision before its review.
+    if info.is_new()
+        && !info.read_only()
+        && !already
+        && let Some(r) = &records
+    {
+        places::decide(
+            path,
+            &info,
+            r,
+            "this machine's records do not accept it yet",
+            vec![
+                format!("list {} as a place of vault {id}", path.display()),
+                "then review the vault, and record what you accept at every place of the vault"
+                    .into(),
+            ],
+        )?;
+    }
     let review = Review {
         vault_id: id.clone(),
         generation: v.body.generation,
@@ -289,6 +347,9 @@ pub fn trust(
             .iter()
             .map(|k| (k.clone(), listed.contains(k)))
             .collect(),
+        places: records
+            .as_ref()
+            .and_then(|r| places::changes_reach(r, &info.place)),
     };
     // The stop point of the trust file's replace: `--re-add`'s or a trust
     // decision's.

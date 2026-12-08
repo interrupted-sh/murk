@@ -38,6 +38,59 @@ fn open_tty() -> Option<std::fs::File> {
         .ok()
 }
 
+/// The place decision's question at the terminal (SPEC.md rule 7, The place
+/// decision): never with `--yes` or without a terminal (agent context and
+/// `MURK_STRICT` are refused before it is asked). Reads the answer from
+/// `/dev/tty`, never from stdin.
+pub(crate) fn install_place_decider() {
+    vault4::places::set_decider(|q| {
+        use vault4::places::Answer;
+        if std::env::args().any(|a| a == "--yes") {
+            return Answer::CannotAsk;
+        }
+        let Some(mut tty) = open_tty() else {
+            return Answer::CannotAsk;
+        };
+        let t = |s: &str| murk_cli::terminal_text(s, false).into_owned();
+        let mut text = format!(
+            "{} is a new place for vault {} on this machine, and {}.\n  known places:\n",
+            t(&q.path),
+            q.vault_id,
+            t(&q.reason)
+        );
+        for (place, exists) in &q.known {
+            text.push_str(&format!(
+                "    {}{}\n",
+                t(place),
+                if *exists { "" } else { " (missing)" }
+            ));
+        }
+        text.push_str(&format!("  counter {}\n", q.counter));
+        for (b, n) in &q.marks {
+            text.push_str(&format!("  branch {} marked at {n}\n", t(b)));
+        }
+        text.push_str("  if it is the same vault, this command will:\n");
+        for c in &q.changes {
+            text.push_str(&format!("    {}\n", t(c)));
+        }
+        text.push_str(&format!(
+            "Is {} the same vault as the one known at these places, or a different vault that carries the same id? [same/different]: ",
+            t(&q.path)
+        ));
+        if write!(tty, "{text}").and_then(|()| tty.flush()).is_err() {
+            return Answer::CannotAsk;
+        }
+        let mut line = String::new();
+        if std::io::BufReader::new(&tty).read_line(&mut line).is_err() {
+            return Answer::CannotAsk;
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "same" | "s" => Answer::Same,
+            _ => Answer::Different,
+        }
+    });
+}
+
 /// Show the full pair of `who` and ask, at the terminal, whether it matches
 /// what the person gave out of band. `None` when the question cannot be
 /// asked ([`can_ask`]); stdin never answers it.
@@ -252,6 +305,12 @@ pub(crate) fn authorize(
     let readd = rec.as_ref().is_some_and(|x| x.is_removed(&r));
     // Steps 6 and 7: the full pair, the comparison or --yes.
     eprintln!("{} authorize {label}", "◆".magenta());
+    let reach = rec
+        .as_ref()
+        .and_then(|x| vault4::places::changes_reach(x, &o.place.place));
+    if let Some(note) = &reach {
+        eprintln!("  {}", murk_cli::terminal_text(note, false).yellow());
+    }
     let asked = if how.yes || !can_ask() {
         eprintln!("  {label}\n    recipient {r}\n    signer {s}");
         None
@@ -304,6 +363,9 @@ pub(crate) fn authorize(
         label.bold(),
         if readd { " again" } else { "" }
     );
+    if let Some(note) = &reach {
+        eprintln!("  {}", murk_cli::terminal_text(note, false));
+    }
     let stored_verified = verified || held.is_some_and(|p| p.verified);
     if !stored_verified {
         unverified_note(&label, Unverified::Recorded);

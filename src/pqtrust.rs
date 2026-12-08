@@ -252,7 +252,7 @@ impl PqTrust {
             .iter()
             .filter(|p| !(p.repo == except.repo && p.path == except.path))
             .collect();
-        v.sort_by(|a, b| b.seq.cmp(&a.seq));
+        v.sort_by_key(|p| std::cmp::Reverse(p.seq));
         v.into_iter()
             .map(|p| Place {
                 repo: p.repo.clone(),
@@ -603,6 +603,7 @@ fn id_lists(
 }
 
 /// Read a trust file by the strict grammar. The error names the field.
+#[allow(clippy::too_many_lines)] // one check per field, in the file's order
 pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     let w: Wire = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if w.v != TRUST_FILE_VERSION {
@@ -2036,13 +2037,12 @@ pub fn cache_lineage_failure(vault_path: &str, id: &str, key: LineageKey) {
     let excess = failed.len().saturating_sub(LINEAGE_ENTRIES);
     failed.drain(..excess);
     let bytes = loop {
-        let mut b = match serde_json::to_vec_pretty(&LineageCache {
+        let Ok(mut b) = serde_json::to_vec_pretty(&LineageCache {
             v: TRUST_FILE_VERSION,
             vault_id: id.to_string(),
             failed: failed.clone(),
-        }) {
-            Ok(b) => b,
-            Err(_) => return,
+        }) else {
+            return;
         };
         b.push(b'\n');
         if b.len() as u64 <= LINEAGE_BYTES || failed.is_empty() {

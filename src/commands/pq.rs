@@ -20,6 +20,7 @@ use super::*;
 /// Handle `command` when it is `murk init --pq` or works on a 4.0 vault.
 /// Returns whether it was handled.
 pub(crate) fn route(command: &Command) -> bool {
+    super::pq_members::install_place_decider();
     // Routing reads the file through the opener that refuses a FIFO or
     // device. When that refusal sends a command on to the 3.x code, whose
     // plain open would block on a FIFO, refuse here instead: a vault path
@@ -734,13 +735,18 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                     .yellow()
             );
         }
+        if let Some(note) = &r.places {
+            eprintln!("  {}", murk_cli::terminal_text(note, false).yellow());
+        }
     };
+    let places_note = std::cell::RefCell::new(None::<String>);
     let outcome = try_or_die(vault4::trust(
         path,
         &me,
         re_add,
         |r| {
             show(r);
+            places_note.replace(r.places.clone());
             eprintln!(
                 "  {}",
                 "check the signer's pair with them out of band before you trust it".dimmed()
@@ -780,6 +786,11 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     match outcome {
         vault4::Trusted::Declined => die(&"not trusted; nothing was written", 1),
         vault4::Trusted::Already => {}
-        vault4::Trusted::Recorded => eprintln!("{} trusted {vault_path}", "◆".magenta()),
+        vault4::Trusted::Recorded => {
+            eprintln!("{} trusted {vault_path}", "◆".magenta());
+            if let Some(note) = places_note.borrow().as_ref() {
+                eprintln!("  {}", murk_cli::terminal_text(note, false));
+            }
+        }
     }
 }
