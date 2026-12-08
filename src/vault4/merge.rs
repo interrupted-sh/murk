@@ -32,8 +32,9 @@ use zeroize::Zeroizing;
 
 use super::seal::{Aud, AudienceKey, Slot};
 use super::{
-    Member, Meta4, Vault4, accept, b64d, check, check_epochs, check_publish, epoch_records, format,
-    fp_of, fp_text, json, judge_signer, publish_locked, registry, rename_with_pending,
+    MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs, check_group_changes,
+    check_groups, check_publish, epoch_records, format, fp_of, fp_text, json, judge_in,
+    judge_signer, publish_locked, registry, rename_with_pending,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::types::{SchemaEntry, SecretEntry};
@@ -527,10 +528,15 @@ struct Merged {
     dropped: BTreeSet<String>,
 }
 
-/// Judge the inputs against `records` (rules 3, 4 and 10): each side's
-/// signer counts here and is not removed, the ancestor is an authority (its
-/// signer counts too), and a side that lists a removed key is accepted
-/// only when the ancestor lists it too.
+/// Judge the inputs against `records` (rules 3, 4 and 10, and the side
+/// checks of SPEC.md Keyed merge that "The rules of Merge apply" imports):
+/// each side's signer counts here and is not removed, the ancestor is an
+/// authority (its signer counts too), a side that lists a removed key is
+/// accepted only when the ancestor lists it too, a side that changed the
+/// vault is numbered above the ancestor, no side is more than
+/// [`MAX_GENERATION_STEP`] above the higher of this machine's overall mark
+/// and the ancestor's generation, and each side is the vault
+/// `MURK_EXPECTED_VAULT` names.
 fn judge_inputs(
     sides: &[(Vault4, check::Header); 3],
     me: &Member,
@@ -563,11 +569,74 @@ fn judge_inputs(
             }
         }
     }
+    let base_generation = bv.body.generation;
+    let mark = records.map_or(0, |r| r.generation).max(base_generation);
+    let expected = crate::trust::env_expected_vault()?;
+    for i in [1, 2] {
+        let v = &sides[i].0;
+        let found = v.body.generation;
+        if found <= base_generation
+            && (v.signed_message() != bv.signed_message() || v.sig != bv.sig)
+        {
+            return Err(format!(
+                "{} is refused: rolled back: it changed the vault but its generation {found} is not above the common ancestor's {base_generation}",
+                names[i]
+            ));
+        }
+        if mark > 0 && found > mark.saturating_add(MAX_GENERATION_STEP) {
+            return Err(format!(
+                "{} is refused: its generation {found} jumps more than {MAX_GENERATION_STEP} past {mark}, the highest this machine accepted or the common ancestor's",
+                names[i]
+            ));
+        }
+        if let Some(m) = expected
+            .as_ref()
+            .and_then(|e| e.mismatch(&v.body.vault_id, found))
+        {
+            return Err(format!("{} is refused: {}", names[i], m.message(names[i])));
+        }
+    }
+    Ok(())
+}
+
+/// Rule 9 under Trust in a 4.0 vault, and the 3.x Keyed merge rule "Group
+/// changes are judged against the authority ancestor's membership": each
+/// side's change of a group's members, from the ancestor's groups (or, when
+/// the merging key cannot read the ancestor, from this machine's records),
+/// is signed by a member of that group, a new group by one of its members,
+/// and a deleted group by one of its members unless none is still a
+/// recipient. A group an accepted vault deleted is judged by its members at
+/// deletion. A side that breaks it is refused, as a load of it alone is.
+fn judge_side_groups(
+    sides: &[(Vault4, check::Header); 3],
+    records: Option<&PqTrust>,
+    base_groups: Option<&registry::GroupMap>,
+    side_groups: &[registry::GroupMap; 2],
+) -> Result<(), String> {
+    let no_groups = registry::GroupMap::new();
+    let deleted = records.map_or(&no_groups, |r| &r.deleted_groups);
+    let (before, against) = match (base_groups, records) {
+        (Some(b), _) => (b, "in the common ancestor"),
+        (None, Some(r)) => (&r.groups, "on this machine"),
+        (None, None) => return Ok(()),
+    };
+    for (i, name) in [(1, "ours"), (2, "theirs")] {
+        check_group_changes(
+            before,
+            deleted,
+            &side_groups[i - 1],
+            &sides[i].1,
+            Path::new(name),
+            against,
+        )
+        .map_err(|e| format!("{name} is refused: {e}"))?;
+    }
     Ok(())
 }
 
 /// The keyed merge (SPEC.md, Format 4.0 and Removed members in a 4.0
 /// merge).
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // judge, merge, sign, judge the result, publish; b, o, t: base, ours and theirs
 fn keyed(
     sides: &[(Vault4, check::Header); 3],
     ours_bytes: &[u8],
@@ -597,6 +666,9 @@ fn keyed(
         let [b, o, t] = &opened;
         let (o, t) = (o.as_ref().expect("opened"), t.as_ref().expect("opened"));
         let b = b.as_ref();
+        let side_groups = [o.meta.groups.clone(), t.meta.groups.clone()];
+        let base_groups = b.map(|base| base.meta.groups.clone());
+        judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
         let mut found = Vec::new();
         let Some(m) = merge(b, o, t, &sides[0], me, records, &mut found)? else {
             conflicts = found;
@@ -623,37 +695,49 @@ fn keyed(
         file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
         let bytes = check_publish(&file, &meta)?;
         let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
-        if let Some(r) = records {
-            check_epochs(r, &epochs)?;
-        }
-        let fork = file.fork_fingerprint();
         let place = token.place.clone();
+        // The result, judged as a load on this machine would judge it
+        // (SPEC.md, Keyed merge, The result): never sign what this machine
+        // would refuse.
         let tombstones = meta.revoked_grants.clone();
-        let groups_text = meta.groups.clone();
+        let result_groups = meta.groups;
+        let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
+            let h = check::header(&file)?;
+            judge_in(&file, &h, me, records, env, &place, path)
+                .and_then(|()| {
+                    records.map_or(Ok(()), |r| check_groups(r, &result_groups, &h, path))
+                })
+                .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))
+                .map_err(|e| {
+                    format!("the merged vault would be refused here, so murk wrote nothing: {e}")
+                })
+        };
+        judge_result(records)?;
         Ok((
             bytes,
             move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
                 let records = (!txn.is_fresh()).then_some(&**txn);
                 judge_inputs(sides, me, records, env)?;
-                check_epochs(txn, &epochs)?;
+                judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
+                judge_result(records)?;
                 if generation <= txn.generation {
                     return Err(super::RETRY.into());
                 }
+                // A merge writes no pin (SPEC.md, Merge, What must hold):
+                // the next load records the result, its marks, epochs,
+                // groups and pairs. It records only what must not wait for
+                // that load: the members it removes, by rule 12's pending
+                // protocol, and the revoked-grant ids it writes.
                 let mut next = (**txn).clone();
                 for k in &dropped {
                     next.record_removal(k, generation);
                 }
-                accept(
-                    &mut next, me, &shared, &epochs, generation, &place, &fork, false,
-                )?;
                 for (k, ids) in &tombstones {
                     next.revoked_grants_seen
                         .entry(k.clone())
                         .or_default()
                         .extend(ids.iter().cloned());
                 }
-                registry::drop_unbelieved(&mut next, &groups_text);
-                super::replace_groups(&mut next, &groups_text);
                 rename_with_pending(txn, &dropped, generation, path, rename)?;
                 **txn = next;
                 Ok(())

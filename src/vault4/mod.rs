@@ -828,14 +828,38 @@ fn check_groups(
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
+    check_group_changes(
+        &r.groups,
+        &r.deleted_groups,
+        groups,
+        h,
+        path,
+        "on this machine",
+    )
+}
+
+/// The judgement of [`check_groups`] against `before` (a group's members as
+/// the judge holds them) and `deleted` (the members of each group an accepted
+/// vault deleted, at deletion): a load judges against this machine's
+/// records, a keyed merge side against the authority ancestor's groups
+/// (SPEC.md, Keyed merge: "Group changes are judged against the authority
+/// ancestor's membership"). `against` names the judge in the refusal.
+fn check_group_changes(
+    before_groups: &registry::GroupMap,
+    deleted: &registry::GroupMap,
+    groups: &registry::GroupMap,
+    h: &check::Header,
+    path: &Path,
+    against: &str,
+) -> Result<(), String> {
     let signer = fp_text(&h.signer);
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
-    let names: BTreeSet<&String> = r.groups.keys().chain(groups.keys()).collect();
+    let names: BTreeSet<&String> = before_groups.keys().chain(groups.keys()).collect();
     for g in names {
         let now = groups.get(g);
-        let (before, deleted) = match r.groups.get(g) {
+        let (before, deleted) = match before_groups.get(g) {
             Some(m) => (Some(m), false),
-            None => (r.deleted_groups.get(g), true),
+            None => (deleted.get(g), true),
         };
         let allowed = match (before, now) {
             (_, None) if deleted => true,
@@ -854,7 +878,7 @@ fn check_groups(
         };
         if !allowed {
             return Err(format!(
-                "{} changes the members of group {}, but its signer {signer} is not a member of {} on this machine. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
+                "{} changes the members of group {}, but its signer {signer} is not a member of {} {against}. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
                 path.display(),
                 show(g),
                 show(g)
