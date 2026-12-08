@@ -30,6 +30,9 @@ use super::{
 use crate::pqtrust::{self, PqTrust};
 use crate::validate::show;
 
+/// Plain values by secret name.
+type Values = BTreeMap<String, Zeroizing<Vec<u8>>>;
+
 /// One key the old id's records name, as the review shows it.
 pub struct OldFact {
     pub key: String,
@@ -318,7 +321,6 @@ pub fn from_copy(
         group_keys.insert(g.clone(), key);
     }
     let me_text = fp_text(&me.fp);
-    type Values = BTreeMap<String, Zeroizing<Vec<u8>>>;
     let mut shared_values: Values = BTreeMap::new();
     let mut grouped: BTreeMap<String, Values> = BTreeMap::new();
     let mut private: Values = BTreeMap::new();
@@ -481,7 +483,7 @@ pub fn from_copy(
             accept(txn, me, &nh.shared, epochs, 1, &place, fork, true)?;
             txn.groups = new_meta.groups.clone();
             let place = pqtrust::Place::of(&path.to_string_lossy());
-            txn.touch(Some(&place), &[fork.clone()]);
+            txn.touch(Some(&place), std::slice::from_ref(fork));
             txn.write("trust")?;
             if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
                 return Err(changed(p));

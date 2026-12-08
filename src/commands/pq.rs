@@ -500,7 +500,7 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
         }
         let _ = writeln!(
             text,
-            "  the new vault keeps these members, groups, the schema, every shared and group value and your own private values, under new keys. Other members' private values are not carried"
+            "  the new vault keeps these members, groups, the schema, every shared and group value and your own private values, under new keys. Other members' private values, agent grants and their copies are not carried"
         );
         text.push_str("Do these pairs match what the members told you, and give this vault its own id? [y/N]: ");
         if write!(tty, "{text}").and_then(|()| tty.flush()).is_err() {
