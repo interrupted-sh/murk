@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH murk-group-confirm 1  "confirm " 
+.SH NAME
+murk\-group\-confirm \- Post\-quantum vaults: check each member\*(Aqs pair out of band and publish the pairs you confirm
+.SH SYNOPSIS
+\fBmurk group confirm\fR [\fB\-\-yes\fR] [\fB\-\-pair\fR] [\fB\-\-bundle\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> 
+.SH DESCRIPTION
+Post\-quantum vaults: check each member\*(Aqs pair out of band and publish the pairs you confirm
+.SH OPTIONS
+.TP
+\fB\-\-yes\fR
+Do not ask: confirms nothing a terminal comparison or \-\-pair does not
+.TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+The pair of one member, checked out of band
+.TP
+\fB\-\-bundle\fR \fI<FILE>\fR
+One member\*(Aqs key bundle from a file (`\-` for stdin)
+.TP
+\fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
+Vault filename
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fINAME\fR>
+Group name

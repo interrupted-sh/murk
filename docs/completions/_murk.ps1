@@ -401,9 +401,12 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;circle;authorize' {
             [CompletionResult]::new('--name', '--name', [CompletionResultType]::ParameterName, 'Display name for this recipient')
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Also add the new recipient to this group (experimental)')
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the pair you checked with the new member out of band')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the new member''s key bundle from a file (`-` for stdin), compared with the one given')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set')
             [CompletionResult]::new('--allow-ssh-rsa', '--allow-ssh-rsa', [CompletionResultType]::ParameterName, 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Post-quantum vaults: do not ask to compare the bundle''s pair with the new member; the pair stays unverified')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -459,6 +462,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List groups and their members')
             [CompletionResult]::new('add', 'add', [CompletionResultType]::ParameterValue, 'Add a member to a group')
             [CompletionResult]::new('rm', 'rm', [CompletionResultType]::ParameterValue, 'Remove a member from a group, or delete the group entirely')
+            [CompletionResult]::new('confirm', 'confirm', [CompletionResultType]::ParameterValue, 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -477,7 +481,10 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;group;add' {
             [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to add')
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s pair you checked out of band')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Post-quantum vaults: do not ask to compare the member''s pair; a pair held on another member''s word stays as it was')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -489,11 +496,21 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
+        'murk;group;confirm' {
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'The pair of one member, checked out of band')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'One member''s key bundle from a file (`-` for stdin)')
+            [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask: confirms nothing a terminal comparison or --pair does not')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
         'murk;group;help' {
             [CompletionResult]::new('create', 'create', [CompletionResultType]::ParameterValue, 'Create a new recipient group (you become its first member)')
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List groups and their members')
             [CompletionResult]::new('add', 'add', [CompletionResultType]::ParameterValue, 'Add a member to a group')
             [CompletionResult]::new('rm', 'rm', [CompletionResultType]::ParameterValue, 'Remove a member from a group, or delete the group entirely')
+            [CompletionResult]::new('confirm', 'confirm', [CompletionResultType]::ParameterValue, 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -509,6 +526,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;group;help;rm' {
             break
         }
+        'murk;group;help;confirm' {
+            break
+        }
         'murk;group;help;help' {
             break
         }
@@ -522,6 +542,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;trust' {
             [CompletionResult]::new('--re-add', '--re-add', [CompletionResultType]::ParameterName, 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it')
             [CompletionResult]::new('--shares-identity-with', '--shares-identity-with', [CompletionResultType]::ParameterName, 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on')
+            [CompletionResult]::new('--unverify', '--unverify', [CompletionResultType]::ParameterName, 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Accept without asking, for scripts. Review the vault first')
             [CompletionResult]::new('--print-key', '--print-key', [CompletionResultType]::ParameterName, 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit')
@@ -754,6 +775,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List groups and their members')
             [CompletionResult]::new('add', 'add', [CompletionResultType]::ParameterValue, 'Add a member to a group')
             [CompletionResult]::new('rm', 'rm', [CompletionResultType]::ParameterValue, 'Remove a member from a group, or delete the group entirely')
+            [CompletionResult]::new('confirm', 'confirm', [CompletionResultType]::ParameterValue, 'Post-quantum vaults: check each member''s pair out of band and publish the pairs you confirm')
             break
         }
         'murk;help;group;create' {
@@ -766,6 +788,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;help;group;rm' {
+            break
+        }
+        'murk;help;group;confirm' {
             break
         }
         'murk;help;verify' {

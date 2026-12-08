@@ -208,6 +208,9 @@ _murk() {
             murk__subcmd__group,add)
                 cmd="murk__subcmd__group__subcmd__add"
                 ;;
+            murk__subcmd__group,confirm)
+                cmd="murk__subcmd__group__subcmd__confirm"
+                ;;
             murk__subcmd__group,create)
                 cmd="murk__subcmd__group__subcmd__create"
                 ;;
@@ -222,6 +225,9 @@ _murk() {
                 ;;
             murk__subcmd__group__subcmd__help,add)
                 cmd="murk__subcmd__group__subcmd__help__subcmd__add"
+                ;;
+            murk__subcmd__group__subcmd__help,confirm)
+                cmd="murk__subcmd__group__subcmd__help__subcmd__confirm"
                 ;;
             murk__subcmd__group__subcmd__help,create)
                 cmd="murk__subcmd__group__subcmd__help__subcmd__create"
@@ -372,6 +378,9 @@ _murk() {
                 ;;
             murk__subcmd__help__subcmd__group,add)
                 cmd="murk__subcmd__help__subcmd__group__subcmd__add"
+                ;;
+            murk__subcmd__help__subcmd__group,confirm)
+                cmd="murk__subcmd__help__subcmd__group__subcmd__confirm"
                 ;;
             murk__subcmd__help__subcmd__group,create)
                 cmd="murk__subcmd__help__subcmd__group__subcmd__create"
@@ -884,7 +893,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__authorize)
-            opts="-h --name --group --force --allow-ssh-rsa --vault --help"
+            opts="-h --name --group --force --allow-ssh-rsa --yes --pair --bundle --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -895,6 +904,14 @@ _murk() {
                     return 0
                     ;;
                 --group)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --pair)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --bundle)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1300,7 +1317,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group)
-            opts="-h --help create ls add rm help"
+            opts="-h --help create ls add rm confirm help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1314,13 +1331,47 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__add)
-            opts="-h --member --vault --help"
+            opts="-h --member --yes --pair --bundle --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --member)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --pair)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --bundle)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__group__subcmd__confirm)
+            opts="-h --yes --pair --bundle --vault --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --pair)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --bundle)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1354,7 +1405,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__help)
-            opts="create ls add rm help"
+            opts="create ls add rm confirm help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1368,6 +1419,20 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__help__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__group__subcmd__help__subcmd__confirm)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1856,7 +1921,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help__subcmd__group)
-            opts="create ls add rm"
+            opts="create ls add rm confirm"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1870,6 +1935,20 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help__subcmd__group__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__help__subcmd__group__subcmd__confirm)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2642,7 +2721,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__trust)
-            opts="-h --yes --print-key --re-add --shares-identity-with --vault --help"
+            opts="-h --yes --print-key --re-add --shares-identity-with --unverify --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2653,6 +2732,10 @@ _murk() {
                     return 0
                     ;;
                 --shares-identity-with)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --unverify)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

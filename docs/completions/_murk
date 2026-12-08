@@ -458,12 +458,15 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--name=[Display name for this recipient]:NAME:_default' \
 '--group=[Also add the new recipient to this group (experimental)]:GROUP:_default' \
+'*--pair=[Post-quantum vaults\: the pair you checked with the new member out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'--bundle=[Post-quantum vaults\: the new member'\''s key bundle from a file (\`-\` for stdin), compared with the one given]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--force[Accept changed GitHub keys. Without it, authorize stops when a user'\''s keys differ from the pinned set]' \
 '--allow-ssh-rsa[Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519]' \
+'--yes[Post-quantum vaults\: do not ask to compare the bundle'\''s pair with the new member; the pair stays unverified]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':pubkey -- Public key (age1...), ssh\:path, ssh\: (default ~/.ssh/id_ed25519.pub), or github\:username (experimental):_default' \
+':pubkey -- Public key (age1...), ssh\:path, ssh\: (default ~/.ssh/id_ed25519.pub), or github\:username (experimental). A post-quantum vault takes only a key bundle (`murk init --pq` prints one):_default' \
 && ret=0
 ;;
 (revoke)
@@ -566,7 +569,10 @@ _arguments "${_arguments_options[@]}" : \
 (add)
 _arguments "${_arguments_options[@]}" : \
 '--member=[Recipient pubkey or display name to add]:MEMBER:_default' \
+'*--pair=[Post-quantum vaults\: the member'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'--bundle=[Post-quantum vaults\: the member'\''s key bundle from a file (\`-\` for stdin), the source of their signing key]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--yes[Post-quantum vaults\: do not ask to compare the member'\''s pair; a pair held on another member'\''s word stays as it was]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':name -- Group name:_default' \
@@ -576,6 +582,17 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--member=[Recipient pubkey or display name to remove (omit to delete the group)]:MEMBER:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Group name:_default' \
+&& ret=0
+;;
+(confirm)
+_arguments "${_arguments_options[@]}" : \
+'*--pair=[The pair of one member, checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'--bundle=[One member'\''s key bundle from a file (\`-\` for stdin)]:FILE:_default' \
+'--vault=[Vault filename]:VAULT:_default' \
+'--yes[Do not ask\: confirms nothing a terminal comparison or --pair does not]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':name -- Group name:_default' \
@@ -609,6 +626,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(confirm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -633,6 +654,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '(--print-key)*--re-add=[Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it]:KEY:_default' \
 '(--print-key)--shares-identity-with=[Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here\: this machine trusts the vault at --vault and refuses the other path from then on]:PATH:_default' \
+'--unverify=[Post-quantum vaults\: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag]:RECIPIENT_FP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--yes[Accept without asking, for scripts. Review the vault first]' \
 '(--yes)--print-key[Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit]' \
@@ -958,6 +980,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (rm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(confirm)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1332,6 +1358,7 @@ _murk__subcmd__group_commands() {
 'ls:List groups and their members' \
 'add:Add a member to a group' \
 'rm:Remove a member from a group, or delete the group entirely' \
+'confirm:Post-quantum vaults\: check each member'\''s pair out of band and publish the pairs you confirm' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk group commands' commands "$@"
@@ -1340,6 +1367,11 @@ _murk__subcmd__group_commands() {
 _murk__subcmd__group__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'murk group add commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__group__subcmd__confirm_commands] )) ||
+_murk__subcmd__group__subcmd__confirm_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk group confirm commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__group__subcmd__create_commands] )) ||
 _murk__subcmd__group__subcmd__create_commands() {
@@ -1353,6 +1385,7 @@ _murk__subcmd__group__subcmd__help_commands() {
 'ls:List groups and their members' \
 'add:Add a member to a group' \
 'rm:Remove a member from a group, or delete the group entirely' \
+'confirm:Post-quantum vaults\: check each member'\''s pair out of band and publish the pairs you confirm' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk group help commands' commands "$@"
@@ -1361,6 +1394,11 @@ _murk__subcmd__group__subcmd__help_commands() {
 _murk__subcmd__group__subcmd__help__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'murk group help add commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__group__subcmd__help__subcmd__confirm_commands] )) ||
+_murk__subcmd__group__subcmd__help__subcmd__confirm_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk group help confirm commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__group__subcmd__help__subcmd__create_commands] )) ||
 _murk__subcmd__group__subcmd__help__subcmd__create_commands() {
@@ -1583,6 +1621,7 @@ _murk__subcmd__help__subcmd__group_commands() {
 'ls:List groups and their members' \
 'add:Add a member to a group' \
 'rm:Remove a member from a group, or delete the group entirely' \
+'confirm:Post-quantum vaults\: check each member'\''s pair out of band and publish the pairs you confirm' \
     )
     _describe -t commands 'murk help group commands' commands "$@"
 }
@@ -1590,6 +1629,11 @@ _murk__subcmd__help__subcmd__group_commands() {
 _murk__subcmd__help__subcmd__group__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'murk help group add commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__help__subcmd__group__subcmd__confirm_commands] )) ||
+_murk__subcmd__help__subcmd__group__subcmd__confirm_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk help group confirm commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__help__subcmd__group__subcmd__create_commands] )) ||
 _murk__subcmd__help__subcmd__group__subcmd__create_commands() {
