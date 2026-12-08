@@ -287,6 +287,7 @@ fn run() {
                     force,
                     allow_orphan,
                     vault,
+                    ..
                 }),
             ..
         } => cmd_revoke(

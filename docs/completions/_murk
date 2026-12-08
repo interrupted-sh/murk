@@ -472,10 +472,12 @@ _arguments "${_arguments_options[@]}" : \
 (revoke)
 _arguments "${_arguments_options[@]}" : \
 '--values-from=[With --rotate, read new values from a dotenv file of KEY=value lines (\`-\` for stdin)]:FILE:_default' \
+'*--delete-groups=[Post-quantum vaults\: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)]:GROUP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--rotate[Rotate the secrets they had access to in the same session]' \
 '--force[Revoke every key of a multi-key GitHub user without confirmation]' \
 '--allow-orphan[Revoke even if a group that holds values is left with no member who is a recipient]' \
+'--yes[Post-quantum vaults\: do not ask before deleting the groups --delete-groups names]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':recipient -- Recipient pubkey, display name, or github\:username:_default' \

@@ -221,15 +221,15 @@ impl PqTrust {
     }
 
     /// Record `key` as removed at generation `at`, and drop any pending
-    /// removal of it. One record per key: an existing record keeps the
-    /// larger generation. The key leaves `trusted`.
+    /// removal of it. One record per key: an existing record stays as it was
+    /// (a pending removal of a key already removed changes nothing, rule
+    /// 10). The key leaves `trusted`.
     pub fn record_removal(&mut self, key: &str, at: u64) {
-        match self.removed.iter_mut().find(|r| r.key == key) {
-            Some(r) => r.at = r.at.max(at),
-            None => self.removed.push(Removal {
+        if !self.removed.iter().any(|r| r.key == key) {
+            self.removed.push(Removal {
                 key: key.to_string(),
                 at,
-            }),
+            });
         }
         self.pending_removals.retain(|r| r.key != key);
         self.trusted.remove(key);
@@ -1281,7 +1281,8 @@ impl From<UpdateError> for String {
 /// pin directory or `MURK_NO_SIGNER_PIN` ([`write_guard`]). Takes the pin
 /// lock, reads the files again under it (the refusals of [`read`] apply,
 /// so a lost file stays refused: its way out is [`recover`]), commits any
-/// pending removal left by an earlier save, and hands `f` the records (or
+/// pending removal left by an earlier save (except for a load, `point`
+/// `load`: a read never completes one), and hands `f` the records (or
 /// fresh ones, [`Txn::is_fresh`]). When `f` succeeds, the trust file is
 /// replaced at `point` (see [`Txn::write`]), and then the pin marker is
 /// written when it changed; a save (`point` `pq-json`) stops at `pin` after
@@ -1331,7 +1332,11 @@ fn update_locked<T>(
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or(fresh_records);
-    records.commit_pending();
+    // A read never completes a pending removal (rule 12): only a write that
+    // holds the lock does. A load records only what it accepted.
+    if point != "load" {
+        records.commit_pending();
+    }
     let target = held.write_files();
     let mut txn = Txn {
         records,
@@ -2398,11 +2403,16 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+            update(vault, ID, "load", |t| {
+                assert!(!t.pending_removals.is_empty(), "a load never completes it");
+                Ok(())
+            })
+            .unwrap();
             std::fs::remove_file(&pin).unwrap();
             let records = read(vault, ID).unwrap().unwrap();
             assert!(records.is_removed(&fp(7)), "a pending removal counts");
             assert!(!pin.exists(), "a read writes nothing");
-            update(vault, ID, "load", |t| {
+            update(vault, ID, "trust", |t| {
                 assert!(!t.is_fresh());
                 assert!(t.removed.iter().any(|r| r.key == fp(7) && r.at == 4));
                 assert!(t.pending_removals.is_empty(), "a write completes it");

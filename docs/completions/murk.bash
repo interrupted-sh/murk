@@ -983,13 +983,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__revoke)
-            opts="-h --rotate --values-from --force --allow-orphan --vault --help"
+            opts="-h --rotate --values-from --force --allow-orphan --delete-groups --yes --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --values-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --delete-groups)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

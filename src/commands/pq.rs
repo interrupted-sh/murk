@@ -196,6 +196,56 @@ pub(crate) fn route(command: &Command) -> bool {
             },
             &murk_cli::resolve_vault_path(vault),
         ),
+        Command::Circle {
+            sub:
+                Some(CircleCommand::Revoke {
+                    recipient,
+                    rotate,
+                    allow_orphan,
+                    delete_groups,
+                    yes,
+                    vault,
+                    ..
+                }),
+            ..
+        } => {
+            if !pq_vault(vault) {
+                if *yes || !delete_groups.is_empty() {
+                    die(
+                        &"--yes and --delete-groups of `circle revoke` are for post-quantum vaults",
+                        1,
+                    );
+                }
+                return false;
+            }
+            if *rotate {
+                die(
+                    &"`murk circle revoke --rotate` does not support post-quantum vaults yet: revoke, then rotate each value the revoke lists",
+                    1,
+                );
+            }
+            super::pq_members::revoke(
+                recipient,
+                &super::pq_members::Revoking {
+                    yes: *yes,
+                    delete_groups,
+                    allow_orphan: *allow_orphan,
+                },
+                &murk_cli::resolve_vault_path(vault),
+            );
+        }
+        Command::Group {
+            sub:
+                GroupCommand::Rm {
+                    name,
+                    member,
+                    vault,
+                },
+        } if pq_vault(vault) => super::pq_members::group_rm(
+            name,
+            member.as_deref(),
+            &murk_cli::resolve_vault_path(vault),
+        ),
         Command::Group {
             sub: GroupCommand::Create { name, vault },
         } if pq_vault(vault) => {
@@ -304,6 +354,28 @@ fn open(vault_path: &str) -> (Member, Opened) {
         eprintln!("{} {w}", "warn".yellow().bold());
     }
     (me, opened)
+}
+
+/// Open the vault at `vault_path` with this machine's key without recording
+/// the load yet: a command that refuses on what it reads then writes
+/// nothing. It records the load with [`record_open`] before it saves.
+pub(crate) fn open_deferred(vault_path: &str) -> (Member, Opened) {
+    if let Some(warning) = murk_cli::env_permission_warning() {
+        eprintln!("{warning}");
+    }
+    let path = Path::new(vault_path);
+    let pre = try_or_die(vault4::preflight(path));
+    let me = member(vault_path);
+    let opened = try_or_die(vault4::open_unrecorded(path, pre, &me));
+    for w in &opened.warnings {
+        eprintln!("{} {w}", "warn".yellow().bold());
+    }
+    (me, opened)
+}
+
+/// Record the load of a vault [`open_deferred`] opened.
+pub(crate) fn record_open(vault_path: &str, me: &Member, o: &Opened) {
+    try_or_die(vault4::record_open(Path::new(vault_path), o, me));
 }
 
 fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {

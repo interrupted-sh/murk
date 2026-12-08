@@ -212,10 +212,7 @@ pub fn trust(
             .iter()
             .find(|k| r.is_removed(k) && !readd.contains(*k))
         {
-            return Err(format!(
-                "{} lists {removed}, which this machine recorded as removed from this vault. Merge the branch that removed it, or re-add it on purpose with `murk trust --re-add {removed}`",
-                path.display()
-            ));
+            return Err(super::removed_listed(path, removed));
         }
         if let Some(p) = r.pair_of(&signer)
             && p.signer != signer_fp
@@ -256,12 +253,16 @@ pub fn trust(
     }
 
     let place = place_of(path);
-    // A vault that already loads here is left as it is; with --re-add of
-    // keys it does not list, only their removal records are cleared.
+    // A vault that already loads here, once the keys --re-add names are no
+    // longer removed, is left as it is: only their removal records (committed
+    // or pending) are cleared, whether or not the vault lists them.
     let already = !lost
         && records.as_ref().is_some_and(|r| {
-            judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
-                && check_groups(r, &meta.groups, &h, path).is_ok()
+            let mut r = r.clone();
+            r.removed.retain(|x| !readd.contains(&x.key));
+            r.pending_removals.retain(|x| !readd.contains(&x.key));
+            judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
+                && check_groups(&r, &meta.groups, &h, path).is_ok()
         });
     let review = Review {
         vault_id: id.clone(),
@@ -322,7 +323,7 @@ pub fn trust(
     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
         txn.removed.retain(|x| !readd.contains(&x.key));
         txn.pending_removals.retain(|x| !readd.contains(&x.key));
-        record_vault(txn, me, &h, &v.body.bindings, &meta.groups, true)?;
+        record_vault(txn, me, &h, &v.body.bindings, &meta, generation, true)?;
         accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);

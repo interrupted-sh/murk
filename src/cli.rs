@@ -850,6 +850,12 @@ pub enum CircleCommand {
         /// Revoke even if a group that holds values is left with no member who is a recipient
         #[arg(long)]
         allow_orphan: bool,
+        /// Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)
+        #[arg(long = "delete-groups", value_name = "GROUP")]
+        delete_groups: Vec<String>,
+        /// Post-quantum vaults: do not ask before deleting the groups --delete-groups names
+        #[arg(long)]
+        yes: bool,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
