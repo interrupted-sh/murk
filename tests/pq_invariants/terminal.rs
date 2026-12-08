@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! murk on a terminal and in a shell. Every verification question and
 //! salvage's commit-prefix question read their answer from the terminal
 //! (`/dev/tty`), never from stdin (SPEC.md, Salvaging a revision from before

@@ -119,6 +119,7 @@ Initialize a vault or reuse its existing key
   Default value: `.murk`
 * `--reuse-key` — When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking
 * `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
+* `--pq` — Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with
 
 
 

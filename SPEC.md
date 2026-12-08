@@ -634,8 +634,9 @@ These rules apply to the sidecar:
 
 There are two locks: the **vault lock**, `<vault>.lock` next to the vault file, one for each checkout path, and the **pin lock**, `<hash>.lock` next to the pin, which every worktree of a repository shares.
 
-- A thread takes the vault lock before the pin lock, never the reverse, and holds at most one of each.
-- While it holds the pin lock, it takes no other lock and runs no signature, prompt or editor. A request for a lock while the thread holds the pin lock is an error ("internal error: lock order …"), not a wait.
+- A thread takes the vault lock before the pin lock, never the reverse, and holds at most one vault lock and one pin lock, or one **pin lock set** (below).
+- While it holds the pin lock or a pin lock set, it takes no other lock and runs no signature, prompt or editor. A request for a lock while the thread holds one is an error ("internal error: lock order …"), not a wait.
+- **4.0 writers take a pin lock set.** A writer of a 4.0 vault or its trust file takes the pin locks of every pin candidate of the vault path (the repository identity, the vault's real and lexical paths, and each sibling worktree's real path), together, in sorted order of their paths, before any other pin lock and with no lock taken after the set. It then computes the candidates again; when the set it computes is not within the set it holds (a `git init` or a `git worktree add` ran while it waited), it releases every lock of the set, waits as a publish does before its next attempt, and starts again, at most 16 times, and otherwise writes nothing. An empty set is never verified. Once verified, the writer chooses the file it reads and the file it writes once, from the candidates it verified, and does not compute them again. So two writers that write one trust file always hold its lock, in every git layout, also with `git init --separate-git-dir` and `git worktree add --relative-paths`, where a linked worktree's candidates do not include the main checkout. A 3.x writer takes one pin lock as before.
 
 A save (`save_vault`, and so every write command and the bindings' writes), the keyed merge driver's write of `%A`, and the re-sign of `murk trust` publish in three steps:
 
