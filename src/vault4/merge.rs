@@ -621,6 +621,23 @@ fn judge_side_groups(
         (None, None) => return Ok(()),
     };
     for (i, name) in [(1, "ours"), (2, "theirs")] {
+        // Rule 10 at group level: a side that gives a key the key of a group
+        // this machine recorded its removal from is accepted only when the
+        // authority ancestor gave it too (a branch forked before the
+        // removal); the result never does (the result's judgement).
+        if let Some(r) = records {
+            for (g, members) in &side_groups[i - 1] {
+                if let Some(k) = members.iter().find(|k| {
+                    r.is_group_removed(g, k)
+                        && !base_groups.is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
+                }) {
+                    return Err(format!(
+                        "{name} is refused: {}, and the common ancestor does not",
+                        super::group_removed_listed(Path::new(name), g, k)
+                    ));
+                }
+            }
+        }
         check_group_changes(
             before,
             deleted,
@@ -701,6 +718,11 @@ fn keyed(
         // would refuse.
         let tombstones = meta.revoked_grants.clone();
         let result_groups = meta.groups;
+        let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
+        let group_dropped = base_groups
+            .as_ref()
+            .map(|b| super::group_drops(b, &result_groups, &members_after))
+            .unwrap_or_default();
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
             judge_in(&file, &h, me, records, env, &place, path)
@@ -727,10 +749,14 @@ fn keyed(
                 // the next load records the result, its marks, epochs,
                 // groups and pairs. It records only what must not wait for
                 // that load: the members it removes, by rule 12's pending
-                // protocol, and the revoked-grant ids it writes.
+                // protocol, the keys it takes out of a group, likewise, and
+                // the revoked-grant ids it writes.
                 let mut next = (**txn).clone();
                 for k in &dropped {
                     next.record_removal(k, generation);
+                }
+                for (g, k) in &group_dropped {
+                    next.record_group_removal(g, k, generation);
                 }
                 for (k, ids) in &tombstones {
                     next.revoked_grants_seen
@@ -738,7 +764,7 @@ fn keyed(
                         .or_default()
                         .extend(ids.iter().cloned());
                 }
-                rename_with_pending(txn, &dropped, generation, path, rename)?;
+                rename_with_pending(txn, &dropped, &group_dropped, generation, path, rename)?;
                 **txn = next;
                 Ok(())
             },

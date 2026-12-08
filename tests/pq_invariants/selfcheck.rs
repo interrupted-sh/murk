@@ -269,6 +269,8 @@ fn pq_file() -> String {
 "trusted":["{r}"],"ever_trusted":["{r}"],"grants":["{g}"],"groups":{{"prod":["{r}"]}},
 "pairs":[{{"recipient":"{r}","signer":"{s}","added_by":null,"verified":true}}],
 "removed":[{{"key":"{g}","at":12}}],"pending_removals":[{{"key":"{g}","generation":13,"path":"/abs/.murk"}}],
+"group_removals":[{{"group":"prod","key":"{g}","at":11}}],
+"pending_group_removals":[{{"group":"ops","key":"{g}","generation":13,"path":"/abs/.murk"}}],
 "generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
 "members_at_mark":{{"main":["{r}"]}},
 "epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}"}}],

@@ -905,6 +905,10 @@ pub struct PqRecords {
     pub removed_at: std::collections::BTreeMap<String, u64>,
     /// The keys of rule 12's pending removals.
     pub pending_removals: Vec<String>,
+    /// Removals from a group (rule 10, Removal from a group), committed and
+    /// pending, as (group, key).
+    pub group_removals: Vec<(String, String)>,
+    pub pending_group_removals: Vec<(String, String)>,
     pub epochs: Vec<EpochRecord>,
     /// The overall mark.
     pub generation: u64,
@@ -956,6 +960,14 @@ impl PqRecords {
                 .iter()
                 .map(|r| s(&r["key"]))
                 .collect(),
+            group_removals: list("group_removals")
+                .iter()
+                .map(|r| (s(&r["group"]), s(&r["key"])))
+                .collect(),
+            pending_group_removals: list("pending_group_removals")
+                .iter()
+                .map(|r| (s(&r["group"]), s(&r["key"])))
+                .collect(),
             epochs: list("epochs")
                 .iter()
                 .map(|e| EpochRecord {
@@ -982,6 +994,15 @@ impl PqRecords {
     /// The pair this machine holds for `recipient`.
     pub fn pair_of(&self, recipient: &str) -> Option<&PairRecord> {
         self.pairs.iter().find(|p| p.recipient == recipient)
+    }
+
+    /// Whether `key` counts as removed from `group` here, committed or
+    /// pending.
+    pub fn counts_group_removed(&self, group: &str, key: &str) -> bool {
+        self.group_removals
+            .iter()
+            .chain(&self.pending_group_removals)
+            .any(|(g, k)| g == group && k == key)
     }
 
     /// Whether `key` is removed here: a removal record or a pending removal,

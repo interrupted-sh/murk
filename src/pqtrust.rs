@@ -85,6 +85,28 @@ pub struct PendingRemoval {
     pub path: String,
 }
 
+/// One removal of a key from a group (rule 10, Removal from a group): the
+/// group, the key and the generation it was removed at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupRemoval {
+    pub group: String,
+    pub key: String,
+    pub at: u64,
+}
+
+/// A removal from a group written before a save's or merge's rename (rule
+/// 12, step 1). Every read counts it as committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingGroupRemoval {
+    pub group: String,
+    pub key: String,
+    pub generation: u64,
+    /// The absolute path of the vault the write renamed.
+    pub path: String,
+}
+
 /// One accepted epoch of an audience, with its members hash (rule 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +139,8 @@ pub struct PqTrust {
     pub pairs: Vec<PairRecord>,
     pub removed: Vec<Removal>,
     pub pending_removals: Vec<PendingRemoval>,
+    pub group_removals: Vec<GroupRemoval>,
+    pub pending_group_removals: Vec<PendingGroupRemoval>,
     pub generation: u64,
     pub branches: BTreeMap<String, u64>,
     pub head: String,
@@ -147,6 +171,8 @@ impl PqTrust {
             pairs: Vec::new(),
             removed: Vec::new(),
             pending_removals: Vec::new(),
+            group_removals: Vec::new(),
+            pending_group_removals: Vec::new(),
             generation: 0,
             branches: BTreeMap::new(),
             head: NO_HEAD.to_string(),
@@ -165,6 +191,64 @@ impl PqTrust {
     pub fn is_removed(&self, key: &str) -> bool {
         self.removed.iter().any(|r| r.key == key)
             || self.pending_removals.iter().any(|r| r.key == key)
+    }
+
+    /// Whether `key` counts as removed from group `group` (rule 10, Removal
+    /// from a group): a record or a pending one, which every read counts as
+    /// committed (rule 12).
+    pub fn is_group_removed(&self, group: &str, key: &str) -> bool {
+        self.group_removals
+            .iter()
+            .any(|r| r.group == group && r.key == key)
+            || self
+                .pending_group_removals
+                .iter()
+                .any(|r| r.group == group && r.key == key)
+    }
+
+    /// Whether `key` has any removal on this machine, from the vault or from
+    /// a group, committed or pending: what `murk trust --re-add` can lift.
+    pub fn has_any_removal(&self, key: &str) -> bool {
+        self.is_removed(key)
+            || self.group_removals.iter().any(|r| r.key == key)
+            || self.pending_group_removals.iter().any(|r| r.key == key)
+    }
+
+    /// Record `key` as removed from `group` at generation `at`, and drop any
+    /// pending record of it. An existing record stays as it was.
+    pub fn record_group_removal(&mut self, group: &str, key: &str, at: u64) {
+        if !self
+            .group_removals
+            .iter()
+            .any(|r| r.group == group && r.key == key)
+        {
+            self.group_removals.push(GroupRemoval {
+                group: group.to_string(),
+                key: key.to_string(),
+                at,
+            });
+        }
+        self.pending_group_removals
+            .retain(|r| !(r.group == group && r.key == key));
+    }
+
+    /// Lift every removal of `key`, from the vault and from every group,
+    /// committed and pending: a deliberate re-add (`murk circle authorize`
+    /// or `murk trust --re-add`).
+    pub fn lift_removals(&mut self, key: &str) {
+        self.removed.retain(|r| r.key != key);
+        self.pending_removals.retain(|r| r.key != key);
+        self.group_removals.retain(|r| r.key != key);
+        self.pending_group_removals.retain(|r| r.key != key);
+    }
+
+    /// Lift the removal of `key` from `group`, committed and pending: a
+    /// deliberate re-add to the group (`murk group add G --member K`).
+    pub fn lift_group_removal(&mut self, group: &str, key: &str) {
+        self.group_removals
+            .retain(|r| !(r.group == group && r.key == key));
+        self.pending_group_removals
+            .retain(|r| !(r.group == group && r.key == key));
     }
 
     /// The pair recorded for `recipient`.
@@ -241,6 +325,9 @@ impl PqTrust {
         for r in std::mem::take(&mut self.pending_removals) {
             self.record_removal(&r.key, r.generation);
         }
+        for r in std::mem::take(&mut self.pending_group_removals) {
+            self.record_group_removal(&r.group, &r.key, r.generation);
+        }
     }
 
     /// The canonical bytes of these records: pretty JSON with lists sorted
@@ -251,6 +338,8 @@ impl PqTrust {
         sort_canonical(&mut sorted.pairs)?;
         sort_canonical(&mut sorted.removed)?;
         sort_canonical(&mut sorted.pending_removals)?;
+        sort_canonical(&mut sorted.group_removals)?;
+        sort_canonical(&mut sorted.pending_group_removals)?;
         sort_canonical(&mut sorted.epochs)?;
         let mut bytes = serde_json::to_vec_pretty(&sorted)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
@@ -344,6 +433,8 @@ struct Wire {
     pairs: Vec<PairRecord>,
     removed: Vec<Removal>,
     pending_removals: Vec<PendingRemoval>,
+    group_removals: Vec<GroupRemoval>,
+    pending_group_removals: Vec<PendingGroupRemoval>,
     generation: u64,
     branches: StrictMap<u64>,
     head: String,
@@ -370,6 +461,13 @@ fn hex(s: &str, len: usize, field: &str) -> R {
     } else {
         Err(format!("{field}: not {len} lowercase hex characters"))
     }
+}
+
+fn group_name(s: &str, field: &str) -> R {
+    if s.is_empty() || s.contains(':') {
+        return Err(format!("{field}: {s:?} is not a group name"));
+    }
+    text(s, field)
 }
 
 fn number(n: u64, field: &str) -> R {
@@ -445,6 +543,7 @@ fn id_lists(
 }
 
 /// Read a trust file by the strict grammar. The error names the field.
+#[allow(clippy::too_many_lines)] // one check per field, in the file's order
 pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     let w: Wire = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if w.v != TRUST_FILE_VERSION {
@@ -479,6 +578,27 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         text(&r.path, "pending_removals.path")?;
     }
     sorted_unique(&w.pending_removals, |r| r.key.clone(), "pending_removals")?;
+    for r in &w.group_removals {
+        group_name(&r.group, "group_removals.group")?;
+        fingerprint(&r.key, "group_removals.key")?;
+        number(r.at, "group_removals.at")?;
+    }
+    sorted_unique(
+        &w.group_removals,
+        |r| (r.group.clone(), r.key.clone()),
+        "group_removals",
+    )?;
+    for r in &w.pending_group_removals {
+        group_name(&r.group, "pending_group_removals.group")?;
+        fingerprint(&r.key, "pending_group_removals.key")?;
+        number(r.generation, "pending_group_removals.generation")?;
+        text(&r.path, "pending_group_removals.path")?;
+    }
+    sorted_unique(
+        &w.pending_group_removals,
+        |r| (r.group.clone(), r.key.clone()),
+        "pending_group_removals",
+    )?;
     number(w.generation, "generation")?;
     for (b, n) in &w.branches.0 {
         text(b, "branches")?;
@@ -531,6 +651,8 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         pairs: w.pairs,
         removed: w.removed,
         pending_removals: w.pending_removals,
+        group_removals: w.group_removals,
+        pending_group_removals: w.pending_group_removals,
         generation: w.generation,
         branches: w.branches.0,
         head: w.head,
@@ -1771,7 +1893,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 22);
+            assert_eq!(v.as_object().unwrap().len(), 24);
             assert_eq!(v["pairs"][0]["verified"], serde_json::json!(false));
         });
     }

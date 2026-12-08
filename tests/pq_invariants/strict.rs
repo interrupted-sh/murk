@@ -437,7 +437,7 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 22] = [
+    const FIELDS: [&str; 24] = [
         "v",
         "vault_id",
         "kind",
@@ -450,6 +450,8 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "pairs",
         "removed",
         "pending_removals",
+        "group_removals",
+        "pending_group_removals",
         "generation",
         "branches",
         "head",
@@ -515,6 +517,31 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         string(r.get("path").expect("checked"), &p)?;
     }
     sorted_unique(pending, Some("key"), "pq.json.pending_removals")?;
+    let grouped = list(at("group_removals"), "pq.json.group_removals")?;
+    for (i, r) in grouped.iter().enumerate() {
+        let p = format!("pq.json.group_removals[{i}]");
+        fixed(r, &p, &["group", "key", "at"], &[])?;
+        string(r.get("group").expect("checked"), &p)?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(r.get("at").expect("checked"), &format!("{p}.at"))?;
+    }
+    sorted_unique(grouped, None, "pq.json.group_removals")?;
+    let pending_grouped = list(
+        at("pending_group_removals"),
+        "pq.json.pending_group_removals",
+    )?;
+    for (i, r) in pending_grouped.iter().enumerate() {
+        let p = format!("pq.json.pending_group_removals[{i}]");
+        fixed(r, &p, &["group", "key", "generation", "path"], &[])?;
+        string(r.get("group").expect("checked"), &p)?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(
+            r.get("generation").expect("checked"),
+            &format!("{p}.generation"),
+        )?;
+        string(r.get("path").expect("checked"), &p)?;
+    }
+    sorted_unique(pending_grouped, None, "pq.json.pending_group_removals")?;
     number(at("generation"), "pq.json.generation")?;
     map_of(at("branches"), "pq.json.branches", |_, x, p| number(x, p))?;
     hex(string(at("head"), "pq.json.head")?, 32, "pq.json.head")?;

@@ -99,7 +99,7 @@ fn re_add_key(
                 show(name)
             )
         })?;
-    if !records.is_removed(&named) {
+    if !records.has_any_removal(&named) {
         return Err(format!(
             "--re-add {}: {named} is not recorded as removed from this vault on this machine",
             show(name)
@@ -214,6 +214,14 @@ pub fn trust(
         {
             return Err(super::removed_listed(path, removed));
         }
+        for (g, members) in &meta.groups {
+            if let Some(k) = members
+                .iter()
+                .find(|k| r.is_group_removed(g, k) && !readd.contains(*k))
+            {
+                return Err(super::group_removed_listed(path, g, k));
+            }
+        }
         if let Some(p) = r.pair_of(&signer)
             && p.signer != signer_fp
         {
@@ -259,8 +267,9 @@ pub fn trust(
     let already = !lost
         && records.as_ref().is_some_and(|r| {
             let mut r = r.clone();
-            r.removed.retain(|x| !readd.contains(&x.key));
-            r.pending_removals.retain(|x| !readd.contains(&x.key));
+            for k in &readd {
+                r.lift_removals(k);
+            }
             judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
                 && check_groups(&r, &meta.groups, &h, path).is_ok()
         });
@@ -307,8 +316,9 @@ pub fn trust(
                 .is_some_and(|p| p.signer == signer_fp && !p.verified);
         if flag || !readd.is_empty() {
             pqtrust::update(&path_str, &id, point, |txn| {
-                txn.removed.retain(|x| !readd.contains(&x.key));
-                txn.pending_removals.retain(|x| !readd.contains(&x.key));
+                for k in &readd {
+                    txn.lift_removals(k);
+                }
                 if flag {
                     registry::set_verified(txn, &signer, &signer_fp, true);
                 }
@@ -321,8 +331,9 @@ pub fn trust(
     let fork = v.fork_fingerprint();
     let generation = v.body.generation;
     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
-        txn.removed.retain(|x| !readd.contains(&x.key));
-        txn.pending_removals.retain(|x| !readd.contains(&x.key));
+        for k in &readd {
+            txn.lift_removals(k);
+        }
         record_vault(txn, me, &h, &v.body.bindings, &meta, generation, true)?;
         accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
         if verified == Some(true) {

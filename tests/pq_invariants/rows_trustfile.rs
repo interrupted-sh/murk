@@ -297,6 +297,8 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         }],
         "removed": [],
         "pending_removals": [],
+        "group_removals": [],
+        "pending_group_removals": [],
         "generation": 1,
         "branches": {},
         "head": "0".repeat(32),

@@ -550,6 +550,43 @@ pub fn salvage_removed(
     out
 }
 
+/// Rule 10's refusal of a vault that gives `key` the key of `group`, from
+/// which this machine recorded its removal (committed or pending).
+pub fn group_removed_listed(path: &Path, group: &str, key: &str) -> String {
+    format!(
+        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        path.display(),
+        show(group),
+        show(group),
+        show(group),
+        show(group),
+        show(group)
+    )
+}
+
+/// The keys a change takes out of a group while they stay members of the
+/// vault (`members`): for each group held before and after, each key in it
+/// before and not after. These are the removals from a group that rule 10
+/// records (Removal from a group); a key that leaves the vault is a removal
+/// from the vault instead, and a deleted group is judged as `deleted_groups`.
+fn group_drops(
+    before: &registry::GroupMap,
+    after: &registry::GroupMap,
+    members: &BTreeSet<String>,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for (g, was) in before {
+        if let Some(now) = after.get(g) {
+            for k in was.difference(now) {
+                if members.contains(k) {
+                    out.insert((g.clone(), k.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Rule 10's refusal of a vault that lists `key`, a key this machine
 /// recorded as removed (committed or pending).
 pub fn removed_listed(path: &Path, key: &str) -> String {
@@ -828,6 +865,11 @@ fn check_groups(
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
+    for (g, members) in groups {
+        if let Some(k) = members.iter().find(|k| r.is_group_removed(g, k)) {
+            return Err(group_removed_listed(path, g, k));
+        }
+    }
     check_group_changes(
         &r.groups,
         &r.deleted_groups,
@@ -1099,6 +1141,9 @@ fn record_vault(
         let dropped: Vec<String> = r.trusted.difference(&members).cloned().collect();
         for k in dropped {
             r.record_removal(&k, generation);
+        }
+        for (g, k) in group_drops(&r.groups, groups, &members) {
+            r.record_group_removal(&g, &k, generation);
         }
     }
     for (k, ids) in &meta.revoked_grants {
@@ -1887,10 +1932,23 @@ fn record_own_save(
     place: &Place,
     fork: &str,
     tombstones: &BTreeMap<String, BTreeSet<String>>,
+    group_dropped: &BTreeSet<(String, String)>,
 ) -> Result<(), String> {
     accept(r, me, shared, epochs, generation, place, fork, true)?;
     for k in &changes.revoked {
         r.record_removal(k, generation);
+    }
+    // A key this save puts in a group from which this machine recorded its
+    // removal is a deliberate re-add to that group (`group add --member`):
+    // a save of a vault that already gave it the group's key was refused
+    // before it got here.
+    for (g, members) in &changes.groups {
+        for k in members {
+            r.lift_group_removal(g, k);
+        }
+    }
+    for (g, k) in group_dropped {
+        r.record_group_removal(g, k, generation);
     }
     for (added, _) in &changes.added {
         let k = fp_text(crate::pq::recipient_fingerprint(added).as_bytes());
@@ -1927,6 +1985,7 @@ fn record_own_save(
 fn rename_with_pending(
     txn: &mut pqtrust::Txn,
     revoked: &BTreeSet<String>,
+    group_revoked: &BTreeSet<(String, String)>,
     generation: u64,
     path: &Path,
     rename: &mut dyn FnMut() -> Result<(), String>,
@@ -1935,7 +1994,15 @@ fn rename_with_pending(
         .iter()
         .filter(|k| !txn.removed.iter().any(|r| r.key == **k))
         .collect();
-    if pending.is_empty() {
+    let pending_groups: Vec<&(String, String)> = group_revoked
+        .iter()
+        .filter(|(g, k)| {
+            !txn.group_removals
+                .iter()
+                .any(|r| r.group == *g && r.key == *k)
+        })
+        .collect();
+    if pending.is_empty() && pending_groups.is_empty() {
         return rename();
     }
     let at = std::path::absolute(path)
@@ -1950,10 +2017,27 @@ fn rename_with_pending(
             path: at.clone(),
         });
     }
+    for (g, k) in &pending_groups {
+        txn.pending_group_removals
+            .retain(|p| !(p.group == *g && p.key == *k));
+        txn.pending_group_removals
+            .push(pqtrust::PendingGroupRemoval {
+                group: g.clone(),
+                key: k.clone(),
+                generation,
+                path: at.clone(),
+            });
+    }
     txn.write("pending-removal")?;
     if let Err(e) = rename() {
         txn.pending_removals
             .retain(|p| !(pending.contains(&&p.key) && p.generation == generation));
+        txn.pending_group_removals.retain(|p| {
+            !(p.generation == generation
+                && pending_groups
+                    .iter()
+                    .any(|(g, k)| *g == p.group && *k == p.key))
+        });
         return match txn.write("pending-removal") {
             Ok(()) => Err(e),
             Err(w) => Err(format!(
@@ -1979,6 +2063,7 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
 /// [`save`], running `before_lock` after each attempt has signed and before
 /// it stages and takes the pin lock. For tests of what lands in between.
 #[doc(hidden)]
+#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
 pub fn save_with(
     path: &Path,
     o: &Opened,
@@ -2023,6 +2108,8 @@ pub fn save_with(
             let bytes = check_publish(&file, &meta)?;
             let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
             let fork = file.fork_fingerprint();
+            let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
+            let group_dropped = group_drops(&o.meta.groups, &changes.groups, &members_after);
             let tombstones: BTreeMap<String, BTreeSet<String>> = meta
                 .revoked_grants
                 .iter()
@@ -2030,7 +2117,8 @@ pub fn save_with(
                 .map(|(k, ids)| (k.clone(), ids.clone()))
                 .collect();
             let record = {
-                let (epochs, place) = (epochs.clone(), place.clone());
+                let (epochs, place, group_dropped) =
+                    (epochs.clone(), place.clone(), group_dropped.clone());
                 move |r: &mut PqTrust| {
                     record_own_save(
                         r,
@@ -2042,6 +2130,7 @@ pub fn save_with(
                         &place,
                         &fork,
                         &tombstones,
+                        &group_dropped,
                     )
                 }
             };
@@ -2084,7 +2173,14 @@ pub fn save_with(
                     // rename: step 1 writes the pending removal alone.
                     let mut next = (**txn).clone();
                     record(&mut next)?;
-                    rename_with_pending(txn, &changes.revoked, generation, path, rename)?;
+                    rename_with_pending(
+                        txn,
+                        &changes.revoked,
+                        &group_dropped,
+                        generation,
+                        path,
+                        rename,
+                    )?;
                     **txn = next;
                     Ok(())
                 },
