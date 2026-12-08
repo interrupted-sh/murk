@@ -2026,6 +2026,13 @@ mod tests {
 
     /// The trust facts of `r`, without where its file sits (`repo_dir` and
     /// `path` change when the records move to the repository's pin).
+    impl PqTrust {
+        /// `r` with its lists in the order the file writes them.
+        fn from_bytes_sorted(r: &PqTrust) -> PqTrust {
+            parse(&r.to_bytes().unwrap()).unwrap()
+        }
+    }
+
     fn facts(r: &PqTrust) -> PqTrust {
         PqTrust {
             repo_dir: String::new(),
@@ -2037,16 +2044,18 @@ mod tests {
     /// Two writers of one vault never lose each other's records across
     /// `git init`. Writer 1 locks before it and pauses holding its lock;
     /// the repository is made in `layout`, and writer 2 starts from it,
-    /// records a removal and, before it writes, waits until writer 1 has
-    /// finished or is attempting the lock again (the attempt barrier).
-    /// Writer 1 then resumes and raises the mark.
+    /// records a trusted key, a pair, an epoch and a removal and, before it
+    /// writes, waits until writer 1 has finished or is attempting the lock
+    /// again (the attempt barrier). Writer 1 then resumes and raises the
+    /// mark, so it writes last.
     ///
-    /// In the same checkout and in a linked worktree, every record must be
-    /// as before plus the two changes: the trusted set, pairs, removals,
-    /// marks and epochs. In a separate-git-dir repository and a worktree
-    /// added with `--relative-paths`, the linked worktree cannot see the
-    /// records written before `git init` (its candidates miss the main
-    /// checkout), so only the two writers' own changes are checked there.
+    /// In every layout the records that apply must be exactly what writer 2
+    /// wrote plus writer 1's mark. In the same checkout and in a linked
+    /// worktree, writer 2 must also have started from the records written
+    /// before `git init`. In a separate-git-dir repository and a
+    /// `--relative-paths` worktree the linked worktree cannot see those (its
+    /// candidates miss the main checkout); this test asserts nothing about
+    /// them there.
     fn writers_across_git_init(layout: Layout) {
         with_home(|home, vault| {
             first_trust(vault);
@@ -2071,9 +2080,20 @@ mod tests {
             let writer1 = wait_paused(&pause_dir, writer1);
             let vault2 = make_layout(home, vault, layout);
             let flag = finished1.clone();
+            let wrote2 = std::sync::Arc::new(std::sync::Mutex::new(None::<PqTrust>));
+            let keep = wrote2.clone();
             let writer2 = std::thread::spawn(move || {
                 update(&vault2, ID, "load", |t| {
+                    t.trusted.insert(fp(8));
+                    t.ever_trusted.insert(fp(8));
+                    t.record_pair(&fp(8), &fp(9), Some(&fp(1)))?;
+                    t.epochs.push(EpochRecord {
+                        audience: "shared".into(),
+                        epoch: "ab".repeat(16),
+                        members_sha256: "cd".repeat(32),
+                    });
                     t.record_removal(&fp(7), 3);
+                    *keep.lock().unwrap() = Some((**t).clone());
                     wait_for("writer 1's end or its next lock attempt", || {
                         flag.load(std::sync::atomic::Ordering::SeqCst) || attempt(3)
                     });
@@ -2096,14 +2116,20 @@ mod tests {
                 "{layout:?}: writer 2's removal is kept"
             );
             assert_eq!(records.generation, 2, "{layout:?}: writer 1's mark is kept");
+            let mut expected = wrote2.lock().unwrap().take().expect("writer 2 recorded");
+            expected.generation = expected.generation.max(2);
+            assert_eq!(
+                facts(&PqTrust::from_bytes_sorted(&records)),
+                facts(&PqTrust::from_bytes_sorted(&expected)),
+                "{layout:?}: every record writer 2 wrote is kept, plus writer 1's mark"
+            );
             if matches!(layout, Layout::Plain | Layout::Linked) {
-                let mut expected = before.clone();
-                expected.record_removal(&fp(7), 3);
-                expected.generation = 2;
-                assert_eq!(
-                    facts(&records),
-                    facts(&expected),
-                    "{layout:?}: every other record is as it was"
+                let mut seen = before.clone();
+                seen.trusted.extend([fp(8)]);
+                assert!(
+                    records.trusted.is_superset(&seen.trusted)
+                        && before.pairs.iter().all(|p| records.pairs.contains(p)),
+                    "{layout:?}: the records written before git init are kept"
                 );
             }
         });
