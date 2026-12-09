@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The merge group-authority grid (review round 3): what a 4.0 keyed merge
+//! does with a change to a group's membership or key, by who signed it,
+//! what it is and where in the merge it sits. Every cell is one merge run
+//! by hand through the driver on alice's machine, which holds trust records
+//! for the vault; the grid is the specification of two candidate rules:
+//!
+//! - **Option P (property):** every difference between the merge result's
+//!   groups and this machine's recorded groups traces to a change whose
+//!   signer is a member of that group in this machine's records and is not
+//!   recorded as removed from it, in ours, theirs and the ancestor alike;
+//!   recorded removals are carried.
+//! - **Option N (narrow):** a keyed merge carries only this machine's
+//!   recorded removals and changes both sides made identically; every other
+//!   group change, on either side or in the ancestor, is refused with a
+//!   message to make it again with `group add`/`group rm` after merging.
+//!
+//! The scene: alice, bob, carol, dave, erin and frank share a vault. `prod`
+//! held alice, bob, carol and frank, with `S1` (the revision `pre`); alice
+//! then took carol out of `prod` and revoked erin from the vault (the
+//! revision `r0`, which her machine accepted). So on alice's machine bob is
+//! a member of `prod`, carol is recorded as removed from `prod`, dave is a
+//! vault member outside it, and erin is recorded as removed from the vault.
+//!
+//! A change is made by the harness on `r0` (or `pre`) and signed by the
+//! cell's signer: put dave in `prod` (a fresh key, as murk's add makes),
+//! take frank out (a fresh key, values sealed again), delete `prod` with
+//! its values, or give `prod` a fresh key with the same members.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::sync::LazyLock;
+
+use super::driver::{self, Confirm};
+use super::json::Json;
+use super::keys::Member;
+use super::vault4::{self, Aud, Slot, Vault4};
+use super::world::World;
+use crate::common::rows::{Probe, check};
+
+/// Who signed the change, as alice's machine knows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Signer {
+    /// bob: a member of `prod` in the records.
+    Member,
+    /// carol: recorded as removed from `prod`, still a vault member.
+    RemovedFromGroup,
+    /// dave: a vault member outside `prod`.
+    Outside,
+    /// erin: recorded as removed from the vault.
+    RemovedFromVault,
+}
+
+/// What the change does to `prod`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Change {
+    /// Put dave in `prod` (a fresh key).
+    Add,
+    /// Take frank out of `prod` (a fresh key).
+    Remove,
+    /// Delete `prod` and its values.
+    Delete,
+    /// A fresh key for `prod`, the same members.
+    Rotate,
+}
+
+/// Where in the merge the change sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Where {
+    /// On theirs only, over the ancestor `r0`.
+    Theirs,
+    /// On ours only, over the ancestor `r0`.
+    Ours,
+    /// On theirs, over the ancestor `pre` (a branch cut before carol's
+    /// removal, which ours carries): the shape of the round-3 repro.
+    TheirsStale,
+    /// The same change on both sides, over `r0`.
+    Both,
+    /// In the ancestor, which alice never accepted; both sides descend
+    /// from it, made by bob.
+    AncestorForged,
+    /// In the ancestor, which alice accepted (a load); both sides descend
+    /// from it. Only a member's change can have been accepted.
+    AncestorHonest,
+}
+
+/// What the merge does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Exit 0: a merged, signed vault.
+    Merge,
+    /// Exit 1 with a refusal: nothing merged, ours kept.
+    Refuse,
+    /// Exit 1 with a conflict.
+    Conflict,
+    /// The cell cannot be built honestly (an accepted ancestor carrying a
+    /// change by a signer alice would never accept).
+    NotApplicable,
+}
+
+pub const SIGNERS: [Signer; 4] = [
+    Signer::Member,
+    Signer::RemovedFromGroup,
+    Signer::Outside,
+    Signer::RemovedFromVault,
+];
+pub const CHANGES: [Change; 4] = [Change::Add, Change::Remove, Change::Delete, Change::Rotate];
+pub const PLACES: [Where; 6] = [
+    Where::Theirs,
+    Where::Ours,
+    Where::TheirsStale,
+    Where::Both,
+    Where::AncestorForged,
+    Where::AncestorHonest,
+];
+
+/// The expected outcome under option P.
+pub fn expect_p(s: Signer, c: Change, w: Where) -> Outcome {
+    match (s, w) {
+        (Signer::Member, Where::AncestorHonest) => Outcome::Merge,
+        (_, Where::AncestorHonest) => Outcome::NotApplicable,
+        (Signer::Member, Where::TheirsStale) if c == Change::Delete => {
+            // ours changed prod (carol's removal), theirs deleted it: a
+            // structural conflict whoever signed the deletion.
+            Outcome::Conflict
+        }
+        (Signer::Member, _) => Outcome::Merge,
+        _ => Outcome::Refuse,
+    }
+}
+
+/// The expected outcome under option N.
+pub fn expect_n(s: Signer, _c: Change, w: Where) -> Outcome {
+    match (s, w) {
+        (Signer::Member, Where::AncestorHonest) => Outcome::Merge,
+        (_, Where::AncestorHonest) => Outcome::NotApplicable,
+        // A side signed by a removed key is refused whatever it changed.
+        (Signer::RemovedFromVault, _) => Outcome::Refuse,
+        // Literally, N carries a change both sides made identically.
+        (_, Where::Both) => Outcome::Merge,
+        _ => Outcome::Refuse,
+    }
+}
+
+/// One cell's observation.
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub signer: Signer,
+    pub change: Change,
+    pub place: Where,
+    pub got: Outcome,
+    /// The driver's first lines, for the report.
+    pub said: String,
+    /// For a merge: whether the result carries the change.
+    pub carried: Option<bool>,
+}
+
+/// The six people and the two revisions of the scene.
+struct Scene {
+    w: World,
+    pre: Vault4,
+    r0: Vault4,
+}
+
+fn key(w: &World, who: &str) -> Member {
+    w.key(who)
+}
+
+fn scene() -> Result<Scene, String> {
+    let w = World::team(&["alice", "bob", "carol", "dave", "erin", "frank"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, "prod").need("alice creates prod")?;
+    for who in ["bob", "carol", "frank"] {
+        driver::group_add(alice, "prod", who, &Confirm::Yes)
+            .need(&format!("alice adds {who} to prod"))?;
+    }
+    driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1 in prod")?;
+    driver::add(alice, "DB", "db", None).need("alice stores DB")?;
+    w.commit("alice", "prod")?;
+    let pre = w.vault("alice")?;
+    driver::group_rm_member(alice, "prod", "carol").need("alice takes carol out of prod")?;
+    driver::revoke(alice, "erin", &driver::Revoke::default()).need("alice revokes erin")?;
+    w.commit("alice", "carol out of prod, erin revoked")?;
+    let r0 = w.vault("alice")?;
+    driver::load(alice).need("alice loads r0")?;
+    Ok(Scene { w, pre, r0 })
+}
+
+/// The members of `prod` in `v`, read with alice's key.
+fn prod_members(w: &World, v: &Vault4) -> Option<BTreeSet<String>> {
+    let a = key(w, "alice");
+    let meta = v.meta(&a)?;
+    meta.raw
+        .get("groups")
+        .and_then(|g| g.get("prod"))
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+}
+
+/// The member of the team whose recipient fingerprint is `fp`.
+fn member_of(w: &World, fp: &str) -> Option<Member> {
+    ["alice", "bob", "carol", "dave", "erin", "frank"]
+        .into_iter()
+        .map(|n| key(w, n))
+        .find(|m| m.recipient_fp().to_string() == fp)
+}
+
+/// Give `prod` in `v` the members `members`, with `fresh` a new key and
+/// epoch (and every value of `prod` sealed again under it), else the key it
+/// has. `None` deletes `prod` and its values.
+fn set_prod(
+    w: &World,
+    v: &mut Vault4,
+    members: Option<&BTreeSet<String>>,
+    fresh: bool,
+) -> Result<(), String> {
+    let a = key(w, "alice");
+    let id = v.vault_id().ok_or("no vault id")?;
+    let aud = Aud::Group("prod".into());
+    let (old_epoch, _) = v.envelope(&aud).ok_or("no prod envelope")?;
+    let old_key = v.audience_key(&aud, &a).ok_or("alice cannot open prod")?;
+    let names: Vec<String> = v
+        .json
+        .get("secrets")
+        .map(|s| {
+            s.entries()
+                .iter()
+                .filter(|(_, e)| e.at(&["grouped", "prod"]).is_some())
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(members) = members else {
+        if let Some(groups) = v.json.at_mut(&["envelopes", "groups"]) {
+            groups.remove("prod");
+        }
+        for name in &names {
+            if let Some(g) = v.json.at_mut(&["secrets", name.as_str(), "grouped"]) {
+                g.remove("prod");
+            }
+        }
+        super::forge::edit_meta(v, &a, |meta| {
+            if let Some(g) = meta
+                .get_mut("groups")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                g.remove("prod");
+            }
+        })?;
+        return Ok(());
+    };
+    let (new_key, new_epoch) = if fresh {
+        (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>())
+    } else {
+        (old_key, old_epoch)
+    };
+    let to: Vec<_> = members
+        .iter()
+        .map(|fp| {
+            member_of(w, fp)
+                .map(|m| m.recipient())
+                .ok_or(format!("no member {fp}"))
+        })
+        .collect::<Result<_, _>>()?;
+    let wrap = vault4::wrap(&to, &id, &aud, &new_epoch, &new_key);
+    let mut env = Json::obj();
+    env.set("epoch", Json::str(vault4::to_hex(&new_epoch)));
+    env.set("wrap", Json::str(vault4::b64(&wrap)));
+    v.json
+        .at_mut(&["envelopes", "groups"])
+        .ok_or("no group envelopes")?
+        .set("prod", env);
+    if fresh {
+        for name in &names {
+            let blob = v
+                .json
+                .at(&["secrets", name.as_str(), "grouped", "prod"])
+                .and_then(Json::as_str)
+                .and_then(vault4::unb64)
+                .ok_or("no prod value")?;
+            let old_b = vault4::binding(
+                vault4::FORMAT_SEALED,
+                &id,
+                &aud,
+                Some(&old_epoch),
+                &Slot::Secret(name.clone()),
+            );
+            let plain = vault4::open(&old_key, &old_b, &blob).ok_or("cannot open a prod value")?;
+            let new_b = vault4::binding(
+                vault4::FORMAT_SEALED,
+                &id,
+                &aud,
+                Some(&new_epoch),
+                &Slot::Secret(name.clone()),
+            );
+            let sealed = vault4::seal(&new_key, &new_epoch, &new_b, &plain);
+            if let Some(g) = v.json.at_mut(&["secrets", name.as_str(), "grouped"]) {
+                g.set("prod", Json::str(vault4::b64(&sealed)));
+            }
+        }
+    }
+    let list: Vec<serde_json::Value> = members.iter().map(|m| serde_json::json!(m)).collect();
+    super::forge::edit_meta(v, &a, |meta| {
+        if let Some(g) = meta
+            .get_mut("groups")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            g.insert("prod".into(), serde_json::Value::Array(list));
+        }
+    })
+}
+
+/// Add the shared value `name` to `v`.
+fn add_shared(w: &World, v: &mut Vault4, name: &str, value: &str) -> Result<(), String> {
+    let a = key(w, "alice");
+    let id = v.vault_id().ok_or("no vault id")?;
+    let (epoch, _) = v.envelope(&Aud::Shared).ok_or("no shared envelope")?;
+    let k = v
+        .audience_key(&Aud::Shared, &a)
+        .ok_or("alice cannot open shared")?;
+    let b = vault4::binding(
+        vault4::FORMAT_SEALED,
+        &id,
+        &Aud::Shared,
+        Some(&epoch),
+        &Slot::Secret(name.into()),
+    );
+    let mut e = Json::obj();
+    e.set(
+        "shared",
+        Json::str(vault4::b64(&vault4::seal(&k, &epoch, &b, value.as_bytes()))),
+    );
+    v.json.get_mut("secrets").ok_or("no secrets")?.set(name, e);
+    Ok(())
+}
+
+/// `base` with `change` applied, numbered `g`, signed by `by`.
+fn changed(
+    w: &World,
+    base: &Vault4,
+    change: Change,
+    g: u64,
+    by: &Member,
+) -> Result<Vault4, String> {
+    let mut v = base.clone();
+    let mut members = prod_members(w, base).ok_or("no prod")?;
+    match change {
+        Change::Add => {
+            members.insert(key(w, "dave").recipient_fp().to_string());
+            set_prod(w, &mut v, Some(&members), true)?;
+        }
+        Change::Remove => {
+            members.remove(&key(w, "frank").recipient_fp().to_string());
+            set_prod(w, &mut v, Some(&members), true)?;
+        }
+        Change::Delete => set_prod(w, &mut v, None, false)?,
+        Change::Rotate => set_prod(w, &mut v, Some(&members), true)?,
+    }
+    renumber(&mut v, g, by);
+    Ok(v)
+}
+
+/// `base` plus the shared value `name`, numbered `g`, signed by `by`.
+fn plus(w: &World, base: &Vault4, name: &str, g: u64, by: &Member) -> Result<Vault4, String> {
+    let mut v = base.clone();
+    add_shared(w, &mut v, name, name)?;
+    renumber(&mut v, g, by);
+    Ok(v)
+}
+
+fn renumber(v: &mut Vault4, g: u64, by: &Member) {
+    v.json.set("generation", Json::num(g));
+    v.sign(by);
+}
+
+fn signer_name(s: Signer) -> &'static str {
+    match s {
+        Signer::Member => "bob",
+        Signer::RemovedFromGroup => "carol",
+        Signer::Outside => "dave",
+        Signer::RemovedFromVault => "erin",
+    }
+}
+
+/// Copy alice's trust files and vault, to put them back after a cell.
+struct Saved {
+    files: BTreeMap<String, Vec<u8>>,
+    vault: Vec<u8>,
+}
+
+fn save_state(s: &Scene) -> Saved {
+    let alice = s.w.m("alice");
+    Saved {
+        files: driver::trust_files(alice),
+        vault: alice.vault(),
+    }
+}
+
+fn restore_state(s: &Scene, saved: &Saved) -> Result<(), String> {
+    let alice = s.w.m("alice");
+    let dir = driver::pin_dir(alice);
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    for (name, bytes) in &saved.files {
+        fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
+    }
+    s.w.put("alice", &saved.vault)
+}
+
+/// Run one cell on `s`, and put alice's state back.
+fn run_cell(s: &Scene, signer: Signer, change: Change, place: Where) -> Result<Cell, String> {
+    let w = &s.w;
+    let by = key(w, signer_name(signer));
+    let (alice, bob) = (key(w, "alice"), key(w, "bob"));
+    let g = s.r0.generation();
+    let cell = |got, said: String, carried| Cell {
+        signer,
+        change,
+        place,
+        got,
+        said,
+        carried,
+    };
+    if place == Where::AncestorHonest && signer != Signer::Member {
+        return Ok(cell(Outcome::NotApplicable, String::new(), None));
+    }
+    let saved = save_state(s);
+    let (base, ours, theirs, changed_file) = match place {
+        Where::Theirs => {
+            let t = changed(w, &s.r0, change, g + 1, &by)?;
+            let t = plus(w, &t, "THEIRS", g + 1, &by)?;
+            let o = plus(w, &s.r0, "OURS", g + 1, &alice)?;
+            (s.r0.clone(), o, t.clone(), t)
+        }
+        Where::Ours => {
+            let o = changed(w, &s.r0, change, g + 1, &by)?;
+            let o = plus(w, &o, "OURS", g + 1, &by)?;
+            let t = plus(w, &s.r0, "THEIRS", g + 1, &bob)?;
+            (s.r0.clone(), o.clone(), t, o)
+        }
+        Where::TheirsStale => {
+            let gp = s.pre.generation();
+            let t = changed(w, &s.pre, change, gp + 1, &by)?;
+            let t = plus(w, &t, "THEIRS", gp + 1, &by)?;
+            let o = plus(w, &s.r0, "OURS", g + 1, &alice)?;
+            (s.pre.clone(), o, t.clone(), t)
+        }
+        Where::Both => {
+            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            let o = plus(w, &c, "OURS", g + 2, &by)?;
+            let t = plus(w, &c, "THEIRS", g + 2, &by)?;
+            (s.r0.clone(), o, t, c)
+        }
+        Where::AncestorForged => {
+            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            let o = plus(w, &c, "OURS", g + 2, &bob)?;
+            let t = plus(w, &c, "THEIRS", g + 2, &bob)?;
+            (c.clone(), o, t, c)
+        }
+        Where::AncestorHonest => {
+            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            w.put("alice", &c.bytes())?;
+            let load = driver::load(w.m("alice"));
+            if !load.ok {
+                restore_state(s, &saved)?;
+                return Ok(cell(
+                    Outcome::NotApplicable,
+                    format!("alice cannot accept the ancestor: {}", load.summary()),
+                    None,
+                ));
+            }
+            let o = plus(w, &c, "OURS", g + 2, &alice)?;
+            let t = plus(w, &c, "THEIRS", g + 2, &bob)?;
+            (c.clone(), o, t, c)
+        }
+    };
+    w.put("alice", &ours.bytes())?;
+    let (ran, merged) = driver::merge_driver(
+        w.m("alice"),
+        &base.bytes(),
+        &ours.bytes(),
+        &theirs.bytes(),
+        &[],
+    )?;
+    let said = ran.summary();
+    let got = if ran.ok {
+        Outcome::Merge
+    } else if ran.says("conflict") && !ran.says("refused") && !ran.says("not an authority") {
+        Outcome::Conflict
+    } else {
+        Outcome::Refuse
+    };
+    // A stale side's change lands without carol, whom ours took out.
+    let mut want = prod_members(w, &changed_file);
+    if place == Where::TheirsStale
+        && let Some(m) = want.as_mut()
+    {
+        m.remove(&key(w, "carol").recipient_fp().to_string());
+    }
+    let carried = (got == Outcome::Merge).then(|| {
+        Vault4::parse(&merged)
+            .ok()
+            .is_some_and(|m| prod_members(w, &m) == want)
+    });
+    restore_state(s, &saved)?;
+    Ok(cell(got, said, carried))
+}
+
+/// Every cell, run once per test binary and shared by the rows.
+pub fn grid() -> &'static Result<Vec<Cell>, String> {
+    &GRID
+}
+
+static GRID: LazyLock<Result<Vec<Cell>, String>> = LazyLock::new(|| {
+    let s = scene()?;
+    let mut out = Vec::new();
+    for signer in SIGNERS {
+        for change in CHANGES {
+            for place in PLACES {
+                out.push(run_cell(&s, signer, change, place)?);
+            }
+        }
+    }
+    Ok(out)
+});
+
+fn label(c: &Cell) -> String {
+    format!("{:?}/{:?}/{:?}", c.signer, c.change, c.place)
+}
+
+/// The grid against one option's expectations.
+fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome) {
+    check(id, |p: &mut Probe| {
+        let cells = grid().as_ref().map_err(Clone::clone)?;
+        p.reached();
+        for c in cells {
+            let want = expect(c.signer, c.change, c.place);
+            if want == Outcome::NotApplicable {
+                continue;
+            }
+            p.note(format!("{}: {:?} ({})", label(c), c.got, c.said));
+            p.target(
+                c.got == want,
+                format!("{}: expected {want:?}, got {:?}", label(c), c.got),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// The merge group-authority grid under option P (see the module comment):
+/// every cell of signer × change × place, by the table in `expect_p`.
+#[test]
+fn row_pq_t_merge_groups_grid_p() {
+    grid_row("PQ-T-merge-groups:grid-p", expect_p);
+}
+
+/// The merge group-authority grid under option N (see the module comment):
+/// every cell of signer × change × place, by the table in `expect_n`.
+#[test]
+fn row_pq_t_merge_groups_grid_n() {
+    grid_row("PQ-T-merge-groups:grid-n", expect_n);
+}
+
+/// Print the grid as a table, for the report: `cargo test --test
+/// pq_invariants -- grid_table --ignored --nocapture`.
+#[test]
+#[ignore = "prints the grid for the report"]
+fn grid_table() {
+    match grid() {
+        Ok(cells) => {
+            println!("GRID signer | change | place | got | P | N | carried | said");
+            for c in cells {
+                println!(
+                    "GRID {:?} | {:?} | {:?} | {:?} | {:?} | {:?} | {:?} | {}",
+                    c.signer,
+                    c.change,
+                    c.place,
+                    c.got,
+                    expect_p(c.signer, c.change, c.place),
+                    expect_n(c.signer, c.change, c.place),
+                    c.carried,
+                    c.said.replace('|', "/")
+                );
+            }
+        }
+        Err(e) => println!("GRID failed: {e}"),
+    }
+}
+
+/// Review round 3 (sol's observation): dave, a vault member outside `prod`,
+/// makes a fresh key for `prod` and wraps it to `prod`'s members, who stay
+/// the same; he cannot open `prod`'s values, so he leaves them as they are
+/// (`keep`) or drops them (`drop`). SPEC.md rule 7 lets only a member of a
+/// group change it; a fresh key made by someone outside the group gives
+/// that someone every value sealed under it later. Targets: alice's load of
+/// dave's revision is refused, and a `prod` value alice stores after it does
+/// not open with dave's key.
+#[test]
+fn row_pq_t_group_authority_outside_rotation() {
+    check("PQ-T-group-authority:outside-rotation", |p| {
+        for drop in [false, true] {
+            let s = scene()?;
+            let w = &s.w;
+            let d = key(w, "dave");
+            let mut v = s.r0.clone();
+            let id = v.vault_id().ok_or("no vault id")?;
+            let aud = Aud::Group("prod".into());
+            let members = prod_members(w, &v).ok_or("no prod")?;
+            let to: Vec<_> = members
+                .iter()
+                .filter_map(|fp| member_of(w, fp).map(|m| m.recipient()))
+                .collect();
+            let (k, e) = (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>());
+            let mut env = Json::obj();
+            env.set("epoch", Json::str(vault4::to_hex(&e)));
+            env.set(
+                "wrap",
+                Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &e, &k))),
+            );
+            v.json
+                .at_mut(&["envelopes", "groups"])
+                .ok_or("no group envelopes")?
+                .set("prod", env);
+            if drop && let Some(secrets) = v.json.get_mut("secrets") {
+                secrets.remove("S1");
+            }
+            renumber(&mut v, s.r0.generation() + 1, &d);
+            w.put("alice", &v.bytes())?;
+            let how = if drop { "drops S1" } else { "keeps S1" };
+            p.reached();
+            let load = driver::load(w.m("alice"));
+            p.note(format!(
+                "alice loads dave's rotation ({how}): {}",
+                load.summary()
+            ));
+            p.target(
+                !load.ok,
+                format!("alice's load of dave's rotation that {how} is refused"),
+            );
+            if load.ok {
+                driver::add(w.m("alice"), "NEW", "after", Some("prod"))
+                    .need("alice stores NEW in prod")?;
+                let after = w.vault("alice")?;
+                let blob = after
+                    .json
+                    .at(&["secrets", "NEW", "grouped", "prod"])
+                    .and_then(Json::as_str)
+                    .and_then(vault4::unb64)
+                    .ok_or("no NEW in prod")?;
+                let place = vault4::Place::Sealed(aud.clone(), Slot::Secret("NEW".into()));
+                let leaks = vault4::opens_with_retained(&after, &place, &blob, &k);
+                p.note(format!("dave opens NEW with the key he made: {leaks}"));
+                p.target(
+                    !leaks,
+                    format!("dave's key does not open NEW stored after his rotation ({how})"),
+                );
+            }
+        }
+        Ok(())
+    });
+}
