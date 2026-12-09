@@ -258,7 +258,7 @@ R-GA-A19	enforced	-	authenticity	row_r_ga_a19	tests/mutants/R-GA-A19.patch	-	Rem
 R-GA-A20	enforced	-	lib	row_r_ga_a20	tests/mutants/R-GA-A20.patch	-	The loading key the value rule judges for is the canonical public key of every kind of identity.
 R-GA-A21	enforced	-	authenticity	row_r_ga_a21	tests/mutants/R-GA-A21.patch	-	A branch cut before a rotation, with a non-member's save on it, loads where this machine has no mark for it (a stated limit: history that lacks the replacement).
 R-GA-bound	enforced	-	authenticity	row_r_ga_bound	tests/mutants/R-GA-bound.patch	-	A member's real change to a group, numbered at or below this machine's last change to that group, is a conflict.
-R-GA-bound:missing	enforced	-	authenticity	row_r_ga_bound	tests/mutants/R-GA-bound-missing.patch	-	With no record of when a group last changed, the bound is the mark, not absent.
+R-GA-bound:missing	enforced	-	authenticity	row_r_ga_bound_missing	tests/mutants/R-GA-bound-missing.patch	-	With no record of when a group last changed, the bound is the mark, not absent.
 R-GA-concurrent	enforced	-	authenticity	row_r_ga_concurrent	tests/mutants/R-GA-concurrent.patch	-	A member's value change numbered at or below this machine's mark merges while the commit of the value record is in the history.
 R-GA-force-pushed	enforced	-	authenticity	row_r_ga_force_pushed	tests/mutants/R-GA-force-pushed.patch	-	On a force-pushed marked branch, a member's value numbered at or below the value record is refused.
 R-GA-G3	enforced	-	authenticity	row_r_ga_g3	tests/mutants/R-GA-G3.patch	-	A cherry-pick vouches for a group value only when the key that runs it is a member of the group.

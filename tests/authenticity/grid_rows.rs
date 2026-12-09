@@ -486,7 +486,7 @@ fn value_outcome(
     // on any value that differs from ours, and one with no mark for the
     // branch judges against ours.
     // The merging key judges only its own personal values.
-    if c.at == TheirsOutsiderMerger && own {
+    if c.at == TheirsOutsiderMerger && own && c.signer != RemovedRecipient {
         return (Accept, None);
     }
     // eve's vault is refused for listing a removed recipient, whatever the
@@ -1836,35 +1836,39 @@ fn row_r_ga_a17() {
     });
 }
 
+/// A member adds bob to ops on a branch from `base`, while main adds bob and
+/// removes him again, each loaded by the judge; the judge then merges the
+/// branch.
+fn stale_real_change(state: MachineState) -> Result<Outcome, String> {
+    let w = world();
+    w.checkout(&["-b", "x", "base"]);
+    carol_adds_bob_to_ops(&w);
+    w.checkout(&["main"]);
+    w.w_do(&["group", "add", "ops", "--member", "bob"]);
+    commit(&w.repo, "alice adds bob to ops");
+    w.judge_loads();
+    w.w_do(&["group", "rm", "ops", "--member", "bob"]);
+    commit(&w.repo, "alice removes bob from ops again");
+    w.judge_loads();
+    w.settle(state);
+    w.judge_merges(state, "x")
+}
+
 /// The bound: a member's real change to a group, numbered at or below this
-/// machine's last change to that group, is a conflict, with a current pin
-/// and (A12(ii)) with one that has no record of when the group changed.
+/// machine's last change to that group, is a conflict.
 #[test]
 fn row_r_ga_bound() {
-    check("R-GA-bound", |p| {
-        let mut got = Vec::new();
-        for state in [Current, Backfilled] {
-            let w = world();
-            w.checkout(&["-b", "x", "base"]);
-            carol_adds_bob_to_ops(&w);
-            w.checkout(&["main"]);
-            w.w_do(&["group", "add", "ops", "--member", "bob"]);
-            commit(&w.repo, "alice adds bob to ops");
-            w.judge_loads();
-            w.w_do(&["group", "rm", "ops", "--member", "bob"]);
-            commit(&w.repo, "alice removes bob from ops again");
-            w.judge_loads();
-            w.settle(state);
-            got.push((state, w.judge_merges(state, "x")));
-        }
-        p.reached();
-        for (state, o) in got {
-            p.target(
-                matches!(o, Ok(Outcome::Conflict)),
-                format!("{state:?}: the stale change is a conflict: {o:?}"),
-            );
-        }
-        Ok(())
+    scenario_row("R-GA-bound", Outcome::Conflict, || {
+        stale_real_change(Current)
+    });
+}
+
+/// A12(ii): with no record of when the group last changed, the bound is the
+/// mark.
+#[test]
+fn row_r_ga_bound_missing() {
+    scenario_row("R-GA-bound:missing", Outcome::Conflict, || {
+        stale_real_change(Backfilled)
     });
 }
 
