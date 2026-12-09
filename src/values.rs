@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Who may write a grouped value (see SPEC, Group values): a change to a
 //! group's value is accepted only when a member of that group wrote it, and
 //! a recipient's personal value of a key that also holds a group value only
