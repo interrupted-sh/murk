@@ -1,0 +1,11 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -352,7 +352,7 @@
+ 
+     // The new vault.
+     let new_id: [u8; 16] = seal::os_random();
+-    let members = h.shared.clone();
++    let members: std::collections::BTreeSet<[u8; 32]> = h.recipients.iter().map(|(_, f)| *f).collect();
+     let recipients: Vec<age::pq::Recipient> = h
+         .recipients
+         .iter()

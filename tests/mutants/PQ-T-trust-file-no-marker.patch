@@ -1,10 +1,10 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1003,6 +1003,7 @@
-     let loss = |why: String| Err(loss_message(vault_path, &o.files.trust, &why));
+@@ -1396,6 +1396,7 @@
+     let loss = |why: String| Err(loss_message(vault_id, &o.files.trust_shown(), &why));
      match &o.file {
          FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
 +        FileState::Valid(_) | FileState::Unreadable { .. } if !o.marker_for(vault_id) => Ok(None),
          FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
          FileState::Unreadable { error } => loss(error.clone()),
-         FileState::Missing if o.marker_for(vault_id) => {
+         FileState::Missing if o.witness != WitnessState::Missing => loss(format!(

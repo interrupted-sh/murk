@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -853,7 +853,7 @@
+@@ -975,7 +975,7 @@
          _ => r.generation,
      };
      let records_something =
 -        env.is_none() && known && !(generation <= r.generation && mark >= generation);
 +        known && !(generation <= r.generation && mark >= generation);
      let mut verdict = None;
-     let result = pqtrust::update(
-         &path.to_string_lossy(),
+     let cleared = o.place.cleared(&o.file.body.vault_id);
+     let at = cleared

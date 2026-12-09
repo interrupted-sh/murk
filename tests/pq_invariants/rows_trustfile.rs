@@ -238,7 +238,7 @@ impl Snap {
         let pq = |files: &BTreeMap<String, Vec<u8>>| {
             files
                 .iter()
-                .filter(|(name, _)| name.ends_with(".pq.json"))
+                .filter(|(name, _)| driver::trust_file_kind(name) == "pq")
                 .map(|(n, b)| (n.clone(), b.clone()))
                 .collect::<BTreeMap<_, _>>()
         };
@@ -247,7 +247,7 @@ impl Snap {
 }
 
 /// The pin and the trust file of `m`'s vault `.murk`, by path. The trust file
-/// is `<hash>.pq.json` next to the pin whether or not it exists.
+/// is `pq-<vault id>.json` in the pin directory whether or not it exists.
 struct Paths {
     pin: PathBuf,
     pq: PathBuf,
@@ -258,7 +258,7 @@ struct Paths {
 /// a temporary file in).
 fn paths(m: &Machine) -> Result<Paths, String> {
     let pin = pin_for(m, VAULT)?;
-    let pq = pin.with_extension("pq.json");
+    let pq = pq_for(m, VAULT)?;
     Ok(Paths { pin, pq })
 }
 
@@ -273,8 +273,12 @@ fn pin_for(m: &Machine, vault: &str) -> Result<PathBuf, String> {
     Ok(driver::pin_dir(m).join(format!("{name}.json")))
 }
 
+/// The trust file of the vault at `vault` on `m`: `pq-<vault id>.json` in
+/// the pin directory, by the vault id in the file's header (SPEC.md rule 7).
 fn pq_for(m: &Machine, vault: &str) -> Result<PathBuf, String> {
-    Ok(pin_for(m, vault)?.with_extension("pq.json"))
+    let id = driver::vault_id_at(&m.dir.join(vault))
+        .ok_or_else(|| format!("{vault} on {} has no vault id", m.name))?;
+    driver::pq_file_of(m, &id).ok_or_else(|| format!("vault id {id} names no trust file"))
 }
 
 /// A trust file that reads by the grammar, for vault id `id`, with one pair.
@@ -283,8 +287,9 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         "v": 1,
         "vault_id": id,
         "kind": "4.0",
-        "repo_dir": "",
-        "path": VAULT,
+        "seq": 0,
+        "places": [],
+        "accepted_heads": [],
         "trusted": [],
         "ever_trusted": [],
         "grants": [],
@@ -1456,6 +1461,8 @@ impl Left {
                     && **name != self.pq
                     && **name != self.pin
                     && !name.ends_with(".lock")
+                    && !name.ends_with(".witness")
+                    && !name.ends_with(".lineage")
                     && !name.contains(".bad-")
             })
             .map(|(_, bytes)| bytes.as_slice())
@@ -1466,7 +1473,7 @@ impl Left {
     fn kept(&self) -> Vec<(&str, &[u8])> {
         self.after
             .iter()
-            .filter(|(name, _)| name.contains(".pq.json.bad-"))
+            .filter(|(name, _)| name.starts_with("pq-") && name.contains(".json.bad-"))
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
             .collect()
     }
@@ -2991,7 +2998,7 @@ fn row_pq_t_trust_file_recovery_crash() {
 /// `<hash>.pq.json.bad-<unix time>`, or `…bad-<unix time>-<n>`. Returns the
 /// time and `n`.
 fn bad_name(name: &str) -> Option<(u64, Option<u64>)> {
-    let (_, rest) = name.split_once(".pq.json.bad-")?;
+    let rest = name.strip_prefix("pq-")?.split_once(".json.bad-")?.1;
     match rest.split_once('-') {
         None => Some((rest.parse().ok()?, None)),
         Some((time, n)) => Some((time.parse().ok()?, Some(n.parse().ok()?))),
@@ -3066,7 +3073,9 @@ fn row_pq_t_trust_file_recovery_names() {
         );
         let new: Vec<(&String, &Vec<u8>)> = after
             .iter()
-            .filter(|(n, _)| n.contains(".pq.json.bad-") && !planted.contains_key(*n))
+            .filter(|(n, _)| {
+                n.starts_with("pq-") && n.contains(".json.bad-") && !planted.contains_key(*n)
+            })
             .collect();
         for (which, bytes) in [("first", first), ("second", second)] {
             p.target(
@@ -4905,21 +4914,21 @@ fn trust_file_fixtures_are_what_their_names_say() -> Result<(), String> {
 #[test]
 fn kept_copies_are_named_by_the_spec() {
     assert_eq!(
-        bad_name("abc.pq.json.bad-1767657600"),
+        bad_name("pq-abc.json.bad-1767657600"),
         Some((1_767_657_600, None))
     );
     assert_eq!(
-        bad_name("abc.pq.json.bad-1767657600-1"),
+        bad_name("pq-abc.json.bad-1767657600-1"),
         Some((1_767_657_600, Some(1)))
     );
     for wrong in [
-        "abc.pq.json",
-        "abc.pq.json.bad-",
-        "abc.pq.json.bad-x",
-        "abc.pq.json.bad-1-",
-        "abc.pq.json.bad-1-2-3",
-        "abc.pq.json.bad--1",
-        "abc.pq.json.bad-1-x",
+        "pq-abc.json",
+        "pq-abc.json.bad-",
+        "pq-abc.json.bad-x",
+        "pq-abc.json.bad-1-",
+        "pq-abc.json.bad-1-2-3",
+        "pq-abc.json.bad--1",
+        "pq-abc.json.bad-1-x",
     ] {
         assert_eq!(bad_name(wrong), None, "{wrong}");
     }
@@ -4948,18 +4957,18 @@ fn the_hooks_temporary_file_is_what_the_command_added() {
     before.insert("h.json".to_string(), b"pin".to_vec());
     before.insert("h.lock".to_string(), Vec::new());
     let mut after = before.clone();
-    for name in ["h.pq.json", "h2.lock", "h.pq.json.bad-5", "h.pq.json.tmp9"] {
+    for name in ["pq-h.json", "h2.lock", "pq-h.json.bad-5", "pq-h.json.tmp9"] {
         after.insert(name.to_string(), name.as_bytes().to_vec());
     }
     let left = Left {
         before,
         after,
-        pq: "h.pq.json".to_string(),
+        pq: "pq-h.json".to_string(),
         pin: "h.json".to_string(),
     };
-    assert_eq!(left.strays(), vec![b"h.pq.json.tmp9".as_slice()]);
+    assert_eq!(left.strays(), vec![b"pq-h.json.tmp9".as_slice()]);
     assert_eq!(left.kept().len(), 1);
-    assert_eq!(left.now(), Some(b"h.pq.json".as_slice()));
+    assert_eq!(left.now(), Some(b"pq-h.json".as_slice()));
     assert_eq!(left.old(), None);
 }
 
@@ -5030,8 +5039,8 @@ fn a_stop_inside_a_replace_is_judged_old_or_new_never_a_mix() -> Result<(), Stri
     let half = &new[..new.len() / 2];
     assert!(driver::PqRecords::parse(half).is_err());
 
-    let pq = "h.pq.json";
-    let tmp = "h.pq.json.tmp1";
+    let pq = "pq-h.json";
+    let tmp = "pq-h.json.tmp1";
     let dir = |files: &[(&str, &[u8])]| -> BTreeMap<String, Vec<u8>> {
         files
             .iter()

@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -488,6 +488,13 @@
+@@ -493,6 +493,13 @@
      let file = format::parse(&bytes)?;
      env_pairs()?;
      let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
@@ -12,5 +12,5 @@
 +        });
 +    }
      let header = check::header(&file)?;
+     let place = places::assess(path, &bytes, &file, records.as_ref());
      Ok(Preflight {
-         file,

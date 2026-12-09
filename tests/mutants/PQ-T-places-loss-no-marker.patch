@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1405,7 +1405,7 @@
+                 .as_ref()
+                 .map_or_else(String::new, |p| p.display().to_string())
+         )),
+-        FileState::Missing if o.marker_for(vault_id) => {
++        FileState::Missing if false && o.marker_for(vault_id) => {
+             loss("the file is missing, while the pin marks this vault as post-quantum".into())
+         }
+         FileState::Missing => Ok(None),

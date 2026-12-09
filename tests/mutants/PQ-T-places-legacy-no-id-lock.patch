@@ -1,0 +1,10 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1234,6 +1234,7 @@
+     let path = pin_path(vault_path).ok_or_else(|| {
+         LockError::other("no home directory to keep the trust pin in".to_string())
+     })?;
++    let _ = take_lock(&path.with_file_name("pq-00000000000000000000000000000000.json"));
+     open_lock(&path)
+ }
+ 

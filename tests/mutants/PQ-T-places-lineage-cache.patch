@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2019,7 +2019,7 @@
+ /// 64 entries and until the file fits in 64 KiB. A failed write is a
+ /// warning, never a refusal.
+ pub fn cache_lineage_failure(vault_path: &str, id: &str, key: LineageKey) {
+-    if write_guard(vault_path).is_err() {
++    if false && write_guard(vault_path).is_err() {
+         return;
+     }
+     let Some(path) = lineage_file(id) else {

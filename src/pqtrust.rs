@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The one trust file of a post-quantum (4.0) vault: `<hash>.pq.json` next
-//! to the pin (SPEC.md, "Post-quantum vaults", Encodings and rules 6, 7 and
-//! 12 under "Trust in a 4.0 vault").
+//! The one trust file of a post-quantum (4.0) vault id on this machine:
+//! `pq-<vault id>.json` in the pin directory, shared by every place of the
+//! id, with its loss witness `pq-<vault id>.witness`, its lock
+//! `pq-<vault id>.lock` and its lineage cache `pq-<vault id>.lineage`
+//! (SPEC.md, "Post-quantum vaults", Encodings and rules 6, 7 and 12 under
+//! "Trust in a 4.0 vault").
 //!
 //! Every trust fact this machine keeps for a 4.0 vault is in this file. The
 //! 3.0 pin keeps only a **marker**: the vault id and `ever_trusted` holding
@@ -12,12 +15,13 @@
 //!
 //! - [`read`]: the records for a vault id, or the refusal the rules give
 //!   (a vault-id collision, rule 6's kind refusal, rule 7's loss rule).
-//! - [`update`]: change the records under the pin lock, by atomic replace,
-//!   then write the marker.
+//! - [`update`]: change the records under the lock set, by atomic replace,
+//!   then write the marker; it lists its place only with the proof
+//!   [`places::Cleared`] ([`At`]).
 //! - [`recover`]: rule 7's recovery, the one path that starts from no
 //!   records: the unreadable file's bytes are kept at `.bad-…` first.
-//! - [`check_legacy`] and [`discard_for_legacy`]: what a 3.x vault at a path
-//!   or id with 4.0 records meets.
+//! - [`check_legacy`]: what a 3.x vault at a path or id with 4.0 records
+//!   meets (warnings only; it never moves a `pq-` file).
 //!
 //! The file is read by the strict grammar ([`parse`]): unknown fields, two
 //! equal keys, numbers above 2^53 − 1, non-canonical fingerprints, unsorted
@@ -33,6 +37,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::pins::{self, TrustPin};
+use crate::vault4::places;
 
 /// The trust file's format version (`v`).
 pub const TRUST_FILE_VERSION: u64 = 1;
@@ -97,6 +102,82 @@ pub struct EpochRecord {
     pub members_sha256: String,
 }
 
+/// One place where this machine used the vault (rule 7, First use at a
+/// place): a repository's common git directory with the vault's path in
+/// the work tree, or outside git (`repo` `None`) the vault's real absolute
+/// path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceRecord {
+    pub repo: Option<String>,
+    pub path: String,
+    /// The file's `seq` when this place was last added or touched.
+    pub seq: u64,
+}
+
+/// The fork fingerprint of a vault this machine accepted for the id, for
+/// the lineage check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedHead {
+    pub fork: String,
+    pub seq: u64,
+}
+
+/// A place, as it is compared: where, not when.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    pub repo: Option<String>,
+    pub path: String,
+}
+
+impl Place {
+    /// The place of the vault at `vault_path`.
+    pub fn of(vault_path: &str) -> Self {
+        match pins::vault_location(vault_path) {
+            Some((repo, path)) => Self {
+                repo: Some(repo),
+                path,
+            },
+            None => Self {
+                repo: None,
+                path: crate::git::real_parent(&absolute(vault_path))
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+        }
+    }
+
+    /// How a person reads it: the vault's file path.
+    pub fn show(&self) -> String {
+        match &self.repo {
+            None => self.path.clone(),
+            Some(repo) => {
+                let common = Path::new(repo);
+                let base = if common.file_name().is_some_and(|n| n == ".git") {
+                    common.parent().unwrap_or(common).to_path_buf()
+                } else {
+                    common.to_path_buf()
+                };
+                base.join(&self.path).to_string_lossy().into_owned()
+            }
+        }
+    }
+
+    /// Whether the place still exists on this machine: its repository's
+    /// git directory, or outside git the vault file.
+    pub fn exists(&self) -> bool {
+        match &self.repo {
+            Some(repo) => Path::new(repo).is_dir(),
+            None => Path::new(&self.path).exists(),
+        }
+    }
+}
+
+/// How many places and accepted heads the file keeps (Encodings, `seq`).
+pub const MAX_PLACES: usize = 64;
+pub const MAX_ACCEPTED_HEADS: usize = 1024;
+
 /// Every trust fact this machine keeps for one 4.0 vault (SPEC.md,
 /// Encodings, "The 4.0 trust file"). Keys are named by recipient
 /// fingerprint. Field order is the file's.
@@ -105,11 +186,14 @@ pub struct PqTrust {
     pub v: u64,
     pub vault_id: String,
     pub kind: String,
-    /// The repository's common git directory, empty outside git.
-    pub repo_dir: String,
-    /// The vault's `/`-separated path in the checkout, or its absolute path
-    /// outside git.
-    pub path: String,
+    /// Increased by one by each write that adds or touches a place or an
+    /// accepted head; that entry gets the new value.
+    pub seq: u64,
+    /// The places this machine used the vault at, at most [`MAX_PLACES`].
+    pub places: Vec<PlaceRecord>,
+    /// The fork fingerprints of the vaults this machine accepted for the
+    /// id, at most [`MAX_ACCEPTED_HEADS`].
+    pub accepted_heads: Vec<AcceptedHead>,
     pub trusted: BTreeSet<String>,
     pub ever_trusted: BTreeSet<String>,
     pub grants: BTreeSet<String>,
@@ -130,16 +214,15 @@ pub struct PqTrust {
 }
 
 impl PqTrust {
-    /// The records of a machine that has none yet for `vault_id`, the vault
-    /// at `vault_path`.
-    pub fn fresh(vault_id: &str, vault_path: &str) -> Self {
-        let (repo_dir, path) = place_of(vault_path);
+    /// The records of a machine that has none yet for `vault_id`.
+    pub fn fresh(vault_id: &str) -> Self {
         Self {
             v: TRUST_FILE_VERSION,
             vault_id: vault_id.to_string(),
             kind: KIND.to_string(),
-            repo_dir,
-            path,
+            seq: 0,
+            places: Vec::new(),
+            accepted_heads: Vec::new(),
             trusted: BTreeSet::new(),
             ever_trusted: BTreeSet::new(),
             grants: BTreeSet::new(),
@@ -158,6 +241,73 @@ impl PqTrust {
             readmitted_grants: BTreeMap::new(),
             grants_live_on: BTreeMap::new(),
         }
+    }
+
+    /// Whether `place` is listed in `places`.
+    pub fn lists(&self, place: &Place) -> bool {
+        self.places
+            .iter()
+            .any(|p| p.repo == place.repo && p.path == place.path)
+    }
+
+    /// The listed places other than `except`, newest first.
+    pub fn other_places(&self, except: &Place) -> Vec<Place> {
+        let mut v: Vec<&PlaceRecord> = self
+            .places
+            .iter()
+            .filter(|p| !(p.repo == except.repo && p.path == except.path))
+            .collect();
+        v.sort_by_key(|p| std::cmp::Reverse(p.seq));
+        v.into_iter()
+            .map(|p| Place {
+                repo: p.repo.clone(),
+                path: p.path.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether `fork` is an accepted head.
+    pub fn accepted(&self, fork: &str) -> bool {
+        self.accepted_heads.iter().any(|h| h.fork == fork)
+    }
+
+    /// The SHA-256 of `accepted_heads` in canonical form, as 64 hex
+    /// characters: the lineage cache's key part.
+    pub fn heads_sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut heads = self.accepted_heads.clone();
+        let _ = sort_canonical(&mut heads);
+        let bytes = serde_json::to_vec(&heads).unwrap_or_default();
+        hex_string(&Sha256::digest(bytes))
+    }
+
+    /// Mark `place` and the fork fingerprints in `forks` as touched by this
+    /// write: `seq` goes up by one and each gets it; the lowest are dropped
+    /// past the caps.
+    fn touch(&mut self, place: Option<&Place>, forks: &[String]) {
+        if place.is_none() && forks.is_empty() {
+            return;
+        }
+        self.seq = self.seq.saturating_add(1).min(MAX_NUMBER);
+        let seq = self.seq;
+        if let Some(place) = place {
+            self.places
+                .retain(|p| !(p.repo == place.repo && p.path == place.path));
+            self.places.push(PlaceRecord {
+                repo: place.repo.clone(),
+                path: place.path.clone(),
+                seq,
+            });
+        }
+        for f in forks {
+            self.accepted_heads.retain(|h| h.fork != *f);
+            self.accepted_heads.push(AcceptedHead {
+                fork: f.clone(),
+                seq,
+            });
+        }
+        cap(&mut self.places, MAX_PLACES, |p| p.seq);
+        cap(&mut self.accepted_heads, MAX_ACCEPTED_HEADS, |h| h.seq);
     }
 
     /// Whether `key` counts as removed: a removal record or a pending
@@ -248,6 +398,8 @@ impl PqTrust {
     /// when the records would not read back by the strict grammar.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut sorted = self.clone();
+        sort_canonical(&mut sorted.places)?;
+        sort_canonical(&mut sorted.accepted_heads)?;
         sort_canonical(&mut sorted.pairs)?;
         sort_canonical(&mut sorted.removed)?;
         sort_canonical(&mut sorted.pending_removals)?;
@@ -264,15 +416,25 @@ impl PqTrust {
     }
 }
 
-/// Where the vault at `vault_path` sits: the repository's common git
-/// directory and its path in the checkout, or `("", <absolute path>)`
-/// outside git.
-fn place_of(vault_path: &str) -> (String, String) {
-    pins::vault_location(vault_path).unwrap_or_else(|| {
-        (
-            String::new(),
-            absolute(vault_path).to_string_lossy().into_owned(),
-        )
+/// Keep the `max` entries of `items` with the highest `seq`, dropping the
+/// lowest first and, among equal `seq`, the first in canonical order.
+fn cap<T: Serialize>(items: &mut Vec<T>, max: usize, seq: impl Fn(&T) -> u64) {
+    if items.len() <= max {
+        return;
+    }
+    let _ = sort_canonical(items);
+    // A stable sort by seq keeps canonical order among equals, so the
+    // entries to drop are the first ones.
+    items.sort_by_key(|x| seq(x));
+    let excess = items.len() - max;
+    items.drain(..excess);
+}
+
+fn hex_string(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
     })
 }
 
@@ -335,8 +497,9 @@ struct Wire {
     v: u64,
     vault_id: String,
     kind: String,
-    repo_dir: String,
-    path: String,
+    seq: u64,
+    places: Vec<PlaceRecord>,
+    accepted_heads: Vec<AcceptedHead>,
     trusted: Vec<String>,
     ever_trusted: Vec<String>,
     grants: Vec<String>,
@@ -445,6 +608,7 @@ fn id_lists(
 }
 
 /// Read a trust file by the strict grammar. The error names the field.
+#[allow(clippy::too_many_lines)] // one check per field, in the file's order
 pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     let w: Wire = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if w.v != TRUST_FILE_VERSION {
@@ -454,8 +618,34 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     if w.kind != KIND {
         return Err(format!("kind: {:?} is not {KIND:?}", w.kind));
     }
-    text(&w.repo_dir, "repo_dir")?;
-    text(&w.path, "path")?;
+    number(w.seq, "seq")?;
+    for p in &w.places {
+        if let Some(r) = &p.repo {
+            text(r, "places.repo")?;
+        }
+        text(&p.path, "places.path")?;
+        number(p.seq, "places.seq")?;
+        if p.seq > w.seq {
+            return Err("places.seq: above the file's seq".into());
+        }
+    }
+    sorted_unique(&w.places, |p| (p.repo.clone(), p.path.clone()), "places")?;
+    if w.places.len() > MAX_PLACES {
+        return Err(format!("places: more than {MAX_PLACES} entries"));
+    }
+    for h in &w.accepted_heads {
+        hex(&h.fork, 32, "accepted_heads.fork")?;
+        number(h.seq, "accepted_heads.seq")?;
+        if h.seq > w.seq {
+            return Err("accepted_heads.seq: above the file's seq".into());
+        }
+    }
+    sorted_unique(&w.accepted_heads, |h| h.fork.clone(), "accepted_heads")?;
+    if w.accepted_heads.len() > MAX_ACCEPTED_HEADS {
+        return Err(format!(
+            "accepted_heads: more than {MAX_ACCEPTED_HEADS} entries"
+        ));
+    }
     let trusted = fp_list(w.trusted, "trusted")?;
     let ever_trusted = fp_list(w.ever_trusted, "ever_trusted")?;
     let grants = fp_list(w.grants, "grants")?;
@@ -522,8 +712,9 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         v: w.v,
         vault_id: w.vault_id,
         kind: w.kind,
-        repo_dir: w.repo_dir,
-        path: w.path,
+        seq: w.seq,
+        places: w.places,
+        accepted_heads: w.accepted_heads,
         trusted,
         ever_trusted,
         grants,
@@ -546,100 +737,143 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
 
 // ── Files on disk ──
 
-/// The pin file and the trust file of a vault path.
+/// Whether `id` names `pq-` files: only a vault id of 32 lowercase hex
+/// characters does (rule 7), so a case-insensitive file system maps no two
+/// ids to one file.
+pub fn names_files(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `pq-<id>.<ext>` in the pin directory, when there is one and `id` names
+/// files.
+fn id_file(id: &str, ext: &str) -> Option<PathBuf> {
+    names_files(id)
+        .then(pins::pin_dir)
+        .flatten()
+        .map(|d| d.join(format!("pq-{id}.{ext}")))
+}
+
+/// The trust file of vault id `id`: `pq-<id>.json` in the pin directory.
+pub fn trust_file(id: &str) -> Option<PathBuf> {
+    id_file(id, "json")
+}
+
+/// The loss witness of vault id `id`: `pq-<id>.witness`.
+pub fn witness_file(id: &str) -> Option<PathBuf> {
+    id_file(id, "witness")
+}
+
+/// The lineage cache of vault id `id`: `pq-<id>.lineage`.
+pub fn lineage_file(id: &str) -> Option<PathBuf> {
+    id_file(id, "lineage")
+}
+
+/// The files one vault path and vault id read: the pin at the path (for
+/// its marker) and the id's trust file and witness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Files {
     pin: PathBuf,
-    trust: PathBuf,
+    trust: Option<PathBuf>,
+    witness: Option<PathBuf>,
 }
 
 impl Files {
-    fn at(pin: PathBuf) -> Self {
-        let trust = trust_path(&pin);
-        Self { pin, trust }
+    fn at(pin: PathBuf, id: &str) -> Self {
+        Self {
+            pin,
+            trust: trust_file(id),
+            witness: witness_file(id),
+        }
+    }
+
+    /// The trust file's path for a message.
+    fn trust_shown(&self) -> String {
+        self.trust
+            .as_ref()
+            .map_or_else(|| "no trust file".to_string(), |p| p.display().to_string())
     }
 }
 
-/// The trust file of the pin file `pin`: `<hash>.pq.json`.
-pub fn trust_path(pin: &Path) -> PathBuf {
-    pin.with_extension("pq.json")
+/// The files of `vault_path` with vault id `id`: the pin at the path is the
+/// first pin candidate ([`pins::pin_paths`]) that exists, as a 3.x read
+/// takes it, else the first.
+fn files(vault_path: &str, id: &str) -> Option<Files> {
+    choose(&pins::pin_paths(vault_path), id)
 }
 
-/// Where the records of `vault_path` are read: the first pin candidate
-/// ([`pins::pin_paths`], as a 3.x read takes the first that exists) where
-/// the pin or the trust file exists, else the first candidate. So a vault
-/// whose records were written before `git init`, or by path from a sibling
-/// worktree, keeps them.
-fn files(vault_path: &str) -> Option<Files> {
-    choose(&pins::pin_paths(vault_path))
-}
-
-/// The first of the ordered pin `candidates` where the pin or the trust
-/// file exists, else the first. A writer chooses with the candidates its
-/// lock verified ([`Held::read_files`]).
-fn choose(candidates: &[PathBuf]) -> Option<Files> {
+/// The first of the ordered pin `candidates` that exists, else the first,
+/// with `id`'s files.
+fn choose(candidates: &[PathBuf], id: &str) -> Option<Files> {
     let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     candidates
         .iter()
-        .find(|pin| exists(pin) || exists(&trust_path(pin)))
+        .find(|pin| exists(pin))
         .or(candidates.first())
         .cloned()
-        .map(Files::at)
+        .map(|p| Files::at(p, id))
 }
 
-/// How many times [`lock`] takes the pin lock set again when the candidates
+/// How many times [`lock`] takes the lock set again when the candidates
 /// changed while it waited, before it refuses.
 const LOCK_ATTEMPTS: u32 = 16;
 
-/// The pin lock set of a 4.0 writer, with the pin candidates (in
-/// [`pins::pin_paths`] order) that it verified under the lock. The writer
-/// reads and writes only files of these candidates, chosen once from them,
-/// and never computes the candidates again: a `git init` after the check
-/// must not move its target to a pin it does not hold.
+/// The 4.0 lock set of a writer, with the pin candidates (in
+/// [`pins::pin_paths`] order) that it verified under the lock. The trust
+/// file and the witness are fixed by the vault id; the candidates only name
+/// the pins whose marker the writer reads and writes, chosen once from them.
 struct Held {
     _locks: Vec<pins::PinLock>,
     candidates: Vec<PathBuf>,
+    id: String,
 }
 
 impl Held {
-    /// The files the writer reads: [`choose`] over the verified candidates.
+    /// The files the writer reads: the pin at the path among the verified
+    /// candidates, and the id's files.
     fn read_files(&self) -> Files {
-        choose(&self.candidates).expect("lock() verified a non-empty set")
+        choose(&self.candidates, &self.id).expect("lock() verified a non-empty set")
     }
 
-    /// The files the writer writes: the first verified candidate. A later
-    /// read finds them there first.
+    /// The files the writer writes: the first verified candidate's pin, and
+    /// the id's files.
     fn write_files(&self) -> Files {
-        Files::at(self.candidates[0].clone())
+        Files::at(self.candidates[0].clone(), &self.id)
     }
 }
 
-/// The pin locks of a 4.0 writer for `vault_path`: the lock of every pin
-/// candidate ([`pins::pin_paths`]: the repository identity, the vault's real
-/// and lexical paths, and each sibling worktree's real path), taken together
-/// in sorted order ([`pins::lock_all`]).
+/// The path whose lock file is the vault id lock: `pq-<id>.lock` is
+/// `pq-<id>.json` with the lock extension ([`pins::lock_all`]).
+fn id_lock_pin(id: &str) -> Option<PathBuf> {
+    trust_file(id)
+}
+
+/// The 4.0 lock set of a writer for `vault_path` with vault id `id`
+/// (SPEC.md, Publication and locks): the vault id lock `pq-<id>.lock` and
+/// the lock of every pin candidate ([`pins::pin_paths`]: the repository
+/// identity, the vault's real and lexical paths, and each sibling
+/// worktree's real path), taken together in sorted order
+/// ([`pins::lock_all`]).
 ///
-/// Every file a writer reads or writes is one of the candidates it computes
-/// under the lock, so the writer must hold all of them. The candidates can
-/// change while it waits: a `git init` adds the repository identity, and a
-/// `git worktree add` a sibling. When the set computed under the lock is not
-/// within the set it holds (or empty), the writer releases its locks, waits
-/// as a publish does ([`pins::backoff`]) and starts again, at most
-/// [`LOCK_ATTEMPTS`] times. The verified candidates come back with the
-/// locks ([`Held`]), and the writer chooses its read and write files from
-/// them once.
-/// So any two writers that write one trust file hold its lock, in every git
-/// layout: also in a repository made with `git init --separate-git-dir`,
-/// whose linked worktrees cannot name the main checkout, and with `git
-/// worktree add --relative-paths`. `files` names the pin directory in a
-/// refusal.
-fn lock(vault_path: &str, files: &Files) -> Result<Held, String> {
+/// Every writer of one vault id holds the same id lock, in every checkout,
+/// clone, worktree and git layout, so their writes of the trust file run one
+/// after the other; writers of different ids never wait on each other's id
+/// lock. The candidates only name the pins whose marker the writer writes.
+/// They can change while it waits: a `git init` adds the repository
+/// identity, and a `git worktree add` a sibling. When the set computed under
+/// the lock is not within the set it holds (or empty), the writer releases
+/// its locks, waits as a publish does ([`pins::backoff`]) and starts again,
+/// at most [`LOCK_ATTEMPTS`] times. The verified candidates come back with
+/// the locks ([`Held`]). `files` names the pin directory in a refusal.
+fn lock(vault_path: &str, id: &str, files: &Files) -> Result<Held, String> {
+    let id_pin = id_lock_pin(id)
+        .ok_or_else(|| format!("internal error: vault id {id} names no post-quantum trust file"))?;
     pause("MURK_TEST_PAUSE_BEFORE_LOCK");
     for attempt in 1..=LOCK_ATTEMPTS {
         if attempt > 1 {
             pins::backoff(attempt);
         }
         let mut held = pins::pin_paths(vault_path);
+        held.push(id_pin.clone());
         held.sort();
         held.dedup();
         note_lock_attempt();
@@ -655,6 +889,7 @@ fn lock(vault_path: &str, files: &Files) -> Result<Held, String> {
             return Ok(Held {
                 _locks: locks,
                 candidates,
+                id: id.to_string(),
             });
         }
         drop(locks);
@@ -805,7 +1040,17 @@ enum FileState {
     Valid(Box<PqTrust>),
 }
 
-/// What this machine's files hold for one vault path.
+/// The state of a loss witness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WitnessState {
+    Missing,
+    /// It exists and does not read by the grammar.
+    Unreadable(String),
+    /// It reads, and names this vault id.
+    Valid(String),
+}
+
+/// What this machine's files hold for one vault path and vault id.
 #[derive(Debug, Clone)]
 struct Observed {
     files: Files,
@@ -813,6 +1058,7 @@ struct Observed {
     pin_bytes: Option<Vec<u8>>,
     file: FileState,
     file_bytes: Option<Vec<u8>>,
+    witness: WitnessState,
 }
 
 fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -824,15 +1070,15 @@ fn is_marker(pin: &TrustPin) -> bool {
     pin.ever_trusted.iter().any(|k| k.starts_with("SHA256:"))
 }
 
-fn observe_files(files: Files) -> Result<Observed, String> {
-    let pin_bytes = read_opt(&files.pin)?;
+fn read_pin(path: &Path) -> Result<(Option<Vec<u8>>, Option<PinView>), String> {
+    let pin_bytes = read_opt(path)?;
     let pin = match &pin_bytes {
         None => None,
         Some(bytes) => {
             let pin: TrustPin = serde_json::from_slice(bytes).map_err(|e| {
                 format!(
                     "trust pin {} is corrupt ({e}) — delete it and run `murk trust`",
-                    files.pin.display()
+                    path.display()
                 )
             })?;
             Some(PinView {
@@ -841,14 +1087,32 @@ fn observe_files(files: Files) -> Result<Observed, String> {
             })
         }
     };
-    let (file_bytes, file) = read_trust(&files.trust);
-    Ok(Observed {
+    Ok((pin_bytes, pin))
+}
+
+fn observe_files(files: Files) -> Result<Observed, String> {
+    let (pin_bytes, pin) = read_pin(&files.pin)?;
+    Ok(observe_id(files, pin, pin_bytes))
+}
+
+/// The id's own files, with the pin already read.
+fn observe_id(files: Files, pin: Option<PinView>, pin_bytes: Option<Vec<u8>>) -> Observed {
+    let (file_bytes, file) = files
+        .trust
+        .as_deref()
+        .map_or((None, FileState::Missing), read_trust);
+    let witness = files
+        .witness
+        .as_deref()
+        .map_or(WitnessState::Missing, read_witness);
+    Observed {
         files,
         pin,
         pin_bytes,
         file,
         file_bytes,
-    })
+        witness,
+    }
 }
 
 /// The trust file at `path`, as bytes and state. A file that exists but
@@ -868,8 +1132,48 @@ fn read_trust(path: &Path) -> (Option<Vec<u8>>, FileState) {
     }
 }
 
-fn observe(vault_path: &str) -> Result<Option<Observed>, String> {
-    files(vault_path).map(observe_files).transpose()
+/// The loss witness, `{ "v": 1, "vault_id": "<32 hex>" }`, read by the
+/// strict grammar.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Witness {
+    v: u64,
+    vault_id: String,
+}
+
+/// Read a loss witness by the strict grammar: its vault id.
+pub fn parse_witness(bytes: &[u8]) -> Result<String, String> {
+    let w: Witness = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if w.v != TRUST_FILE_VERSION {
+        return Err(format!("v: {} is not {TRUST_FILE_VERSION}", w.v));
+    }
+    hex(&w.vault_id, 32, "vault_id")?;
+    Ok(w.vault_id)
+}
+
+fn witness_bytes(id: &str) -> Result<Vec<u8>, String> {
+    let mut b = serde_json::to_vec_pretty(&Witness {
+        v: TRUST_FILE_VERSION,
+        vault_id: id.to_string(),
+    })
+    .map_err(|e| format!("internal error: witness: {e}"))?;
+    b.push(b'\n');
+    Ok(b)
+}
+
+fn read_witness(path: &Path) -> WitnessState {
+    match read_opt(path) {
+        Ok(None) => WitnessState::Missing,
+        Ok(Some(bytes)) => match parse_witness(&bytes) {
+            Ok(id) => WitnessState::Valid(id),
+            Err(e) => WitnessState::Unreadable(e),
+        },
+        Err(e) => WitnessState::Unreadable(e),
+    }
+}
+
+fn observe(vault_path: &str, id: &str) -> Result<Option<Observed>, String> {
+    files(vault_path, id).map(observe_files).transpose()
 }
 
 /// The vault kind this machine's records give for an id.
@@ -882,10 +1186,15 @@ pub enum Kind {
 }
 
 impl Observed {
-    /// The kind the readable records give `id` (rule 6, Order of checks): a
-    /// trust file that names it, else the pin's marker, else a pin that
-    /// names it without one.
+    /// The kind the evidence gives `id` (rule 6, Order of checks): 4.0
+    /// evidence (its witness, its trust file when that parses and names the
+    /// id, or a pin at the path with the marker for it) before a pin that
+    /// names it without the marker. A file that does not parse or names
+    /// another id is not evidence of kind.
     fn kind_of(&self, id: &str) -> Option<Kind> {
+        if self.witness == WitnessState::Valid(id.to_string()) {
+            return Some(Kind::Pq);
+        }
         if let FileState::Valid(t) = &self.file
             && t.vault_id == id
         {
@@ -924,10 +1233,9 @@ pub fn other_kind_message(vault_path: &str, id: &str, pin: &Path) -> String {
 }
 
 /// Rule 7: the loss message.
-pub fn loss_message(vault_path: &str, trust_file: &Path, why: &str) -> String {
+pub fn loss_message(vault_id: &str, trust_file: &str, why: &str) -> String {
     format!(
-        "this machine's post-quantum trust records for {vault_path} ({}) are missing or cannot be read: {why}. Nothing was changed. Review the vault and run `murk trust`, which trusts it again from scratch: the removals, confirmations and marks this machine recorded are gone",
-        trust_file.display()
+        "this machine's post-quantum trust records for vault {vault_id} ({trust_file}) are missing or cannot be read: {why}. Nothing was changed. Review the vault and run `murk trust`, which trusts it again from scratch: the removals, confirmations and marks this machine recorded are gone, at every place of this vault"
     )
 }
 
@@ -1025,7 +1333,7 @@ fn other_vault_files(vault_path: &str) -> Vec<(String, PathBuf, bool, String)> {
 /// trust file names it, or its pin carries the marker for it. Unreadable
 /// files say nothing here; the loss rule judges them at that path.
 fn records_say_pq(vault_path: &str, id: &str) -> bool {
-    observe(vault_path)
+    observe(vault_path, id)
         .ok()
         .flatten()
         .is_some_and(|o| o.kind_of(id) == Some(Kind::Pq))
@@ -1069,18 +1377,18 @@ pub fn shares_identity_refused(vault_path: &str, other: &str) -> bool {
 
 /// The trust records for the 4.0 vault `vault_id` at `vault_path`.
 ///
-/// `Ok(None)`: a fresh machine (no trust file for the id, no marker), or no
-/// home directory. `Ok(Some(_))`: the records, pending removals counted by
-/// [`PqTrust::is_removed`]. `Err`: the refusal, checked in this order: a
-/// vault id collision (rule 6), the kind (rule 6), the loss rule (rule 7).
-/// A corrupt pin gives the 3.0 pin error. Reads take no lock and write
-/// nothing. A grant load and `murk verify --signature-only` must not call
-/// this: they read no trust records.
+/// `Ok(None)`: a fresh machine for the id (no witness, no trust file, no
+/// pin with the marker at the path), or no home directory. `Ok(Some(_))`:
+/// the records, pending removals counted by [`PqTrust::is_removed`]. `Err`:
+/// the refusal, checked in this order: a vault id collision (rule 6), the
+/// kind (rule 6), the loss rule (rule 7). A corrupt pin gives the 3.0 pin
+/// error. Reads take no lock and write nothing. A grant load and `murk
+/// verify --signature-only` must not call this: they read no trust records.
 pub fn read(vault_path: &str, vault_id: &str) -> Result<Option<PqTrust>, String> {
     if let Some(refusal) = collision(vault_path, vault_id, true) {
         return Err(refusal);
     }
-    let Some(o) = observe(vault_path)? else {
+    let Some(o) = observe(vault_path, vault_id)? else {
         return Ok(None);
     };
     judge_pq(vault_path, vault_id, &o)
@@ -1090,11 +1398,18 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
     }
-    let loss = |why: String| Err(loss_message(vault_path, &o.files.trust, &why));
+    let loss = |why: String| Err(loss_message(vault_id, &o.files.trust_shown(), &why));
     match &o.file {
         FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
         FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
         FileState::Unreadable { error } => loss(error.clone()),
+        FileState::Missing if o.witness != WitnessState::Missing => loss(format!(
+            "the file is missing, while the loss witness {} records that this machine holds them",
+            o.files
+                .witness
+                .as_ref()
+                .map_or_else(String::new, |p| p.display().to_string())
+        )),
         FileState::Missing if o.marker_for(vault_id) => {
             loss("the file is missing, while the pin marks this vault as post-quantum".into())
         }
@@ -1103,35 +1418,29 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
 }
 
 /// What a 2.x or 3.x vault at `vault_path` with id `vault_id` meets from the
-/// 4.0 records: a collision with a 4.0 side (rule 6), a downgrade refusal
-/// when the records name the id as 4.0 (rule 6), the loss message for a
-/// trust file that does not parse, and a warning (printed here) for a trust
-/// file of another vault id, which is then ignored.
+/// 4.0 files (rule 7, A 3.x vault and a trust file): a collision with a 4.0
+/// side (rule 6), and a downgrade refusal when there is 4.0 evidence for the
+/// id (rule 6). A trust file or a witness for its id that does not parse or
+/// names another id is ignored with a warning naming it. No 4.0 file is
+/// read for a trust fact, moved or removed.
 pub fn check_legacy(vault_path: &str, vault_id: &str) -> Result<(), String> {
     if let Some(refusal) = collision(vault_path, vault_id, false) {
         return Err(refusal);
     }
-    let Some(o) = observe_tolerant(vault_path) else {
+    let Some(o) = observe_tolerant(vault_path, vault_id) else {
         return Ok(());
     };
     judge_legacy(vault_path, vault_id, &o)
 }
 
 /// [`observe`] for the 3.x path, where a corrupt pin is the 3.0 code's to
-/// report: it reads the trust file alone then.
-fn observe_tolerant(vault_path: &str) -> Option<Observed> {
-    let files = files(vault_path)?;
+/// report: it reads the id's files alone then.
+fn observe_tolerant(vault_path: &str, id: &str) -> Option<Observed> {
+    let files = files(vault_path, id)?;
     if let Ok(o) = observe_files(files.clone()) {
         return Some(o);
     }
-    let (file_bytes, file) = read_trust(&files.trust);
-    Some(Observed {
-        file,
-        files,
-        pin: None,
-        pin_bytes: None,
-        file_bytes,
-    })
+    Some(observe_id(files, None, None))
 }
 
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
@@ -1139,24 +1448,40 @@ fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), St
         return Err(downgrade_message(vault_path, vault_id));
     }
     match &o.file {
-        FileState::Unreadable { error } => Err(loss_message(vault_path, &o.files.trust, error)),
-        FileState::Valid(t) => {
-            warn_ignored(vault_path, &o.files.trust, &t.vault_id);
-            Ok(())
+        FileState::Unreadable { error } => {
+            warn_ignored(vault_path, o.files.trust.as_deref(), error);
         }
-        FileState::Missing => Ok(()),
+        FileState::Valid(t) => warn_ignored(
+            vault_path,
+            o.files.trust.as_deref(),
+            &format!("it records vault id {}", t.vault_id),
+        ),
+        FileState::Missing => {}
     }
+    match &o.witness {
+        WitnessState::Unreadable(e) => warn_ignored(vault_path, o.files.witness.as_deref(), e),
+        WitnessState::Valid(other) if other != vault_id => warn_ignored(
+            vault_path,
+            o.files.witness.as_deref(),
+            &format!("it records vault id {other}"),
+        ),
+        _ => {}
+    }
+    Ok(())
 }
 
-fn warn_ignored(vault_path: &str, trust_file: &Path, other_id: &str) {
+fn warn_ignored(vault_path: &str, file: Option<&Path>, why: &str) {
     static WARNED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+    let Some(file) = file else {
+        return;
+    };
     if WARNED
         .lock()
-        .map_or(true, |mut w| w.insert(trust_file.to_path_buf()))
+        .map_or(true, |mut w| w.insert(file.to_path_buf()))
     {
         eprintln!(
-            "warn the post-quantum trust file {} records vault id {other_id}, not the id of {vault_path}. murk ignores it for this 3.x vault",
-            trust_file.display()
+            "warn murk ignores the post-quantum file {} for the 3.x vault {vault_path}: {why}",
+            file.display()
         );
     }
 }
@@ -1173,13 +1498,13 @@ pub fn write_guard(vault_path: &str) -> Result<(), String> {
             "Unset MURK_NO_SIGNER_PIN",
         ));
     }
-    let Some(f) = files(vault_path) else {
+    let Some(pin) = pins::pin_path(vault_path) else {
         return Err(write_refused(
             "there is no usable home directory for its trust records, or git tracks a file in the trust pin directory",
             "Set HOME to a writable absolute directory outside any repository",
         ));
     };
-    let dir = f.pin.parent().unwrap_or(Path::new("."));
+    let dir = pin.parent().unwrap_or(Path::new("."));
     let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(dir);
     if !pins::dir_writable(existing) {
         return Err(write_refused(
@@ -1190,7 +1515,7 @@ pub fn write_guard(vault_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The records of one [`update`], under the pin lock. Derefs to the
+/// The records of one [`update`], under the lock set. Derefs to the
 /// records; [`Txn::write`] replaces the trust file with them mid-way (rule
 /// 12's pending removal before the vault rename).
 pub struct Txn {
@@ -1198,6 +1523,23 @@ pub struct Txn {
     fresh: bool,
     trust: PathBuf,
     on_disk: Option<Vec<u8>>,
+    /// The witness to write before the first write of the trust file, when
+    /// it is missing (or, in a recovery, unreadable).
+    witness: Option<PathBuf>,
+    /// The place this write may list: only from a [`places::Cleared`]
+    /// proof ([`At`]).
+    listing: Option<Place>,
+}
+
+impl Txn {
+    /// List the place this write may list (none for [`At::Unlisted`]) and
+    /// mark `forks` as accepted now, for a write `f` makes itself before
+    /// the update's own (`murk init --pq --from-copy`'s trust file before
+    /// its rename).
+    pub fn touch_now(&mut self, forks: &[String]) {
+        let place = self.listing.clone();
+        self.records.touch(place.as_ref(), forks);
+    }
 }
 
 impl std::ops::Deref for Txn {
@@ -1223,9 +1565,18 @@ impl Txn {
     /// Replace the trust file with the records as they are now, one atomic
     /// replace with the stop points `<point>.tmp-written` and
     /// `<point>.renamed`, then the stop point `<point>` itself. Writes
-    /// nothing when the file already holds these bytes.
+    /// nothing when the file already holds these bytes. The first write
+    /// writes the witness first when it is missing (rule 7, The loss
+    /// witness), durable before the trust file, with the stop point
+    /// `witness` in a first trust.
     pub fn write(&mut self, point: &str) -> Result<(), String> {
         let bytes = self.records.to_bytes()?;
+        if let Some(w) = self.witness.take() {
+            atomic_replace(&w, &witness_bytes(&self.records.vault_id)?, "witness")?;
+            if self.fresh {
+                stop_after("witness");
+            }
+        }
         if self.on_disk.as_deref() != Some(bytes.as_slice()) {
             atomic_replace(&self.trust, &bytes, point)?;
             self.on_disk = Some(bytes);
@@ -1244,11 +1595,11 @@ pub enum UpdateError {
     Refused(String),
     /// The records could not be locked, so nothing was read or judged
     /// under the lock: no usable home, a read-only pin directory,
-    /// `MURK_NO_SIGNER_PIN`, a pin lock that could not be taken, or
+    /// `MURK_NO_SIGNER_PIN`, a lock that could not be taken, or
     /// candidates that moved at every attempt.
     Unlocked(String),
     /// The records were read and judged under the lock, but writing the
-    /// trust file or the pin failed.
+    /// trust file, the witness or the pin failed.
     Unwritten(String),
 }
 
@@ -1275,26 +1626,43 @@ impl From<UpdateError> for String {
     }
 }
 
+/// The fork fingerprints a write marked: the overall head and each branch
+/// head that `after` holds and `before` did not.
+fn new_heads(before: &PqTrust, after: &PqTrust) -> Vec<String> {
+    let mut out = Vec::new();
+    if after.head != before.head && after.head != NO_HEAD {
+        out.push(after.head.clone());
+    }
+    for (b, h) in &after.branch_heads {
+        if before.branch_heads.get(b) != Some(h) && h != NO_HEAD && !out.contains(h) {
+            out.push(h.clone());
+        }
+    }
+    out
+}
+
 /// Change the trust records of the 4.0 vault `vault_id` at `vault_path`.
 ///
 /// Refuses before anything is written with no home directory, a read-only
-/// pin directory or `MURK_NO_SIGNER_PIN` ([`write_guard`]). Takes the pin
-/// lock, reads the files again under it (the refusals of [`read`] apply,
-/// so a lost file stays refused: its way out is [`recover`]), commits any
-/// pending removal left by an earlier save, and hands `f` the records (or
-/// fresh ones, [`Txn::is_fresh`]). When `f` succeeds, the trust file is
-/// replaced at `point` (see [`Txn::write`]), and then the pin marker is
-/// written when it changed; a save (`point` `pq-json`) stops at `pin` after
-/// it. When `f` fails, nothing more is written. `f` runs under the pin lock:
-/// it must not take a lock (see [`pins::LOCK_ORDER`]). The error says
-/// whether the records refused ([`UpdateError::Refused`], `f`'s own error
-/// included), could not be locked and so were not judged
-/// ([`UpdateError::Unlocked`]), or were judged but not written
-/// ([`UpdateError::Unwritten`]).
+/// pin directory or `MURK_NO_SIGNER_PIN` ([`write_guard`]). Takes the 4.0
+/// lock set, reads the files again under it (the refusals of [`read`]
+/// apply, so a lost file stays refused: its way out is [`recover`]),
+/// commits any pending removal left by an earlier save, and hands `f` the
+/// records (or fresh ones, [`Txn::is_fresh`]). When `f` succeeds, the place
+/// of `vault_path` and every mark `f` set are touched ([`PqTrust::touch`]),
+/// the trust file is replaced at `point` (see [`Txn::write`]; the witness
+/// first when it is missing), and then the pin marker is written when it
+/// changed; a save (`point` `pq-json`) stops at `pin` after it. When `f`
+/// fails, nothing more is written. `f` runs under the lock set: it must not
+/// take a lock (see [`pins::LOCK_ORDER`]). The error says whether the
+/// records refused ([`UpdateError::Refused`], `f`'s own error included),
+/// could not be locked and so were not judged ([`UpdateError::Unlocked`]),
+/// or were judged but not written ([`UpdateError::Unwritten`]).
 pub fn update<T>(
     vault_path: &str,
     vault_id: &str,
     point: &str,
+    at: At<'_>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked};
@@ -1302,46 +1670,84 @@ pub fn update<T>(
     if let Some(refusal) = collision(vault_path, vault_id, true) {
         return Err(Refused(refusal));
     }
-    let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let files = files(vault_path).ok_or_else(|| {
+    let files = files(vault_path, vault_id).ok_or_else(|| {
         Unlocked(write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         ))
     })?;
-    let out = update_locked(vault_path, vault_id, point, &files, fresh_records, f);
+    let place = at.place(vault_path, vault_id).map_err(Refused)?;
+    let out = update_locked(vault_path, vault_id, point, &files, place, f);
     pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
     out
 }
 
-/// [`update`] from the pin lock on: the read file and the write target come
-/// only from the candidates [`lock`] verified and holds. The lock is
+/// [`update`] from the lock set on: the pin it reads and writes comes only
+/// from the candidates [`lock`] verified and holds. The lock set is
 /// released on return.
+/// Whether a trust-file write lists its place (rule 7, First use at a
+/// place): only with the proof [`places::Cleared`] that the place may be
+/// listed; [`At::Unlisted`] writes leave `places` as they are (`murk trust
+/// --unverify`, which the place decision does not cover).
+#[derive(Debug, Clone, Copy)]
+pub enum At<'a> {
+    Listing(&'a places::Cleared),
+    Unlisted,
+}
+
+impl<'a> At<'a> {
+    /// The place to list, with whether only a fresh write lists it; the
+    /// proof must be for this path and id.
+    fn place(self, vault_path: &str, vault_id: &str) -> Result<Option<(&'a Place, bool)>, String> {
+        match self {
+            At::Unlisted => Ok(None),
+            At::Listing(c) if c.vault_id() == vault_id && *c.place() == Place::of(vault_path) => {
+                Ok(Some((c.place(), c.fresh_only())))
+            }
+            At::Listing(_) => Err(format!(
+                "internal error: the place proof is not for {vault_path} and vault id {vault_id}"
+            )),
+        }
+    }
+}
+
 fn update_locked<T>(
     vault_path: &str,
     vault_id: &str,
     point: &str,
     files: &Files,
-    fresh_records: PqTrust,
+    place: Option<(&Place, bool)>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked, Unwritten};
-    let held = lock(vault_path, files).map_err(Unlocked)?;
+    let held = lock(vault_path, vault_id, files).map_err(Unlocked)?;
     let o = observe_files(held.read_files()).map_err(Refused)?;
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
-    let mut records = current.unwrap_or(fresh_records);
+    let mut records = current.unwrap_or_else(|| PqTrust::fresh(vault_id));
     records.commit_pending();
     let target = held.write_files();
+    let before = records.clone();
+    let listed = place.and_then(|(p, fresh_only)| (!fresh_only || fresh).then_some(p));
     let mut txn = Txn {
         records,
         fresh,
-        trust: target.trust.clone(),
-        on_disk: (target == o.files).then(|| o.file_bytes.clone()).flatten(),
+        trust: target.trust.clone().ok_or_else(|| {
+            Unlocked(format!(
+                "internal error: vault id {vault_id} names no post-quantum trust file"
+            ))
+        })?,
+        on_disk: o.file_bytes.clone(),
+        witness: (o.witness == WitnessState::Missing)
+            .then(|| target.witness.clone())
+            .flatten(),
+        listing: listed.cloned(),
     };
     let out = f(&mut txn).map_err(Refused)?;
+    let heads = new_heads(&before, &txn.records);
+    txn.records.touch(listed, &heads);
     txn.write(point).map_err(Unwritten)?;
-    finish_marker(&o, &target, &txn.records, point).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -1358,15 +1764,11 @@ fn lock_refusal(files: &Files, e: pins::LockError) -> String {
 }
 
 /// Write the pin marker for `records` at `target` when the pin there does
-/// not hold it, then the stop point `pin` for a save.
-fn finish_marker(
-    o: &Observed,
-    target: &Files,
-    records: &PqTrust,
-    point: &str,
-) -> Result<(), String> {
+/// not hold it, then the stop point `pin` (a save's step 4, a copy's last
+/// write).
+fn finish_marker(o: &Observed, target: &Files, records: &PqTrust) -> Result<(), String> {
     let marker = marker_bytes(records)?;
-    let held = if *target == o.files {
+    let held = if target.pin == o.files.pin {
         o.pin_bytes.clone()
     } else {
         read_opt(&target.pin)?
@@ -1387,9 +1789,7 @@ fn finish_marker(
         pins::write_pin_file(&target.pin, &marker)
             .map_err(|e| format!("cannot write trust pin {}: {e}", target.pin.display()))?;
     }
-    if point == "pq-json" {
-        stop_after("pin");
-    }
+    stop_after("pin");
     Ok(())
 }
 
@@ -1414,31 +1814,33 @@ fn marker_bytes(records: &PqTrust) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Rule 7's recovery for the 4.0 vault `vault_id` at `vault_path`: `murk
-/// trust` reviewed the vault as on a fresh machine. Under the pin lock, an
-/// unreadable trust file, or one naming another id, is first kept at
-/// `<hash>.pq.json.bad-<unix time>` (or `…-<n>`, the smallest `n` from 1
-/// that names no file; never overwriting), and the directory fsynced (stop
-/// point `recovery-kept`). Then `f` builds the records from fresh ones, and
-/// they are written at the point `trust`, with the marker. Nothing is read
-/// from the old file. Refused when the records are readable for the id (use
-/// [`update`]) and when rule 6 gives the id as 3.x.
+/// trust` reviewed the vault as on a fresh machine, at any place of the id.
+/// Under the lock set, an unreadable trust file, or one naming another id,
+/// is first kept at `pq-<id>.json.bad-<unix time>` (or `…-<n>`, the
+/// smallest `n` from 1 that names no file; never overwriting), and the
+/// directory fsynced (stop point `recovery-kept`). Then `f` builds the
+/// records from fresh ones, and they are written at the point `trust`, the
+/// witness first when it is missing or unreadable, then the marker. Nothing
+/// is read from the old file. Refused when the records are readable for
+/// the id (use [`update`]) and when rule 6 gives the id as 3.x.
 pub fn recover(
     vault_path: &str,
     vault_id: &str,
+    at: At<'_>,
     f: impl FnOnce(&mut Txn) -> Result<(), String>,
 ) -> Result<(), String> {
     write_guard(vault_path)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
         return Err(refusal);
     }
-    let fresh_records = PqTrust::fresh(vault_id, vault_path);
-    let files = files(vault_path).ok_or_else(|| {
+    let files = files(vault_path, vault_id).ok_or_else(|| {
         write_refused(
             "there is no usable home directory",
             "Set HOME to a writable absolute directory",
         )
     })?;
-    let held = lock(vault_path, &files)?;
+    let place = at.place(vault_path, vault_id)?;
+    let held = lock(vault_path, vault_id, &files)?;
     let o = observe_files(held.read_files())?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
@@ -1450,9 +1852,14 @@ pub fn recover(
             "internal error: the post-quantum trust records for {vault_path} are readable, so there is nothing to recover"
         ));
     }
+    let trust = o
+        .files
+        .trust
+        .clone()
+        .ok_or_else(|| format!("internal error: vault id {vault_id} names no trust file"))?;
     match (&o.file_bytes, &o.file) {
         (Some(bytes), _) => {
-            keep_bad(&o.files.trust, bytes)?;
+            keep_bad(&trust, bytes)?;
             stop_after("recovery-kept");
         }
         // It exists but its bytes cannot be read (no permission, a
@@ -1460,66 +1867,38 @@ pub fn recover(
         (None, FileState::Unreadable { error }) => {
             return Err(format!(
                 "the post-quantum trust file {} cannot be read ({error}), so murk cannot keep its bytes before it writes a new one. Nothing was changed. Make the file readable, or move it out of the way yourself, then run `murk trust` again",
-                o.files.trust.display()
+                trust.display()
             ));
         }
         (None, _) => {}
     }
     let target = held.write_files();
     let mut txn = Txn {
-        records: fresh_records,
+        records: PqTrust::fresh(vault_id),
         fresh: true,
-        trust: target.trust.clone(),
+        trust,
         on_disk: None,
+        witness: (o.witness != WitnessState::Valid(vault_id.to_string()))
+            .then(|| target.witness.clone())
+            .flatten(),
+        listing: place.map(|(p, _)| p.clone()),
     };
     f(&mut txn)?;
+    let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);
+    txn.records.touch(place.map(|(p, _)| p), &heads);
     txn.write("trust")?;
-    finish_marker(&o, &target, &txn.records, "trust")
+    finish_marker(&o, &target, &txn.records)
 }
 
-/// Whether the trust records of the vault at `vault_path` are in the loss
-/// state for `vault_id` (what [`recover`] is for).
+/// Whether the trust records of the vault id `vault_id` at `vault_path` are
+/// in the loss state (what [`recover`] is for).
 pub fn is_lost(vault_path: &str, vault_id: &str) -> bool {
-    observe(vault_path).ok().flatten().is_some_and(|o| {
-        o.kind_of(vault_id) != Some(Kind::Legacy) && judge_pq(vault_path, vault_id, &o).is_err()
-    })
-}
-
-/// For `murk trust` on the 3.x vault `vault_id` at `vault_path` (rule 7, A
-/// 3.x vault and a trust file): a trust file there that does not parse is
-/// kept at `.bad-…` and removed, under the pin lock, so the 3.x records can
-/// be written. Refused when the records name the id as 4.0 (rule 6). A
-/// valid trust file of another id is left alone.
-pub fn discard_for_legacy(vault_path: &str, vault_id: &str) -> Result<(), String> {
-    let Some(o) = observe_tolerant(vault_path) else {
-        return Ok(());
-    };
-    if o.kind_of(vault_id) == Some(Kind::Pq) {
-        return Err(downgrade_message(vault_path, vault_id));
-    }
-    if !matches!(o.file, FileState::Unreadable { .. }) {
-        return Ok(());
-    }
-    if let Some(refusal) = collision(vault_path, vault_id, false) {
-        return Err(refusal);
-    }
-    write_guard(vault_path)?;
-    let held = lock(vault_path, &o.files)?;
-    let o = Observed {
-        files: held.read_files(),
-        ..o
-    };
-    let Some(bytes) = read_opt(&o.files.trust)? else {
-        return Ok(());
-    };
-    if parse(&bytes).is_ok() {
-        return Ok(());
-    }
-    keep_bad(&o.files.trust, &bytes)?;
-    stop_after("recovery-kept");
-    std::fs::remove_file(&o.files.trust)
-        .map_err(|e| format!("cannot remove {}: {e}", o.files.trust.display()))?;
-    fsync_dir(&o.files.trust)
+    observe(vault_path, vault_id)
+        .ok()
+        .flatten()
+        .is_some_and(|o| {
+            o.kind_of(vault_id) != Some(Kind::Legacy) && judge_pq(vault_path, vault_id, &o).is_err()
+        })
 }
 
 /// Keep `bytes`, the trust file at `trust`, at `<trust>.bad-<unix time>`,
@@ -1622,6 +2001,111 @@ fn fsync_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// ── The lineage cache ──
+
+/// One definitive lineage failure (SPEC.md, Encodings, The lineage cache):
+/// the place, HEAD's commit, the working file's SHA-256 and the SHA-256 of
+/// `accepted_heads` in canonical form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineageKey {
+    pub repo: String,
+    pub path: String,
+    pub head: String,
+    pub file_sha256: String,
+    pub heads_sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineageCache {
+    v: u64,
+    vault_id: String,
+    failed: Vec<LineageKey>,
+}
+
+/// The most failures the cache keeps, and its largest size.
+const LINEAGE_ENTRIES: usize = 64;
+const LINEAGE_BYTES: u64 = 64 * 1024;
+
+/// The failures in the lineage cache of `id`, oldest first. A cache that is
+/// missing, does not read by the grammar, or names another id counts as
+/// empty: it holds no trust fact, and can only make the check fail.
+fn lineage_cache(id: &str) -> Vec<LineageKey> {
+    let Some(path) = lineage_file(id) else {
+        return Vec::new();
+    };
+    let Ok(Some(bytes)) = read_regular(&path, LINEAGE_BYTES) else {
+        return Vec::new();
+    };
+    let Ok(c) = serde_json::from_slice::<LineageCache>(&bytes) else {
+        return Vec::new();
+    };
+    let valid = c.v == TRUST_FILE_VERSION
+        && c.vault_id == id
+        && c.failed.len() <= LINEAGE_ENTRIES
+        && c.failed.iter().enumerate().all(|(i, k)| {
+            !c.failed[..i].contains(k)
+                && text(&k.repo, "repo").is_ok()
+                && text(&k.path, "path").is_ok()
+                && hex(&k.file_sha256, 64, "").is_ok()
+                && hex(&k.heads_sha256, 64, "").is_ok()
+                && k.head.len() >= 40
+                && k.head
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+    if valid { c.failed } else { Vec::new() }
+}
+
+/// Whether the lineage cache of `id` holds the failure `key`.
+pub fn lineage_failed(id: &str, key: &LineageKey) -> bool {
+    lineage_cache(id).contains(key)
+}
+
+/// Record the definitive lineage failure `key` for `id`, by atomic replace
+/// without the lock set, only where the trust file could be written. A key
+/// already there moves to the newest position; the oldest are dropped past
+/// 64 entries and until the file fits in 64 KiB. A failed write is a
+/// warning, never a refusal.
+pub fn cache_lineage_failure(vault_path: &str, id: &str, key: LineageKey) {
+    if write_guard(vault_path).is_err() {
+        return;
+    }
+    let Some(path) = lineage_file(id) else {
+        return;
+    };
+    let mut failed = lineage_cache(id);
+    failed.retain(|k| *k != key);
+    failed.push(key);
+    let excess = failed.len().saturating_sub(LINEAGE_ENTRIES);
+    failed.drain(..excess);
+    let bytes = loop {
+        let Ok(mut b) = serde_json::to_vec_pretty(&LineageCache {
+            v: TRUST_FILE_VERSION,
+            vault_id: id.to_string(),
+            failed: failed.clone(),
+        }) else {
+            return;
+        };
+        b.push(b'\n');
+        if b.len() as u64 <= LINEAGE_BYTES || failed.is_empty() {
+            break b;
+        }
+        failed.remove(0);
+    };
+    if let Some(dir) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| atomic_replace(&path, &bytes, "lineage"))
+    {
+        eprintln!(
+            "warn could not write the lineage cache {}: {e}",
+            path.display()
+        );
+    }
+}
+
 // ── The stop hook ──
 
 /// Every stop point (SPEC.md, Test hook for interrupted saves).
@@ -1633,6 +2117,7 @@ pub fn stop_points() -> Vec<String> {
         "pq-json",
         "pin",
         "recovery-kept",
+        "witness",
     ]
     .iter()
     .map(ToString::to_string)
@@ -1646,6 +2131,7 @@ pub fn stop_points() -> Vec<String> {
         "unverify",
         "re-add",
         "grant-revoke",
+        "witness",
     ] {
         out.push(format!("{p}.tmp-written"));
         out.push(format!("{p}.renamed"));
@@ -1681,6 +2167,112 @@ pub fn stop_after(point: &str) {
 mod tests {
     use super::*;
 
+    /// [`super::update`] with the place of `vault_path` cleared to be
+    /// listed: these tests exercise storage, not the place decision.
+    fn update<T>(
+        vault_path: &str,
+        vault_id: &str,
+        point: &str,
+        f: impl FnOnce(&mut Txn) -> Result<T, String>,
+    ) -> Result<T, UpdateError> {
+        let c = places::Cleared::for_tests(vault_path, vault_id);
+        super::update(vault_path, vault_id, point, At::Listing(&c), f)
+    }
+
+    /// [`super::recover`] with the place cleared, as [`update`].
+    fn recover(
+        vault_path: &str,
+        vault_id: &str,
+        f: impl FnOnce(&mut Txn) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let c = places::Cleared::for_tests(vault_path, vault_id);
+        super::recover(vault_path, vault_id, At::Listing(&c), f)
+    }
+
+    /// An unlisted write (`murk trust --unverify`'s) takes the vault id
+    /// lock: at another place of the id, whose pin candidates share no
+    /// lock with the first, it waits while the first place holds its lock
+    /// set, then goes through.
+    #[test]
+    fn an_unlisted_write_takes_the_vault_id_lock() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let other = home.join("elsewhere").join(".murk");
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            let other = other.to_str().unwrap().to_string();
+            let held = lock(vault, ID, &files(vault, ID).unwrap()).unwrap();
+            let writer = std::thread::spawn(move || {
+                super::update(&other, ID, "unverify", At::Unlisted, |t| {
+                    t.generation = 5;
+                    Ok(())
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(
+                !writer.is_finished(),
+                "the unlisted write waits for the vault id lock"
+            );
+            drop(held);
+            join(writer).unwrap();
+            assert_eq!(read(vault, ID).unwrap().unwrap().generation, 5);
+        });
+    }
+
+    /// An unlisted write keeps the write guard (refused under
+    /// `MURK_NO_SIGNER_PIN`, writing nothing) and the loss-state refusal
+    /// (a trust file gone while the witness stands).
+    #[test]
+    fn an_unlisted_write_keeps_the_write_guard_and_the_loss_refusal() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let before = snapshot(home);
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            let out = super::update(vault, ID, "unverify", At::Unlisted, |_| Ok(()));
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(matches!(out, Err(UpdateError::Unlocked(_))), "{out:?}");
+            assert_eq!(snapshot(home), before, "the refused write wrote nothing");
+            std::fs::remove_file(trust_file(ID).unwrap()).unwrap();
+            let before = snapshot(home);
+            let out = super::update(vault, ID, "unverify", At::Unlisted, |_| Ok(()));
+            match out {
+                Err(UpdateError::Refused(e)) => assert!(e.contains("are gone"), "{e}"),
+                other => panic!("the loss state must refuse: {other:?}"),
+            }
+            assert_eq!(snapshot(home), before, "the refused write wrote nothing");
+        });
+    }
+
+    /// An unlisted write leaves `places` as it is, and a proof for
+    /// another path or id is refused.
+    #[test]
+    fn only_a_cleared_write_lists_its_place() {
+        with_home(|_, vault| {
+            update(vault, ID, "trust", |t| {
+                t.trusted.insert(fp(1));
+                t.ever_trusted.insert(fp(1));
+                Ok(())
+            })
+            .unwrap();
+            let before = read(vault, ID).unwrap().unwrap().places;
+            let dir = tempfile::tempdir().unwrap();
+            let other = dir.path().join(".murk");
+            let other = other.to_str().unwrap();
+            super::update(other, ID, "unverify", At::Unlisted, |t| {
+                t.generation = 2;
+                Ok(())
+            })
+            .unwrap();
+            let r = read(vault, ID).unwrap().unwrap();
+            assert_eq!(r.generation, 2);
+            assert_eq!(r.places, before, "an unlisted write lists no place");
+            let wrong = places::Cleared::for_tests(vault, ID);
+            assert!(super::update(other, ID, "trust", At::Listing(&wrong), |_| Ok(())).is_err());
+            let wrong_id = places::Cleared::for_tests(other, "fedcba9876543210fedcba9876543210");
+            assert!(super::update(other, ID, "trust", At::Listing(&wrong_id), |_| Ok(())).is_err());
+            assert_eq!(read(vault, ID).unwrap().unwrap().places, before);
+        });
+    }
+
     /// Sandbox HOME, serialized with every other test that changes the
     /// environment. `f` gets the path of a vault outside git.
     fn with_home<T>(f: impl FnOnce(&Path, &str) -> T) -> T {
@@ -1709,8 +2301,12 @@ mod tests {
     }
 
     fn paths(vault: &str) -> (PathBuf, PathBuf) {
-        let f = files(vault).unwrap();
-        (f.pin, f.trust)
+        let f = files(vault, ID).unwrap();
+        (f.pin, f.trust.unwrap())
+    }
+
+    fn witness_path() -> PathBuf {
+        witness_file(ID).unwrap()
     }
 
     /// A first trust decision: alice's pair, confirmed.
@@ -1765,8 +2361,13 @@ mod tests {
             );
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 22);
+                serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 23);
+            assert!(trust.ends_with(format!("pq-{ID}.json")));
+            assert_eq!(
+                parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
+                ID
+            );
             assert_eq!(v["pairs"][0]["verified"], serde_json::json!(false));
         });
     }
@@ -1774,17 +2375,24 @@ mod tests {
     #[test]
     fn the_strict_grammar_refuses_what_it_cannot_fully_read() {
         let good = {
-            let mut t = PqTrust::fresh(ID, "/v/.murk");
+            let mut t = PqTrust::fresh(ID);
             t.trusted.insert(fp(1));
             t.record_pair(&fp(1), &fp(2), None).unwrap();
             t.record_pair(&fp(3), &fp(4), Some(&fp(1))).unwrap();
             t.record_removal(&fp(5), 3);
+            t.touch(
+                Some(&Place {
+                    repo: None,
+                    path: "/v/.murk".into(),
+                }),
+                &[],
+            );
             String::from_utf8(t.to_bytes().unwrap()).unwrap()
         };
         assert!(parse(good.as_bytes()).is_ok());
         let stored_path = format!(
             "\"path\": {}",
-            serde_json::to_string(&parse(good.as_bytes()).unwrap().path).unwrap()
+            serde_json::to_string(&parse(good.as_bytes()).unwrap().places[0].path).unwrap()
         );
         let pair1 = format!("\"recipient\": \"{}\"", fp(1));
         let refused = [
@@ -1879,7 +2487,6 @@ mod tests {
             let err = read(vault, ID).unwrap_err();
             assert!(err.contains("missing or cannot be read"), "{err}");
             assert!(is_lost(vault, ID));
-            assert!(discard_for_legacy(vault, ID).is_err());
             assert!(recover(vault, ID, |_| Ok(())).is_err());
             assert!(trust.is_dir());
             assert_eq!(before, snapshot(home), "a refusal changes nothing");
@@ -2103,8 +2710,9 @@ mod tests {
 
     fn facts(r: &PqTrust) -> PqTrust {
         PqTrust {
-            repo_dir: String::new(),
-            path: String::new(),
+            seq: 0,
+            places: Vec::new(),
+            accepted_heads: Vec::new(),
             ..r.clone()
         }
     }
@@ -2118,12 +2726,9 @@ mod tests {
     /// mark, so it writes last.
     ///
     /// In every layout the records that apply must be exactly what writer 2
-    /// wrote plus writer 1's mark. In the same checkout and in a linked
-    /// worktree, writer 2 must also have started from the records written
-    /// before `git init`. In a separate-git-dir repository and a
-    /// `--relative-paths` worktree the linked worktree cannot see those (its
-    /// candidates miss the main checkout); this test asserts nothing about
-    /// them there.
+    /// wrote plus writer 1's mark, and writer 2 must have started from the
+    /// records written before `git init`: the trust file is the vault id's,
+    /// whatever the layout.
     fn writers_across_git_init(layout: Layout) {
         with_home(|home, vault| {
             first_trust(vault);
@@ -2191,7 +2796,7 @@ mod tests {
                 facts(&PqTrust::from_bytes_sorted(&expected)),
                 "{layout:?}: every record writer 2 wrote is kept, plus writer 1's mark"
             );
-            if matches!(layout, Layout::Plain | Layout::Linked) {
+            {
                 let mut seen = before.clone();
                 seen.trusted.extend([fp(8)]);
                 assert!(
@@ -2214,52 +2819,50 @@ mod tests {
     fn write_after_check(layout: Layout) {
         with_home(|home, vault| {
             first_trust(vault);
-            let (_, old_trust) = paths(vault);
+            let before = read(vault, ID).unwrap().unwrap();
             let pause = tempfile::tempdir().unwrap();
+            let attempts = tempfile::tempdir().unwrap();
             let pause_dir = pause.path().to_path_buf();
+            let attempt_dir = attempts.path().to_path_buf();
             unsafe { std::env::set_var("MURK_TEST_PAUSE_AFTER_CHECK", &pause_dir) };
-            let finished1 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (v, flag) = (vault.to_string(), finished1.clone());
+            unsafe { std::env::set_var("MURK_TEST_LOCK_ATTEMPTS", &attempt_dir) };
+            let v = vault.to_string();
             let writer1 = std::thread::spawn(move || {
-                let out = update(&v, ID, "load", |t| {
+                update(&v, ID, "load", |t| {
                     t.generation = t.generation.max(2);
-                    Ok(())
-                });
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                out
-            });
-            let writer1 = wait_paused(&pause_dir, writer1);
-            let vault2 = make_layout(home, vault, layout);
-            let new_trust = trust_path(&pins::pin_path(&vault2).unwrap());
-            let inside = pause_dir.join("writer-2-read");
-            let (flag, mark) = (finished1.clone(), inside.clone());
-            let writer2 = std::thread::spawn(move || {
-                update(&vault2, ID, "load", |t| {
-                    t.record_removal(&fp(7), 3);
-                    std::fs::write(&mark, b"").unwrap();
-                    wait_for("writer 1's end", || {
-                        flag.load(std::sync::atomic::Ordering::SeqCst)
-                    });
                     Ok(())
                 })
             });
-            wait_for("writer 2's read", || inside.exists());
+            let writer1 = wait_paused(&pause_dir, writer1);
+            let vault2 = make_layout(home, vault, layout);
+            let writer2 = std::thread::spawn(move || {
+                update(&vault2, ID, "load", |t| {
+                    t.record_removal(&fp(7), 3);
+                    Ok(())
+                })
+            });
+            // Writer 2 is waiting for the lock set writer 1 holds: the
+            // vault id lock is in both, whatever the layout.
+            wait_for("writer 2's lock attempt", || {
+                attempt_dir.join("attempt-2").exists()
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(
+                !writer2.is_finished(),
+                "{layout:?}: writer 2 ran while writer 1 held the vault id lock"
+            );
             std::fs::write(pause_dir.join("resume"), b"").unwrap();
             let (out1, out2) = (join(writer1), join(writer2));
             unsafe { std::env::remove_var("MURK_TEST_PAUSE_AFTER_CHECK") };
+            unsafe { std::env::remove_var("MURK_TEST_LOCK_ATTEMPTS") };
             out1.unwrap();
             out2.unwrap();
-            let on_disk = |p: &Path| std::fs::read(p).ok().and_then(|b| parse(&b).ok());
-            let (old, new) = (on_disk(&old_trust), on_disk(&new_trust));
+            let r = read(vault, ID).unwrap().unwrap();
+            assert!(r.is_removed(&fp(7)), "{layout:?}: writer 2's removal");
+            assert_eq!(r.generation, 2, "{layout:?}: writer 1's mark");
             assert!(
-                new.as_ref().is_some_and(|r| r.is_removed(&fp(7))),
-                "{layout:?}: writer 2's removal is on disk"
-            );
-            assert!(
-                [&old, &new]
-                    .iter()
-                    .any(|r| r.as_ref().is_some_and(|r| r.generation == 2)),
-                "{layout:?}: writer 1's mark is on disk, not overwritten by writer 2"
+                before.pairs.iter().all(|p| r.pairs.contains(p)) && r.trusted.contains(&fp(1)),
+                "{layout:?}: the records from before git init are kept"
             );
         });
     }
@@ -2331,7 +2934,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            let first = trust_path(&pins::pin_path(vault).unwrap());
+            let first = trust_file(ID).unwrap();
             assert!(read(vault, ID).unwrap().unwrap().is_removed(&fp(7)));
             std::fs::write(barrier_path.join("resume"), b"").unwrap();
             let out = join(writer1);
@@ -2362,16 +2965,13 @@ mod tests {
                 err.contains("murk init --pq") && err.contains(&pin.display().to_string()),
                 "{err}"
             );
-            // An unreadable trust file next to that pin: the kind is still 3.x.
+            // An unreadable trust file next to that pin: no 4.0 evidence, so
+            // the kind is still 3.x, and the 3.x vault only warns.
             std::fs::write(&trust, b"not json").unwrap();
             assert!(read(vault, ID).unwrap_err().contains("murk init --pq"));
-            assert!(
-                check_legacy(vault, ID)
-                    .unwrap_err()
-                    .contains("missing or cannot be read")
-            );
+            assert_eq!(check_legacy(vault, ID), Ok(()));
             // A trust file that names the id makes it 4.0 whatever the pin says.
-            std::fs::write(&trust, PqTrust::fresh(ID, vault).to_bytes().unwrap()).unwrap();
+            std::fs::write(&trust, PqTrust::fresh(ID).to_bytes().unwrap()).unwrap();
             assert!(read(vault, ID).unwrap().is_some());
             assert!(
                 check_legacy(vault, ID)
@@ -2379,7 +2979,7 @@ mod tests {
                     .contains("Refusing a downgrade")
             );
             // A trust file of another id is ignored for a 3.x vault.
-            std::fs::write(&trust, PqTrust::fresh(OTHER, vault).to_bytes().unwrap()).unwrap();
+            std::fs::write(&trust, PqTrust::fresh(OTHER).to_bytes().unwrap()).unwrap();
             assert_eq!(check_legacy(vault, ID), Ok(()));
         });
     }
@@ -2470,7 +3070,7 @@ mod tests {
                     .unwrap()
                     .flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.contains(".pq.json.bad-"))
+                    .filter(|n| n.contains(".json.bad-"))
                     .collect();
                 v.sort();
                 v
@@ -2507,25 +3107,124 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_trust_keeps_an_unreadable_trust_file_aside_and_removes_it() {
-        with_home(|_, vault| {
+    fn a_legacy_vault_leaves_damaged_post_quantum_files_in_place() {
+        with_home(|home, vault| {
             let (_, trust) = paths(vault);
             std::fs::create_dir_all(trust.parent().unwrap()).unwrap();
             std::fs::write(&trust, b"garbage").unwrap();
-            discard_for_legacy(vault, ID).unwrap();
-            assert!(!trust.exists());
-            let kept = std::fs::read_dir(trust.parent().unwrap())
-                .unwrap()
-                .flatten()
-                .any(|e| std::fs::read(e.path()).unwrap_or_default() == b"garbage");
-            assert!(kept);
+            std::fs::write(witness_path(), b"also garbage").unwrap();
+            let before = snapshot(home);
             assert_eq!(check_legacy(vault, ID), Ok(()));
+            assert_eq!(before, snapshot(home), "nothing moved or removed");
+            // A valid witness for its id is 4.0 evidence: a downgrade.
+            std::fs::write(witness_path(), witness_bytes(ID).unwrap()).unwrap();
+            assert!(
+                check_legacy(vault, ID)
+                    .unwrap_err()
+                    .contains("Refusing a downgrade")
+            );
+            // A witness of another id is no evidence.
+            std::fs::write(witness_path(), witness_bytes(OTHER).unwrap()).unwrap();
+            assert_eq!(check_legacy(vault, ID), Ok(()));
+            // An id that is not 32 lowercase hex names no file at all.
+            assert!(trust_file(&ID.to_uppercase()).is_none());
+            assert!(trust_file("abc").is_none());
+        });
+    }
+
+    /// The witness alone keeps the loss state at every place: with the trust
+    /// file deleted, a place with no marker is refused too, never fresh.
+    #[test]
+    fn the_witness_refuses_every_place_when_the_trust_file_is_lost() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let (_, trust) = paths(vault);
+            std::fs::remove_file(&trust).unwrap();
+            let other = home.join("elsewhere").join("copy.murk");
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            let other = other.to_str().unwrap();
+            let err = read(other, ID).unwrap_err();
+            assert!(err.contains("missing or cannot be read"), "{err}");
+            // With the witness deleted too, only the marked place refuses.
+            std::fs::remove_file(witness_path()).unwrap();
+            assert!(read(vault, ID).is_err());
+            assert_eq!(
+                read(other, ID).unwrap(),
+                None,
+                "a place with no marker is fresh"
+            );
+        });
+    }
+
+    /// One trust file for the id: a write at another place reads and
+    /// writes the same file and adds its place.
+    #[test]
+    fn every_place_of_a_vault_id_shares_one_trust_file() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let other = home.join("clone").join(".murk");
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            let other = other.to_str().unwrap();
+            update(other, ID, "load", |t| {
+                assert!(!t.is_fresh());
+                t.record_removal(&fp(7), 2);
+                Ok(())
+            })
+            .unwrap();
+            let r = read(vault, ID).unwrap().unwrap();
+            assert!(r.is_removed(&fp(7)));
+            assert_eq!(r.places.len(), 2);
+            assert!(r.lists(&Place::of(other)) && r.lists(&Place::of(vault)));
+            let files: Vec<String> = snapshot(home)
+                .into_keys()
+                .filter(|n| n.contains(".json") && n.starts_with("pq-"))
+                .collect();
+            assert_eq!(files, vec![format!("pq-{ID}.json")]);
         });
     }
 
     #[test]
+    fn places_and_heads_keep_the_newest_past_their_caps() {
+        eprintln!("ROW PQ-T-places:caps DECISIVE");
+        let mut t = PqTrust::fresh(ID);
+        for i in 0..70 {
+            t.touch(
+                Some(&Place {
+                    repo: None,
+                    path: format!("/p/{i:03}"),
+                }),
+                &[format!("{i:032x}")],
+            );
+        }
+        assert_eq!(t.places.len(), 64);
+        assert!(!t.lists(&Place {
+            repo: None,
+            path: "/p/005".into()
+        }));
+        assert!(t.lists(&Place {
+            repo: None,
+            path: "/p/006".into()
+        }));
+        assert_eq!(t.seq, 70);
+        assert!(parse(&t.to_bytes().unwrap()).is_ok());
+        for i in 0..1100u32 {
+            t.touch(None, &[format!("{i:032x}")]);
+        }
+        assert_eq!(t.accepted_heads.len(), 1024);
+        assert!(!t.accepted(&format!("{:032x}", 75)));
+        assert!(t.accepted(&format!("{:032x}", 1099)));
+        // One write touching several: equal seq, the first in canonical
+        // order dropped.
+        let mut t = PqTrust::fresh(ID);
+        let forks: Vec<String> = (0..1025u32).map(|i| format!("{i:032x}")).collect();
+        t.touch(None, &forks);
+        assert_eq!(t.accepted_heads.len(), 1024);
+        assert!(!t.accepted(&format!("{:032x}", 0)));
+    }
+
+    #[test]
     fn a_pinned_pair_is_never_replaced_and_the_flag_is_kept() {
-        let mut t = PqTrust::fresh(ID, "/v/.murk");
+        let mut t = PqTrust::fresh(ID);
         t.record_pair(&fp(1), &fp(2), Some(&fp(9))).unwrap();
         t.pairs[0].verified = true;
         t.record_pair(&fp(1), &fp(2), None).unwrap();
@@ -2537,5 +3236,115 @@ mod tests {
         assert!(t.record_pair(&fp(1), &fp(3), None).is_err());
         assert!(t.record_pair(&fp(4), &fp(2), None).is_err());
         assert_eq!(t.pairs.len(), 1);
+    }
+
+    /// Row PQ-T-places:ids. A vault id that is not 32 lowercase hex names
+    /// no `pq-` file, an uppercase id is not mapped to its lowercase one,
+    /// and a dev-build `<hash>.pq.json` is ignored.
+    #[test]
+    fn row_pq_t_places_ids() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let dir = paths(vault).0.parent().unwrap().to_path_buf();
+            let dev = dir.join("0123456789abcdef.pq.json");
+            std::fs::write(&dev, PqTrust::fresh(ID).to_bytes().unwrap()).unwrap();
+            let before = snapshot(home);
+            eprintln!("ROW PQ-T-places:ids DECISIVE");
+            for id in [
+                ID.to_uppercase(),
+                format!("{}g", &ID[..31]),
+                ID[..30].to_string(),
+                "../../x".into(),
+            ] {
+                assert!(!names_files(&id), "{id} names files");
+                assert!(trust_file(&id).is_none() && witness_file(&id).is_none());
+                assert!(lineage_file(&id).is_none());
+            }
+            // The uppercase id reads nothing of the lowercase id's records.
+            let upper = ID.to_uppercase();
+            assert!(!matches!(read(vault, &upper), Ok(Some(_))));
+            assert_eq!(snapshot(home), before, "reading other ids wrote nothing");
+            // A dev-build file never counts: the vault id's own file holds.
+            let other = "fedcba9876543210fedcba9876543210";
+            std::fs::remove_file(trust_file(ID).unwrap()).unwrap();
+            std::fs::remove_file(witness_file(ID).unwrap()).unwrap();
+            std::fs::remove_file(paths(vault).0).unwrap();
+            assert!(
+                read(vault, ID).unwrap().is_none(),
+                "the dev-build file is ignored"
+            );
+            assert!(read(vault, other).unwrap().is_none());
+        });
+    }
+
+    /// Row PQ-T-places:lineage-cache. A cached failure applies only to its
+    /// exact key (a new accepted head changes `heads_sha256`, so it stops
+    /// applying); a garbage cache is ignored and rewritten by the next
+    /// failure; no cache is written under `MURK_NO_SIGNER_PIN`; a repeated
+    /// key moves to the newest entry, and the oldest go past 64 entries.
+    #[test]
+    fn row_pq_t_places_lineage_cache() {
+        with_home(|_, vault| {
+            first_trust(vault);
+            let key = |n: u32, heads: &str| LineageKey {
+                repo: "/r/.git".into(),
+                path: ".murk".into(),
+                head: format!("{n:040x}"),
+                file_sha256: "f".repeat(64),
+                heads_sha256: heads.repeat(64),
+            };
+            let cache = lineage_file(ID).unwrap();
+            eprintln!("ROW PQ-T-places:lineage-cache DECISIVE");
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            cache_lineage_failure(vault, ID, key(1, "a"));
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(!cache.exists(), "no cache under MURK_NO_SIGNER_PIN");
+            std::fs::write(&cache, b"not json").unwrap();
+            assert!(
+                !lineage_failed(ID, &key(1, "a")),
+                "a garbage cache is ignored"
+            );
+            cache_lineage_failure(vault, ID, key(1, "a"));
+            assert!(
+                lineage_failed(ID, &key(1, "a")),
+                "the garbage cache was rewritten"
+            );
+            assert!(
+                !lineage_failed(ID, &key(1, "b")),
+                "a new accepted head stops the entry applying"
+            );
+            for n in 2..=70 {
+                cache_lineage_failure(vault, ID, key(n, "a"));
+            }
+            cache_lineage_failure(vault, ID, key(7, "a"));
+            let held = lineage_cache(ID);
+            assert_eq!(held.len(), 64);
+            assert_eq!(
+                held.last(),
+                Some(&key(7, "a")),
+                "a repeated key moves to the newest"
+            );
+            assert!(
+                !lineage_failed(ID, &key(1, "a")),
+                "the oldest entries are dropped"
+            );
+            assert!(std::fs::metadata(&cache).unwrap().len() <= 64 * 1024);
+            // Long keys: the oldest go until the file fits in 64 KiB.
+            let long = |n: u32| LineageKey {
+                repo: format!("/{}/{n}/.git", "r".repeat(3000)),
+                ..key(n, "a")
+            };
+            for n in 100..140 {
+                cache_lineage_failure(vault, ID, long(n));
+            }
+            let held = lineage_cache(ID);
+            assert!(
+                held.len() < 40,
+                "entries were dropped to fit: {}",
+                held.len()
+            );
+            assert_eq!(held.last(), Some(&long(139)), "the newest stays");
+            assert!(std::fs::metadata(&cache).unwrap().len() <= 64 * 1024);
+        });
     }
 }

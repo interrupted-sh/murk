@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1741,7 +1741,8 @@
+     };
+     let out = f(&mut txn).map_err(Refused)?;
+     let heads = new_heads(&before, &txn.records);
+-    txn.records.touch(listed, &heads);
++    let _ = listed;
++    txn.records.touch(Some(&Place::of(vault_path)), &heads);
+     txn.write(point).map_err(Unwritten)?;
+     finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
+     Ok(out)

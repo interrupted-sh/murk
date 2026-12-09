@@ -99,7 +99,11 @@ fn trust_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn pq_json(dir: &Path) -> PathBuf {
     trust_files(dir)
         .into_keys()
-        .find(|p| p.to_string_lossy().ends_with(".pq.json"))
+        .find(|p| {
+            let n = p.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        })
         .expect("a trust file")
 }
 
@@ -244,9 +248,11 @@ fn init_and_trust_record_their_own_decision_under_murk_trusted_signers() {
     let o = run(made, &key, &["init", "--pq"], &env, "alice\n");
     assert!(o.ok, "init: {}", o.stderr);
     assert!(
-        trust_files(made)
-            .keys()
-            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        trust_files(made).keys().any(|p| {
+            let n = p.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        }),
         "murk init --pq records the new vault"
     );
     assert!(export(made, &key, &[]).ok);
@@ -262,9 +268,11 @@ fn init_and_trust_record_their_own_decision_under_murk_trusted_signers() {
     let o = run(fresh, &key, &["trust", "--yes"], &env, "");
     assert!(o.ok, "trust: {}", o.stderr);
     assert!(
-        trust_files(fresh)
-            .keys()
-            .any(|p| p.to_string_lossy().ends_with(".pq.json")),
+        trust_files(fresh).keys().any(|p| {
+            let n = p.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        }),
         "murk trust records its decision"
     );
     assert!(
@@ -451,11 +459,11 @@ fn murk_trust_recovers_a_lost_trust_file_and_trusts_on_a_fresh_machine() {
     let o = run(dir, &key, &["trust"], &[], "y\n");
     assert!(!o.ok);
     assert!(o.stderr.contains("needs confirmation"), "{}", o.stderr);
-    assert!(
-        trust_files(dir)
-            .keys()
-            .all(|p| !p.to_string_lossy().ends_with(".pq.json"))
-    );
+    assert!(trust_files(dir).keys().all(|p| !{
+        let n = p.to_string_lossy();
+        let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+        n.starts_with("pq-") && n.ends_with(".json")
+    }));
     let o = run(dir, &key, &["trust", "--yes"], &[], "");
     assert!(o.ok, "{}", o.stderr);
     assert!(o.stderr.contains("recipient SHA256:") && o.stderr.contains("signer    SHA256:"));

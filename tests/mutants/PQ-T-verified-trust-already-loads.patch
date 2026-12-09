@@ -1,6 +1,6 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -296,17 +296,17 @@
+@@ -370,11 +370,11 @@
      let verified = if review.own { None } else { verify(&review) };
  
      if already {
@@ -12,7 +12,9 @@
 -                .is_some_and(|p| p.signer == signer_fp && !p.verified);
 +                .is_some_and(|p| p.signer == signer_fp);
          if flag || !readd.is_empty() {
-             pqtrust::update(&path_str, &id, point, |txn| {
+             // The verified flag is known only after the review.
+             if decided.is_none() && info.is_new() {
+@@ -388,7 +388,7 @@
                  txn.removed.retain(|x| !readd.contains(&x.key));
                  txn.pending_removals.retain(|x| !readd.contains(&x.key));
                  if flag {

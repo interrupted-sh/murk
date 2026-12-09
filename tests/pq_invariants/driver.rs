@@ -20,7 +20,7 @@
 //! | signature check | `murk verify --signature-only` | 1199 |
 //! | loads | `murk export --json`; a history load is a load on a detached HEAD, or `murk diff REV` | 3.0 |
 //! | merges | git with the murk driver configured per clone, or `murk merge-driver -- O A B .murk` run by hand | 3.0 |
-//! | trust file | one `<hash>.pq.json` next to the pin, every 4.0 trust fact, read by the strict grammar ([`PqRecords`]); the pin is only a marker ([`pin_marker`]); a recovery keeps `<hash>.pq.json.bad-<unix time>` | Encodings, rule 7 |
+//! | trust file | one `pq-<vault id>.json` in the pin directory, every 4.0 trust fact, read by the strict grammar ([`PqRecords`]); the pin is only a marker ([`pin_marker`]); a recovery keeps `<hash>.pq.json.bad-<unix time>` | Encodings, rule 7 |
 //! | salvage | `murk salvage REV [--vault P] [--json] [--pair R S \| --bundle FILE \| --unattributed]`, the first 12 characters of the commit typed on stdin | Salvaging |
 //! | salvaged and rotated values | `murk add KEY --salvaged-from <full commit> --vault P --group A [--pair R S \| --bundle FILE \| --unattributed]`, `murk add KEY --rotated`, `murk rotate KEY`, `murk doctor` | Salvaging |
 //! | verified pairs | `murk trust --unverify <recipient fp>` (answered on stdin), `murk trust --shares-identity-with PATH` | Salvaging, rule 7 |
@@ -845,13 +845,46 @@ pub fn pin_file(m: &Machine) -> Option<PathBuf> {
     (pins.len() == 1).then(|| pins.remove(0))
 }
 
-/// `<hash>.pq.json` next to the pin (SPEC.md lines 1137-1153).
+/// The trust file of `m`'s vault `.murk`: `pq-<vault id>.json` in the pin
+/// directory, one for each vault id (SPEC.md rule 7). Falls back to the
+/// one `pq-*.json` file of the pin directory when the vault file is gone.
 pub fn pq_file(m: &Machine) -> Option<PathBuf> {
-    pin_file(m).map(|p| p.with_extension("pq.json"))
+    let id = vault_id_at(&m.dir.join(".murk")).or_else(|| {
+        let mut ids: Vec<String> = fs::read_dir(pin_dir(m))
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.strip_prefix("pq-")?
+                    .strip_suffix(".json")
+                    .map(str::to_string)
+            })
+            .collect();
+        (ids.len() == 1).then(|| ids.remove(0))
+    })?;
+    pq_file_of(m, &id)
+}
+
+/// `pq-<id>.json` in `m`'s pin directory, when `id` names files (32
+/// lowercase hex).
+pub fn pq_file_of(m: &Machine, id: &str) -> Option<PathBuf> {
+    let ok = id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then(|| pin_dir(m).join(format!("pq-{id}.json")))
+}
+
+/// `pq-<id>.witness` in `m`'s pin directory: the loss witness.
+pub fn witness_file_of(m: &Machine, id: &str) -> Option<PathBuf> {
+    pq_file_of(m, id).map(|p| p.with_extension("witness"))
+}
+
+/// The vault id in the header of the vault file at `path`.
+pub fn vault_id_at(path: &Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    v["vault_id"].as_str().map(str::to_string)
 }
 
 /// The kept bytes of a trust file `murk trust` replaced in a recovery:
-/// `<hash>.pq.json.bad-<unix time>` (SPEC.md rule 7, Recovery).
+/// `pq-<vault id>.json.bad-<unix time>` (SPEC.md rule 7, Recovery).
 pub fn bad_files(m: &Machine) -> Vec<PathBuf> {
     fs::read_dir(pin_dir(m))
         .map(|d| {
@@ -860,7 +893,7 @@ pub fn bad_files(m: &Machine) -> Vec<PathBuf> {
                 .filter(|p| {
                     p.file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.contains(".pq.json.bad-"))
+                        .is_some_and(|n| n.starts_with("pq-") && n.contains(".json.bad-"))
                 })
                 .collect()
         })
@@ -1031,10 +1064,16 @@ pub fn pin_json(m: &Machine) -> Option<serde_json::Value> {
 /// A snapshot of the trust files, by name (see [`trust_files`]).
 pub type TrustFiles = std::collections::BTreeMap<String, Vec<u8>>;
 
-/// Which trust file `name` is: `pin`, `sidecar` (3.x only) or `pq`.
+/// Which trust file `name` is: `pin`, `sidecar` (3.x only), `pq` (the
+/// 4.0 trust file `pq-<id>.json`), `witness` or `lineage` (the 4.0 loss
+/// witness and lineage cache).
 pub fn trust_file_kind(name: &str) -> &'static str {
-    if name.ends_with(".pq.json") {
+    if name.starts_with("pq-") && name.ends_with(".json") {
         "pq"
+    } else if name.starts_with("pq-") && name.ends_with(".witness") {
+        "witness"
+    } else if name.starts_with("pq-") && name.ends_with(".lineage") {
+        "lineage"
     } else if name.ends_with(".lineage.json") {
         "sidecar"
     } else {

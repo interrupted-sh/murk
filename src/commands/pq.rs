@@ -19,7 +19,24 @@ use super::*;
 
 /// Handle `command` when it is `murk init --pq` or works on a 4.0 vault.
 /// Returns whether it was handled.
+/// Whether `command` was given `--yes`: the place decision is never asked
+/// then (SPEC.md rule 7, The place decision).
+fn passes_yes(command: &Command) -> bool {
+    match command {
+        Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
+        Command::Circle {
+            sub: Some(CircleCommand::Authorize { yes, .. }),
+            ..
+        } => *yes,
+        Command::Group {
+            sub: GroupCommand::Add { yes, .. } | GroupCommand::Confirm { yes, .. },
+        } => *yes,
+        _ => false,
+    }
+}
+
 pub(crate) fn route(command: &Command) -> bool {
+    super::pq_members::install_place_decider(passes_yes(command));
     // Routing reads the file through the opener that refuses a FIFO or
     // device. When that refusal sends a command on to the 3.x code, whose
     // plain open would block on a FIFO, refuse here instead: a vault path
@@ -43,6 +60,14 @@ pub(crate) fn route(command: &Command) -> bool {
         vault4::is_pq_file(path)
     };
     match command {
+        Command::Init {
+            vault,
+            pq: true,
+            from_copy: true,
+            re_add,
+            yes,
+            ..
+        } => from_copy(&murk_cli::resolve_vault_path(vault), re_add, *yes),
         Command::Init {
             vault, pq: true, ..
         } => init(vault),
@@ -416,6 +441,97 @@ fn init(vault_name: &str) {
     eprintln!("  {}", "run: murk add KEY".dimmed());
 }
 
+/// `murk init --pq --from-copy`: give the copy at `vault_path` its own
+/// vault id after a review at the terminal (SPEC.md rule 7, Giving a copy
+/// its own id).
+fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
+    let path = Path::new(vault_path);
+    if !path.exists() {
+        die(
+            &format_args!("{vault_path} does not exist: nothing to copy"),
+            1,
+        );
+    }
+    if !vault4::is_pq_file(path) {
+        die(
+            &format_args!(
+                "{vault_path} is not a post-quantum vault. murk init --pq --from-copy gives a copy of a post-quantum vault its own id; a 3.x vault has none to give"
+            ),
+            1,
+        );
+    }
+    let tty = super::pq_members::open_tty();
+    try_or_die(vault4::copy::gates(yes, tty.is_some()));
+    let Some(mut tty) = tty else {
+        unreachable!("gates refuse without a terminal")
+    };
+    let _lock = lock(vault_path);
+    let me = member(vault_path);
+    let new_id = try_or_die(vault4::copy::from_copy(path, &me, re_add, |r| {
+        use std::fmt::Write as _;
+        let t = |s: &str| murk_cli::terminal_text(s, false).into_owned();
+        let mut text = format!(
+            "{} give {vault_path} its own vault id\n  it carries vault id {} at counter {}\n  signed by {}\n    recipient {}\n    signer {}\n  members:\n",
+            "◆".magenta(),
+            r.old_id,
+            r.generation,
+            t(r.signer_name.as_deref().unwrap_or("(no name)")),
+            r.signer.0,
+            r.signer.1
+        );
+        for m in &r.members {
+            let _ = writeln!(
+                text,
+                "    {}\n      recipient {}\n      signer {}",
+                t(m.name.as_deref().unwrap_or("(no name)")),
+                m.recipient,
+                m.signer.as_deref().unwrap_or("(no bindings entry)")
+            );
+        }
+        if !r.old_facts.is_empty() {
+            let _ = writeln!(text, "  this machine's records for vault {}:", r.old_id);
+            for f in &r.old_facts {
+                let _ = writeln!(
+                    text,
+                    "    {} ({}): {}",
+                    t(f.name.as_deref().unwrap_or("(no name)")),
+                    f.key,
+                    f.fact
+                );
+            }
+        }
+        for k in &r.re_add {
+            let _ = writeln!(
+                text,
+                "  {k} was removed from vault {}: --re-add keeps it",
+                r.old_id
+            );
+        }
+        for g in &r.dropped_grants {
+            let _ = writeln!(
+                text,
+                "  agent grant {} is dropped: grant it again after",
+                t(g)
+            );
+        }
+        let _ = writeln!(
+            text,
+            "  the new vault keeps these members, groups, the schema, every shared and group value and your own private values, under new keys. Other members' private values, agent grants and their copies are not carried"
+        );
+        text.push_str("Do these pairs match what the members told you, and give this vault its own id? [y/N]: ");
+        if write!(tty, "{text}").and_then(|()| tty.flush()).is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        std::io::BufReader::new(&tty).read_line(&mut line).is_ok()
+            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    }));
+    eprintln!(
+        "{} {vault_path} is now vault {new_id}, at counter 1. Commit it, and have each member run `murk trust` on it",
+        "◆".magenta()
+    );
+}
+
 // ── values ──
 
 fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
@@ -734,13 +850,18 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                     .yellow()
             );
         }
+        if let Some(note) = &r.places {
+            eprintln!("  {}", murk_cli::terminal_text(note, false).yellow());
+        }
     };
+    let places_note = std::cell::RefCell::new(None::<String>);
     let outcome = try_or_die(vault4::trust(
         path,
         &me,
         re_add,
         |r| {
             show(r);
+            places_note.replace(r.places.clone());
             eprintln!(
                 "  {}",
                 "check the signer's pair with them out of band before you trust it".dimmed()
@@ -780,6 +901,11 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     match outcome {
         vault4::Trusted::Declined => die(&"not trusted; nothing was written", 1),
         vault4::Trusted::Already => {}
-        vault4::Trusted::Recorded => eprintln!("{} trusted {vault_path}", "◆".magenta()),
+        vault4::Trusted::Recorded => {
+            eprintln!("{} trusted {vault_path}", "◆".magenta());
+            if let Some(note) = places_note.borrow().as_ref() {
+                eprintln!("  {}", murk_cli::terminal_text(note, false));
+            }
+        }
     }
 }

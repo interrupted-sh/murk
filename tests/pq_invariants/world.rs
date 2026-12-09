@@ -139,6 +139,36 @@ impl World {
         Ok(m)
     }
 
+    /// A second clone `name` of the remote on `of`'s machine: it shares
+    /// `of`'s person and `HOME`, so its trust records, at another place.
+    pub fn clone_on(&mut self, of: &str, name: &str) -> Result<Machine, String> {
+        let base = self.m(of).clone();
+        let mut m = Machine::clone(self.root.path(), name, &base.key_file);
+        m.home = base.home;
+        self.machines.insert(name.to_string(), m.clone());
+        self.git(name, &["config", "merge.murk.name", "murk vault merge"])?;
+        self.git(
+            name,
+            &[
+                "config",
+                "merge.murk.driver",
+                "murk merge-driver -- %O %A %B %P",
+            ],
+        )?;
+        Ok(m)
+    }
+
+    /// Register `m` (a place made by hand: another layout of a checkout)
+    /// as `name`.
+    pub fn adopt(&mut self, name: &str, m: Machine) -> Machine {
+        let m = Machine {
+            name: name.to_string(),
+            ..m
+        };
+        self.machines.insert(name.to_string(), m.clone());
+        m
+    }
+
     /// A fresh clone with an empty `HOME`, run as `person`: no trust records.
     pub fn fresh(&mut self, name: &str, person: &str) -> Result<Machine, String> {
         self.machine(name, person)

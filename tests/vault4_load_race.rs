@@ -93,11 +93,17 @@ fn with_sibling_before_lock<T: Send + 'static>(
 /// What the sibling worktree records: a vault bob signed that took alice
 /// out of `ops`.
 fn alice_leaves_ops(path: &Path, id: &str, bob_fp: &str) {
-    pqtrust::update(&path.to_string_lossy(), id, "load", |t| {
-        t.groups
-            .insert("ops".into(), BTreeSet::from([bob_fp.to_string()]));
-        Ok(())
-    })
+    pqtrust::update(
+        &path.to_string_lossy(),
+        id,
+        "load",
+        pqtrust::At::Unlisted,
+        |t| {
+            t.groups
+                .insert("ops".into(), BTreeSet::from([bob_fp.to_string()]));
+            Ok(())
+        },
+    )
     .unwrap();
 }
 
@@ -128,8 +134,11 @@ fn lose_trust_file(home: &Path, path: &Path) {
     let id = vault_id(path);
     for file in fs::read_dir(home.join(".config/murk/signer-pins")).unwrap() {
         let file = file.unwrap().path();
-        if file.to_string_lossy().ends_with(".pq.json")
-            && fs::read_to_string(&file).unwrap().contains(&id)
+        if {
+            let n = file.to_string_lossy();
+            let n = n.rsplit(['/', '\\']).next().unwrap_or_default();
+            n.starts_with("pq-") && n.ends_with(".json")
+        } && fs::read_to_string(&file).unwrap().contains(&id)
         {
             fs::remove_file(&file).unwrap();
         }
@@ -187,7 +196,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     // in 3.0, prints no value, and records nothing over them.
     let (path, id, a, b) = ops_vault(dir.path(), "current");
     let vault_path = path.to_string_lossy().into_owned();
-    pqtrust::update(&vault_path, &id, "load", |t| {
+    pqtrust::update(&vault_path, &id, "load", pqtrust::At::Unlisted, |t| {
         t.generation -= 1;
         Ok(())
     })
@@ -230,7 +239,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     // records as the sibling wrote them, and a load after it refuses too.
     let (path, id, a, _) = ops_vault(dir.path(), "removed");
     let vault_path = path.to_string_lossy().into_owned();
-    pqtrust::update(&vault_path, &id, "load", |t| {
+    pqtrust::update(&vault_path, &id, "load", pqtrust::At::Unlisted, |t| {
         t.generation -= 1;
         Ok(())
     })
@@ -241,7 +250,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
         &hook,
         move || cmd.output().unwrap(),
         || {
-            pqtrust::update(&vault_path, &id, "trust", |t| {
+            pqtrust::update(&vault_path, &id, "trust", pqtrust::At::Unlisted, |t| {
                 t.record_removal(&a, 1);
                 Ok(())
             })
@@ -415,8 +424,10 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     assert!(stderr.contains("moved each time"), "{stderr}");
     let recorded = fs::read_dir(fresh_home.join(".config/murk/signer-pins"))
         .map(|d| {
-            d.flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".pq.json"))
+            d.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("pq-") && n.ends_with(".json")
+            })
         })
         .unwrap_or(false);
     assert!(!recorded, "murk trust recorded nothing");
@@ -440,7 +451,7 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
         use std::os::unix::fs::PermissionsExt;
         let (path, id, _, _) = ops_vault(dir.path(), "unwritten");
         let vault_path = path.to_string_lossy().into_owned();
-        pqtrust::update(&vault_path, &id, "load", |t| {
+        pqtrust::update(&vault_path, &id, "load", pqtrust::At::Unlisted, |t| {
             t.generation -= 1;
             Ok(())
         })

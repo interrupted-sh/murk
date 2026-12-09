@@ -121,6 +121,9 @@ Initialize a vault or reuse its existing key
 * `--reuse-key` — When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking
 * `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
 * `--pq` — Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with
+* `--from-copy` — With --pq: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members' private values and every agent grant are not
+* `--re-add <RE_ADD>` — With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)
+* `--yes` — With --from-copy: refused, as the copy needs a review at the terminal
 
 
 

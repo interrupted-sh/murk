@@ -38,11 +38,17 @@ fn set_db(o: &Opened, value: &str) -> Changes {
 /// revoke` in another process would.
 fn revoke(path: &Path, id: &str, me: &Member) {
     let fp = me.recipient_fp().to_string();
-    pqtrust::update(&path.to_string_lossy(), id, "trust", |txn| {
-        let at = txn.generation + 1;
-        txn.record_removal(&fp, at);
-        Ok(())
-    })
+    pqtrust::update(
+        &path.to_string_lossy(),
+        id,
+        "trust",
+        pqtrust::At::Unlisted,
+        |txn| {
+            let at = txn.generation + 1;
+            txn.record_removal(&fp, at);
+            Ok(())
+        },
+    )
     .unwrap();
 }
 
