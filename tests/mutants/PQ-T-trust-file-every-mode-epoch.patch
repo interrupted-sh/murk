@@ -1,17 +1,21 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -812,7 +812,9 @@
+@@ -837,8 +837,12 @@
      // machine accepted with another member set is tampering. The load
      // refuses; recording the load afterwards decides nothing.
-     if let Some(r) = &records {
--        check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))?;
-+        if env_pairs()?.is_none() {
-+            check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))?;
-+        }
-         check_groups(r, &meta.groups, &v.body.envelopes, &[], &h, path)?;
+     if let Some(r) = &records
+-        && let Err(refusal) = check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))
+-            .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &[], &h, path))
++        && let Err(refusal) = (if env_pairs()?.is_none() {
++            check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))
++        } else {
++            Ok(())
++        })
++        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &[], &h, path))
+     {
+         return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
      }
- 
-@@ -1166,7 +1168,7 @@
+@@ -1299,7 +1303,7 @@
                          path,
                      )
                  })

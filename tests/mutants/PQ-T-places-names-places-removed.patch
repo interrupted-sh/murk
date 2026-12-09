@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -561,7 +561,7 @@
-                 "{} lists {removed}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {removed} (the merge driver removes {removed} and re-encrypts), or re-add {removed} on purpose with `murk circle authorize` or `murk trust --re-add {removed}`. To read this revision's values, use `murk salvage`",
-                 path.display(),
-                 {
--                    let all = places::all(r);
-+                    let all: Vec<String> = { let _ = places::all(r); Vec::new() };
-                     if all.is_empty() {
-                         path.display().to_string()
-                     } else {
+@@ -661,7 +661,7 @@
+ /// Rule 10's refusal of a vault that lists `key`, a key this machine
+ /// recorded as removed (committed or pending).
+ pub fn removed_listed(path: &Path, key: &str, r: &PqTrust) -> String {
+-    let all = places::all(r);
++    let all: Vec<String> = { let _ = places::all(r); Vec::new() };
+     format!(
+         "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+         path.display(),

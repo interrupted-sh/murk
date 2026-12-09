@@ -1,15 +1,15 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -334,7 +334,7 @@
-         if flag || !readd.is_empty() {
-             pqtrust::update(&path_str, &id, point, |txn| {
+@@ -413,7 +413,7 @@
+                 .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
+             pqtrust::update(&path_str, &id, point, at, |txn| {
                  for k in &readd {
 -                    lift_readd(txn, k, &meta.groups);
 +                    let _ = k;
                  }
                  if flag {
                      registry::set_verified(txn, &signer, &signer_fp, true);
-@@ -349,7 +349,7 @@
+@@ -428,7 +428,7 @@
      let generation = v.body.generation;
      let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
          for k in &readd {

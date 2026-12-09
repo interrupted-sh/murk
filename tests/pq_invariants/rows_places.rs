@@ -329,6 +329,8 @@ fn row_pq_t_places_layouts() {
 /// removed through every write at the new place (a stale linked worktree
 /// never writes fewer facts), a stale fork listing her is refused there,
 /// and a revoke at the last place is recorded in the same file.
+///
+/// Mutant: a load ignores the keys recorded as removed.
 #[test]
 fn row_pq_t_places_layouts_removed() {
     check("PQ-T-places:layouts-removed", |p| layouts(p, true));
@@ -592,9 +594,17 @@ fn row_pq_t_places_cross_clone_revoke() {
 }
 
 /// SPEC.md "One trust file for each vault id": a revoke in A, then `murk
-/// trust --re-add` in B: the key loads again in A and in B.
+/// trust --re-add` in B (a new place, so at a terminal with the place
+/// decision answered "same"): the key loads again in A and in B.
 ///
 /// Mutant: name the trust file by the pin's path hash again.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_cross_clone_re_add() {
+    not_applicable("PQ-T-places:cross-clone-re-add", "needs a pty");
+}
+
+#[cfg(unix)]
 #[test]
 fn row_pq_t_places_cross_clone_re_add() {
     check("PQ-T-places:cross-clone-re-add", |p| {
@@ -611,11 +621,13 @@ fn row_pq_t_places_cross_clone_re_add() {
         )?;
 
         p.reached();
-        let ran = driver::trust_re_add(&b, &c);
+        // B is a new place whose records now refuse its vault, so the
+        // re-add there needs the place decision (rule 7), at a terminal.
+        let ran = tty(&b, &["trust", "--re-add", &c], &[], &["same", "y", "y"]);
         p.target(
             ran.ok,
             format!(
-                "`murk trust --re-add carol` in B goes through: {}",
+                "`murk trust --re-add carol` in B, answered as the same vault, goes through: {}",
                 ran.summary()
             ),
         );
@@ -2338,8 +2350,9 @@ fn row_pq_t_places_tombstone_at_new_place() {
 
 /// SPEC.md, marks by name: a branch `main` in B with other content than
 /// A's `main` records the members A's `main` listed at its mark as removed
-/// when its next state loads, and those removals hold at A. Pending: this
-/// base records no removal from a load.
+/// when its next state loads, and those removals hold at A.
+///
+/// Mutant: a next-state load records no removal.
 #[test]
 fn row_pq_t_places_marks_by_name_removed() {
     check("PQ-T-places:marks-by-name-removed", |p| {
@@ -2583,6 +2596,102 @@ fn row_pq_t_places_re_add_new_place() {
                 "a verified-flag write at the new place needs the place decision (bob {bob}): {}",
                 ran.stdout.trim().lines().last().unwrap_or_default()
             ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 7, The place decision: a keyed merge writes at the vault's
+/// place as a save does. At B, a new place whose lineage check failed (a
+/// separate vault with A's id), the merge driver without a terminal is
+/// refused naming the place decision, leaves git's ours file and the trust
+/// file as they were; at a terminal, "different" refuses, and "same" lists
+/// B and the merge goes on.
+///
+/// Mutant: the keyed merge writes unlisted, with no place decision.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_merge_new_place() {
+    not_applicable("PQ-T-places:merge-new-place", "needs a pty");
+}
+
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_merge_new_place() {
+    check("PQ-T-places:merge-new-place", |p| {
+        let (mut w, _) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let theirs = separate_vault(&w, "alice", 6, "alice", None)?;
+        let b = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let before = trust_state(&a);
+        let file = |name: &str| b.home.join(format!("merge-{name}.murk"));
+        let write_inputs = || -> Result<(), String> {
+            for (name, bytes) in [
+                ("base", sep.bytes()),
+                ("ours", sep.bytes()),
+                ("theirs", theirs.bytes()),
+            ] {
+                fs::write(file(name), bytes).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        let args = |f: &dyn Fn(&str) -> std::path::PathBuf| -> Vec<String> {
+            vec![
+                "merge-driver".into(),
+                "--".into(),
+                f("base").display().to_string(),
+                f("ours").display().to_string(),
+                f("theirs").display().to_string(),
+                ".murk".into(),
+            ]
+        };
+
+        p.reached();
+        let (ran, merged) =
+            driver::merge_driver(&b, &sep.bytes(), &sep.bytes(), &theirs.bytes(), &[])?;
+        p.target(
+            !ran.ok && ran.says("Run murk at a terminal"),
+            format!(
+                "the merge driver without a terminal is refused naming the place decision: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            merged == sep.bytes(),
+            "the refused merge left git's ours file as it was",
+        );
+        p.target(
+            trust_state(&a) == before,
+            "the refused merge left the trust file unchanged",
+        );
+
+        write_inputs()?;
+        let a_args = args(&file);
+        let a_args: Vec<&str> = a_args.iter().map(String::as_str).collect();
+        let ran = tty(&b, &a_args, &[], &["different"]);
+        p.target(
+            asked(&ran) && ran.refused() && ran.says("is a separate vault"),
+            format!(
+                "answering \"different\" refuses the merge: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            trust_state(&a) == before,
+            "\"different\" left the trust file byte for byte unchanged",
+        );
+        write_inputs()?;
+        let ran = tty(&b, &a_args, &[], &["same"]);
+        p.note(format!("the merge answered \"same\": {}", ran.summary()));
+        p.target(
+            asked(&ran),
+            "the merge at a terminal asks the place decision",
+        );
+        p.target(
+            places(&a, &id).iter().any(|(_, path)| path == ".murk") && places(&a, &id).len() >= 2,
+            "\"same\" listed B",
         );
         Ok(())
     });

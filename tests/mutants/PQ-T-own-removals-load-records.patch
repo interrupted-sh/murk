@@ -1,14 +1,14 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -956,7 +956,6 @@
+@@ -1261,7 +1261,6 @@
      // load is judged under the lock and records nothing.
      let records_something = env.is_none()
          && known
 -        && r.pending_removals.is_empty()
          && !(generation <= r.generation && mark >= generation);
      let mut verdict = None;
-     let result = pqtrust::update(
-@@ -984,7 +983,7 @@
+     let cleared = o.place.cleared(&o.file.body.vault_id);
+@@ -1303,7 +1302,7 @@
              };
              verdict = Some(judged.clone());
              judged?;

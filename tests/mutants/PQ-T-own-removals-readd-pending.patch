@@ -1,6 +1,6 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -232,7 +232,6 @@
+@@ -382,7 +382,6 @@
      /// deliberate re-add (`murk circle authorize` or `murk trust --re-add`).
      pub fn lift_removal(&mut self, key: &str) {
          self.removed.retain(|r| r.key != key);
@@ -8,8 +8,8 @@
      }
  
      /// Lift the removal of `key` from `group`, committed and pending: a
-@@ -1460,7 +1459,7 @@
-     let mut records = current.unwrap_or(fresh_records);
+@@ -1853,7 +1852,7 @@
+     let mut records = current.unwrap_or_else(|| PqTrust::fresh(vault_id));
      // A read never completes a pending removal (rule 12): only a write that
      // holds the lock does. A load records only what it accepted.
 -    if point != "load" {
