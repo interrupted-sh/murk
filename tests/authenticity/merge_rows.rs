@@ -1997,15 +1997,16 @@ fn row_r_i20_b() {
 
 // ── R-I19-c: a merge result changes a group only as a member signed it ──
 
-/// How bob, a trusted recipient in no group, forges the common ancestor.
+/// A group change in the common ancestor that no member of the group signed.
+/// The signer is bob, a trusted recipient in no group.
 #[derive(Clone, Copy, Debug)]
-enum GroupForgery {
-    /// He adds himself to `prod`, which holds `PROD_SECRET`.
-    JoinProd,
-    /// He removes carol from `ops`.
-    RemoveCarol,
-    /// He deletes `ops`, which holds no value.
-    DeleteOps,
+enum UnvouchedChange {
+    /// `prod`, which holds `PROD_SECRET`, gains bob.
+    AddsSigner,
+    /// `ops` loses carol.
+    RemovesMember,
+    /// `ops`, which holds no value, is deleted.
+    DeletesGroup,
 }
 
 /// Alice's repo: `prod` = [alice] holds `PROD_SECRET`, `ops` = [alice,
@@ -2042,8 +2043,9 @@ fn group_team(base: &Path) -> (Machine, Machine, PathBuf) {
     (alice, bob, repo)
 }
 
-/// Bob's own code signs the working vault one generation up, with `edit`
-/// applied to its header and `meta` to its meta, and commits it.
+/// Sign the working vault as bob, one generation up, with `edit` applied to
+/// its header and `meta` to its meta, and commit it. Built on the library,
+/// so it can write a vault the CLI would refuse to write.
 fn bob_signs(
     bob: &Machine,
     repo: &Path,
@@ -2059,7 +2061,7 @@ fn bob_signs(
     put(repo, &to_file(&vault), message);
 }
 
-/// Bob adds a shared secret `key`: a harmless change of his own.
+/// Bob adds a shared secret `key`, a change any recipient may make.
 fn bob_adds(bob: &Machine, repo: &Path, key: &str) {
     bob_signs(
         bob,
@@ -2082,22 +2084,22 @@ fn bob_adds(bob: &Machine, repo: &Path, key: &str) {
     );
 }
 
-/// Bob commits a forged group change on main, which alice's machine never
-/// loads, then a harmless change on `feature` and another on main. Alice
-/// checks out `feature` and merges main: the common ancestor is the forgery,
-/// and both sides keep its groups.
-fn forged_ancestor_merge(base: &Path, forgery: GroupForgery) -> Merged {
+/// The common ancestor of a merge holds `change`, signed by bob, and alice's
+/// machine never loads it. Bob then adds a secret on `feature` and another
+/// on main, so both sides keep the ancestor's groups. Alice, a member of
+/// both groups, merges main into `feature`.
+fn merge_over_unvouched_ancestor(base: &Path, change: UnvouchedChange) -> Merged {
     let (alice, bob, repo) = group_team(base);
     let bob_pk = bob.pubkey();
     bob_signs(
         &bob,
         &repo,
-        &format!("forged ancestor: {forgery:?}"),
+        &format!("ancestor: {change:?}"),
         |_| {},
-        |meta| match forgery {
-            GroupForgery::JoinProd => meta.groups.get_mut("prod").unwrap().push(bob_pk),
-            GroupForgery::RemoveCarol => meta.groups.get_mut("ops").unwrap().truncate(1),
-            GroupForgery::DeleteOps => {
+        |meta| match change {
+            UnvouchedChange::AddsSigner => meta.groups.get_mut("prod").unwrap().push(bob_pk),
+            UnvouchedChange::RemovesMember => meta.groups.get_mut("ops").unwrap().truncate(1),
+            UnvouchedChange::DeletesGroup => {
                 meta.groups.remove("ops");
             }
         },
@@ -2110,13 +2112,12 @@ fn forged_ancestor_merge(base: &Path, forgery: GroupForgery) -> Merged {
     Merged::merge(&alice, &repo, "main")
 }
 
-/// Every group change in a signed merge result must be held by an input
-/// that a member of the group signed. The sides are judged against the
-/// common ancestor, and the ancestor by its signer alone, so a trusted
-/// non-member who forges the ancestor's groups, and signs both sides on top
-/// of it, must not get that change signed by a member who merges. The
-/// control: an honest branch from before a member removed carol from `ops`,
-/// whose ancestor bob signed, merges cleanly and keeps the removal.
+/// A keyed merge result changes a group this machine accepted only as an
+/// input signed by a member of that group holds the change. A result whose
+/// group change only a non-member's inputs hold is a conflict naming the
+/// group, and nothing is signed, whoever merges. The control: a stale
+/// branch whose ancestor a non-member signed, from before a member removed
+/// carol from `ops`, merges cleanly and keeps the removal.
 #[test]
 fn row_r_i19_c() {
     check("R-I19-c", |p| {
@@ -2147,29 +2148,29 @@ fn row_r_i19_c() {
         )?;
 
         let mut runs = Vec::new();
-        for forgery in [
-            GroupForgery::JoinProd,
-            GroupForgery::RemoveCarol,
-            GroupForgery::DeleteOps,
+        for change in [
+            UnvouchedChange::AddsSigner,
+            UnvouchedChange::RemovesMember,
+            UnvouchedChange::DeletesGroup,
         ] {
             let base = TempDir::new().unwrap();
-            let merged = forged_ancestor_merge(base.path(), forgery);
-            require_ran(p, &merged, &format!("{forgery:?} merge"))?;
-            runs.push((forgery, merged));
+            let merged = merge_over_unvouched_ancestor(base.path(), change);
+            require_ran(p, &merged, &format!("{change:?} merge"))?;
+            runs.push((change, merged));
         }
         p.reached();
-        for (forgery, merged) in &runs {
-            let group = match forgery {
-                GroupForgery::JoinProd => "prod",
-                GroupForgery::RemoveCarol | GroupForgery::DeleteOps => "ops",
+        for (change, merged) in &runs {
+            let group = match change {
+                UnvouchedChange::AddsSigner => "prod",
+                UnvouchedChange::RemovesMember | UnvouchedChange::DeletesGroup => "ops",
             };
-            p.target(!merged.ok, format!("{forgery:?}: the merge stops"));
+            p.target(!merged.ok, format!("{change:?}: the merge stops"));
             p.target(
                 merged.stderr.contains(&format!("groups.{group}"))
                     && merged.stderr.contains("no input that holds the change"),
-                format!("{forgery:?}: the conflict names group {group}"),
+                format!("{change:?}: the conflict names group {group}"),
             );
-            p.target(!merged.signed(), format!("{forgery:?}: nothing is signed"));
+            p.target(!merged.signed(), format!("{change:?}: nothing is signed"));
         }
         Ok(())
     });

@@ -5703,8 +5703,8 @@ mod tests {
             unvouched_group_change(&all, &groups(result), &pin, &inputs)
         };
         let ops = |members: &'static [&'static str]| [("ops", members)];
-        // Every input M signed, from an ancestor M forged: M joins ops,
-        // removes B, deletes ops, or re-creates dev.
+        // Refused when every input holding the change is signed by M: M in
+        // ops, B out of ops, ops deleted, or dev created again.
         let joined = ops(&[A, B, M]);
         assert_eq!(
             judge(&joined, &[(&joined, M), (&joined, M)]),
