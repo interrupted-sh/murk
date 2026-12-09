@@ -850,6 +850,7 @@ fn prepare_save(
 
     vault.secrets = new_secrets;
     crate::agents::rebuild(vault, original, current)?;
+    refuse_foreign_values(vault, on_disk.as_ref(), original, current, &saver)?;
 
     let meta = build_meta(vault, current, &saver, pin, revoked.set.clone());
     crate::validate::meta(&meta)
@@ -866,6 +867,43 @@ fn prepare_save(
         pruned,
         revoked,
     })
+}
+
+/// Refuse a save that writes a value its saver may not write (see
+/// [`crate::values::save_violation`]): a grouped value of a group the saver
+/// is not a member of, or another recipient's personal value of a key that
+/// also holds a grouped value. The CLI never writes either; this holds for
+/// the bindings and the library API too. Judged against the file the save
+/// replaces.
+fn refuse_foreign_values(
+    vault: &types::Vault,
+    on_disk: Option<&types::Vault>,
+    original: &types::Murk,
+    current: &types::Murk,
+    saver: &crypto::MurkIdentity,
+) -> Result<(), MurkError> {
+    let (Some(before), Some(me)) = (on_disk, crypto::loader_key(saver)) else {
+        return Ok(());
+    };
+    let grant_keys: BTreeSet<String> = original
+        .grants
+        .values()
+        .chain(current.grants.values())
+        .map(|g| crate::recipients::canonical_recipient(&g.pubkey).into_owned())
+        .collect();
+    match crate::values::save_violation(
+        before,
+        vault,
+        &original.groups,
+        &current.groups,
+        &grant_keys,
+        &me,
+    ) {
+        Some(why) => Err(MurkError::Secret(format!(
+            "refusing to save: {why}\nnothing was written"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Sign `vault` and write it to a temporary file next to the vault file.
@@ -1112,6 +1150,10 @@ fn own_save_pin(
         revoked: &revoked.set,
         loader_can_sign: vault.sig.is_some(),
         operator_key: None,
+        loader_key: vault
+            .sig
+            .as_ref()
+            .map(|sig| crate::recipients::canonical_recipient(&sig.signer).into_owned()),
     };
     let mut pin = crate::trust::accepted_pin(
         &loaded,

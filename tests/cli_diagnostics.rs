@@ -1219,7 +1219,26 @@ fn keyed_merge_keeps_a_group_member_removal_from_either_side() {
     ] {
         let (dir, key) = vault_repo(BOB_IN_OPS, theirs, ours);
 
-        let output = git_merge_theirs(dir.path(), dir.path(), Some(&key));
+        let mut output = git_merge_theirs(dir.path(), dir.path(), Some(&key));
+        if side == "theirs" {
+            // This machine saved main after the removal on theirs, so its
+            // last change to ops (main's save, which keeps bob) is numbered
+            // after the removal: a merge credits the removal to no side.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{side}: merged: {stderr}");
+            assert!(
+                stderr.contains("groups.ops") && stderr.contains("murk trust"),
+                "{side}: {stderr}"
+            );
+            // A save on theirs records the removal here again; the merge
+            // then keeps it.
+            git(dir.path(), &["merge", "--abort"]);
+            git(dir.path(), &["checkout", "-q", "theirs"]);
+            murk_steps(dir.path(), &key, &[&["add", "E"]]);
+            commit_vault(dir.path());
+            git(dir.path(), &["checkout", "-q", "main"]);
+            output = git_merge_theirs(dir.path(), dir.path(), Some(&key));
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),

@@ -926,4 +926,44 @@ fn print_summary(vault_path: &str, inspected: &murk_cli::InspectedVault, already
             }
         }
     }
+    if let Some(p) = pin {
+        show_group_value_changes(p, vault, &murk_cli::trust::head_of(vault_path));
+    }
+}
+
+/// One line per group: how many of its values differ from this machine's
+/// value record (see SPEC, Group values). Nothing when there is no record.
+fn show_group_value_changes(
+    pin: &murk_cli::pins::TrustPin,
+    vault: &types::Vault,
+    head: &murk_cli::trust::HeadState,
+) {
+    let Some((_, record)) = murk_cli::values::baseline(pin, head) else {
+        return;
+    };
+    let now = murk_cli::values::group_digests(vault);
+    let none = std::collections::BTreeMap::new();
+    let names: std::collections::BTreeSet<&String> =
+        now.keys().chain(record.groups.keys()).collect();
+    if names.is_empty() {
+        return;
+    }
+    eprintln!("{}", "group values".bold());
+    for group in names {
+        let is = now.get(group).unwrap_or(&none);
+        let was = record.groups.get(group).unwrap_or(&none);
+        let keys: std::collections::BTreeSet<&String> = is.keys().chain(was.keys()).collect();
+        let changed = keys
+            .into_iter()
+            .filter(|k| is.get(*k) != was.get(*k))
+            .count();
+        if changed == 0 {
+            eprintln!("    {group}: as this machine last accepted");
+        } else {
+            eprintln!(
+                "  {} {group}: {changed} changed since this machine last accepted it",
+                "~".yellow().bold()
+            );
+        }
+    }
 }

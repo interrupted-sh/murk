@@ -1,0 +1,12 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -294,7 +294,8 @@
+                 .iter()
+                 .any(|s| crate::git::is_ancestor(dir, &c, s))
+         });
+-        (!reachable).then_some(entry.generation)
++        let _ = reachable;
++        Some(entry.generation)
+     }
+ }
+ 

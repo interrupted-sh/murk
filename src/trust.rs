@@ -198,6 +198,10 @@ pub struct Loaded<'a> {
     /// The loading key, when it is known to be an operator and so can never be
     /// an agent grant: an ssh or plugin identity (grants are minted age keys).
     pub operator_key: Option<String>,
+    /// The loading key (canonical), whatever kind of identity holds it: the
+    /// group value rule judges the groups it is a member of and its own
+    /// personal values. `None` when unknown (nothing is judged for it).
+    pub loader_key: Option<String>,
 }
 
 /// Why a vault was refused.
@@ -289,6 +293,23 @@ pub enum Refusal {
     /// this machine holds as a revoked agent grant (`ids`). Refused on a load
     /// accepted as current (see [`is_current`]); a history load warns.
     RevokedGrant { key: String, ids: Vec<String> },
+    /// A grouped value of a group the loading key is a member of changed,
+    /// and neither the signer nor a revision in git history that a member
+    /// of the group signed vouches for it (see SPEC, Group values).
+    /// `undecided` says why git history could not decide, when that is why.
+    GroupValueChange {
+        group: String,
+        key: String,
+        signer: String,
+        undecided: Option<crate::git::HistoryCheck>,
+    },
+    /// The loading key's own personal value of a key that also holds a
+    /// grouped value changed, and it did not write it.
+    OverrideChange {
+        key: String,
+        signer: String,
+        undecided: Option<crate::git::HistoryCheck>,
+    },
 }
 
 impl Refusal {
@@ -573,6 +594,9 @@ pub struct Checkout {
     /// The vault file, absolute, when git history may be asked: on a branch,
     /// with a pin.
     vault: Option<std::path::PathBuf>,
+    /// The vault file, absolute, in a git checkout (any HEAD), for the group
+    /// value rule's history walk.
+    file: Option<std::path::PathBuf>,
     /// Removed key (canonical) → what git showed about its removal in the
     /// history of the commit checked out, for each key asked so far.
     reached: std::cell::RefCell<BTreeMap<String, crate::git::HistoryCheck>>,
@@ -586,8 +610,15 @@ impl Checkout {
             head,
             before: BTreeSet::new(),
             vault: None,
+            file: None,
             reached: std::cell::RefCell::default(),
         }
+    }
+
+    /// The vault file, absolute, when it is in a git checkout and its
+    /// history may be read.
+    pub fn vault_path(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
     }
 
     /// The checkout holding `vault_path`, judged against `pin`. Asks git only
@@ -607,8 +638,12 @@ impl Checkout {
 
     fn judged(vault_path: &str, pin: Option<&TrustPin>, with_before: bool) -> Self {
         let head = head_of(vault_path);
+        let file = (head != HeadState::NotARepo).then(|| absolute(vault_path));
         let (HeadState::Branch(_), Some(pin)) = (&head, pin) else {
-            return Self::at(head);
+            return Self {
+                file,
+                ..Self::at(head)
+            };
         };
         let abs = absolute(vault_path);
         let mut by_commit: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
@@ -624,6 +659,7 @@ impl Checkout {
             head,
             before,
             vault: Some(abs),
+            file,
             reached: std::cell::RefCell::default(),
         }
     }
@@ -1105,10 +1141,61 @@ fn load_verdict(
     {
         return Verdict::Refused(Refusal::NotExpected(mismatch));
     }
-    match counter_refusal(loaded, pin, head) {
-        Some(refusal) => Verdict::Refused(refusal),
-        None => core,
+    if let Some(refusal) = counter_refusal(loaded, pin, head) {
+        return Verdict::Refused(refusal);
     }
+    // The merge driver judges a result's values itself (see
+    // `values::merge_violation`): its own signature vouches for none.
+    if grant_rule.is_none()
+        && core == Verdict::Trusted
+        && let Some(refusal) = group_value_refusal(loaded, pin, external_signers, checkout)
+    {
+        return Verdict::Refused(refusal);
+    }
+    core
+}
+
+/// The group value rule for a load (see [`crate::values::load_violation`]):
+/// judged only with a pin that holds trust, for a signed vault and a known
+/// loading key.
+fn group_value_refusal(
+    loaded: &Loaded<'_>,
+    pin: Option<&TrustPin>,
+    external_signers: Option<&TrustedSigners>,
+    checkout: &Checkout,
+) -> Option<Refusal> {
+    let pin = pin.filter(|p| p.has_trust())?;
+    let types::SignatureState::Signed { signer, .. } = loaded.signature else {
+        return None;
+    };
+    let loader = loaded.loader_key.as_deref()?;
+    let signer = signer.clone();
+    Some(
+        match crate::values::load_violation(
+            loaded.vault,
+            &signer,
+            loader,
+            pin,
+            external_signers,
+            checkout,
+        )? {
+            crate::values::Unvouched::Group {
+                group,
+                key,
+                undecided,
+            } => Refusal::GroupValueChange {
+                group,
+                key,
+                signer,
+                undecided,
+            },
+            crate::values::Unvouched::Me { key, undecided } => Refusal::OverrideChange {
+                key,
+                signer,
+                undecided,
+            },
+        },
+    )
 }
 
 /// Verify `vault`'s signature against `anchor` alone, for a loader that
@@ -2198,80 +2285,108 @@ pub fn group_change_violation(
     None
 }
 
+/// One side of a keyed merge, as [`unvouched_group_change`] judges it: its
+/// groups, its signer (`None` when unsigned) and its generation.
+pub type MergeSide<'a> = (&'a Groups, Option<&'a str>, u64);
+
+/// The generation this machine last saw `group`'s membership change at (see
+/// [`pins::Sidecar::groups_changed_at`]): its record, else the mark for a
+/// group the pin holds or saw deleted. `None` for a group this machine never
+/// held.
+pub fn group_changed_at(pin: &TrustPin, group: &str) -> Option<u64> {
+    pin.sidecar
+        .groups_changed_at
+        .get(group)
+        .copied()
+        .or_else(|| {
+            (pin.groups.contains_key(group) || pin.sidecar.deleted_groups.contains_key(group))
+                .then_some(pin.generation)
+        })
+}
+
 /// Rule 7 for a merge result: the first group in `merged` (membership with
 /// `recipients` as the merged vault's recipients) whose membership differs
-/// from what `pin` accepted in a way no input vouches for, if any.
+/// from what `pin` accepted in a way no side vouches for, if any.
 ///
 /// The merge driver signs the result with the merging key, so rule 7 on the
 /// result asks only whether that key is a member. But the result's groups
 /// are the sides' groups, merged against the common ancestor, and none of
-/// the three were judged against this machine's groups: a side is judged
-/// against the ancestor, and the ancestor is judged by its signer alone. So
-/// each member a result adds to a group, or removes from it while they are
-/// still a recipient, must be in that state in a side (`inputs`: ours' and
-/// theirs' groups and signers, `None` when unsigned) signed by a member of
-/// the group as `pin` holds it. The ancestor is never an input: it decides
-/// which side changed what, not who may change it. The members of a group
-/// the pin does not hold are chosen as [`group_change_violation`] chooses
-/// them: the members a deleted group had while one of them is still a
-/// recipient, or else (a new group) each member must be in it in a side
-/// signed by one of that side's own members.
+/// the three were judged against this machine's groups. So each member a
+/// result adds to a group, or removes from it while they are still a
+/// recipient, must be credited to a side (`sides`: ours and theirs) that
+/// holds that state, and that:
 ///
-/// A side is credited with its whole membership state, as a load of it
-/// would be: a vault a member signed counts as that member's change even
-/// when this machine has since accepted a newer one (see SPEC, Keyed merge).
+/// 1. is signed by a member of the group as `pin` holds it;
+/// 2. is numbered above the generation this machine last saw the group
+///    change at (see [`group_changed_at`]);
+/// 3. differs from the authority ancestor (`ancestor`, its groups) for that
+///    member: it made the change in this merge, rather than carrying it.
+///    With no authority ancestor (a two-way merge) no side changed
+///    anything, so nothing is credited.
+///
+/// The ancestor never vouches: it decides which side changed what, not who
+/// may change it. The members of a group the pin does not hold are chosen as
+/// [`group_change_violation`] chooses them: the members a deleted group had
+/// while one of them is still a recipient, or else (a new group) each member
+/// must be in it in a side signed by one of that side's own members that
+/// differs from the ancestor, with no bound.
 pub fn unvouched_group_change(
     recipients: &[String],
     merged: &Groups,
     pin: &TrustPin,
-    inputs: &[(&Groups, Option<&str>)],
+    sides: &[MergeSide<'_>],
+    ancestor: Option<&Groups>,
 ) -> Option<String> {
     let recipients: BTreeSet<String> = recipients
         .iter()
         .map(|r| canonical_recipient(r).into_owned())
         .collect();
     let after = canonical_groups(merged);
-    let inputs: Vec<_> = inputs
+    let sides: Vec<_> = sides
         .iter()
-        .map(|(groups, signer)| {
+        .map(|(groups, signer, generation)| {
             let signer = signer.map(|s| canonical_recipient(s).into_owned());
-            (canonical_groups(groups), signer)
+            (canonical_groups(groups), signer, *generation)
         })
         .collect();
+    let ancestor = ancestor.map(canonical_groups);
     let none = BTreeSet::new();
     let names: BTreeSet<&String> = after.keys().chain(pin.groups.keys()).collect();
     for group in names {
-        let now = after.get(group);
+        let now = after.get(group).unwrap_or(&none);
         let was = match (pin.groups.get(group), pin.sidecar.deleted_groups.get(group)) {
             (Some(was), _) => Some(was),
             (None, Some(was)) if was.intersection(&recipients).next().is_some() => Some(was),
             _ => None,
         };
-        let vouched = match was {
-            Some(was) => {
-                // An input signed by a member of `was` that holds `m` in the
-                // group (`held`), or does not (`!held`).
-                let by_member = |m: &String, held: bool| {
-                    inputs.iter().any(|(groups, signer)| {
-                        signer.as_ref().is_some_and(|s| was.contains(s))
-                            && groups.get(group).is_some_and(|g| g.contains(m)) == held
+        // A side that holds `m` in the group (`held`) or does not, where the
+        // authority ancestor does the opposite, and whose signer `may`
+        // accept (with the side's members of the group and its generation).
+        let changed_by =
+            |m: &String, held: bool, may: &dyn Fn(&BTreeSet<String>, &str, u64) -> bool| {
+                let in_ancestor = ancestor
+                    .as_ref()
+                    .map(|a| a.get(group).is_some_and(|g| g.contains(m)));
+                in_ancestor.is_some_and(|a| a != held)
+                    && sides.iter().any(|(groups, signer, generation)| {
+                        let g = groups.get(group).unwrap_or(&none);
+                        g.contains(m) == held
+                            && signer.as_deref().is_some_and(|s| may(g, s, *generation))
                     })
-                };
-                let members = now.unwrap_or(&none);
-                members.difference(was).all(|m| by_member(m, true))
-                    && was
-                        .difference(members)
-                        .filter(|m| recipients.contains(*m))
-                        .all(|m| by_member(m, false))
-            }
-            None => now.unwrap_or(&none).iter().all(|m| {
-                inputs.iter().any(|(groups, signer)| {
-                    groups
-                        .get(group)
-                        .zip(signer.as_ref())
-                        .is_some_and(|(g, s)| g.contains(m) && g.contains(s))
-                })
-            }),
+            };
+        let vouched = if let Some(was) = was {
+            let bound = group_changed_at(pin, group).unwrap_or(0);
+            let member = |_: &BTreeSet<String>, s: &str, generation: u64| {
+                was.contains(s) && generation > bound
+            };
+            now.difference(was).all(|m| changed_by(m, true, &member))
+                && was
+                    .difference(now)
+                    .filter(|m| recipients.contains(*m))
+                    .all(|m| changed_by(m, false, &member))
+        } else {
+            let own = |g: &BTreeSet<String>, s: &str, _: u64| g.contains(s);
+            now.iter().all(|m| changed_by(m, true, &own))
         };
         if !vouched {
             return Some(group.clone());
@@ -2368,6 +2483,7 @@ pub fn accepted_pin(
         .filter(|k| !pin.trusted.contains(k) && !pin.ever_trusted.contains(k))
         .collect();
     pin.grants.extend(new_grants.iter().cloned());
+    record_groups_changed_at(&mut pin);
     advance_marks(&mut pin, loaded.vault, current, reset_counter, head);
     record_pre_upgrade_acceptance(&mut pin, loaded.vault, how, current, head);
 
@@ -2432,7 +2548,7 @@ pub fn accepted_pin(
     let confirms_signer = !matches!(how, Acceptance::Load);
     pin_signing_keys(&mut pin, loaded, &judged_groups, current, confirms_signer);
     if replaces_groups {
-        replace_groups(&mut pin, judged_groups, other_vault);
+        replace_groups(&mut pin, judged_groups, other_vault, found);
     }
     let trusted = pin.trusted.clone();
     pin.ever_trusted.extend(trusted);
@@ -2441,7 +2557,87 @@ pub fn accepted_pin(
     if current {
         record_grant_state(&mut pin, loaded, head, commit);
     }
+    if !written_by_0_13(loaded.vault) {
+        let commit = match how {
+            Acceptance::OwnSave { .. } => None,
+            Acceptance::Load | Acceptance::Trust { .. } => commit,
+        };
+        record_group_values(&mut pin, prior_v2, loaded, head, commit);
+    }
     pin
+}
+
+/// Give each group `pin` holds or saw deleted with no record of when it
+/// last changed (see [`pins::Sidecar::groups_changed_at`]) the mark as it
+/// is. Run before the marks move, so a newer vault does not stamp an
+/// unchanged group with its own generation.
+fn record_groups_changed_at(pin: &mut TrustPin) {
+    let TrustPin {
+        generation,
+        groups,
+        sidecar,
+        ..
+    } = pin;
+    for group in groups.keys().chain(sidecar.deleted_groups.keys()) {
+        sidecar
+            .groups_changed_at
+            .entry(group.clone())
+            .or_insert(*generation);
+    }
+}
+
+/// Record the group values of an accepted `loaded` (see
+/// [`pins::Sidecar::group_values`]) for each mark that holds it: the
+/// branch's (`head`) and the overall one (`""`). An entry is written where
+/// the mark moved to this vault, or where there is none and the mark is
+/// already this vault (the first load after an upgrade). An entry for this
+/// vault with no commit gets `commit` (the commit holding the vault file, as
+/// committed there). Entries of branches with no mark are dropped.
+fn record_group_values(
+    pin: &mut TrustPin,
+    prior: Option<&TrustPin>,
+    loaded: &Loaded<'_>,
+    head: &HeadState,
+    commit: Option<&str>,
+) {
+    let fingerprint = vault_fingerprint(loaded.vault);
+    let mut marks: Vec<(String, Option<String>, Option<String>)> = vec![(
+        String::new(),
+        prior.map(|p| p.head.clone()),
+        Some(pin.head.clone()),
+    )];
+    if let HeadState::Branch(b) = head {
+        marks.push((
+            b.clone(),
+            prior.and_then(|p| p.branch_heads.get(b).cloned()),
+            pin.branch_heads.get(b).cloned(),
+        ));
+    }
+    for (name, was, now) in marks {
+        if fingerprint.is_empty() || now.as_ref() != Some(&fingerprint) {
+            continue;
+        }
+        let entry = pin.sidecar.group_values.get_mut(&name);
+        match entry {
+            Some(entry) if was == now => {
+                if entry.commit.is_none() {
+                    entry.commit = commit.map(str::to_string);
+                }
+            }
+            _ => {
+                let record = crate::values::record(
+                    loaded.vault,
+                    loaded.loader_key.as_deref(),
+                    commit.map(str::to_string),
+                );
+                pin.sidecar.group_values.insert(name, record);
+            }
+        }
+    }
+    let branches = &pin.branches;
+    pin.sidecar
+        .group_values
+        .retain(|name, _| name.is_empty() || branches.contains_key(name));
 }
 
 /// Record what a current acceptance of `loaded` (a current load, `murk
@@ -2477,16 +2673,29 @@ fn record_grant_state(
     }
 }
 
-/// Set the pinned groups to `groups`, those of a vault accepted as current.
-/// Each pinned group that `groups` no longer holds is recorded in the
-/// sidecar with its members as pinned, unless `groups` belongs to another
-/// vault (`other_vault`). A group that `groups` holds again leaves the
-/// record.
+/// Set the pinned groups to `groups`, those of a vault accepted as current
+/// with generation `generation`. Each pinned group that `groups` no longer
+/// holds is recorded in the sidecar with its members as pinned, unless
+/// `groups` belongs to another vault (`other_vault`). A group that `groups`
+/// holds again leaves the record. Each group this creates, changes or
+/// deletes is recorded as changed at `generation` (see
+/// [`pins::Sidecar::groups_changed_at`]).
 fn replace_groups(
     pin: &mut TrustPin,
     groups: BTreeMap<String, BTreeSet<String>>,
     other_vault: bool,
+    generation: u64,
 ) {
+    let changed: Vec<String> = pin
+        .groups
+        .keys()
+        .chain(groups.keys())
+        .filter(|g| pin.groups.get(*g) != groups.get(*g))
+        .cloned()
+        .collect();
+    for group in changed {
+        pin.sidecar.groups_changed_at.insert(group, generation);
+    }
     let deleted = &mut pin.sidecar.deleted_groups;
     if !other_vault {
         for (name, members) in &pin.groups {
@@ -2497,6 +2706,15 @@ fn replace_groups(
     }
     deleted.retain(|name, _| !groups.contains_key(name));
     pin.groups = groups;
+    let TrustPin {
+        groups, sidecar, ..
+    } = pin;
+    let pins::Sidecar {
+        groups_changed_at,
+        deleted_groups,
+        ..
+    } = sidecar;
+    groups_changed_at.retain(|g, _| groups.contains_key(g) || deleted_groups.contains_key(g));
 }
 
 /// Whether `how` is `murk trust` of an older murk 0.13 copy of this vault
@@ -3073,10 +3291,11 @@ pub fn refusal_message(
             "vault {vault_path} is a different vault (id {}, expected {pinned}) — another vault's file may have been copied over it\n{review}",
             if found.is_empty() { "none" } else { found }
         ),
-        Refusal::GroupChange { group, signer } => format!(
-            "vault {vault_path} changes the membership of group {group}, but the signer {} was not a member of it\n{review}",
-            label(loaded.names, signer)
-        ),
+        Refusal::GroupChange { .. }
+        | Refusal::GroupValueChange { .. }
+        | Refusal::OverrideChange { .. } => {
+            group_value_message(vault_path, refusal, loaded, &review)
+        }
         Refusal::UnconfirmedSignerKey { signer, vk } => format!(
             "vault {vault_path} is signed by {}, a trusted recipient whose signing key this machine has not confirmed yet (their first signed write seen here)\nsigning key fingerprint: {}\nask them to confirm it (they run `murk trust --print-key`), then run `murk trust --vault {vault_path}`",
             label(loaded.names, signer),
@@ -3254,6 +3473,74 @@ pub fn unchecked_removal_text(
     format!(
         "vault {vault_path} lists {who}, who was removed from this vault at generation {removed_at} on this machine, and murk cannot tell whether this branch merged that removal: {cause}. It may be a stale fork that brings them back, so murk refuses it\n{way}"
     )
+}
+
+/// The message for [`Refusal::GroupChange`], [`Refusal::GroupValueChange`]
+/// and [`Refusal::OverrideChange`].
+fn group_value_message(
+    vault_path: &str,
+    refusal: &Refusal,
+    loaded: &Loaded<'_>,
+    review: &str,
+) -> String {
+    match refusal {
+        Refusal::GroupChange { group, signer } => format!(
+            "vault {vault_path} changes the membership of group {group}, but the signer {} was not a member of it\n{review}",
+            label(loaded.names, signer)
+        ),
+        Refusal::GroupValueChange {
+            group,
+            key,
+            signer,
+            undecided,
+        } => format!(
+            "vault {vault_path} changes the value of {key} in group {group}, but the signer {} was not a member of it{}\n{review}",
+            label(loaded.names, signer),
+            history_note(undecided.as_ref())
+        ),
+        Refusal::OverrideChange {
+            key,
+            signer,
+            undecided,
+        } => format!(
+            "vault {vault_path} changes your personal value of {key}, but the signer {} is not you{}\n{review}",
+            label(loaded.names, signer),
+            history_note(undecided.as_ref())
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Why git history could not show who introduced a value (see
+/// [`crate::values`]), for a refusal or a merge conflict.
+pub fn history_check_reason(why: &crate::git::HistoryCheck) -> String {
+    use crate::git::HistoryCheck;
+    match why {
+        HistoryCheck::TooLong => format!(
+            "its git history is too long to check (more than {} commits)",
+            crate::git::VAULT_HISTORY_CAP
+        ),
+        HistoryCheck::Shallow => "this is a shallow clone, and the history murk needs is past its boundary; `git fetch --unshallow` fetches it".to_string(),
+        HistoryCheck::Partial { remote } => format!(
+            "this is a partial clone of {remote}, and vault revisions murk needs were not downloaded"
+        ),
+        HistoryCheck::Gone
+        | HistoryCheck::Unreadable
+        | HistoryCheck::Found
+        | HistoryCheck::NotFound => "a vault revision in its history cannot be read".to_string(),
+    }
+}
+
+/// The clause a group value refusal adds when git history could not decide
+/// who introduced the value.
+fn history_note(why: Option<&crate::git::HistoryCheck>) -> String {
+    why.map(|w| {
+        format!(
+            ", and git history could not show a member introduced it: {}",
+            history_check_reason(w)
+        )
+    })
+    .unwrap_or_default()
 }
 
 /// The message for [`Refusal::SignerKeyChanged`]: it names the key the
@@ -3794,6 +4081,7 @@ mod tests {
                 revoked: &self.revoked,
                 loader_can_sign: true,
                 operator_key: None,
+                loader_key: None,
             }
         }
     }
@@ -5701,11 +5989,14 @@ mod tests {
             .deleted_groups
             .insert("dev".into(), [A.to_string()].into());
         let all = [A, B, M, "age1carol"].map(String::from);
+        // The common ancestor holds the pinned state; each side is numbered
+        // past this machine's last change to the groups.
+        let base = groups(&[("ops", &[A, B])]);
         let judge = |result: Spec<'_>, inputs: &[(Spec<'_>, &str)]| {
             let inputs: Vec<(Groups, &str)> = inputs.iter().map(|(g, s)| (groups(g), *s)).collect();
-            let inputs: Vec<(&Groups, Option<&str>)> =
-                inputs.iter().map(|(g, s)| (g, Some(*s))).collect();
-            unvouched_group_change(&all, &groups(result), &pin, &inputs)
+            let inputs: Vec<MergeSide<'_>> =
+                inputs.iter().map(|(g, s)| (g, Some(*s), 10)).collect();
+            unvouched_group_change(&all, &groups(result), &pin, &inputs, Some(&base))
         };
         let ops = |members: &'static [&'static str]| [("ops", members)];
         // Refused when every input holding the change is signed by M: M in
@@ -5746,15 +6037,33 @@ mod tests {
         assert_eq!(judge(&foreign, &[(&foreign, M)]), Some("new".into()));
         // A member who left the vault leaves the group with no voucher.
         let left = [A, M].map(String::from);
-        let inputs = [(&groups(&without_b), Some(M))];
+        let inputs = [(&groups(&without_b), Some(M), 10)];
         assert_eq!(
-            unvouched_group_change(&left, &groups(&without_b), &pin, &inputs),
+            unvouched_group_change(&left, &groups(&without_b), &pin, &inputs, Some(&base)),
             None
         );
         // An unsigned input vouches for nothing.
-        let inputs = [(&groups(&with_carol), None)];
+        let inputs = [(&groups(&with_carol), None, 10)];
         assert_eq!(
-            unvouched_group_change(&all, &groups(&with_carol), &pin, &inputs),
+            unvouched_group_change(&all, &groups(&with_carol), &pin, &inputs, Some(&base)),
+            Some("ops".into())
+        );
+        // A member's side numbered at or below this machine's last change
+        // to ops vouches for nothing; nor does a side that only carries the
+        // ancestor's state, nor any side of a two-way merge.
+        let member = [(&groups(&with_carol), Some(A), 3)];
+        assert_eq!(
+            unvouched_group_change(&all, &groups(&with_carol), &pin, &member, Some(&base)),
+            Some("ops".into())
+        );
+        let member = [(&groups(&with_carol), Some(A), 10)];
+        let carried = groups(&with_carol);
+        assert_eq!(
+            unvouched_group_change(&all, &groups(&with_carol), &pin, &member, Some(&carried)),
+            Some("ops".into())
+        );
+        assert_eq!(
+            unvouched_group_change(&all, &groups(&with_carol), &pin, &member, None),
             Some("ops".into())
         );
     }
@@ -5775,9 +6084,10 @@ mod tests {
         let pin = pin_for(&accepted);
         let all = [A, B, M].map(String::from);
         let (ours, theirs) = (groups(&[A]), groups(&[A, B, M]));
-        let inputs = [(&ours, Some(A)), (&theirs, Some(B))];
+        let inputs = [(&ours, Some(A), 10), (&theirs, Some(B), 10)];
+        let base = groups(&[A, B]);
         assert_eq!(
-            unvouched_group_change(&all, &groups(&[A, M]), &pin, &inputs),
+            unvouched_group_change(&all, &groups(&[A, M]), &pin, &inputs, Some(&base)),
             Some("ops".into())
         );
     }

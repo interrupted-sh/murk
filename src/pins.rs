@@ -142,11 +142,12 @@ pub struct TrustPin {
 /// Format version of a sidecar file.
 pub const SIDECAR_VERSION: u32 = 1;
 
-/// The pin fields new in this release. They live in a sidecar file next to
-/// the pin, `<hash>.lineage.json`, which murk 0.15 never opens: a murk 0.15
-/// component that shares `HOME` and rewrites the pin (a binding, or an older
-/// `murk` on `PATH`) drops the fields it does not know, so they cannot live
-/// in the pin file. murk reads and writes the sidecar with the pin, under the
+/// Pin fields newer than murk 0.15.2. They live in a sidecar file next to
+/// the pin, `<hash>.lineage.json`, which murk 0.15.2 and older never open: a
+/// murk 0.15.0–0.15.2 component that shares `HOME` and rewrites the pin (a
+/// binding, or an older `murk` on `PATH`) drops the fields it does not know,
+/// so they cannot live in the pin file. murk 0.15.3–0.15.5 read the sidecar
+/// and drop its fields they do not know when they rewrite it. murk reads and writes the sidecar with the pin, under the
 /// pin's lock, the sidecar first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidecar {
@@ -211,6 +212,37 @@ pub struct Sidecar {
     /// that rewrites the pin does not drop it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub members_at_mark: BTreeMap<String, BTreeSet<String>>,
+    /// The group values of the vault this machine accepted at each mark:
+    /// branch (`""` for the overall mark) → the digests of its grouped
+    /// values and of the recording key's own personal values (see
+    /// [`GroupValues`]). A load and a keyed merge judge a changed group value
+    /// against it (see [`crate::values`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_values: BTreeMap<String, GroupValues>,
+    /// Group name → the generation of the accepted vault that last created,
+    /// changed or deleted the group's membership. A merge credits a change to
+    /// a group only to a side numbered above it (see
+    /// [`crate::trust::unvouched_group_change`]). A group the pin holds with
+    /// no entry reads as the pin's `generation`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups_changed_at: BTreeMap<String, u64>,
+}
+
+/// The group values of one accepted vault (see [`Sidecar::group_values`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupValues {
+    /// The generation of the vault the digests come from.
+    pub generation: u64,
+    /// The commit holding that vault, when its file was as committed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Group → key → digest of the grouped ciphertext.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, BTreeMap<String, String>>,
+    /// Canonical recipient → key → digest of their personal value of a key
+    /// that also holds a grouped value (the recording key's only).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub me: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Sidecar {
@@ -229,6 +261,8 @@ impl Sidecar {
             readmitted_grants,
             grants_live_on,
             members_at_mark,
+            group_values,
+            groups_changed_at,
         } = self;
         !(identity_siblings.is_empty()
             && deleted_groups.is_empty()
@@ -236,7 +270,9 @@ impl Sidecar {
             && revoked_grants_seen.is_empty()
             && readmitted_grants.is_empty()
             && grants_live_on.is_empty()
-            && members_at_mark.is_empty())
+            && members_at_mark.is_empty()
+            && group_values.is_empty()
+            && groups_changed_at.is_empty())
     }
 }
 
@@ -1554,6 +1590,37 @@ fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value record and the record of when groups changed survive a
+    /// write, a sidecar written before them still parses, and either alone
+    /// is state a sidecar with no pin file keeps.
+    #[test]
+    fn the_group_records_round_trip_and_an_older_sidecar_parses() {
+        let mut sidecar = Sidecar::default();
+        sidecar.group_values.insert(
+            "main".into(),
+            GroupValues {
+                generation: 7,
+                commit: Some("c".repeat(40)),
+                groups: BTreeMap::from([(
+                    "ops".to_string(),
+                    BTreeMap::from([("K".to_string(), "d".repeat(32))]),
+                )]),
+                me: BTreeMap::new(),
+            },
+        );
+        sidecar.groups_changed_at.insert("ops".into(), 5);
+        let text = serde_json::to_string(&sidecar).unwrap();
+        assert_eq!(serde_json::from_str::<Sidecar>(&text).unwrap(), sidecar);
+        assert!(sidecar.records_state());
+        let older: Sidecar = serde_json::from_str(r#"{"v":1,"vault_id":"x"}"#).unwrap();
+        assert!(older.group_values.is_empty() && older.groups_changed_at.is_empty());
+        let only_changed = Sidecar {
+            groups_changed_at: BTreeMap::from([("ops".to_string(), 1)]),
+            ..Sidecar::default()
+        };
+        assert!(only_changed.records_state());
+    }
 
     /// Sandbox HOME so the pin lands in a temp dir, and serialize with other
     /// tests that mutate HOME.

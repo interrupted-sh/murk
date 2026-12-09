@@ -1282,7 +1282,7 @@ fn regenerate_meta(
         &meta,
         &ours_meta,
         (vault_path, pin.as_ref(), &checkout),
-        (inputs, &theirs_meta),
+        (inputs, &theirs_meta, base_meta.as_ref()),
     ) {
         conflicts.push(conflict);
         return Ok(None);
@@ -1351,19 +1351,19 @@ fn regenerate_meta(
     Ok(Some("meta regenerated".into()))
 }
 
-/// Each side's groups with its signer, for rule 7 on the merge result (see
-/// [`crate::trust::unvouched_group_change`]). Both sides' v2 signatures were
+/// Each side's groups with its signer and generation, for rule 7 on the
+/// merge result (see [`crate::trust::unvouched_group_change`]). Both sides' v2 signatures were
 /// verified before the merge; a murk 0.13 signature lives in the meta, so
 /// such a side vouches for nothing. The ancestor is never among them: it
 /// says which side changed what, not who may change it, and a vault a
 /// member signed before a later group change would otherwise bring that
 /// older membership back.
-fn signed_groups<'a>(sides: [(&'a Vault, &'a Meta); 2]) -> Vec<(&'a Groups, Option<&'a str>)> {
+fn signed_groups<'a>(sides: [(&'a Vault, &'a Meta); 2]) -> Vec<crate::trust::MergeSide<'a>> {
     sides
         .iter()
         .map(|(vault, meta)| {
             let signer = vault.sig.as_ref().map(|s| s.signer.as_str());
-            (&meta.groups, signer)
+            (&meta.groups, signer, vault.generation)
         })
         .collect()
 }
@@ -1418,6 +1418,7 @@ fn result_refusal(
         revoked: &verified.revoked,
         loader_can_sign: identity.is_signing_capable(),
         operator_key: crate::crypto::operator_key(identity),
+        loader_key: crate::crypto::loader_key(identity),
     };
     crate::trust::merge_result_refusal(vault_path, &loaded)
 }
@@ -1449,10 +1450,13 @@ fn merged_generation(
 /// not: the group rule a load applies (a membership change needs a member's
 /// signature) must hold for that key against ours, or every machine would
 /// refuse the result; each change the result makes to the groups this
-/// machine accepted must be held by ours or theirs, signed by a member of
+/// machine accepted must be made by ours or theirs, signed by a member of
 /// the group (see [`crate::trust::unvouched_group_change`]; `sides` holds
-/// the inputs with theirs' meta), since the sides were judged against the
-/// ancestor and not against this machine; no grant key this machine holds
+/// the inputs with theirs' meta and the authority ancestor's meta), since
+/// the sides were judged against the ancestor and not against this machine;
+/// each change to a group's values, or to the merging key's own personal
+/// values, must be vouched for by git history (see
+/// [`crate::values::merge_violation`]); no grant key this machine holds
 /// as revoked may be in it (see [`revoked_grant_conflict`]); a key removed
 /// on this machine must stay out where its removal applies, and elsewhere
 /// may come back only through a side numbered past its removal (see
@@ -1469,10 +1473,10 @@ fn result_conflict(
         Option<&crate::pins::TrustPin>,
         &crate::trust::Checkout,
     ),
-    sides: (&Inputs<'_>, &Meta),
+    sides: (&Inputs<'_>, &Meta, Option<&Meta>),
 ) -> Option<MergeConflict> {
     let (vault_path, pin, checkout) = trust;
-    let (inputs, theirs_meta) = sides;
+    let (inputs, theirs_meta, base_meta) = sides;
     let (ours, theirs) = (inputs.ours, inputs.theirs);
     let signed = signed_groups([(ours, ours_meta), (theirs, theirs_meta)]);
     let no_deletions = BTreeMap::new();
@@ -1493,15 +1497,35 @@ fn result_conflict(
         });
     }
     if let Some(pin) = pin.filter(|p| p.has_trust())
-        && let Some(group) =
-            crate::trust::unvouched_group_change(&merged.recipients, &meta.groups, pin, &signed)
+        && let Some(group) = crate::trust::unvouched_group_change(
+            &merged.recipients,
+            &meta.groups,
+            pin,
+            &signed,
+            base_meta.map(|m| &m.groups),
+        )
     {
-        return Some(MergeConflict {
-            field: format!("groups.{group}"),
-            reason: format!(
-                "the merge changes the membership of group {group} from what this machine accepted, and no side that holds the change is signed by a member of {group}; review `git log -p -- {vault_path}` and `murk diff`, then have a member of {group} save the change before it is merged, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it"
-            ),
-        });
+        return Some(membership_conflict(
+            &group,
+            vault_path,
+            [&ours_meta.groups, &theirs_meta.groups],
+            base_meta.map(|m| &m.groups),
+            &meta.groups,
+        ));
+    }
+    if let Some(pin) = pin.filter(|p| p.has_trust())
+        && let Ok(me) = identity.pubkey_string()
+        && let Some(issue) = crate::values::merge_violation(
+            merged,
+            &meta.groups,
+            [inputs.base, ours, theirs],
+            &me,
+            pin,
+            crate::trust::env_trusted_signers().ok().flatten().as_ref(),
+            checkout,
+        )
+    {
+        return Some(value_conflict(issue, vault_path));
     }
     if let Some(conflict) = revoked_grant_conflict(merged, meta, vault_path) {
         return Some(conflict);
@@ -1529,6 +1553,83 @@ fn result_conflict(
         });
     }
     orphan_conflict(merged, meta)
+}
+
+/// The conflict for a result whose membership of `group` no side vouches for
+/// (see [`crate::trust::unvouched_group_change`]). When both sides only
+/// carry the result's state of the group from their common ancestor, this
+/// machine has not accepted that change yet, and the message says how to
+/// accept it; a member's save on top would be another carry.
+fn membership_conflict(
+    group: &str,
+    vault_path: &str,
+    sides: [&Groups; 2],
+    base: Option<&Groups>,
+    merged: &Groups,
+) -> MergeConflict {
+    let state = |g: &Groups| {
+        g.get(group).map(|m| {
+            m.iter()
+                .map(|k| crate::recipients::canonical_recipient(k).into_owned())
+                .collect::<BTreeSet<_>>()
+        })
+    };
+    let carried = base.is_some_and(|b| {
+        let (b, result) = (state(b), state(merged));
+        b == result && sides.iter().all(|s| state(s) == b)
+    });
+    let ending = if carried {
+        format!(
+            "both sides only carry this change from their common ancestor, so this machine has not accepted it yet; if this machine accepted the branch that holds the change before and its vault is above that branch's mark, load it, then merge again; otherwise review it and run `murk trust --vault {vault_path}` on that branch"
+        )
+    } else {
+        format!(
+            "review `git log -p -- {vault_path}` and `murk diff`, then run `murk trust --vault {vault_path}` on the branch that holds it if you accept it"
+        )
+    };
+    MergeConflict {
+        field: format!("groups.{group}"),
+        reason: format!(
+            "the merge changes the membership of group {group} from what this machine accepted, and no side that holds the change is signed by a member of {group}, numbered after this machine's last change to {group}, and made the change in this merge; {ending}"
+        ),
+    }
+}
+
+/// The conflict for a result whose values nothing vouches for (see
+/// [`crate::values::merge_violation`]).
+fn value_conflict(issue: crate::values::MergeIssue, vault_path: &str) -> MergeConflict {
+    use crate::values::{MergeIssue, Unvouched};
+    let review = format!("review `git log -p -- {vault_path}` and `murk diff`");
+    let why = |undecided: &Option<crate::git::HistoryCheck>| {
+        undecided
+            .as_ref()
+            .map(|u| format!(" ({})", crate::trust::history_check_reason(u)))
+            .unwrap_or_default()
+    };
+    match issue {
+        MergeIssue::Unvouched(Unvouched::Group {
+            group,
+            key,
+            undecided,
+        }) => MergeConflict {
+            field: format!("secrets.{key}.grouped.{group}"),
+            reason: format!(
+                "the merge changes the value of {key} in group {group} from what this machine accepted, and no member-signed revision introduced it{}; {review}, then have a member of {group} save the change before it is merged, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it",
+                why(&undecided)
+            ),
+        },
+        MergeIssue::Unvouched(Unvouched::Me { key, undecided }) => MergeConflict {
+            field: format!("secrets.{key}.scoped"),
+            reason: format!(
+                "the merge changes your personal value of {key} from what this machine accepted, and no revision you signed introduced it{}; {review}, then save it yourself, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it",
+                why(&undecided)
+            ),
+        },
+        MergeIssue::NoBaseline { key } => MergeConflict {
+            field: format!("secrets.{key}"),
+            reason: "this machine has no record of group values for this branch yet; run a murk command on this branch (for example `murk ls`), then merge again".into(),
+        },
+    }
 }
 
 /// The conflict for a merge result that holds a grant key this machine
@@ -1685,6 +1786,7 @@ fn check_side(
         revoked: &verified.revoked,
         loader_can_sign: identity.is_signing_capable(),
         operator_key: crate::crypto::operator_key(identity),
+        loader_key: crate::crypto::loader_key(identity),
     };
     let changed = !same_covered_content(side, base) || side.meta != base.meta;
     crate::trust::check_merge_side(
@@ -1734,6 +1836,7 @@ fn check_base(
         revoked: &verified.revoked,
         loader_can_sign: identity.is_signing_capable(),
         operator_key: crate::crypto::operator_key(identity),
+        loader_key: crate::crypto::loader_key(identity),
     };
     match crate::trust::ancestor_verdict(vault_path, &loaded, sides)? {
         Verdict::Trusted => Ok(Ancestor::Authority(verified.groups)),

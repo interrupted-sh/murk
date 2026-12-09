@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2300,7 +2300,7 @@
+         .copied()
+         .or_else(|| {
+             (pin.groups.contains_key(group) || pin.sidecar.deleted_groups.contains_key(group))
+-                .then_some(pin.generation)
++                .then_some(u64::MAX)
+         })
+ }
+ 

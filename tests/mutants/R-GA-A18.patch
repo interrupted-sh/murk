@@ -1,0 +1,11 @@
+--- a/src/git.rs
++++ b/src/git.rs
+@@ -2130,7 +2130,7 @@
+ fn listed_with_parents(dir: &Path, name: &str, starts: &[String]) -> Option<(Listed, bool)> {
+     let cap = format!("--max-count={}", VAULT_HISTORY_CAP + 1);
+     let path = format!("./{name}");
+-    let mut args = vec!["rev-list", "--full-history", "--parents", &cap];
++    let mut args = vec!["rev-list", "--parents", &cap];
+     args.extend(starts.iter().map(String::as_str));
+     args.extend(["--", &path]);
+     let out = git_output(dir, &args)?;

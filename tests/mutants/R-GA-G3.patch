@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -503,7 +503,7 @@
+                 continue;
+             }
+             let slot = Slot::Group { group, key };
+-            let picked = members.contains(&merger);
++            let picked = !merger.is_empty();
+             match history.introduced(slot, state, &members, bound_for(), picked) {
+                 HistoryCheck::Found => {}
+                 check => {

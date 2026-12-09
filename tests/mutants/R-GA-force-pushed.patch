@@ -1,0 +1,10 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -228,7 +228,6 @@
+             v.version.starts_with("3.")
+                 && v.vault_id == self.vault_id
+                 && slot.state(v).as_ref() == state
+-                && bound.is_none_or(|b| v.generation > b)
+                 && counts(v)
+         };
+         if with_picked

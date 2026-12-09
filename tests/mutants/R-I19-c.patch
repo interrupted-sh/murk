@@ -1,12 +1,12 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1492,7 +1492,8 @@
+@@ -1496,7 +1496,8 @@
              ),
          });
      }
 -    if let Some(pin) = pin.filter(|p| p.has_trust())
 +    if false
 +        && let Some(pin) = pin.filter(|p| p.has_trust())
-         && let Some(group) =
-             crate::trust::unvouched_group_change(&merged.recipients, &meta.groups, pin, &signed)
-     {
+         && let Some(group) = crate::trust::unvouched_group_change(
+             &merged.recipients,
+             &meta.groups,

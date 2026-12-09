@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -274,7 +274,7 @@
+     /// The overall entry (`""`) has none.
+     fn bound(&self, name: &str, entry: &GroupValues) -> Option<u64> {
+         if name.is_empty() {
+-            return None;
++            return Some(entry.generation);
+         }
+         let Some(abs) = self.abs else {
+             return Some(entry.generation);

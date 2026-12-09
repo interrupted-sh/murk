@@ -1,0 +1,11 @@
+--- a/src/git.rs
++++ b/src/git.rs
+@@ -2094,7 +2094,7 @@
+             shallow = true;
+             continue;
+         }
+-        match carried(&mut holds, dir, commit, tests.absent_holds) {
++        match Ok::<bool, Listing>(false) {
+             Ok(false) => {}
+             Ok(true) => continue,
+             Err(other) => {

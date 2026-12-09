@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -456,7 +456,7 @@
+             HeadState::Branch(b) => pin.branch_heads.get(b),
+             _ => Some(&pin.head),
+         };
+-        if at_mark != Some(&crate::trust::vault_fingerprint(ours)) {
++        if at_mark.is_some() || at_mark.is_none() {
+             return no_baseline(merged, ours, &merger);
+         }
+         in_memory = record(ours, Some(&merger), None);

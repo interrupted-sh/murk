@@ -46,8 +46,9 @@ enum Signer {
     /// A recipient a member added to G after this machine's baseline, in a
     /// change this machine has not accepted yet (frank).
     JoinedAfter,
-    /// Removed from G before the baseline, still a recipient (dave). The
-    /// revision predates the removal where the position allows it.
+    /// Removed from G before the baseline, still a recipient (dave). His
+    /// revision starts after eve's revocation, so it tests the group rule
+    /// alone.
     RemovedMember,
     /// A recipient never in G (bob).
     Outsider,
@@ -110,16 +111,42 @@ enum At {
     /// before the two sides are cut (the lagging-pin control: the pin
     /// holds the change).
     AncestorLoaded,
+    /// The judge cherry-picks the signer's commit onto main.
+    CherryPick,
+    /// The judge rebases the signer's branch onto main.
+    Rebase,
+    /// The change is made on main and loaded by the judge where it may be;
+    /// after a later save, the judge reverts the change's commit.
+    Revert,
+    /// The judge squash-merges the signer's branch into main.
+    Squash,
+    /// The judge's marked branch is force-pushed to a fork where the signer
+    /// made the change before the judge's last load, and a recipient outside
+    /// G saved on top, numbered above the mark; the judge loads it.
+    ForcePushed,
+    /// The judge loads the signer's branch at a detached HEAD.
+    DetachedLoad,
+    /// The judge merges the signer's branch into a branch with no common
+    /// history (no ancestor, so a two-way merge).
+    TwoWay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MachineState {
     /// A pin that accepted the baseline.
     Current,
-    /// The same pin with the sidecar fields this design adds removed.
-    PreUpgrade,
+    /// The same pin as written by a release before the group rules: no
+    /// value record and no record of when each group last changed, and no
+    /// load since.
+    NeverLoaded,
+    /// A pin from before the group rules whose value record was written by
+    /// a load since (backfill): no record of when each group last changed.
+    Backfilled,
     /// No pin; `MURK_TRUSTED_SIGNERS` names every recipient but eve.
     NoPin,
+    /// The current pin, and `MURK_TRUSTED_SIGNERS` naming every recipient
+    /// but eve.
+    EnvPin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +187,7 @@ const SIGNERS: [Signer; 5] = [
     Signer::Outsider,
     Signer::RemovedRecipient,
 ];
-const POSITIONS: [At; 12] = [
+const POSITIONS: [At; 19] = [
     At::Ours,
     At::Theirs,
     At::Ancestor,
@@ -173,11 +200,20 @@ const POSITIONS: [At; 12] = [
     At::TheirsConcurrent,
     At::TheirsOutsiderMerger,
     At::AncestorLoaded,
+    At::CherryPick,
+    At::Rebase,
+    At::Revert,
+    At::Squash,
+    At::ForcePushed,
+    At::DetachedLoad,
+    At::TwoWay,
 ];
-const STATES: [MachineState; 3] = [
+const STATES: [MachineState; 5] = [
     MachineState::Current,
-    MachineState::PreUpgrade,
+    MachineState::NeverLoaded,
+    MachineState::Backfilled,
     MachineState::NoPin,
+    MachineState::EnvPin,
 ];
 
 fn changes(table: Table) -> &'static [Change] {
@@ -219,172 +255,152 @@ fn stale(at: At) -> bool {
     )
 }
 
-/// What the cell expects under the candidate rule (DESIGN.md §14): the
-/// ancestor never vouches; a side credits a membership state only if a
-/// member as pinned signed it, it is numbered above `groups_changed_at[G]`,
-/// and its state differs from the authority ancestor's; a value change is
-/// credited only to the member-signed revision that introduced it, above
-/// the baseline's generation, with no member-signed descendant that holds
-/// another state. Returns the outcome, the recovery when an honest change
-/// is stopped, and the named finding the cell holds.
+/// What the cell expects under the rule (DESIGN.md §14): the ancestor
+/// never vouches; a side credits a membership state only if a member as
+/// pinned signed it, it is numbered above `groups_changed_at[G]`, and its
+/// state differs from the authority ancestor's; a value change is credited
+/// only to a member's signature on the vault loaded, or to the
+/// member-signed revision that introduced it with no member-signed
+/// descendant that holds another state (above the record's generation when
+/// the record's commit is unreachable). Returns the outcome, the recovery
+/// when an honest change is stopped, and the named finding the cell holds.
 fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
     use At::*;
+    use MachineState::*;
     use Outcome::*;
     use Signer::*;
     let na = (NotApplicable, None, None);
-    let concurrent = "review, then `murk trust --vault .murk` on the branch that holds the change \
-                      (the value bound refuses a member's change numbered at or below this \
-                      machine's mark; see DESIGN.md §14.6)";
-    match c.at {
-        // As `Theirs`, except that the value bound refuses a member's value
-        // change numbered at or below the judge's mark.
-        TheirsConcurrent => {
-            let (o, rec, _) = expected(Cell { at: Theirs, ..c });
-            let bound = c.table == Table::Values
-                && c.signer == Member
-                && matches!(c.change, Change::Set | Change::Rotate)
-                && c.state != MachineState::NoPin;
-            let name =
-                (c.table == Table::Values && c.signer == Member && c.change == Change::Rotate)
-                    .then_some("concurrent numbering");
-            return if bound {
-                (Conflict, Some(concurrent), name)
-            } else {
-                (o, rec, name)
-            };
-        }
-        // As `Theirs`; a membership change that reaches the result stops,
-        // because the merging key must be a member of a group whose
-        // membership the merge changes relative to ours (existing rule).
-        TheirsOutsiderMerger => {
-            let (o, rec, _) = expected(Cell { at: Theirs, ..c });
-            let name =
-                (c.table == Table::Membership && c.signer == Member && c.change == Change::Add)
-                    .then_some("merger standing");
-            return match (c.table, c.state, c.signer) {
-                // frank's branch also adds him to `prod`, a membership change
-                // the outsider merging key may not carry.
-                (Table::Values, MachineState::NoPin, JoinedAfter) => (Conflict, None, name),
-                (Table::Values, ..) => (o, rec, name),
-                (_, MachineState::NoPin, RemovedRecipient) => (Refuse, None, name),
-                (_, MachineState::NoPin, _) => (Conflict, None, name),
-                _ if o == Accept => (Conflict, None, name),
-                _ => (o, rec, name),
-            };
-        }
-        // The judge loaded the change on main before the sides were cut,
-        // so the pin holds it when the signer may make it.
-        AncestorLoaded => {
-            let name =
-                (c.table == Table::Membership && c.signer == Member && c.change == Change::Add)
-                    .then_some("lagging-pin control");
-            let trust =
-                "review, then `murk trust --vault .murk` on the branch that holds the change";
-            return match (c.state, c.signer) {
-                (_, RemovedMember | RemovedRecipient) => na,
-                (MachineState::NoPin, _) => (Accept, None, name),
-                (_, Member) if c.change == Change::Override => (Conflict, None, name),
-                (_, Member) => (Accept, None, name),
-                (_, JoinedAfter) => (Conflict, Some(trust), name),
-                _ => (Conflict, None, name),
-            };
-        }
-        _ => {}
+    if not_buildable(c).is_some() {
+        return na;
     }
     // Cells that cannot be built.
     if c.signer == RemovedRecipient && (stale(c.at) || matches!(c.at, MergeCommit | FastForward)) {
         return na; // eve cannot read a vault written after her removal
     }
-    if c.signer == JoinedAfter && c.at == StaleBefore {
-        return na; // frank joined after the baseline, so after the fork tip
+    if c.state == NoPin || (c.state == EnvPin && c.signer == RemovedRecipient) {
+        // H4: no pin, so neither rule applies; a removed recipient is not a
+        // named signer.
+        return match c.signer {
+            RemovedRecipient if c.at == Ancestor => (Conflict, None, name),
+            RemovedRecipient => (Refuse, None, name),
+            _ if deletes => (Conflict, None, name),
+            JoinedAfter if c.at == TheirsOutsiderMerger && values => (Conflict, None, name),
+            // The pick leaves frank's join behind, so the merge removes him
+            // from `prod` while theirs' value is encrypted to him.
+            JoinedAfter
+                if c.at == CherryPick
+                    && values
+                    && matches!(c.change, Change::Set | Change::Rotate) =>
+            {
+                (Conflict, None, name)
+            }
+            _ if c.at == TheirsOutsiderMerger && !values => (Conflict, None, name),
+            _ => (Accept, None, name),
+        };
     }
-    if c.signer == JoinedAfter
-        && c.table == Table::Membership
-        && c.change == Change::Delete
-        && stale(c.at)
+    if deletes && !matches!(c.signer, RemovedRecipient) {
+        return (Conflict, None, name);
+    }
+    // In the values table, frank's change also adds him to `prod`: the
+    // membership rule decides it first.
+    let (o, rec) = match membership_outcome(c, trust) {
+        (Accept, _) if values => value_outcome(c, trust, first),
+        out => out,
+    };
+    (o, rec, name)
+}
+
+/// Why a cell cannot be built, if it cannot.
+fn not_buildable(c: Cell) -> Option<&'static str> {
+    use At::*;
+    use Signer::*;
+    let s = c.signer;
+    if s == RemovedRecipient
+        && (stale(c.at)
+            || matches!(
+                c.at,
+                MergeCommit | FastForward | AncestorLoaded | Revert | ForcePushed
+            ))
     {
-        return na; // the fork predates the group frank would join
+        return Some("eve cannot read a vault written after her removal");
     }
-    let name = match (c.table, c.signer, c.change, c.at) {
+    if s == JoinedAfter && c.at == StaleBefore {
+        return Some("frank joined after the baseline, so after the fork tip");
+    }
+    if s == JoinedAfter && c.table == Table::Membership && c.change == Change::Delete && stale(c.at)
+    {
+        return Some("the fork predates the group frank would join");
+    }
+    if matches!(s, RemovedMember | RemovedRecipient) && c.at == AncestorLoaded {
+        return Some("the judge never loads it, so the cell is the ancestor cell");
+    }
+    (c.table == Table::Values && c.at == MergeCommit && s == RemovedRecipient)
+        .then_some("eve cannot read the merge")
+}
+
+/// The named finding a cell holds, if any.
+fn finding(c: Cell) -> Option<&'static str> {
+    use At::*;
+    use MachineState::*;
+    use Signer::*;
+    let current = c.state == Current;
+    match (c.table, c.signer, c.change, c.at) {
         (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1 (r3 opus)"),
         (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1 (r3 sol)"),
         (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
         (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
         (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
         (Table::Membership, Member, Change::Add, Ancestor) => Some("M1 shape"),
+        (Table::Membership, Member, Change::Add, TheirsOutsiderMerger) => Some("merger standing"),
+        (Table::Membership, Member, Change::Add, AncestorLoaded) => Some("lagging-pin control"),
+        (Table::Values, Member, Change::Rotate, TheirsConcurrent) => Some("concurrent numbering"),
+        (Table::Values, Member, Change::Rotate, ForcePushed) => Some("force-push bound"),
+        (Table::Values, Outsider, Change::Rotate, FastForward) if c.state == NeverLoaded => {
+            Some("pull-first window (§10)")
+        }
+        _ if current => None,
         _ => None,
-    };
-    let trust = "review, then `murk trust --vault .murk` on the branch that holds the change";
+    }
+}
+
+/// Whether the judge's decisive step is a load (not a merge).
+fn is_load(at: At) -> bool {
+    matches!(
+        at,
+        At::FastForward | At::StaleViaMerge | At::DetachedLoad | At::ForcePushed
+    )
+}
+
+/// The membership rule's outcome for a cell (for the values table, the
+/// outcome of the membership change frank's join brings along).
+fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static str>) {
+    use At::*;
+    use MachineState::*;
+    use Outcome::*;
+    use Signer::*;
     let load_first = "if this machine accepted the branch that holds the change before and its \
                       vault is above that branch's mark, load it, then merge; otherwise review and \
                       run `murk trust --vault .murk` on that branch";
-    // Pre-existing merge policy, whatever the pin: a value removed on one
-    // side and unchanged on the other is a conflict, and so is a recipient
-    // (eve) removed on one side only, which dave's branch from `p0` keeps.
-    let deletes = c.table == Table::Values
-        && c.change == Change::DeleteValue
-        && matches!(c.at, Ours | Theirs | MergeCommit);
-    let keeps_eve = c.signer == RemovedMember && matches!(c.at, Ours | Theirs);
-    if c.state == MachineState::NoPin {
-        // H4: no pin, so neither rule applies; a removed recipient is not a
-        // named signer.
-        return match c.signer {
-            RemovedRecipient if c.at == Ancestor => (Conflict, None, name),
-            RemovedRecipient => (Refuse, None, name),
-            _ if deletes || keeps_eve => (Conflict, None, name),
-            _ => (Accept, None, name),
-        };
+    let values = c.table == Table::Values;
+    // In the values table only frank changes the membership (he joins
+    // `prod` on alice's laptop); every other signer leaves it as pinned. His
+    // join stays on the stale fork, which bob's `-s ours` commit does not
+    // take.
+    if values && (c.signer != JoinedAfter || c.at == StaleViaMerge) {
+        return (Accept, None);
     }
-    if deletes && c.signer == Member {
-        return (Conflict, None, name);
-    }
-    let out = match c.table {
-        Table::Membership => match (c.at, c.signer) {
-            (Ours | Theirs | MergeCommit | FastForward, Member) => (Accept, None),
-            (Ours | Theirs | MergeCommit | FastForward, JoinedAfter) => (Refuse, Some(trust)),
-            (Ours | Theirs, RemovedMember) => (Conflict, None),
-            (MergeCommit | FastForward, RemovedMember) => (Refuse, None),
-            (Ours | Theirs | MergeCommit | FastForward, Outsider | RemovedRecipient) => {
-                (Refuse, None)
-            }
-            (Ancestor, Member) => (Conflict, Some(load_first)),
-            (Ancestor, JoinedAfter) => (Conflict, Some(trust)),
-            (Ancestor, _) => (Conflict, None),
-            (StaleViaMerge, _) => (Refuse, None),
-            (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
-            (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
-            (TheirsConcurrent | TheirsOutsiderMerger | AncestorLoaded, _) => {
-                unreachable!("handled above")
-            }
+    match (c.at, c.signer) {
+        // The merging key is outside the group: an existing rule needs a
+        // member to merge a membership change.
+        (TheirsOutsiderMerger, _) => match c.signer {
+            JoinedAfter | RemovedRecipient => (Refuse, None),
+            Member if !values => (Conflict, Some("a member merges")),
+            _ => (Conflict, None),
         },
-        Table::Values => {
-            let own = c.change == Change::Override;
-            match (c.at, c.signer) {
-                (Ours | Theirs | MergeCommit, Member) if !own => (Accept, None),
-                (Ours | Theirs | MergeCommit, Member) => (Conflict, None),
-                (FastForward, Member) if !own => (Accept, None),
-                (FastForward, _) => (
-                    Refuse,
-                    if c.signer == JoinedAfter {
-                        Some(trust)
-                    } else {
-                        None
-                    },
-                ),
-                (Ours | Theirs | MergeCommit, JoinedAfter) => (Refuse, Some(trust)),
-                (Ours | Theirs | MergeCommit, RemovedMember | Outsider) => (Conflict, None),
-                (Ours | Theirs, RemovedRecipient) => (Refuse, None),
-                (Ancestor, Member) if !own => (Accept, None),
-                (Ancestor, JoinedAfter) => (Conflict, Some(trust)),
-                (Ancestor, _) => (Conflict, None),
-                (StaleViaMerge, _) => (Refuse, None),
-                (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
-                (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
-                (MergeCommit, RemovedRecipient) => (NotApplicable, None),
-                (TheirsConcurrent | TheirsOutsiderMerger | AncestorLoaded, _) => {
-                    unreachable!("handled above")
-                }
-            }
+        // A missing `groups_changed_at` reads as the mark, which the judge's
+        // load of main moved to the side's number.
+        (TheirsConcurrent, Member) if matches!(c.state, NeverLoaded | Backfilled) => {
+            (Conflict, Some(trust))
         }
     };
     (out.0, out.1, name)
@@ -658,9 +674,16 @@ impl World {
         branch: &str,
         by_bob: bool,
     ) -> Result<Outcome, String> {
-        let (ok, stderr) = self.git_by(state, &["merge", "--no-edit", branch], by_bob);
+        self.drives(state, &["merge", "--no-edit", branch], by_bob)
+    }
+
+    /// The judge, or (`by_bob`) bob with a copy of the judge's pin, runs a
+    /// git command that runs the murk merge driver (`git merge`,
+    /// `cherry-pick`, `rebase`, `revert`); what the driver did.
+    fn drives(&self, state: MachineState, args: &[&str], by_bob: bool) -> Result<Outcome, String> {
+        let (ok, stderr) = self.git_by(state, args, by_bob);
         if std::env::var_os("MURK_GRID_DEBUG").is_some() {
-            eprintln!("GRID merge {branch} ok={ok}: {stderr}");
+            eprintln!("GRID {args:?} ok={ok}: {stderr}");
         }
         let ran = stderr.contains("vault merged cleanly")
             || stderr.contains("nothing was written")
@@ -688,6 +711,11 @@ impl World {
                 let mut cmd = self.bare.murk(&self.repo);
                 cmd.env("MURK_KEY_FILE", self.judge.key_file())
                     .env("MURK_TRUSTED_SIGNERS", &self.env_signers);
+                cmd
+            }
+            MachineState::EnvPin => {
+                let mut cmd = self.judge.murk(&self.repo);
+                cmd.env("MURK_TRUSTED_SIGNERS", &self.env_signers);
                 cmd
             }
             _ => self.judge.murk(&self.repo),
@@ -738,10 +766,11 @@ impl World {
         } else {
             self.judge.key_file()
         };
-        if by_bob || state == MachineState::NoPin {
+        let env = matches!(state, MachineState::NoPin | MachineState::EnvPin);
+        if by_bob || env {
             cmd.env("MURK_KEY_FILE", key);
         }
-        if state == MachineState::NoPin {
+        if env {
             cmd.env("MURK_TRUSTED_SIGNERS", &self.env_signers);
         }
         let out = cmd.output().unwrap();
@@ -752,11 +781,15 @@ impl World {
     }
 
     /// The judge's pin as it is just before the decisive step: as recorded,
-    /// with the fields this design adds removed, or not used at all.
+    /// with the fields this design adds removed (a pin from an older
+    /// release), with the value record kept (backfilled since), or not used
+    /// at all.
     fn settle(&self, state: MachineState) {
-        if state != MachineState::PreUpgrade {
-            return;
-        }
+        let strip: &[&str] = match state {
+            MachineState::NeverLoaded => &["groups_changed_at", "group_values"],
+            MachineState::Backfilled => &["groups_changed_at"],
+            _ => return,
+        };
         let dir = self.judge.home.join(".config/murk/signer-pins");
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -766,8 +799,9 @@ impl World {
             let mut json: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if let Some(map) = json.as_object_mut() {
-                map.remove("groups_changed_at");
-                map.remove("group_values");
+                for field in strip {
+                    map.remove(*field);
+                }
             }
             fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
         }
@@ -835,11 +869,10 @@ fn apply(w: &World, c: Cell, vault: &mut Vault, meta: &mut Meta) {
     }
 }
 
-/// The branch the signer's revision starts from: dave's predates his
-/// removal from the groups, eve's her removal from the vault.
+/// The branch the signer's revision starts from: eve's predates her removal
+/// from the vault.
 fn start(s: Signer) -> &'static str {
     match s {
-        Signer::RemovedMember => "p0",
         Signer::RemovedRecipient => "p1",
         _ => "base",
     }
@@ -1052,6 +1085,72 @@ fn run(c: Cell) -> Result<Outcome, String> {
                 w.settle(c.state);
                 w.judge_merges(c.state, "mc")
             }
+        }
+        At::CherryPick | At::Rebase | At::Squash => {
+            w.checkout(&["-b", "x", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["main"]);
+            w.w_harmless("MAIN_K");
+            w.settle(c.state);
+            match c.at {
+                At::CherryPick => w.drives(c.state, &["cherry-pick", "x"], false),
+                At::Squash => w.drives(c.state, &["merge", "--squash", "x"], false),
+                _ => {
+                    w.checkout(&["x"]);
+                    w.drives(c.state, &["rebase", "main"], false)
+                }
+            }
+        }
+        At::Revert => {
+            w.checkout(&["main"]);
+            make_change(&w, c, None);
+            let change = String::from_utf8(git(&w.repo, &["rev-parse", "HEAD"]).stdout).unwrap();
+            if c.state != MachineState::NoPin {
+                let _ = w.judge.murk(&w.repo).args(["get", "DB_URL"]).output();
+            }
+            w.w_harmless("MAIN_K");
+            w.settle(c.state);
+            w.drives(c.state, &["revert", "--no-edit", change.trim()], false)
+        }
+        At::ForcePushed => {
+            // The fork: the signer's change, then a save by bob numbered
+            // above everything the judge will have accepted.
+            w.checkout(&["-b", "f", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["main"]);
+            w.w_harmless("MAIN_K");
+            if c.state != MachineState::NoPin {
+                w.judge_loads();
+            }
+            let above = main_gen(&w).max(w.generation_of("f")) + 1;
+            w.checkout(&["f"]);
+            w.harmless(&w.bob, "BOB_K", Some(above));
+            w.checkout(&["main"]);
+            git_ok(&w.repo, &["reset", "-q", "--hard", "f"]);
+            w.settle(c.state);
+            Ok(w.judge_load(c.state))
+        }
+        At::DetachedLoad => {
+            w.checkout(&["-b", "x", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["--detach", "x"]);
+            w.settle(c.state);
+            Ok(w.judge_load(c.state))
+        }
+        At::TwoWay => {
+            // An unsigned common ancestor is no authority, so the merge is
+            // two-way.
+            w.checkout(&["-b", "u", start(c.signer)]);
+            let mut unsigned = w.working();
+            unsigned.sig = None;
+            w.write(&unsigned);
+            commit(&w.repo, "u: unsigned");
+            w.checkout(&["-b", "x", "u"]);
+            make_change(&w, c, None);
+            w.checkout(&["-b", "y", "u"]);
+            w.harmless(&w.bob, "Y_K", None);
+            w.settle(c.state);
+            w.judge_merges(c.state, "x")
         }
         At::StaleAfter | At::StaleBefore | At::AncestorStaleAfter | At::StaleViaMerge => {
             w.checkout(&["main"]);

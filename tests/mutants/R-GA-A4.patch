@@ -1,0 +1,10 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2619,6 +2619,7 @@
+         }
+         let entry = pin.sidecar.group_values.get_mut(&name);
+         match entry {
++            None if was == now => {}
+             Some(entry) if was == now => {
+                 if entry.commit.is_none() {
+                     entry.commit = commit.map(str::to_string);

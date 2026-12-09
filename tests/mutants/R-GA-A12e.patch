@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2539,7 +2539,7 @@
+ 
+     // A vault accepted as current replaces the pinned groups: entries are
+     // judged against its groups as well as the groups as pinned before.
+-    let replaces_groups = current && !older_copy;
++    let replaces_groups = current && !older_copy && !matches!(how, Acceptance::Load);
+     let judged_groups = if replaces_groups {
+         canonical_groups(loaded.groups)
+     } else {

@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -393,7 +393,7 @@
+             }
+         }
+     }
+-    if signer == loader {
++    if signer == loader || !signer.is_empty() {
+         return None;
+     }
+     let was = entry.me.get(&loader).unwrap_or(&none);

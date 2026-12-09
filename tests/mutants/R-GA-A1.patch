@@ -1,0 +1,10 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -1148,6 +1148,7 @@
+     // `values::merge_violation`): its own signature vouches for none.
+     if grant_rule.is_none()
+         && core == Verdict::Trusted
++        && false
+         && let Some(refusal) = group_value_refusal(loaded, pin, external_signers, checkout)
+     {
+         return Verdict::Refused(refusal);
