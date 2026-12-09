@@ -1,0 +1,14 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -775,9 +775,9 @@
+ impl Files {
+     fn at(pin: PathBuf, id: &str) -> Self {
+         Self {
+-            pin,
+-            trust: trust_file(id),
++            trust: Some(pin.with_extension("pq.json")),
+             witness: witness_file(id),
++            pin,
+         }
+     }
+ 

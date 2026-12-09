@@ -1,0 +1,18 @@
+--- a/src/vault4/places.rs
++++ b/src/vault4/places.rs
+@@ -128,13 +128,13 @@
+             state: State::NoRecords,
+         };
+     };
+-    if r.lists(&place) {
++    if r.lists(&place) && r.accepted(&file.fork_fingerprint()) {
+         return PlaceInfo {
+             place,
+             state: State::Listed,
+         };
+     }
+-    let lineage = lineage(path, bytes, file, r, &place);
++    let lineage = r.accepted(&file.fork_fingerprint()) && lineage(path, bytes, file, r, &place);
+     if NOTICED.set(()).is_ok() {
+         eprintln!("notice {}", notice(path, r, &place, !lineage));
+     }

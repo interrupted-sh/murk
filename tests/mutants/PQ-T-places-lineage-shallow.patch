@@ -1,0 +1,10 @@
+--- a/src/git.rs
++++ b/src/git.rs
+@@ -3639,5 +3639,6 @@
+     }
+     let shallow =
+         git_output(&root, &["rev-parse", "--is-shallow-repository"]).is_none_or(|s| s != "false");
+-    not(!shallow && promisor_remote(&root).is_none())
++    let _ = shallow;
++    not(promisor_remote(&root).is_none())
+ }

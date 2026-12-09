@@ -265,7 +265,7 @@ fn pq_file() -> String {
     let g = bob().recipient_fp().to_string();
     let hex32 = "0123456789abcdef0123456789abcdef";
     format!(
-        r#"{{"v":1,"vault_id":"{hex32}","kind":"4.0","repo_dir":"/abs/repo/.git","path":".murk",
+        r#"{{"v":1,"vault_id":"{hex32}","kind":"4.0","seq":41,"places":[{{"repo":"/abs/repo/.git","path":".murk","seq":41}}],"accepted_heads":[{{"fork":"{hex32}","seq":40}}],
 "trusted":["{r}"],"ever_trusted":["{r}"],"grants":["{g}"],"groups":{{"prod":["{r}"]}},
 "pairs":[{{"recipient":"{r}","signer":"{s}","added_by":null,"verified":true}}],
 "removed":[{{"key":"{g}","at":12}}],"pending_removals":[{{"key":"{g}","generation":13,"path":"/abs/.murk"}}],

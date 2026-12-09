@@ -1,0 +1,11 @@
+--- a/src/vault4/places.rs
++++ b/src/vault4/places.rs
+@@ -134,7 +134,7 @@
+             state: State::Listed,
+         };
+     }
+-    let lineage = lineage(path, bytes, file, r, &place);
++    let lineage = { let _ = lineage(path, bytes, file, r, &place); true };
+     if NOTICED.set(()).is_ok() {
+         eprintln!("notice {}", notice(path, r, &place, !lineage));
+     }

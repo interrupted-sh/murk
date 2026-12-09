@@ -572,7 +572,7 @@ fn one_trust_file(p: &mut Probe, m: &Machine, what: &str) {
     let mut found = Vec::new();
     let stray: Vec<String> = driver::trust_files(m)
         .into_keys()
-        .filter(|name| !name.ends_with(".pq.json") && name.matches('.').count() != 1)
+        .filter(|name| driver::trust_file_kind(name) != "pq" && name.matches('.').count() != 1)
         .collect();
     if !stray.is_empty() {
         found.push(format!(

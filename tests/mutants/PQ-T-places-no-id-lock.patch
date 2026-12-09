@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -868,7 +868,7 @@
+             pins::backoff(attempt);
+         }
+         let mut held = pins::pin_paths(vault_path);
+-        held.push(id_pin.clone());
++        let _ = &id_pin;
+         held.sort();
+         held.dedup();
+         note_lock_attempt();

@@ -59,9 +59,12 @@ complete -c murk -n "__fish_murk_needs_command" -f -a "merge-driver" -d 'Git mer
 complete -c murk -n "__fish_murk_needs_command" -f -a "completion" -d 'Generate or install shell completions'
 complete -c murk -n "__fish_murk_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand init" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand init" -l re-add -d 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)' -r
 complete -c murk -n "__fish_murk_using_subcommand init" -l reuse-key -d 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
 complete -c murk -n "__fish_murk_using_subcommand init" -l separate-key -d 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
 complete -c murk -n "__fish_murk_using_subcommand init" -l pq -d 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with'
+complete -c murk -n "__fish_murk_using_subcommand init" -l from-copy -d 'With --pq: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members\' private values and every agent grant are not'
+complete -c murk -n "__fish_murk_using_subcommand init" -l yes -d 'With --from-copy: refused, as the copy needs a review at the terminal'
 complete -c murk -n "__fish_murk_using_subcommand init" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand env" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand env" -s h -l help -d 'Print help (see more with \'--help\')'

@@ -1,0 +1,11 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -71,7 +71,7 @@
+     } else {
+         None
+     };
+-    why.map_or(Ok(()), |w| {
++    why.filter(|_| false).map_or(Ok(()), |w| {
+         Err(format!(
+             "murk init --pq --from-copy needs a review at a terminal, so it does not run {w}. Nothing was changed"
+         ))

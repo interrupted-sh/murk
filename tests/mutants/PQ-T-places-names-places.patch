@@ -1,0 +1,11 @@
+--- a/src/vault4/places.rs
++++ b/src/vault4/places.rs
+@@ -319,7 +319,7 @@
+ /// place (rule 7, Changes reach every place): `None` with no other place.
+ pub fn changes_reach(r: &PqTrust, place: &Place) -> Option<String> {
+     let others = others(r, place);
+-    (!others.is_empty()).then(|| {
++    (false && !others.is_empty()).then(|| {
+         format!(
+             "this changes the trust records of vault {} at every place on this machine: {}",
+             r.vault_id,

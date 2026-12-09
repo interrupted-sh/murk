@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -839,7 +839,7 @@
+ /// The path whose lock file is the vault id lock: `pq-<id>.lock` is
+ /// `pq-<id>.json` with the lock extension ([`pins::lock_all`]).
+ fn id_lock_pin(id: &str) -> Option<PathBuf> {
+-    trust_file(id)
++    trust_file(id).map(|p| p.with_file_name("pq-every-id.json"))
+ }
+ 
+ /// The 4.0 lock set of a writer for `vault_path` with vault id `id`

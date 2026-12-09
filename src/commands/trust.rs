@@ -19,16 +19,13 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
         murk_cli::vault::lock(std::path::Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
     );
     // Post-quantum records first (rule 6 and 7): `--shares-identity-with`
-    // never runs where either file or either path's records are 4.0, and a
-    // trust file that does not parse next to a 3.x vault is kept aside and
-    // removed, so the 3.x records can be written.
+    // never runs where either file or either id has 4.0 evidence. A 3.x
+    // trust never moves or removes a 4.0 file (the load below only warns
+    // about one that does not read).
     if let Some(other) = shares_with
         && murk_cli::pqtrust::shares_identity_refused(vault_path, other)
     {
         die(&murk_cli::pqtrust::SHARES_IDENTITY_MESSAGE, 1);
-    }
-    if let Some((false, id)) = murk_cli::pqtrust::vault_header(std::path::Path::new(vault_path)) {
-        try_or_die(murk_cli::pqtrust::discard_for_legacy(vault_path, &id));
     }
     let mut inspected = try_or_die(murk_cli::inspect_vault(vault_path));
     let pubkey = inspected

@@ -1,0 +1,11 @@
+--- a/src/vault4/places.rs
++++ b/src/vault4/places.rs
+@@ -29,7 +29,7 @@
+ use crate::pqtrust::{self, LineageKey, Place, PqTrust};
+ 
+ /// The most revisions, and bytes, a lineage walk reads.
+-pub const LINEAGE_REVISIONS: usize = 1000;
++pub const LINEAGE_REVISIONS: usize = 1001;
+ pub const LINEAGE_BYTES: u64 = 64 * 1024 * 1024;
+ 
+ /// Where a vault stands among this machine's places for its id.

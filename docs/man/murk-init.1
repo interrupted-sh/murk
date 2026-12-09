@@ -4,7 +4,7 @@
 .SH NAME
 murk\-init \- Initialize a vault or reuse its existing key
 .SH SYNOPSIS
-\fBmurk init\fR [\fB\-\-vault\fR] [\fB\-\-reuse\-key\fR] [\fB\-\-separate\-key\fR] [\fB\-\-pq\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk init\fR [\fB\-\-vault\fR] [\fB\-\-reuse\-key\fR] [\fB\-\-separate\-key\fR] [\fB\-\-pq\fR] [\fB\-\-from\-copy\fR] [\fB\-\-re\-add\fR] [\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Initialize a vault or reuse its existing key
 .SH OPTIONS
@@ -20,6 +20,15 @@ When another vault in this directory already has a key stored on this machine, m
 .TP
 \fB\-\-pq\fR
 Make or reuse a post\-quantum key, and in a directory with no vault make a post\-quantum vault (format 4.0). Prints the key bundle a member authorizes you with
+.TP
+\fB\-\-from\-copy\fR
+With \-\-pq: give the post\-quantum vault at \-\-vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members\*(Aq private values and every agent grant are not
+.TP
+\fB\-\-re\-add\fR \fI<RE_ADD>\fR
+With \-\-from\-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)
+.TP
+\fB\-\-yes\fR
+With \-\-from\-copy: refused, as the copy needs a review at the terminal
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

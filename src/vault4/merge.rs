@@ -708,112 +708,122 @@ fn keyed(
     let env = super::env_pairs()?;
     let env = env.as_ref();
     let mut conflicts: Vec<String> = Vec::new();
-    let result = publish_locked(path, target, &id, "merge", false, |token| {
-        if token.file.as_deref() != Some(ours_bytes) {
-            return Err(format!(
-                "{} changed while murk was merging, so murk did not overwrite it. Nothing was written.",
-                target.display()
-            ));
-        }
-        let records = token.records.as_ref();
-        judge_inputs(sides, me, records, env)?;
-        let opened = [
-            open_side("base", &sides[0].0, &sides[0].1, me).ok(),
-            Some(open_side("ours", &sides[1].0, &sides[1].1, me)?),
-            Some(open_side("theirs", &sides[2].0, &sides[2].1, me)?),
-        ];
-        let [b, o, t] = &opened;
-        let (o, t) = (o.as_ref().expect("opened"), t.as_ref().expect("opened"));
-        let b = b.as_ref();
-        let side_groups = [o.meta.groups.clone(), t.meta.groups.clone()];
-        let base_groups = b.map(|base| base.meta.groups.clone());
-        judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
-        let mut found = Vec::new();
-        let Some(m) = merge(b, o, t, &sides[0], me, records, &mut found)? else {
-            conflicts = found;
-            return Err(CONFLICT.into());
-        };
-        let generation =
-            o.v.body
-                .generation
-                .max(t.v.body.generation)
-                .max(records.map_or(0, |r| r.generation))
-                + 1;
-        if generation > json::MAX_UINT {
-            return Err("this vault's counter is at its limit; it can no longer be saved or merged on this machine. Make a new vault with `murk init --pq`".into());
-        }
-        let Merged {
-            mut body,
-            meta,
-            shared,
-            groups,
-            dropped,
-        } = m;
-        body.generation = generation;
-        let mut file = Vault4 { body, sig: None };
-        file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
-        let bytes = check_publish(&file, &meta)?;
-        let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
-        let place = token.place.clone();
-        // The result, judged as a load on this machine would judge it
-        // (SPEC.md, Keyed merge, The result): never sign what this machine
-        // would refuse.
-        let tombstones = meta.revoked_grants.clone();
-        let result_groups = meta.groups;
-        let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
-        let removals = super::Removals::between(
-            &dropped.union(&members_after).cloned().collect(),
-            base_groups.as_ref().unwrap_or(&result_groups),
-            &members_after,
-            &result_groups,
-        );
-        let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
-            let h = check::header(&file)?;
-            // A side's key was judged with its side, and the ancestor's
-            // with the ancestor.
-            let also = sides.each_ref().map(|s| &s.0.body.envelopes);
-            judge_in(&file, &h, me, records, env, &place, path)
-                .and_then(|()| {
-                    records.map_or(Ok(()), |r| {
-                        check_groups(r, &result_groups, &file.body.envelopes, &also, &h, path)
+    let result = publish_locked(
+        path,
+        target,
+        &id,
+        "merge",
+        pqtrust::At::Unlisted,
+        false,
+        |token| {
+            if token.file.as_deref() != Some(ours_bytes) {
+                return Err(format!(
+                    "{} changed while murk was merging, so murk did not overwrite it. Nothing was written.",
+                    target.display()
+                ));
+            }
+            let records = token.records.as_ref();
+            judge_inputs(sides, me, records, env)?;
+            let opened = [
+                open_side("base", &sides[0].0, &sides[0].1, me).ok(),
+                Some(open_side("ours", &sides[1].0, &sides[1].1, me)?),
+                Some(open_side("theirs", &sides[2].0, &sides[2].1, me)?),
+            ];
+            let [b, o, t] = &opened;
+            let (o, t) = (o.as_ref().expect("opened"), t.as_ref().expect("opened"));
+            let b = b.as_ref();
+            let side_groups = [o.meta.groups.clone(), t.meta.groups.clone()];
+            let base_groups = b.map(|base| base.meta.groups.clone());
+            judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
+            let mut found = Vec::new();
+            let Some(m) = merge(b, o, t, &sides[0], me, records, &mut found)? else {
+                conflicts = found;
+                return Err(CONFLICT.into());
+            };
+            let generation =
+                o.v.body
+                    .generation
+                    .max(t.v.body.generation)
+                    .max(records.map_or(0, |r| r.generation))
+                    + 1;
+            if generation > json::MAX_UINT {
+                return Err("this vault's counter is at its limit; it can no longer be saved or merged on this machine. Make a new vault with `murk init --pq`".into());
+            }
+            let Merged {
+                mut body,
+                meta,
+                shared,
+                groups,
+                dropped,
+            } = m;
+            body.generation = generation;
+            let mut file = Vault4 { body, sig: None };
+            file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
+            let bytes = check_publish(&file, &meta)?;
+            let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
+            let place = token.place.clone();
+            // The result, judged as a load on this machine would judge it
+            // (SPEC.md, Keyed merge, The result): never sign what this machine
+            // would refuse.
+            let tombstones = meta.revoked_grants.clone();
+            let result_groups = meta.groups;
+            let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
+            let removals = super::Removals::between(
+                &dropped.union(&members_after).cloned().collect(),
+                base_groups.as_ref().unwrap_or(&result_groups),
+                &members_after,
+                &result_groups,
+            );
+            let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
+                let h = check::header(&file)?;
+                // A side's key was judged with its side, and the ancestor's
+                // with the ancestor.
+                let also = sides.each_ref().map(|s| &s.0.body.envelopes);
+                judge_in(&file, &h, me, records, env, &place, path)
+                    .and_then(|()| {
+                        records.map_or(Ok(()), |r| {
+                            check_groups(r, &result_groups, &file.body.envelopes, &also, &h, path)
+                        })
                     })
-                })
-                .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))
-                .map_err(|e| {
-                    format!("the merged vault would be refused here, so murk wrote nothing: {e}")
-                })
-        };
-        judge_result(records)?;
-        Ok((
-            bytes,
-            move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
-                let records = (!txn.is_fresh()).then_some(&**txn);
-                judge_inputs(sides, me, records, env)?;
-                judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
-                judge_result(records)?;
-                if generation <= txn.generation {
-                    return Err(super::RETRY.into());
-                }
-                // A merge writes no pin (SPEC.md, Merge, What must hold):
-                // the next load records the result, its marks, epochs,
-                // groups and pairs. It records only what must not wait for
-                // that load: the members it removes, by rule 12's pending
-                // protocol, the keys it takes out of a group, likewise, and
-                // the revoked-grant ids it writes.
-                let mut next = (**txn).clone();
-                removals.record(&mut next, generation);
-                for (k, ids) in &tombstones {
-                    next.revoked_grants_seen
-                        .entry(k.clone())
-                        .or_default()
-                        .extend(ids.iter().cloned());
-                }
-                rename_with_pending(txn, &removals, generation, path, rename)?;
-                **txn = next;
-                Ok(())
-            },
-        ))
-    });
+                    .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))
+                    .map_err(|e| {
+                        format!(
+                            "the merged vault would be refused here, so murk wrote nothing: {e}"
+                        )
+                    })
+            };
+            judge_result(records)?;
+            Ok((
+                bytes,
+                move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
+                    let records = (!txn.is_fresh()).then_some(&**txn);
+                    judge_inputs(sides, me, records, env)?;
+                    judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
+                    judge_result(records)?;
+                    if generation <= txn.generation {
+                        return Err(super::RETRY.into());
+                    }
+                    // A merge writes no pin (SPEC.md, Merge, What must hold):
+                    // the next load records the result, its marks, epochs,
+                    // groups and pairs. It records only what must not wait for
+                    // that load: the members it removes, by rule 12's pending
+                    // protocol, the keys it takes out of a group, likewise, and
+                    // the revoked-grant ids it writes.
+                    let mut next = (**txn).clone();
+                    removals.record(&mut next, generation);
+                    for (k, ids) in &tombstones {
+                        next.revoked_grants_seen
+                            .entry(k.clone())
+                            .or_default()
+                            .extend(ids.iter().cloned());
+                    }
+                    rename_with_pending(txn, &removals, generation, path, rename)?;
+                    **txn = next;
+                    Ok(())
+                },
+            ))
+        },
+    );
     match result {
         Ok(()) => Ok(Outcome::Merged),
         Err(e) if e == CONFLICT => {

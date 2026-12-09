@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -736,7 +736,7 @@
+ /// characters does (rule 7), so a case-insensitive file system maps no two
+ /// ids to one file.
+ pub fn names_files(id: &str) -> bool {
+-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
++    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+ }
+ 
+ /// `pq-<id>.<ext>` in the pin directory, when there is one and `id` names
