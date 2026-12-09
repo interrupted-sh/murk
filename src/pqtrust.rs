@@ -2189,6 +2189,59 @@ mod tests {
         super::recover(vault_path, vault_id, At::Listing(&c), f)
     }
 
+    /// An unlisted write (`murk trust --unverify`'s) takes the vault id
+    /// lock: at another place of the id, whose pin candidates share no
+    /// lock with the first, it waits while the first place holds its lock
+    /// set, then goes through.
+    #[test]
+    fn an_unlisted_write_takes_the_vault_id_lock() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let other = home.join("elsewhere").join(".murk");
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            let other = other.to_str().unwrap().to_string();
+            let held = lock(vault, ID, &files(vault, ID).unwrap()).unwrap();
+            let writer = std::thread::spawn(move || {
+                super::update(&other, ID, "unverify", At::Unlisted, |t| {
+                    t.generation = 5;
+                    Ok(())
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(
+                !writer.is_finished(),
+                "the unlisted write waits for the vault id lock"
+            );
+            drop(held);
+            join(writer).unwrap();
+            assert_eq!(read(vault, ID).unwrap().unwrap().generation, 5);
+        });
+    }
+
+    /// An unlisted write keeps the write guard (refused under
+    /// `MURK_NO_SIGNER_PIN`, writing nothing) and the loss-state refusal
+    /// (a trust file gone while the witness stands).
+    #[test]
+    fn an_unlisted_write_keeps_the_write_guard_and_the_loss_refusal() {
+        with_home(|home, vault| {
+            first_trust(vault);
+            let before = snapshot(home);
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            let out = super::update(vault, ID, "unverify", At::Unlisted, |_| Ok(()));
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+            assert!(matches!(out, Err(UpdateError::Unlocked(_))), "{out:?}");
+            assert_eq!(snapshot(home), before, "the refused write wrote nothing");
+            std::fs::remove_file(trust_file(ID).unwrap()).unwrap();
+            let before = snapshot(home);
+            let out = super::update(vault, ID, "unverify", At::Unlisted, |_| Ok(()));
+            match out {
+                Err(UpdateError::Refused(e)) => assert!(e.contains("are gone"), "{e}"),
+                other => panic!("the loss state must refuse: {other:?}"),
+            }
+            assert_eq!(snapshot(home), before, "the refused write wrote nothing");
+        });
+    }
+
     /// An unlisted write leaves `places` as it is, and a proof for
     /// another path or id is refused.
     #[test]
