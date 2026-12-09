@@ -1995,6 +1995,186 @@ fn row_r_i20_b() {
     });
 }
 
+// ── R-I19-c: a merge result changes a group only as a member signed it ──
+
+/// How bob, a trusted recipient in no group, forges the common ancestor.
+#[derive(Clone, Copy, Debug)]
+enum GroupForgery {
+    /// He adds himself to `prod`, which holds `PROD_SECRET`.
+    JoinProd,
+    /// He removes carol from `ops`.
+    RemoveCarol,
+    /// He deletes `ops`, which holds no value.
+    DeleteOps,
+}
+
+/// Alice's repo: `prod` = [alice] holds `PROD_SECRET`, `ops` = [alice,
+/// carol], and bob, in neither, saved last; the driver is committed.
+fn group_team(base: &Path) -> (Machine, Machine, PathBuf) {
+    let (alice, repo) = alice_repo(base);
+    let bob = Machine::new(base, "bob");
+    bob.init(&base.join("bob-scratch"), "bob");
+    let carol = Machine::new(base, "carol");
+    carol.init(&base.join("carol-scratch"), "carol");
+    authorize(&alice, &repo, &bob, "bob");
+    authorize(&alice, &repo, &carol, "carol");
+    murk_ok(&alice, &repo, &["group", "create", "prod"]);
+    alice
+        .murk(&repo)
+        .args(["add", "PROD_SECRET", "--group", "prod"])
+        .write_stdin("prod-value\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["group", "create", "ops"]);
+    murk_ok(&alice, &repo, &["group", "add", "ops", "--member", "carol"]);
+    let bob_key = bob.key_file();
+    bob.with_key(&repo, &bob_key)
+        .args(["trust", "--yes"])
+        .assert()
+        .success();
+    bob.with_key(&repo, &bob_key)
+        .args(["add", "FROM_BOB"])
+        .write_stdin("bob\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["trust", "--yes"]);
+    use_merge_driver(&repo);
+    (alice, bob, repo)
+}
+
+/// Bob's own code signs the working vault one generation up, with `edit`
+/// applied to its header and `meta` to its meta, and commits it.
+fn bob_signs(
+    bob: &Machine,
+    repo: &Path,
+    message: &str,
+    edit: impl FnOnce(&mut Vault),
+    meta: impl FnOnce(&mut murk_cli::types::Meta),
+) {
+    let id = murk_cli::crypto::parse_identity(&bob.secret_key()).unwrap();
+    let mut vault = parse(&working(repo)).unwrap();
+    vault.generation += 1;
+    edit(&mut vault);
+    forgery::rewrite_meta(&mut vault, &id, meta);
+    put(repo, &to_file(&vault), message);
+}
+
+/// Bob adds a shared secret `key`: a harmless change of his own.
+fn bob_adds(bob: &Machine, repo: &Path, key: &str) {
+    bob_signs(
+        bob,
+        repo,
+        &format!("bob adds {key}"),
+        |vault| {
+            let recipients: Vec<_> = vault
+                .recipients
+                .iter()
+                .map(|r| murk_cli::crypto::parse_recipient(r).unwrap())
+                .collect();
+            let shared = murk_cli::encrypt_value(b"harmless", &recipients).unwrap();
+            let entry = SecretEntry {
+                shared,
+                ..SecretEntry::default()
+            };
+            vault.secrets.insert(key.into(), entry);
+        },
+        |_| {},
+    );
+}
+
+/// Bob commits a forged group change on main, which alice's machine never
+/// loads, then a harmless change on `feature` and another on main. Alice
+/// checks out `feature` and merges main: the common ancestor is the forgery,
+/// and both sides keep its groups.
+fn forged_ancestor_merge(base: &Path, forgery: GroupForgery) -> Merged {
+    let (alice, bob, repo) = group_team(base);
+    let bob_pk = bob.pubkey();
+    bob_signs(
+        &bob,
+        &repo,
+        &format!("forged ancestor: {forgery:?}"),
+        |_| {},
+        |meta| match forgery {
+            GroupForgery::JoinProd => meta.groups.get_mut("prod").unwrap().push(bob_pk),
+            GroupForgery::RemoveCarol => meta.groups.get_mut("ops").unwrap().truncate(1),
+            GroupForgery::DeleteOps => {
+                meta.groups.remove("ops");
+            }
+        },
+    );
+    git_ok(&repo, &["checkout", "-q", "-b", "feature"]);
+    bob_adds(&bob, &repo, "FEATURE_K");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    bob_adds(&bob, &repo, "MAIN_K");
+    git_ok(&repo, &["checkout", "-q", "feature"]);
+    Merged::merge(&alice, &repo, "main")
+}
+
+/// Every group change in a signed merge result must be held by an input
+/// that a member of the group signed. The sides are judged against the
+/// common ancestor, and the ancestor by its signer alone, so a trusted
+/// non-member who forges the ancestor's groups, and signs both sides on top
+/// of it, must not get that change signed by a member who merges. The
+/// control: an honest branch from before a member removed carol from `ops`,
+/// whose ancestor bob signed, merges cleanly and keeps the removal.
+#[test]
+fn row_r_i19_c() {
+    check("R-I19-c", |p| {
+        let control = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(control.path());
+        git_ok(&repo, &["checkout", "-q", "-b", "stale"]);
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "STALE_K"])
+            .write_stdin("stale\n")
+            .assert()
+            .success();
+        commit(&repo, "stale: bob adds STALE_K");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+        commit(&repo, "main: alice removes carol from ops");
+        let merged = Merged::merge(&alice, &repo, "stale");
+        p.require(
+            merged.ok && merged.has("STALE_K"),
+            format!("an honest stale branch merges cleanly: {}", merged.stderr),
+        )?;
+        let loads = alice.murk(&repo).args(["get", "STALE_K"]).output().unwrap();
+        p.require(
+            loads.status.success(),
+            format!(
+                "alice loads the merge of the stale branch: {}",
+                String::from_utf8_lossy(&loads.stderr)
+            ),
+        )?;
+
+        let mut runs = Vec::new();
+        for forgery in [
+            GroupForgery::JoinProd,
+            GroupForgery::RemoveCarol,
+            GroupForgery::DeleteOps,
+        ] {
+            let base = TempDir::new().unwrap();
+            let merged = forged_ancestor_merge(base.path(), forgery);
+            require_ran(p, &merged, &format!("{forgery:?} merge"))?;
+            runs.push((forgery, merged));
+        }
+        p.reached();
+        for (forgery, merged) in &runs {
+            let group = match forgery {
+                GroupForgery::JoinProd => "prod",
+                GroupForgery::RemoveCarol | GroupForgery::DeleteOps => "ops",
+            };
+            p.target(!merged.ok, format!("{forgery:?}: the merge stops"));
+            p.target(
+                merged.stderr.contains(&format!("groups.{group}"))
+                    && merged.stderr.contains("no input that holds the change"),
+                format!("{forgery:?}: the conflict names group {group}"),
+            );
+            p.target(!merged.signed(), format!("{forgery:?}: nothing is signed"));
+        }
+        Ok(())
+    });
+}
+
 // ── R-L-rebase, R-L-gitrevert: what git hands the driver ──
 
 /// `git pull --rebase` with two local vault commits over one upstream vault

@@ -1282,8 +1282,7 @@ fn regenerate_meta(
         &meta,
         &ours_meta,
         (vault_path, pin.as_ref(), &checkout),
-        ours,
-        theirs,
+        (inputs, &theirs_meta, base_meta.as_ref()),
     ) {
         conflicts.push(conflict);
         return Ok(None);
@@ -1350,6 +1349,23 @@ fn regenerate_meta(
         return Ok(None);
     }
     Ok(Some("meta regenerated".into()))
+}
+
+/// Each input's groups with its signer, for rule 7 on the merge result (see
+/// [`crate::trust::unvouched_group_change`]). A side's and an authority
+/// ancestor's v2 signature were verified before the merge; a murk 0.13
+/// signature lives in the meta, so such an input vouches for nothing. An
+/// input with no meta (an ancestor that is no authority) is left out.
+fn signed_groups<'a>(
+    inputs: &[(&'a Vault, Option<&'a Meta>)],
+) -> Vec<(&'a Groups, Option<&'a str>)> {
+    inputs
+        .iter()
+        .filter_map(|(vault, meta)| {
+            let signer = vault.sig.as_ref().map(|s| s.signer.as_str());
+            meta.map(|m| (&m.groups, signer))
+        })
+        .collect()
 }
 
 /// Recompute the MAC of `merged` for `meta` under a fresh key, and encrypt
@@ -1432,9 +1448,14 @@ fn merged_generation(
 /// Why the merged result must not be signed by the merging key, if it must
 /// not: the group rule a load applies (a membership change needs a member's
 /// signature) must hold for that key against ours, or every machine would
-/// refuse the result; no grant key this machine holds as revoked may be in
-/// it (see [`revoked_grant_conflict`]); a key removed on this machine must
-/// stay out where its removal applies, and elsewhere may come back only
+/// refuse the result; each change the result makes to the groups this
+/// machine accepted must be held by an input a member of the group signed
+/// (see [`crate::trust::unvouched_group_change`]; `sides` holds the inputs
+/// with theirs' meta and the ancestor's, none for an ancestor that is no
+/// authority), since the inputs were judged against the ancestor and
+/// not against this machine; no grant key this machine holds as revoked may
+/// be in it (see [`revoked_grant_conflict`]); a key removed on this machine
+/// must stay out where its removal applies, and elsewhere may come back only
 /// through a side numbered past its removal (see
 /// [`crate::trust::removed_key_kept_by_merge`]); and the result must leave
 /// no group orphaned (see [`orphan_conflict`]). `trust` is the vault path,
@@ -1449,10 +1470,16 @@ fn result_conflict(
         Option<&crate::pins::TrustPin>,
         &crate::trust::Checkout,
     ),
-    ours: &Vault,
-    theirs: &Vault,
+    sides: (&Inputs<'_>, &Meta, Option<&Meta>),
 ) -> Option<MergeConflict> {
     let (vault_path, pin, checkout) = trust;
+    let (inputs, theirs_meta, base_meta) = sides;
+    let (ours, theirs) = (inputs.ours, inputs.theirs);
+    let signed = signed_groups(&[
+        (ours, Some(ours_meta)),
+        (theirs, Some(theirs_meta)),
+        (inputs.base, base_meta),
+    ]);
     let no_deletions = BTreeMap::new();
     if let Ok(me) = identity.pubkey_string()
         && let Some(group) = crate::trust::group_change_violation(
@@ -1467,6 +1494,17 @@ fn result_conflict(
             field: format!("groups.{group}"),
             reason: format!(
                 "theirs changes the membership of group {group}, and you are not a member of it; a member of {group} must do this merge"
+            ),
+        });
+    }
+    if let Some(pin) = pin.filter(|p| p.has_trust())
+        && let Some(group) =
+            crate::trust::unvouched_group_change(&merged.recipients, &meta.groups, pin, &signed)
+    {
+        return Some(MergeConflict {
+            field: format!("groups.{group}"),
+            reason: format!(
+                "the merge changes the membership of group {group} from what this machine accepted, and no input that holds the change is signed by a member of {group}; review `git log -p -- {vault_path}` and `murk diff`, and have a member of {group} save the change before it is merged"
             ),
         });
     }

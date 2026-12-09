@@ -2198,6 +2198,83 @@ pub fn group_change_violation(
     None
 }
 
+/// Rule 7 for a merge result: the first group in `merged` (membership with
+/// `recipients` as the merged vault's recipients) whose membership differs
+/// from what `pin` accepted in a way no input vouches for, if any.
+///
+/// The merge driver signs the result with the merging key, so rule 7 on the
+/// result asks only whether that key is a member. But the result's groups
+/// are the sides' groups, merged against the common ancestor, and none of
+/// the three were judged against this machine's groups: a side is judged
+/// against the ancestor, and the ancestor is judged by its signer alone. So
+/// each member a result adds to a group, or removes from it while they are
+/// still a recipient, must be in that state in an input (`inputs`: each
+/// input's groups and its signer, `None` when unsigned) signed by a member
+/// of the group as `pin` holds it. The members of a group the pin does not
+/// hold are chosen as [`group_change_violation`] chooses them: the members
+/// a deleted group had while one of them is still a recipient, or else (a
+/// new group) each member must be in it in an input signed by one of that
+/// input's own members.
+pub fn unvouched_group_change(
+    recipients: &[String],
+    merged: &Groups,
+    pin: &TrustPin,
+    inputs: &[(&Groups, Option<&str>)],
+) -> Option<String> {
+    let recipients: BTreeSet<String> = recipients
+        .iter()
+        .map(|r| canonical_recipient(r).into_owned())
+        .collect();
+    let after = canonical_groups(merged);
+    let inputs: Vec<_> = inputs
+        .iter()
+        .map(|(groups, signer)| {
+            let signer = signer.map(|s| canonical_recipient(s).into_owned());
+            (canonical_groups(groups), signer)
+        })
+        .collect();
+    let none = BTreeSet::new();
+    let names: BTreeSet<&String> = after.keys().chain(pin.groups.keys()).collect();
+    for group in names {
+        let now = after.get(group);
+        let was = match (pin.groups.get(group), pin.sidecar.deleted_groups.get(group)) {
+            (Some(was), _) => Some(was),
+            (None, Some(was)) if was.intersection(&recipients).next().is_some() => Some(was),
+            _ => None,
+        };
+        let vouched = match was {
+            Some(was) => {
+                // An input signed by a member of `was` that holds `m` in the
+                // group (`held`), or does not (`!held`).
+                let by_member = |m: &String, held: bool| {
+                    inputs.iter().any(|(groups, signer)| {
+                        signer.as_ref().is_some_and(|s| was.contains(s))
+                            && groups.get(group).is_some_and(|g| g.contains(m)) == held
+                    })
+                };
+                let members = now.unwrap_or(&none);
+                members.difference(was).all(|m| by_member(m, true))
+                    && was
+                        .difference(members)
+                        .filter(|m| recipients.contains(*m))
+                        .all(|m| by_member(m, false))
+            }
+            None => now.unwrap_or(&none).iter().all(|m| {
+                inputs.iter().any(|(groups, signer)| {
+                    groups
+                        .get(group)
+                        .zip(signer.as_ref())
+                        .is_some_and(|(g, s)| g.contains(m) && g.contains(s))
+                })
+            }),
+        };
+        if !vouched {
+            return Some(group.clone());
+        }
+    }
+    None
+}
+
 /// How an accepted vault came to be accepted, which decides what it may
 /// change in the pin.
 #[derive(Debug, Clone, Copy)]
@@ -2770,9 +2847,11 @@ pub fn assess_revision(vault_path: &str, revision: &Loaded<'_>) -> Result<Verdic
 /// this machine only ever trusted does not count, and nor does a removed
 /// key's own history from before its removal: a revision a removed member
 /// signed never decides a merge. Its counter is not judged, since an
-/// ancestor is older than the sides by nature, and nor are its groups, since
-/// group authority is a property of the working vault. An unsigned ancestor
-/// never gets `Trusted`.
+/// ancestor is older than the sides by nature, and nor are its groups: an
+/// ancestor older than this machine's last group change differs from the
+/// pinned groups by nature too. Its group state reaches a merge result only
+/// where [`unvouched_group_change`] allows it. An unsigned ancestor never
+/// gets `Trusted`.
 pub fn ancestor_verdict(
     vault_path: &str,
     ancestor: &Loaded<'_>,
@@ -5592,6 +5671,113 @@ mod tests {
         legacy.vault_id.clear();
         assert_eq!(judge(&own, [&legacy, &mine.vault]), Ok(Verdict::Trusted));
         assert_eq!(judge(&own, [&mine.vault, &legacy]), Ok(Verdict::Trusted));
+    }
+
+    #[test]
+    fn a_merge_result_changes_a_group_only_as_a_member_signed_input_holds_it() {
+        // Pinned: ops = [A, B], and dev deleted while A was in it. M is a
+        // trusted signer in no group. The inputs of a merge are judged
+        // against the ancestor, not the pin, so each change the result
+        // makes to the pinned groups needs an input signed by a member.
+        type Spec<'a> = &'a [(&'a str, &'a [&'a str])];
+        let groups = |entries: &[(&str, &[&str])]| -> Groups {
+            entries
+                .iter()
+                .map(|(g, members)| {
+                    let members = members.iter().map(|m| (*m).to_string()).collect();
+                    ((*g).to_string(), members)
+                })
+                .collect()
+        };
+        let mut accepted = Case::new(&[A, B, M], 3, A);
+        accepted.groups = groups(&[("ops", &[A, B])]);
+        let mut pin = pin_for(&accepted);
+        pin.sidecar
+            .deleted_groups
+            .insert("dev".into(), [A.to_string()].into());
+        let all = [A, B, M, "age1carol"].map(String::from);
+        let judge = |result: Spec<'_>, inputs: &[(Spec<'_>, &str)]| {
+            let inputs: Vec<(Groups, &str)> = inputs.iter().map(|(g, s)| (groups(g), *s)).collect();
+            let inputs: Vec<(&Groups, Option<&str>)> =
+                inputs.iter().map(|(g, s)| (g, Some(*s))).collect();
+            unvouched_group_change(&all, &groups(result), &pin, &inputs)
+        };
+        let ops = |members: &'static [&'static str]| [("ops", members)];
+        // Every input M signed, from an ancestor M forged: M joins ops,
+        // removes B, deletes ops, or re-creates dev.
+        let joined = ops(&[A, B, M]);
+        assert_eq!(
+            judge(&joined, &[(&joined, M), (&joined, M)]),
+            Some("ops".into())
+        );
+        let without_b = ops(&[A]);
+        assert_eq!(judge(&without_b, &[(&without_b, M)]), Some("ops".into()));
+        assert_eq!(judge(&[], &[(&[], M)]), Some("ops".into()));
+        let dev = [("ops", &[A, B][..]), ("dev", &[M][..])];
+        assert_eq!(judge(&dev, &[(&dev, M)]), Some("dev".into()));
+        // A change only a non-member's input makes, while a member's input
+        // holds the pinned state, is no better.
+        let pinned = ops(&[A, B]);
+        assert_eq!(
+            judge(&joined, &[(&pinned, A), (&joined, M)]),
+            Some("ops".into())
+        );
+        // A member's change, in the ancestor or a side, that non-members
+        // then carry.
+        let with_carol = ops(&[A, B, "age1carol"]);
+        assert_eq!(
+            judge(&with_carol, &[(&with_carol, A), (&with_carol, M)]),
+            None
+        );
+        assert_eq!(judge(&without_b, &[(&pinned, M), (&without_b, A)]), None);
+        // A stale ancestor from before B joined, signed by M: the result is
+        // the pinned state, so it needs no voucher.
+        let stale = ops(&[A]);
+        assert_eq!(
+            judge(&pinned, &[(&stale, M), (&pinned, M), (&stale, M)]),
+            None
+        );
+        // A new group that its signer is in, and one it is not in.
+        let new = [("ops", &[A, B][..]), ("new", &[M][..])];
+        assert_eq!(judge(&new, &[(&new, M)]), None);
+        let foreign = [("ops", &[A, B][..]), ("new", &["age1carol"][..])];
+        assert_eq!(judge(&foreign, &[(&foreign, M)]), Some("new".into()));
+        // A member who left the vault leaves the group with no voucher.
+        let left = [A, M].map(String::from);
+        let inputs = [(&groups(&without_b), Some(M))];
+        assert_eq!(
+            unvouched_group_change(&left, &groups(&without_b), &pin, &inputs),
+            None
+        );
+        // An unsigned input vouches for nothing.
+        let inputs = [(&groups(&with_carol), None)];
+        assert_eq!(
+            unvouched_group_change(&all, &groups(&with_carol), &pin, &inputs),
+            Some("ops".into())
+        );
+    }
+
+    /// A member removed from a group, whose earlier change to it waits on a
+    /// stale branch: the change no longer has a member's signature.
+    #[test]
+    fn a_merge_result_drops_a_change_its_signer_left_the_group_since() {
+        let groups = |members: &[&str]| -> Groups {
+            BTreeMap::from([(
+                "ops".to_string(),
+                members.iter().map(|m| (*m).to_string()).collect(),
+            )])
+        };
+        // B was in ops at the fork; A removed B since.
+        let mut accepted = Case::new(&[A, B, M], 5, A);
+        accepted.groups = groups(&[A]);
+        let pin = pin_for(&accepted);
+        let all = [A, B, M].map(String::from);
+        let (ancestor, ours, theirs) = (groups(&[A, B]), groups(&[A]), groups(&[A, B, M]));
+        let inputs = [(&ancestor, Some(A)), (&ours, Some(A)), (&theirs, Some(B))];
+        assert_eq!(
+            unvouched_group_change(&all, &groups(&[A, M]), &pin, &inputs),
+            Some("ops".into())
+        );
     }
 
     #[test]
