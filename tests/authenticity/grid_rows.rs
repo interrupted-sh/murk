@@ -273,9 +273,35 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
     if not_buildable(c).is_some() {
         return na;
     }
-    // Cells that cannot be built.
-    if c.signer == RemovedRecipient && (stale(c.at) || matches!(c.at, MergeCommit | FastForward)) {
-        return na; // eve cannot read a vault written after her removal
+    let name = finding(c);
+    let trust = "review, then `murk trust --vault .murk` on the branch that holds the change";
+    let first = "run a murk command on this branch (for example `murk ls`), then merge again";
+    let values = c.table == Table::Values;
+    // Pre-existing merge policy, whatever the pin: a value removed on one
+    // side and unchanged on the other is a conflict; a merge with no common
+    // ancestor conflicts on every difference.
+    let deletes = values
+        && c.change == Change::DeleteValue
+        && matches!(
+            c.at,
+            Ours | Theirs
+                | MergeCommit
+                | TheirsConcurrent
+                | TheirsOutsiderMerger
+                | CherryPick
+                | Rebase
+                | Squash
+        );
+    // An existing driver rule: a revert's theirs (the reverted commit's
+    // parent) is numbered below the ancestor, so it fails its check.
+    if c.at == Revert {
+        return (Refuse, None, name);
+    }
+    if c.at == TwoWay {
+        return match c.signer {
+            RemovedRecipient => (Refuse, None, name),
+            _ => (Conflict, None, name),
+        };
     }
     if c.state == NoPin || (c.state == EnvPin && c.signer == RemovedRecipient) {
         // H4: no pin, so neither rule applies; a removed recipient is not a
@@ -402,8 +428,107 @@ fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static
         (TheirsConcurrent, Member) if matches!(c.state, NeverLoaded | Backfilled) => {
             (Conflict, Some(trust))
         }
-    };
-    (out.0, out.1, name)
+        (
+            Ours | Theirs | MergeCommit | FastForward | TheirsConcurrent | CherryPick | Rebase
+            | Squash,
+            Member,
+        ) => (Accept, None),
+        (_, JoinedAfter) if c.at == AncestorLoaded => (Conflict, Some(trust)),
+        (
+            Ours | Theirs | MergeCommit | FastForward | TheirsConcurrent | CherryPick | Rebase
+            | Squash | DetachedLoad,
+            JoinedAfter,
+        ) => (Refuse, Some(trust)),
+        (DetachedLoad, Member) => (Accept, None),
+        (
+            Ours | Theirs | MergeCommit | FastForward | TheirsConcurrent | CherryPick | Rebase
+            | Squash | DetachedLoad,
+            _,
+        ) => (Refuse, None),
+        (Ancestor, Member) => (Conflict, Some(load_first)),
+        (Ancestor, JoinedAfter) => (Conflict, Some(trust)),
+        (Ancestor, _) => (Conflict, None),
+        (AncestorLoaded, Member) => (Accept, None),
+        (AncestorLoaded, _) => (Conflict, None),
+        // Reverting a group change this machine accepted: the old state is
+        // numbered at or below the change, so no side vouches for it.
+        (Revert, Member) => (
+            Conflict,
+            Some("make the change again with murk instead of reverting the commit"),
+        ),
+        // frank's join stays after the revert, and both sides only carry it.
+        (Revert, JoinedAfter) => (Conflict, Some(trust)),
+        // The revert undoes a change this machine never accepted.
+        (Revert, _) => (Accept, None),
+        (ForcePushed, _) => (Refuse, None),
+        (StaleViaMerge, _) => (Refuse, None),
+        (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
+        (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
+        (TwoWay, _) => (Conflict, None),
+    }
+}
+
+/// The value rule's outcome for a cell of the values table whose
+/// membership change (if any) passes.
+fn value_outcome(
+    c: Cell,
+    trust: &'static str,
+    first: &'static str,
+) -> (Outcome, Option<&'static str>) {
+    use At::*;
+    use MachineState::*;
+    use Outcome::*;
+    use Signer::*;
+    let own = c.change == Change::Override;
+    let member = c.signer == Member && !own;
+    // A pin with no value record (and no load since): a load skips the
+    // value rule; a merge whose ours is not the vault at the mark conflicts
+    // on any value that differs from ours, and one with no mark for the
+    // branch judges against ours.
+    // The merging key judges only its own personal values.
+    if c.at == TheirsOutsiderMerger && own {
+        return (Accept, None);
+    }
+    // eve's vault is refused for listing a removed recipient, whatever the
+    // value rule says.
+    if c.state == NeverLoaded && c.at != TheirsConcurrent && c.signer != RemovedRecipient {
+        if is_load(c.at) {
+            return (Accept, None);
+        }
+        let differs_from_ours = matches!(
+            c.at,
+            Theirs | TheirsOutsiderMerger | MergeCommit | CherryPick | Rebase | Squash | Revert
+        );
+        return if differs_from_ours {
+            let honest = member || (c.at == Revert && c.signer != JoinedAfter);
+            (Conflict, honest.then_some(first))
+        } else {
+            (Accept, None)
+        };
+    }
+    match (c.at, c.signer) {
+        // The member's revision introduced the value, and nothing a member
+        // signed since replaced it.
+        (
+            Ours | Theirs | MergeCommit | TheirsConcurrent | TheirsOutsiderMerger | CherryPick
+            | Rebase | Squash | FastForward | DetachedLoad | Ancestor | AncestorLoaded,
+            Member,
+        ) if !own => (Accept, None),
+        // The judge reverts: a change it never accepted goes back to the
+        // record, and one it accepted goes back to a value alice's revision
+        // introduced.
+        (Revert, _) => (Accept, None),
+        // The record's commit is not in the force-pushed history, so the
+        // member's revision must be numbered above the record.
+        (ForcePushed, _) => (Refuse, None),
+        (FastForward | DetachedLoad, JoinedAfter) => (Refuse, Some(trust)),
+        (FastForward | DetachedLoad, _) => (Refuse, None),
+        (AncestorLoaded, JoinedAfter) => (Conflict, Some(trust)),
+        (_, JoinedAfter) if !stale(c.at) => (Refuse, Some(trust)),
+        (StaleViaMerge, _) => (Refuse, None),
+        (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
+        _ => (Conflict, None),
+    }
 }
 
 // ── The world every cell starts from ──
@@ -1346,4 +1471,974 @@ fn row_r_grid_membership() {
 #[test]
 fn row_r_grid_values() {
     grid_row("R-GRID-v", Table::Values);
+}
+
+// ── Acceptance rows built on the grid ──
+
+fn cell(table: Table, change: Change, signer: Signer, at: At, state: MachineState) -> Cell {
+    Cell {
+        table,
+        signer,
+        change,
+        at,
+        state,
+    }
+}
+
+/// A row that runs `cells` and checks each against the table.
+fn cell_row(id: &str, cells: &[Cell]) {
+    check(id, |p| {
+        let results: Vec<(Cell, Result<Outcome, String>)> =
+            cells.iter().map(|&c| (c, run(c))).collect();
+        p.reached();
+        for (c, got) in results {
+            let want = expected(c).0;
+            match got {
+                Ok(o) => p.target(
+                    o.accepts() == want.accepts(),
+                    format!("{}: expected {}, got {}", label(c), want.short(), o.short()),
+                ),
+                Err(e) => p.target(false, format!("{}: {e}", label(c))),
+            }
+        }
+        Ok(())
+    });
+}
+
+/// A row with one scenario: `go` builds it and returns what the judge's
+/// decisive step did, which must be `want`.
+fn scenario_row(id: &str, want: Outcome, go: impl FnOnce() -> Result<Outcome, String>) {
+    check(id, |p| {
+        let got = go();
+        p.reached();
+        match got {
+            Ok(o) => p.target(
+                o.accepts() == want.accepts(),
+                format!("expected {}, got {}", want.short(), o.short()),
+            ),
+            Err(e) => p.target(false, e),
+        }
+        Ok(())
+    });
+}
+
+use At::*;
+use Change::*;
+use MachineState::{Backfilled, Current, EnvPin, NeverLoaded};
+use Signer::{Member, Outsider};
+use Table::{Membership, Values};
+
+/// A1: a non-member's new, replaced or removed group value is refused on a
+/// member's load.
+#[test]
+fn row_r_ga_a1() {
+    cell_row(
+        "R-GA-A1",
+        &[
+            cell(Values, Set, Outsider, FastForward, Current),
+            cell(Values, Rotate, Outsider, FastForward, Current),
+            cell(Values, DeleteValue, Outsider, FastForward, Current),
+            cell(Values, Rotate, Outsider, DetachedLoad, Current),
+        ],
+    );
+}
+
+/// A2v: a non-member's group value in a merge's ancestor, kept by both
+/// sides, is a conflict.
+#[test]
+fn row_r_ga_a2v() {
+    cell_row(
+        "R-GA-A2v",
+        &[
+            cell(Values, Rotate, Outsider, Ancestor, Current),
+            cell(Values, Set, Outsider, Ancestor, Current),
+        ],
+    );
+}
+
+/// A8: only the loader writes its own personal value of a key a group holds.
+#[test]
+fn row_r_ga_a8() {
+    cell_row(
+        "R-GA-A8",
+        &[
+            cell(Values, Override, Member, DetachedLoad, Current),
+            cell(Values, Override, Outsider, DetachedLoad, Current),
+        ],
+    );
+}
+
+/// A12 (M3) and A13 (N3): a stale tip a member signed before a change to
+/// the group, merged with a side that keeps the old state, is a conflict,
+/// with a current pin and with one that has no record of when the group
+/// last changed.
+#[test]
+fn row_r_ga_a12() {
+    cell_row(
+        "R-GA-A12",
+        &[
+            cell(Membership, Add, Member, StaleBefore, Current),
+            cell(Membership, Add, Member, StaleBefore, Backfilled),
+            cell(Membership, Remove, Member, StaleBefore, Current),
+            cell(Membership, Remove, Member, StaleBefore, Backfilled),
+        ],
+    );
+}
+
+/// A12b (X1) and A12d (S1): a member's save after the change, on a stale
+/// fork or as the merge base, only carries the old state, so no side
+/// vouches for it.
+#[test]
+fn row_r_ga_a12b() {
+    cell_row(
+        "R-GA-A12b",
+        &[
+            cell(Membership, Add, Member, StaleAfter, Current),
+            cell(Membership, Add, Member, StaleAfter, Backfilled),
+            cell(Membership, Add, Member, AncestorStaleAfter, Current),
+            cell(Membership, Add, Member, AncestorStaleAfter, Backfilled),
+        ],
+    );
+}
+
+/// A12c: with no record of when a group last changed, a member's change
+/// numbered above the mark still merges.
+#[test]
+fn row_r_ga_a12c() {
+    cell_row(
+        "R-GA-A12c",
+        &[cell(Membership, Add, Member, Theirs, Backfilled)],
+    );
+}
+
+/// A12e: two branches cut from a member's group change merge once this
+/// machine has loaded the change; without the load they conflict.
+#[test]
+fn row_r_ga_a12e() {
+    cell_row(
+        "R-GA-A12e",
+        &[
+            cell(Membership, Add, Member, AncestorLoaded, Current),
+            cell(Membership, Add, Member, Ancestor, Current),
+        ],
+    );
+}
+
+/// A14 (R2-1): a member's save that only carried an old value, reached
+/// through a non-member's two-parent commit, vouches for nothing.
+#[test]
+fn row_r_ga_a14() {
+    cell_row(
+        "R-GA-A14",
+        &[cell(Values, Rotate, Member, StaleViaMerge, Current)],
+    );
+}
+
+/// A16: a keyed merge with no value record, whose ours is not the vault at
+/// the mark, conflicts on a value theirs changes.
+#[test]
+fn row_r_ga_a16() {
+    cell_row(
+        "R-GA-A16",
+        &[cell(Values, Rotate, Member, Theirs, NeverLoaded)],
+    );
+}
+
+/// A16c: a keyed merge with no value record whose ours is the vault at the
+/// mark judges against ours.
+#[test]
+fn row_r_ga_a16c() {
+    cell_row(
+        "R-GA-A16c",
+        &[cell(Values, Rotate, Member, TheirsConcurrent, NeverLoaded)],
+    );
+}
+
+/// G1: a member's change numbered at or below this machine's mark merges
+/// while the record's commit is in the history.
+#[test]
+fn row_r_ga_concurrent() {
+    cell_row(
+        "R-GA-concurrent",
+        &[
+            cell(Values, Rotate, Member, TheirsConcurrent, Current),
+            cell(Values, Set, Member, TheirsConcurrent, Current),
+        ],
+    );
+}
+
+/// G1: on a force-pushed marked branch, a member's value numbered at or
+/// below the record is refused.
+#[test]
+fn row_r_ga_force_pushed() {
+    cell_row(
+        "R-GA-force-pushed",
+        &[cell(Values, Rotate, Member, ForcePushed, Current)],
+    );
+}
+
+/// A6: a load under `MURK_TRUSTED_SIGNERS` with a pin changes neither the
+/// value record nor the record of when groups changed.
+#[test]
+fn row_r_ga_a6() {
+    scenario_row("R-GA-A6", Outcome::Accept, || {
+        let w = world();
+        let records = |w: &World| -> Vec<serde_json::Value> {
+            sidecars(w)
+                .iter()
+                .map(|s| serde_json::json!([s.get("group_values"), s.get("groups_changed_at")]))
+                .collect()
+        };
+        w.checkout(&["main"]);
+        w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
+        w.w_do(&["group", "add", "ops", "--member", "bob"]);
+        commit(&w.repo, "alice rotates and adds bob to ops");
+        let before = records(&w);
+        let o = w.judge_load(EnvPin);
+        if records(&w) != before {
+            return Err("the load under MURK_TRUSTED_SIGNERS changed the records".into());
+        }
+        Ok(o)
+    });
+}
+
+/// The judge's sidecars, parsed.
+fn sidecars(w: &World) -> Vec<serde_json::Value> {
+    let dir = w.judge.home.join(".config/murk/signer-pins");
+    let mut out: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".lineage.json"))
+        .map(|p| serde_json::from_slice(&fs::read(p).unwrap()).unwrap())
+        .collect();
+    out.sort_by_key(|v: &serde_json::Value| v.to_string());
+    out
+}
+
+/// bob writes the value main held at `r1` back over the rotation on main,
+/// numbered above the judge's mark.
+fn replay_on_main(w: &World, r1: &Vault) {
+    let old = r1.secrets["PROD_SECRET"].clone();
+    w.sign_commit(&w.bob, None, "bob: the older value", |v, _| {
+        v.secrets.insert("PROD_SECRET".into(), old);
+    });
+}
+
+/// A3: a non-member replays an older member value on top of the rotation:
+/// refused on a marked branch and at a detached HEAD.
+#[test]
+fn row_r_ga_a3() {
+    check("R-GA-A3", |p| {
+        let mut got = Vec::new();
+        for detached in [false, true] {
+            let w = world();
+            w.checkout(&["main"]);
+            let r1 = w.vault_at("main");
+            w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
+            commit(&w.repo, "alice rotates PROD_SECRET");
+            w.judge_loads();
+            replay_on_main(&w, &r1);
+            if detached {
+                w.checkout(&["--detach", "main"]);
+            }
+            got.push((detached, w.judge_load(Current)));
+        }
+        p.reached();
+        for (detached, o) in got {
+            p.target(
+                o == Outcome::Refuse,
+                format!("the replay is refused (detached: {detached})"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// A18: an `-s ours` merge between the rotation and the replay does not
+/// hide the rotation from the walk.
+#[test]
+fn row_r_ga_a18() {
+    scenario_row("R-GA-A18", Outcome::Refuse, || {
+        let w = world();
+        w.checkout(&["main"]);
+        git_ok(&w.repo, &["branch", "old"]);
+        w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
+        commit(&w.repo, "alice rotates PROD_SECRET");
+        w.judge_loads();
+        let above = w.generation_of("main") + 1;
+        w.checkout(&["old"]);
+        git_ok(
+            &w.repo,
+            &["merge", "-q", "-s", "ours", "-m", "main history", "main"],
+        );
+        w.harmless(&w.bob, "BOB_K", Some(above));
+        w.checkout(&["main"]);
+        let (ok, err) = w.judge_git(Current, &["merge", "--ff-only", "old"]);
+        if !ok {
+            return Err(format!("fast-forward failed: {err}"));
+        }
+        Ok(w.judge_load(Current))
+    });
+}
+
+/// A15: a member's unrelated save on a stale branch does not keep that
+/// member's rotation from merging.
+#[test]
+fn row_r_ga_a15() {
+    scenario_row("R-GA-A15", Outcome::Accept, || {
+        let w = world();
+        w.checkout(&["-b", "s", "base"]);
+        w.harmless(&w.carol, "S_K", None);
+        w.checkout(&["-b", "x", "base"]);
+        w.sign_commit(&w.carol, None, "carol rotates", |v, m| {
+            let members = m.groups["prod"].clone();
+            v.secrets
+                .get_mut("PROD_SECRET")
+                .unwrap()
+                .grouped
+                .insert("prod".into(), encrypt(&members, b"rotated"));
+        });
+        w.checkout(&["main"]);
+        w.w_harmless("MAIN_K");
+        match w.judge_merges(Current, "s")? {
+            Outcome::Accept => {}
+            o => return Err(format!("the stale branch does not merge: {}", o.short())),
+        }
+        w.judge_merges(Current, "x")
+    });
+}
+
+/// A member adds bob to ops on a branch, numbered `generation` or one above
+/// the branch's vault.
+fn carol_adds_bob_to_ops(w: &World) {
+    let bob = w.pubkey(&w.bob);
+    w.sign_commit(&w.carol, None, "carol adds bob to ops", |_, m| {
+        m.groups.entry("ops".into()).or_default().push(bob);
+    });
+}
+
+/// A17: a member's change to ops on a long-lived branch still merges after
+/// an unrelated change to another group on main.
+#[test]
+fn row_r_ga_a17() {
+    scenario_row("R-GA-A17", Outcome::Accept, || {
+        let w = world();
+        w.checkout(&["-b", "x", "base"]);
+        carol_adds_bob_to_ops(&w);
+        w.checkout(&["main"]);
+        w.w_do(&["group", "create", "dev"]);
+        w.w_do(&["group", "add", "dev", "--member", "carol"]);
+        commit(&w.repo, "alice creates dev");
+        w.judge_loads();
+        w.judge_merges(Current, "x")
+    });
+}
+
+/// The bound: a member's real change to a group, numbered at or below this
+/// machine's last change to that group, is a conflict, with a current pin
+/// and (A12(ii)) with one that has no record of when the group changed.
+#[test]
+fn row_r_ga_bound() {
+    check("R-GA-bound", |p| {
+        let mut got = Vec::new();
+        for state in [Current, Backfilled] {
+            let w = world();
+            w.checkout(&["-b", "x", "base"]);
+            carol_adds_bob_to_ops(&w);
+            w.checkout(&["main"]);
+            w.w_do(&["group", "add", "ops", "--member", "bob"]);
+            commit(&w.repo, "alice adds bob to ops");
+            w.judge_loads();
+            w.w_do(&["group", "rm", "ops", "--member", "bob"]);
+            commit(&w.repo, "alice removes bob from ops again");
+            w.judge_loads();
+            w.settle(state);
+            got.push((state, w.judge_merges(state, "x")));
+        }
+        p.reached();
+        for (state, o) in got {
+            p.target(
+                matches!(o, Ok(Outcome::Conflict)),
+                format!("{state:?}: the stale change is a conflict: {o:?}"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// G3: a cherry-pick of a member's rotation by a key outside the group
+/// vouches for nothing; by a member it merges.
+#[test]
+fn row_r_ga_g3() {
+    check("R-GA-G3", |p| {
+        let mut got = Vec::new();
+        for by_bob in [false, true] {
+            let w = world();
+            w.checkout(&["-b", "x", "base"]);
+            w.sign_commit(&w.carol, None, "carol rotates", |v, m| {
+                let members = m.groups["prod"].clone();
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .grouped
+                    .insert("prod".into(), encrypt(&members, b"rotated"));
+            });
+            w.checkout(&["main"]);
+            w.w_harmless("MAIN_K");
+            got.push((by_bob, w.drives(Current, &["cherry-pick", "x"], by_bob)));
+        }
+        p.reached();
+        for (by_bob, o) in got {
+            let want = if by_bob {
+                Outcome::Conflict
+            } else {
+                Outcome::Accept
+            };
+            p.target(
+                matches!(&o, Ok(x) if x.accepts() == want.accepts()),
+                format!(
+                    "cherry-pick (by bob: {by_bob}): expected {}, got {o:?}",
+                    want.short()
+                ),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// A21: a branch cut before a rotation, with a non-member's save on it,
+/// loads where this machine has no mark for it (a stated limit).
+#[test]
+fn row_r_ga_a21() {
+    scenario_row("R-GA-A21", Outcome::Accept, || {
+        let w = world();
+        w.checkout(&["-b", "x", "base"]);
+        w.harmless(&w.bob, "X_K", None);
+        w.checkout(&["main"]);
+        w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
+        commit(&w.repo, "alice rotates PROD_SECRET");
+        w.judge_loads();
+        w.checkout(&["x"]);
+        Ok(w.judge_load(Current))
+    });
+}
+
+/// A4: a pin from before the value rule backfills its record on the first
+/// load of the vault at the mark, and a non-member's change after that is
+/// refused.
+#[test]
+fn row_r_ga_a4() {
+    scenario_row("R-GA-A4", Outcome::Refuse, || {
+        let w = world();
+        w.checkout(&["main"]);
+        w.settle(NeverLoaded);
+        if w.judge_load(Current) != Outcome::Accept {
+            return Err("the vault at the mark does not load".into());
+        }
+        w.sign_commit(&w.bob, None, "bob rotates PROD_SECRET", |v, m| {
+            let members = m.groups["prod"].clone();
+            v.secrets
+                .get_mut("PROD_SECRET")
+                .unwrap()
+                .grouped
+                .insert("prod".into(), encrypt(&members, b"bob"));
+        });
+        Ok(w.judge_load(Current))
+    });
+}
+
+/// A7: a merge whose ancestor holds a value from before a member's
+/// rotation stays three-way: the ancestor is judged without the value
+/// record.
+#[test]
+fn row_r_ga_a7() {
+    scenario_row("R-GA-A7", Outcome::Accept, || {
+        let w = world();
+        w.checkout(&["main"]);
+        w.harmless(&w.bob, "O_K", None);
+        git_ok(&w.repo, &["branch", "o1"]);
+        w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
+        commit(&w.repo, "alice rotates PROD_SECRET");
+        w.judge_loads();
+        w.checkout(&["-b", "x", "o1"]);
+        w.harmless(&w.bob, "X_K", None);
+        w.checkout(&["main"]);
+        w.judge_merges(Current, "x")
+    });
+}
+
+/// A19: removing another recipient's personal value of a key a group holds
+/// saves: a member's `murk rm`, and `circle revoke` by a recipient outside
+/// the group.
+#[test]
+fn row_r_ga_a19() {
+    check("R-GA-A19", |p| {
+        let run = |who: &Machine, repo: &Path, args: &[&str], stdin: &str| {
+            let key = who.key_file();
+            who.with_key(repo, &key)
+                .args(["trust", "--yes"])
+                .output()
+                .unwrap();
+            who.with_key(repo, &key)
+                .args(args)
+                .write_stdin(stdin.to_string())
+                .output()
+                .unwrap()
+        };
+        // A member's `murk rm` drops alice's personal value.
+        let w = world();
+        w.checkout(&["main"]);
+        w.w_stdin(&["add", "PROD_SECRET", "--group", "me"], Some("mine\n"));
+        commit(&w.repo, "alice sets her own value of PROD_SECRET");
+        let rm = run(&w.carol, &w.repo, &["rm", "PROD_SECRET"], "");
+        // bob's revocation of carol drops carol's personal value.
+        let w2 = world();
+        w2.checkout(&["main"]);
+        let set = run(
+            &w2.carol,
+            &w2.repo,
+            &["add", "PROD_SECRET", "--group", "me"],
+            "hers\n",
+        );
+        if !set.status.success() {
+            return Err(format!(
+                "carol cannot set her own value: {}",
+                String::from_utf8_lossy(&set.stderr)
+            ));
+        }
+        commit(&w2.repo, "carol sets her own value");
+        let revoke = run(&w2.bob, &w2.repo, &["circle", "revoke", "carol"], "");
+        p.reached();
+        p.target(
+            rm.status.success(),
+            format!("carol's rm saves: {}", String::from_utf8_lossy(&rm.stderr)),
+        );
+        p.target(
+            set.status.success() && revoke.status.success(),
+            format!(
+                "bob's revocation of carol saves: {}{}",
+                String::from_utf8_lossy(&set.stderr),
+                String::from_utf8_lossy(&revoke.stderr)
+            ),
+        );
+        Ok(())
+    });
+}
+
+// ── R-GRID-x: the remaining dimensions, one scenario each ──
+
+/// carol (a member of `prod`) or `who` rotates `PROD_SECRET` in the working
+/// vault and commits it.
+fn rotates(w: &World, who: &Machine, value: &[u8]) {
+    w.sign_commit(who, None, "rotates PROD_SECRET", |v, m| {
+        let members = m.groups["prod"].clone();
+        v.secrets
+            .get_mut("PROD_SECRET")
+            .unwrap()
+            .grouped
+            .insert("prod".into(), encrypt(&members, value));
+    });
+}
+
+/// The judge's pin for the repo, edited.
+fn edit_sidecar(w: &World, edit: impl Fn(&mut serde_json::Map<String, serde_json::Value>)) {
+    let dir = w.judge.home.join(".config/murk/signer-pins");
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with(".lineage.json") {
+            continue;
+        }
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if let Some(map) = json.as_object_mut() {
+            edit(map);
+        }
+        fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    }
+}
+
+/// One scenario of R-GRID-x: its name, the outcome the rule expects, and
+/// how to build it (returning what the judge's decisive step did).
+type Scenario = (&'static str, Outcome, fn() -> Result<Outcome, String>);
+
+fn extra_scenarios() -> Vec<Scenario> {
+    use Outcome::{Accept, Conflict, Refuse};
+    vec![
+        (
+            "state: a marked branch with only the overall record, a non-member's change",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                edit_sidecar(&w, |m| {
+                    if let Some(gv) = m.get_mut("group_values").and_then(|v| v.as_object_mut()) {
+                        gv.retain(|k, _| k.is_empty());
+                    }
+                });
+                rotates(&w, &w.bob, b"bob");
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "state: a marked branch with only the overall record, a member's change",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                edit_sidecar(&w, |m| {
+                    if let Some(gv) = m.get_mut("group_values").and_then(|v| v.as_object_mut()) {
+                        gv.retain(|k, _| k.is_empty());
+                    }
+                });
+                rotates(&w, &w.carol, b"carol");
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "state: a shallow clone cut at the member's revision, a non-member's save on top",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                rotates(&w, &w.carol, b"carol");
+                let r = String::from_utf8(git(&w.repo, &["rev-parse", "HEAD"]).stdout).unwrap();
+                w.harmless(&w.bob, "BOB_K", None);
+                fs::write(w.repo.join(".git/shallow"), r).unwrap();
+                Ok(w.judge_load(Current))
+            },
+        ),
+        ("signer: unsigned, a value change", Refuse, || {
+            let w = world();
+            w.checkout(&["main"]);
+            rotates(&w, &w.carol, b"carol");
+            let mut v = w.working();
+            v.sig = None;
+            w.write(&v);
+            commit(&w.repo, "unsigned");
+            Ok(w.judge_load(Current))
+        }),
+        (
+            "signer: a member whose signing key this machine has not confirmed",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                let gina = Machine::new(w.repo.parent().unwrap(), "gina");
+                gina.init(&w.repo.parent().unwrap().join("gina-scratch"), "gina");
+                w.w_do(&["circle", "authorize", &gina.pubkey(), "--name", "gina"]);
+                w.w_do(&["group", "add", "prod", "--member", "gina"]);
+                commit(&w.repo, "gina joins prod");
+                w.judge_loads();
+                let gina_key = gina.key_file();
+                gina.with_key(&w.repo, &gina_key)
+                    .args(["trust", "--yes"])
+                    .assert()
+                    .success();
+                gina.with_key(&w.repo, &gina_key)
+                    .args(["add", "PROD_SECRET"])
+                    .write_stdin("gina\n")
+                    .assert()
+                    .success();
+                commit(&w.repo, "gina rotates PROD_SECRET");
+                Ok(w.judge_load(Current))
+            },
+        ),
+        ("signer: a member of another group only", Refuse, || {
+            let w = world();
+            w.checkout(&["main"]);
+            w.w_do(&["group", "add", "ops", "--member", "bob"]);
+            commit(&w.repo, "bob joins ops");
+            w.judge_loads();
+            rotates(&w, &w.bob, b"bob");
+            Ok(w.judge_load(Current))
+        }),
+        (
+            "judge: outside the group (bob loads a non-member's change to prod)",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                let bob = |args: &[&str]| {
+                    w.bob
+                        .with_key(&w.repo, &w.bob.key_file())
+                        .args(args)
+                        .output()
+                        .unwrap()
+                };
+                bob(&["trust", "--yes"]);
+                rotates(&w, &w.dave, b"dave");
+                Ok(if bob(&["get", "DB_URL"]).status.success() {
+                    Accept
+                } else {
+                    Refuse
+                })
+            },
+        ),
+        (
+            "judge: joins the group in the vault it loads",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                let frank = |args: &[&str]| {
+                    w.frank
+                        .with_key(&w.repo, &w.frank.key_file())
+                        .args(args)
+                        .output()
+                        .unwrap()
+                };
+                frank(&["trust", "--yes"]);
+                rotates(&w, &w.carol, b"carol");
+                w.frank_joins("prod");
+                Ok(if frank(&["get", "PROD_SECRET"]).status.success() {
+                    Accept
+                } else {
+                    Refuse
+                })
+            },
+        ),
+        (
+            "change: a group a recipient creates with its own value",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                let bob = w.pubkey(&w.bob);
+                w.sign_commit(&w.bob, None, "bob creates qa", |v, m| {
+                    m.groups.insert("qa".into(), vec![bob.clone()]);
+                    let mut e = SecretEntry::default();
+                    e.grouped
+                        .insert("qa".into(), encrypt(std::slice::from_ref(&bob), b"qa"));
+                    v.secrets.insert("QA_K".into(), e);
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a deleted group re-created by a recipient outside it",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.w_do(&["rm", "PROD_SECRET"]);
+                w.w_do(&["group", "rm", "prod"]);
+                commit(&w.repo, "prod deleted");
+                w.judge_loads();
+                let bob = w.pubkey(&w.bob);
+                w.sign_commit(&w.bob, None, "bob re-creates prod", |v, m| {
+                    m.groups.insert("prod".into(), vec![bob.clone()]);
+                    let mut e = SecretEntry::default();
+                    e.grouped
+                        .insert("prod".into(), encrypt(std::slice::from_ref(&bob), b"bob"));
+                    v.secrets.insert("PROD_SECRET".into(), e);
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a member leaves the vault (circle revoke by a recipient outside the group)",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.bob
+                    .with_key(&w.repo, &w.bob.key_file())
+                    .args(["trust", "--yes"])
+                    .assert()
+                    .success();
+                let out = w
+                    .bob
+                    .with_key(&w.repo, &w.bob.key_file())
+                    .args(["circle", "revoke", "carol"])
+                    .output()
+                    .unwrap();
+                if !out.status.success() {
+                    return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+                }
+                commit(&w.repo, "bob revokes carol");
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a recipient outside the group removes the loader's personal value",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.w_stdin(&["add", "PROD_SECRET", "--group", "me"], Some("mine\n"));
+                commit(&w.repo, "alice sets her own value");
+                w.judge_loads();
+                let alice = w.pubkey(&w.judge);
+                w.sign_commit(&w.bob, None, "bob removes it", |v, _| {
+                    v.secrets
+                        .get_mut("PROD_SECRET")
+                        .unwrap()
+                        .private
+                        .remove(&alice);
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a recipient outside the group moves a shared key into the group",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.sign_commit(&w.bob, None, "bob moves DB_URL into prod", |v, m| {
+                    let members = m.groups["prod"].clone();
+                    let e = v.secrets.get_mut("DB_URL").unwrap();
+                    e.shared.clear();
+                    e.grouped.insert("prod".into(), encrypt(&members, b"bob"));
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a recipient outside both groups gives a key a second group's value",
+            Refuse,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.sign_commit(&w.bob, None, "bob adds an ops value", |v, m| {
+                    let members = m.groups["ops"].clone();
+                    v.secrets
+                        .get_mut("PROD_SECRET")
+                        .unwrap()
+                        .grouped
+                        .insert("ops".into(), encrypt(&members, b"bob"));
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a member changes several values in one vault",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.sign_commit(&w.carol, None, "carol changes two values", |v, m| {
+                    let members = m.groups["prod"].clone();
+                    v.secrets
+                        .get_mut("PROD_SECRET")
+                        .unwrap()
+                        .grouped
+                        .insert("prod".into(), encrypt(&members, b"one"));
+                    let mut e = SecretEntry::default();
+                    e.grouped.insert("prod".into(), encrypt(&members, b"two"));
+                    v.secrets.insert("PROD_TWO".into(), e);
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a member adds a recipient to the group and rotates its value in one vault",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                let bob = w.pubkey(&w.bob);
+                w.sign_commit(&w.carol, None, "carol adds bob and rotates", |v, m| {
+                    m.groups.get_mut("prod").unwrap().push(bob.clone());
+                    let members = m.groups["prod"].clone();
+                    v.secrets
+                        .get_mut("PROD_SECRET")
+                        .unwrap()
+                        .grouped
+                        .insert("prod".into(), encrypt(&members, b"carol"));
+                });
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: an orphaned group's value removed by a recipient outside it",
+            Accept,
+            || {
+                let w = world();
+                w.checkout(&["main"]);
+                w.w_do(&["group", "create", "qa"]);
+                w.w_do(&["group", "add", "qa", "--member", "carol"]);
+                w.w_stdin(&["add", "QA_K", "--group", "qa"], Some("qa\n"));
+                commit(&w.repo, "qa with carol and a value");
+                w.judge_loads();
+                w.w_do(&["group", "rm", "qa", "--member", "alice"]);
+                commit(&w.repo, "alice leaves qa");
+                w.judge_loads();
+                w.w_do(&["circle", "revoke", "carol", "--allow-orphan"]);
+                commit(&w.repo, "qa has no member who is a recipient");
+                w.judge_loads();
+                // bob's save removes the value: the save check exempts a
+                // removal in a group with no member who is a recipient.
+                let bob_key = w.bob.key_file();
+                w.bob
+                    .with_key(&w.repo, &bob_key)
+                    .args(["trust", "--yes"])
+                    .assert()
+                    .success();
+                let out = w
+                    .bob
+                    .with_key(&w.repo, &bob_key)
+                    .args(["rm", "QA_K"])
+                    .output()
+                    .unwrap();
+                if !out.status.success() {
+                    return Ok(Refuse);
+                }
+                commit(&w.repo, "bob removes QA_K");
+                Ok(w.judge_load(Current))
+            },
+        ),
+        (
+            "change: a member's change after which the merge also carries a recipient's",
+            Conflict,
+            || {
+                let w = world();
+                w.checkout(&["-b", "x", "base"]);
+                rotates(&w, &w.carol, b"carol");
+                rotates(&w, &w.bob, b"bob");
+                w.checkout(&["main"]);
+                w.w_harmless("MAIN_K");
+                w.judge_merges(Current, "x")
+            },
+        ),
+    ]
+}
+
+/// R-GRID-x: each remaining dimension of the authority grid.
+#[test]
+fn row_r_grid_extra() {
+    check("R-GRID-x", |p| {
+        let scenarios = extra_scenarios();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = scenarios
+                .iter()
+                .map(|(name, want, go)| {
+                    s.spawn(move || {
+                        let got = std::panic::catch_unwind(go).unwrap_or_else(|p| {
+                            Err(p
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                                .unwrap_or_default())
+                        });
+                        (*name, *want, got)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        p.reached();
+        for (name, want, got) in results {
+            match got {
+                Ok(o) => p.target(
+                    o.accepts() == want.accepts(),
+                    format!("{name}: expected {}, got {}", want.short(), o.short()),
+                ),
+                Err(e) => p.target(false, format!("{name}: {e}")),
+            }
+        }
+        Ok(())
+    });
 }
