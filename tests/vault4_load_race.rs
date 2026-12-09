@@ -564,7 +564,7 @@ fn sibling_revoke_refuses_a_load_and_a_save(dir: &Path, home: &Path, hook: &Path
     let out = with_sibling_before_lock(hook, move || cmd.output().unwrap(), revoke);
     assert_refused(
         &out,
-        "which this machine recorded as removed from this vault. Merge the branch that removed",
+        "which this machine recorded as removed from this vault",
     );
     assert!(
         pqtrust::read(&vault_path, &id)

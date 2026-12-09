@@ -1418,7 +1418,8 @@ pub enum Cause {
 
 /// The fragments of rule 10's refusal (SPEC.md line 1288) that `shown` lacks.
 /// The message reads "P lists K, which this machine recorded as removed from
-/// this vault. Merge the branch that removed K (the merge driver removes K and
+/// this vault (this holds at every place of the vault on this machine: Q…).
+/// Merge the branch that removed K (the merge driver removes K and
 /// re-encrypts), or re-add K on purpose with `murk circle authorize` or `murk
 /// trust --re-add K`. To read this revision's values, use `murk salvage`".
 /// `P` is a path and `K` the key, which must be the same in each place it
@@ -1426,7 +1427,22 @@ pub enum Cause {
 /// missing: empty.
 pub fn rule10_missing(shown: &str) -> Vec<String> {
     const WHICH: &str = ", which this machine recorded as removed from this vault.";
+    // The places clause (SPEC.md rule 10): "… from this vault (this holds
+    // at every place of the vault on this machine: Q…)." names the places
+    // before the period.
+    const PLACES: &str = " (this holds at every place of the vault on this machine: ";
     let text = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stem = &WHICH[..WHICH.len() - 1];
+    let text = match text.find(&format!("{stem}{PLACES}")) {
+        Some(at) => {
+            let rest = &text[at + stem.len() + PLACES.len()..];
+            match rest.find(").") {
+                Some(close) => format!("{}{WHICH}{}", &text[..at], &rest[close + 2..]),
+                None => text,
+            }
+        }
+        None => text,
+    };
     let key = text.find(WHICH).and_then(|end| {
         let head = &text[..end];
         let (path, key) = head.rsplit_once(" lists ")?;

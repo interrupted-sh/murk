@@ -1884,7 +1884,12 @@ fn update_locked<T>(
     } else {
         new_heads(&before, &txn.records)
     };
-    txn.records.touch(listed, &heads);
+    // A write touches its place when it records anything or lists the
+    // place for the first time (Encodings, `seq`): a keyed merge at a listed
+    // place that removes nobody leaves the file as it was.
+    if txn.records != before || listed.is_some_and(|p| !before.lists(p)) {
+        txn.records.touch(listed, &heads);
+    }
     txn.write(point).map_err(Unwritten)?;
     finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
     Ok(out)
