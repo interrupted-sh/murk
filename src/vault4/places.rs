@@ -50,7 +50,78 @@ pub struct PlaceInfo {
     pub state: State,
 }
 
+/// Proof that a write may list its place in `places` (rule 7): the place
+/// is listed already, passed the lineage check, has no records for the id
+/// yet, or a person answered the place decision "same vault". Only this
+/// module makes one ([`PlaceInfo::cleared`], [`decide`]), so a trust-file
+/// write that skipped the check cannot list its place: it can only write
+/// with [`crate::pqtrust::At::Unlisted`].
+#[derive(Debug, Clone)]
+pub struct Cleared {
+    place: Place,
+    vault_id: String,
+    /// Made where the id had no records: it lists the place only when the
+    /// write still finds none under the lock set.
+    fresh_only: bool,
+}
+
+impl Cleared {
+    /// The place the proof is for.
+    pub(crate) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// The vault id the proof is for.
+    pub(crate) fn vault_id(&self) -> &str {
+        &self.vault_id
+    }
+
+    /// Whether it holds only while the id has no records.
+    pub(crate) fn fresh_only(&self) -> bool {
+        self.fresh_only
+    }
+
+    /// The proof for a write that makes the first records of `vault_id`
+    /// (a new vault, a copy's new id): with no records there is nothing to
+    /// decide, and the place is listed only if the write still finds none
+    /// under the lock set.
+    pub fn first_records(path: &Path, vault_id: &str) -> Self {
+        Self {
+            place: Place::of(&path.to_string_lossy()),
+            vault_id: vault_id.to_string(),
+            fresh_only: true,
+        }
+    }
+
+    /// A proof for unit tests of the trust file, which exercise storage
+    /// without a vault file.
+    #[cfg(test)]
+    pub(crate) fn for_tests(vault_path: &str, vault_id: &str) -> Self {
+        Self {
+            place: Place::of(vault_path),
+            vault_id: vault_id.to_string(),
+            fresh_only: false,
+        }
+    }
+}
+
 impl PlaceInfo {
+    /// The proof that a write of vault `vault_id` may list this place:
+    /// `None` at a new place that failed the lineage check, which needs
+    /// [`decide`].
+    pub fn cleared(&self, vault_id: &str) -> Option<Cleared> {
+        let fresh_only = match self.state {
+            State::New { lineage: false } => return None,
+            State::NoRecords => true,
+            State::Listed | State::New { lineage: true } => false,
+        };
+        Some(Cleared {
+            place: self.place.clone(),
+            vault_id: vault_id.to_string(),
+            fresh_only,
+        })
+    }
+
     /// Whether the place is new.
     pub fn is_new(&self) -> bool {
         matches!(self.state, State::New { .. })
@@ -252,15 +323,16 @@ fn facts(r: &PqTrust) -> PqTrust {
 /// with `records` as read and `reason` the refusal or lineage failure that
 /// makes it needed. On "same vault", list the place under the lock set,
 /// refusing when a fact the question showed changed meanwhile, and return
-/// `Ok`: the caller then judges the vault again as at a listed place. Any
-/// other answer refuses, and nothing is written.
+/// the proof that later writes may list it: the caller then judges the
+/// vault again as at a listed place. Any other answer refuses, and nothing
+/// is written.
 pub fn decide(
     path: &Path,
     info: &PlaceInfo,
     records: &PqTrust,
     reason: &str,
     changes: Vec<String>,
-) -> Result<(), String> {
+) -> Result<Cleared, String> {
     let p = path.display().to_string();
     let id = records.vault_id.clone();
     let others: Vec<String> = others(records, &info.place);
@@ -290,7 +362,13 @@ pub fn decide(
         Answer::Different => Err(different(&p, &others)),
         Answer::Same => {
             let shown = facts(records);
-            pqtrust::update(&path.to_string_lossy(), &id, "trust", |txn| {
+            let cleared = Cleared {
+                place: info.place.clone(),
+                vault_id: id.clone(),
+                fresh_only: false,
+            };
+            let at = pqtrust::At::Listing(&cleared);
+            pqtrust::update(&path.to_string_lossy(), &id, "trust", at, |txn| {
                 if facts(txn) == shown {
                     Ok(())
                 } else {
@@ -299,7 +377,8 @@ pub fn decide(
                     ))
                 }
             })
-            .map_err(String::from)
+            .map_err(String::from)?;
+            Ok(cleared)
         }
     }
 }

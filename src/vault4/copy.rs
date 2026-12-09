@@ -24,8 +24,8 @@ use zeroize::Zeroizing;
 use super::format::{self, Meta4, Vault4};
 use super::seal::{self, Aud, AudienceKey, FORMAT_DIRECT, Slot};
 use super::{
-    Member, accept, b64d, check, check_publish, epoch_records, fp_text, publish_locked, read_file,
-    registry,
+    Member, accept, b64d, check, check_publish, epoch_records, fp_text, places, publish_locked,
+    read_file, registry,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::validate::show;
@@ -123,7 +123,7 @@ pub fn from_copy(
     // there is nothing to narrow with, so the copy is refused.
     if pqtrust::is_lost(&path_str, &old_id) {
         return Err(format!(
-            "this machine's post-quantum trust records for vault {old_id} are missing or cannot be read, so murk cannot tell which keys it removed from that vault. Nothing was changed. Recover them with `murk trust` first"
+            "this machine's trust records for vault {old_id} are missing or cannot be read, so murk cannot check {p} against them. Run `murk trust` at a place of vault {old_id} to recover them, then run `murk init --pq --from-copy` here again"
         ));
     }
     let records = pqtrust::read(&path_str, &old_id)?;
@@ -196,6 +196,12 @@ pub fn from_copy(
         if !records.as_ref().is_some_and(|r| r.is_removed(&k)) {
             return Err(format!(
                 "--re-add {}: {k} is not recorded as removed from vault {old_id} on this machine",
+                show(name)
+            ));
+        }
+        if !h.recipients.iter().any(|(_, f)| fp_text(f) == k) {
+            return Err(format!(
+                "--re-add {}: {p} does not list {k}, so there is nothing to keep",
                 show(name)
             ));
         }
@@ -460,7 +466,9 @@ pub fn from_copy(
     // witness, the trust file, the rename only while the file at the path
     // still has the reviewed bytes, then the marker.
     let p = p.as_str();
-    publish_locked(path, &new_id_text, "trust", false, |token| {
+    let cleared = places::Cleared::first_records(path, &new_id_text);
+    let at = crate::pqtrust::At::Listing(&cleared);
+    publish_locked(path, &new_id_text, "trust", at, false, |token| {
         if token.file.as_deref() != Some(reviewed.as_slice()) {
             return Err(changed(p));
         }
@@ -482,8 +490,7 @@ pub fn from_copy(
             }
             accept(txn, me, &nh.shared, epochs, 1, &place, fork, true)?;
             txn.groups = new_meta.groups.clone();
-            let place = pqtrust::Place::of(&path.to_string_lossy());
-            txn.touch(Some(&place), std::slice::from_ref(fork));
+            txn.touch_now(std::slice::from_ref(fork));
             txn.write("trust")?;
             if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
                 return Err(changed(p));

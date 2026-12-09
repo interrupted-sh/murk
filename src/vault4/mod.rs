@@ -635,7 +635,7 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
     // (rule 7, First use at a place).
     judge_record_free(&v, &h, me, path)?;
     if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-        return at_new_place(path, me, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
     }
 
     let id = v.vault_id();
@@ -667,7 +667,7 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         && let Err(refusal) = check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))
             .and_then(|()| check_groups(r, &meta.groups, &h, path))
     {
-        return at_new_place(path, me, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
     }
 
     let mut keys = BTreeMap::new();
@@ -811,6 +811,7 @@ fn judge_record_free(
 fn at_new_place(
     path: &Path,
     me: &Member,
+    v: &Vault4,
     info: &places::PlaceInfo,
     records: Option<&PqTrust>,
     refusal: String,
@@ -818,6 +819,13 @@ fn at_new_place(
     let Some(r) = records.filter(|_| info.is_new()) else {
         return Err(refusal);
     };
+    // `MURK_EXPECTED_VAULT` names the vault the operator wants, whatever the
+    // records say: its refusal is given as it is, not as a place decision.
+    if let Some(mismatch) = crate::trust::env_expected_vault()?
+        .and_then(|e| e.mismatch(&v.body.vault_id, v.body.generation))
+    {
+        return Err(mismatch.message(&path.to_string_lossy()));
+    }
     places::decide(
         path,
         info,
@@ -835,12 +843,13 @@ fn at_new_place(
 /// The place decision a write at a new place needs when the lineage check
 /// failed there (rule 7): asked before anything is staged. On "same vault"
 /// the place is listed, and the write goes on as at a known place.
-pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<(), String> {
-    if !o.place.read_only() {
-        return Ok(());
+pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cleared, String> {
+    let id = &o.file.body.vault_id;
+    if let Some(cleared) = o.place.cleared(id) {
+        return Ok(cleared);
     }
-    let Some(r) = pqtrust::read(&path.to_string_lossy(), &o.file.body.vault_id)? else {
-        return Ok(());
+    let Some(r) = pqtrust::read(&path.to_string_lossy(), id)? else {
+        return Ok(places::Cleared::first_records(path, id));
     };
     places::decide(
         path,
@@ -968,10 +977,15 @@ fn record_load(
     let records_something =
         env.is_none() && known && !(generation <= r.generation && mark >= generation);
     let mut verdict = None;
+    let cleared = o.place.cleared(&o.file.body.vault_id);
+    let at = cleared
+        .as_ref()
+        .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
     let result = pqtrust::update(
         &path.to_string_lossy(),
         &o.file.body.vault_id,
         "load",
+        at,
         |txn| {
             let judged = if txn.is_fresh() {
                 Err(format!(
@@ -1710,6 +1724,7 @@ fn publish_locked<F, G>(
     path: &Path,
     vault_id: &str,
     point: &str,
+    at: pqtrust::At<'_>,
     create_new: bool,
     mut prepare: F,
 ) -> Result<(), String>
@@ -1728,7 +1743,7 @@ where
         let token = snapshot(path, vault_id)?;
         let (bytes, under_lock) = prepare(&token)?;
         let staged = stage(path, &bytes)?;
-        let result = pqtrust::update(&path_str, vault_id, point, |txn| {
+        let result = pqtrust::update(&path_str, vault_id, point, at, |txn| {
             if read_target(path)? != token.file {
                 return Err(changed_on_disk(path));
             }
@@ -1871,9 +1886,10 @@ pub fn save_with(
     changes: &Changes,
     mut before_lock: impl FnMut(),
 ) -> Result<(), String> {
-    place_for_write(path, o, "save the vault")?;
+    let cleared = place_for_write(path, o, "save the vault")?;
     let old_epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
-    publish_locked(path, &o.file.body.vault_id, "pq-json", false, |token| {
+    let at = pqtrust::At::Listing(&cleared);
+    publish_locked(path, &o.file.body.vault_id, "pq-json", at, false, |token| {
         let on_disk = token
             .file
             .as_deref()
@@ -1969,7 +1985,9 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
     let h = check::header(&v)?;
     let epochs = epoch_records(&v.body.envelopes, &h.shared, &check::Groups::new());
     let fork = v.fork_fingerprint();
-    publish_locked(path, &v.body.vault_id, "trust", true, |token| {
+    let cleared = places::Cleared::first_records(path, &v.body.vault_id);
+    let at = pqtrust::At::Listing(&cleared);
+    publish_locked(path, &v.body.vault_id, "trust", at, true, |token| {
         if token.file.is_some() {
             return Err(format!(
                 "{} appeared while murk init was running; it was left unchanged",

@@ -39,13 +39,13 @@ pub(crate) fn open_tty() -> Option<std::fs::File> {
 }
 
 /// The place decision's question at the terminal (SPEC.md rule 7, The place
-/// decision): never with `--yes` or without a terminal (agent context and
-/// `MURK_STRICT` are refused before it is asked). Reads the answer from
-/// `/dev/tty`, never from stdin.
-pub(crate) fn install_place_decider() {
-    vault4::places::set_decider(|q| {
+/// decision): never when the command was given `--yes` (`yes`) or without a
+/// terminal (agent context and `MURK_STRICT` are refused before it is
+/// asked). Reads the answer from `/dev/tty`, never from stdin.
+pub(crate) fn install_place_decider(yes: bool) {
+    vault4::places::set_decider(move |q| {
         use vault4::places::Answer;
-        if std::env::args().any(|a| a == "--yes") {
+        if yes {
             return Answer::CannotAsk;
         }
         let Some(mut tty) = open_tty() else {
@@ -747,7 +747,10 @@ pub(crate) fn unverify(recipient: &str, vault_path: &str) {
         _ => die(&"not confirmed: nothing was changed", 1),
     }
     let _lock = lock(vault_path);
-    try_or_die(pqtrust::update(vault_path, &id, "unverify", |txn| {
+    // `--unverify` clears one flag and changes nothing else (SPEC.md,
+    // Verified pairs): it never lists the place.
+    let at = pqtrust::At::Unlisted;
+    try_or_die(pqtrust::update(vault_path, &id, "unverify", at, |txn| {
         if !registry::set_verified(txn, &p.recipient, &p.signer, false) {
             return Err(format!(
                 "this machine no longer records the pair of {recipient}"

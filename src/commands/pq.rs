@@ -19,8 +19,24 @@ use super::*;
 
 /// Handle `command` when it is `murk init --pq` or works on a 4.0 vault.
 /// Returns whether it was handled.
+/// Whether `command` was given `--yes`: the place decision is never asked
+/// then (SPEC.md rule 7, The place decision).
+fn passes_yes(command: &Command) -> bool {
+    match command {
+        Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
+        Command::Circle {
+            sub: Some(CircleCommand::Authorize { yes, .. }),
+            ..
+        } => *yes,
+        Command::Group {
+            sub: GroupCommand::Add { yes, .. } | GroupCommand::Confirm { yes, .. },
+        } => *yes,
+        _ => false,
+    }
+}
+
 pub(crate) fn route(command: &Command) -> bool {
-    super::pq_members::install_place_decider();
+    super::pq_members::install_place_decider(passes_yes(command));
     // Routing reads the file through the opener that refuses a FIFO or
     // device. When that refusal sends a command on to the 3.x code, whose
     // plain open would block on a FIFO, refuse here instead: a vault path

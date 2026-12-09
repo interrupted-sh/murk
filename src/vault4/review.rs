@@ -151,10 +151,14 @@ pub fn trust(
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
     let info = places::assess(path, &bytes, &v, records.as_ref());
+    // The proof that this `murk trust` may list its place: at a new place
+    // only the place decision gives it (rule 7: every `murk trust` there
+    // that would change the records needs it).
+    let mut decided: Option<places::Cleared> = None;
     if info.read_only()
         && let Some(r) = &records
     {
-        places::decide(
+        decided = Some(places::decide(
             path,
             &info,
             r,
@@ -164,7 +168,7 @@ pub fn trust(
                 "then review the vault, and record what you accept at every place of the vault"
                     .into(),
             ],
-        )?;
+        )?);
         records = pqtrust::read(&path_str, &id)?;
     }
     if !h.lists(&me.fp) || h.grants.contains(&me.fp) {
@@ -303,23 +307,29 @@ pub fn trust(
                 && check_groups(r, &meta.groups, &h, path).is_ok()
         });
     // At a new place, a `murk trust` that would change the records needs the
-    // place decision before its review.
-    if info.is_new()
-        && !info.read_only()
-        && !already
-        && let Some(r) = &records
-    {
+    // place decision before its review: a trust decision or a `--re-add`.
+    let ask = |reason: &str| -> Result<places::Cleared, String> {
+        let r = records
+            .as_ref()
+            .ok_or_else(|| "internal error: a new place with no records".to_string())?;
         places::decide(
             path,
             &info,
             r,
-            "this machine's records do not accept it yet",
+            reason,
             vec![
                 format!("list {} as a place of vault {id}", path.display()),
                 "then review the vault, and record what you accept at every place of the vault"
                     .into(),
             ],
-        )?;
+        )
+    };
+    if decided.is_none() && info.is_new() && (!already || !readd.is_empty()) {
+        decided = Some(ask(if already {
+            "`--re-add` changes its records"
+        } else {
+            "this machine's records do not accept it yet"
+        })?);
     }
     let review = Review {
         vault_id: id.clone(),
@@ -366,7 +376,15 @@ pub fn trust(
                 .and_then(|r| r.pair_of(&signer))
                 .is_some_and(|p| p.signer == signer_fp && !p.verified);
         if flag || !readd.is_empty() {
-            pqtrust::update(&path_str, &id, point, |txn| {
+            // The verified flag is known only after the review.
+            if decided.is_none() && info.is_new() {
+                decided = Some(ask("recording the pair as verified changes its records")?);
+            }
+            let cleared = decided.clone().or_else(|| info.cleared(&id));
+            let at = cleared
+                .as_ref()
+                .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
+            pqtrust::update(&path_str, &id, point, at, |txn| {
                 txn.removed.retain(|x| !readd.contains(&x.key));
                 txn.pending_removals.retain(|x| !readd.contains(&x.key));
                 if flag {
@@ -403,10 +421,14 @@ pub fn trust(
         }
         Ok(())
     };
+    let cleared = decided.or_else(|| info.cleared(&id).filter(|_| !info.is_new()));
+    let at = cleared
+        .as_ref()
+        .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
     if lost {
-        pqtrust::recover(&path_str, &id, record)?;
+        pqtrust::recover(&path_str, &id, at, record)?;
     } else {
-        pqtrust::update(&path_str, &id, point, record)?;
+        pqtrust::update(&path_str, &id, point, at, record)?;
     }
     Ok(Trusted::Recorded)
 }
