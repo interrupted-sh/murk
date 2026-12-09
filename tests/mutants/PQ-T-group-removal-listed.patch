@@ -1,9 +1,9 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -961,7 +961,7 @@
-     // Rule 10 at group level, first: a group that gives a key this machine
-     // recorded as removed from it the group's key is refused, unless
-     // `held` (a merge's authority ancestor, judged itself) gave it too.
+@@ -1174,7 +1174,7 @@
+     path: &Path,
+     against: &str,
+ ) -> Result<(), String> {
 -    if let Some((r, held)) = removals {
 +    if let Some((r, held)) = removals.filter(|_| false) {
          for (g, members) in groups {

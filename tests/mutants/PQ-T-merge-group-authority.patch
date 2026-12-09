@@ -10,9 +10,9 @@
      for (i, name) in [(1, "ours"), (2, "theirs")] {
          let groups = &side_groups[i - 1];
          let refusal = match (records, base_groups) {
-@@ -678,6 +681,9 @@
+@@ -675,6 +678,9 @@
      result_listed: &BTreeSet<String>,
-     merger: &str,
+     merger: &check::Header,
  ) -> Result<(), String> {
 +    if true {
 +        return Ok(());

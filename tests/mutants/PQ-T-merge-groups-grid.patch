@@ -1,8 +1,8 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -678,6 +678,9 @@
+@@ -675,6 +675,9 @@
      result_listed: &BTreeSet<String>,
-     merger: &str,
+     merger: &check::Header,
  ) -> Result<(), String> {
 +    if true {
 +        return Ok(());

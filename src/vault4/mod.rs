@@ -1061,6 +1061,7 @@ fn check_groups(
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
+    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
     check_group_changes(
         &r.groups,
         &r.deleted_groups,
@@ -1068,7 +1069,9 @@ fn check_groups(
         groups,
         envelopes,
         &KnownKeys::of(Some(r), also),
-        h,
+        &[Input::of("the vault", h, groups, envelopes)],
+        None,
+        &listed,
         path,
         "on this machine",
     )
@@ -1103,33 +1106,74 @@ impl KnownKeys {
     }
 }
 
+/// One revision whose group changes a judgement attributes: a vault a load
+/// or a save judges, or a keyed merge's ancestor, ours or theirs.
+pub(crate) struct Input<'a> {
+    /// How the refusal names it.
+    pub name: &'static str,
+    /// Its signer's recipient fingerprint.
+    pub signer: String,
+    /// Its groups; `None` for an ancestor the merging key cannot read.
+    pub groups: Option<&'a registry::GroupMap>,
+    pub envelopes: &'a format::Envelopes,
+}
+
+impl<'a> Input<'a> {
+    /// The vault `h` heads, with `groups` and `envelopes`.
+    pub(crate) fn of(
+        name: &'static str,
+        h: &check::Header,
+        groups: &'a registry::GroupMap,
+        envelopes: &'a format::Envelopes,
+    ) -> Self {
+        Self {
+            name,
+            signer: fp_text(&h.signer),
+            groups: Some(groups),
+            envelopes,
+        }
+    }
+
+    fn holds(&self, g: &str, k: &str) -> bool {
+        self.groups
+            .and_then(|gs| gs.get(g))
+            .is_some_and(|m| m.contains(k))
+    }
+}
+
 /// The one group judgement every entry point runs (rules 7 and 9, and rule
-/// 10 at group level): against `before_groups` (a group's members as the
-/// judge holds them) and `deleted` (the members of each group an accepted
-/// vault deleted, at deletion), and, with `removals`, against this
-/// machine's removals from a group. A load, a save and a merge result judge
-/// against this machine's records; a keyed merge's ancestor is judged
-/// against them too, and only then its sides against the ancestor's groups
-/// (SPEC.md, Keyed merge: "Group changes are judged against the authority
-/// ancestor's membership"). A group key in `envelopes` that `known` does not
-/// hold is a new key: its signer must be a member of the group before and
-/// after, and not recorded as removed from it (SPEC.md, rule 9 under Trust in
-/// a 4.0 vault). `against` names the judge in the refusal.
-#[allow(clippy::too_many_arguments)] // the judge's view, the judged vault, and where it is
-fn check_group_changes(
+/// 10 at group level). `groups` and `envelopes` are what is judged: a
+/// loaded or saved vault, or a keyed merge's result. Every way they differ
+/// from `before_groups` (a group's members as the judge holds them: this
+/// machine's records, or with no records a merge's ancestor) and `deleted`
+/// (the members of each group an accepted vault deleted, at deletion) — a
+/// member put in or taken out, a group created or deleted, a key `known`
+/// does not hold — traces to an input of `inputs` that made it, whose
+/// signer is a member of the group in `before_groups` and, with `removals`,
+/// not recorded as removed from it (a new group: a member of the group it
+/// made). With more than one input, the first is a keyed merge's ancestor:
+/// it made a change when it has it (the sides carry it from there), else
+/// the sides that have it made it; a new key no input holds is
+/// `fallback`'s (the merging key). A member recorded as removed is carried,
+/// and so are a member who is not in `listed` (left the vault) and a group
+/// with no member left in `listed`, as rule 7 says. First, with `removals`,
+/// a group that gives a key recorded as removed from it the group's key is
+/// refused unless `held` (a merge's ancestor) gave it too. `path` and
+/// `against` name the judged vault and the judge in the refusal.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the judge's view, the judged groups, their makers; one step per kind of change
+pub(crate) fn check_group_changes(
     before_groups: &registry::GroupMap,
     deleted: &registry::GroupMap,
     removals: Option<(&PqTrust, Option<&registry::GroupMap>)>,
     groups: &registry::GroupMap,
     envelopes: &format::Envelopes,
     known: &KnownKeys,
-    h: &check::Header,
+    inputs: &[Input<'_>],
+    fallback: Option<&Input<'_>>,
+    listed: &BTreeSet<String>,
     path: &Path,
     against: &str,
 ) -> Result<(), String> {
-    // Rule 10 at group level, first: a group that gives a key this machine
-    // recorded as removed from it the group's key is refused, unless
-    // `held` (a merge's authority ancestor, judged itself) gave it too.
     if let Some((r, held)) = removals {
         for (g, members) in groups {
             if let Some(k) = members.iter().find(|k| {
@@ -1140,54 +1184,143 @@ fn check_group_changes(
             }
         }
     }
-    let signer = fp_text(&h.signer);
-    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
-    let names: BTreeSet<&String> = before_groups.keys().chain(groups.keys()).collect();
-    for g in names {
-        let now = groups.get(g);
-        let (before, deleted) = match before_groups.get(g) {
-            Some(m) => (Some(m), false),
-            None => (deleted.get(g), true),
-        };
-        let allowed = match (before, now) {
-            (_, None) if deleted => true,
-            (Some(b), Some(n)) if b == n => true,
-            (None, None) => true,
-            (None, Some(n)) => n.contains(&signer),
-            (Some(b), None) => b.contains(&signer) || b.iter().all(|k| !listed.contains(k)),
-            (Some(b), Some(n)) if deleted => {
-                n.contains(&signer)
-                    && (b.contains(&signer) || b.iter().all(|k| !listed.contains(k)))
+    let recorded_out = |g: &str, k: &str| {
+        removals.is_some_and(|(r, _)| r.is_removed(k) || r.is_group_removed(g, k))
+    };
+    // Whether `x`'s signer may change group `g`.
+    let may = |x: &Input<'_>, g: &str| {
+        let s = &x.signer;
+        if recorded_out(g, s) {
+            return false;
+        }
+        match before_groups.get(g) {
+            Some(m) => m.contains(s),
+            None => {
+                x.holds(g, s)
+                    && deleted
+                        .get(g)
+                        .is_none_or(|d| d.contains(s) || d.iter().all(|k| !listed.contains(k)))
             }
-            (Some(b), Some(n)) => {
-                b.contains(&signer)
-                    || (n.is_subset(b) && b.difference(n).all(|k| !listed.contains(k)))
-            }
-        };
-        if !allowed {
-            return Err(format!(
-                "{} changes the members of group {}, but its signer {signer} is not a member of {} {against}. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
+        }
+    };
+    // The inputs that made a change `has` describes.
+    let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
+        match inputs {
+            [ancestor, sides @ ..] if !sides.is_empty() && has(ancestor) => vec![ancestor],
+            [_, sides @ ..] if !sides.is_empty() => sides.iter().filter(|x| has(x)).collect(),
+            all => all.iter().filter(|x| has(x)).collect(),
+        }
+    };
+    let single = inputs.len() == 1;
+    let names = |by: &[&Input<'_>]| {
+        if by.is_empty() {
+            "no input of the merge".to_string()
+        } else {
+            by.iter()
+                .map(|x| format!("{} (signed by {})", x.name, x.signer))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        }
+    };
+    let members_refused = |g: &str, what: String, by: &[&Input<'_>]| {
+        if single {
+            format!(
+                "{} changes the members of group {}, but its signer {} is not a member of {} {against}. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
                 path.display(),
                 show(g),
+                inputs[0].signer,
                 show(g)
-            ));
+            )
+        } else {
+            format!(
+                "{} would {what}, a change {} made, and no signer of it is a member of group {} {against}. A group's members and key are changed only by one of its members. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+                path.display(),
+                names(by),
+                show(g)
+            )
         }
-        // A new key for the group: only a member of it makes one, as murk's
-        // own save and merge do, and never one recorded as removed from it.
-        if let (Some(n), Some(env)) = (now, envelopes.groups.get(g))
-            && !known.holds(g, &env.epoch)
-        {
-            let maker = n.contains(&signer)
-                && (deleted || before.is_none_or(|b| b.contains(&signer)))
-                && !removals.is_some_and(|(r, _)| r.is_group_removed(g, &signer));
-            if !maker {
-                return Err(format!(
-                    "{} gives group {} a new key, but its signer {signer} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
-                    path.display(),
-                    show(g),
-                    show(g)
-                ));
+    };
+    let all_names: BTreeSet<&String> = before_groups.keys().chain(groups.keys()).collect();
+    for g in all_names {
+        let (before, after) = (before_groups.get(g), groups.get(g));
+        match (before, after) {
+            (Some(b), None) => {
+                if b.iter().any(|k| listed.contains(k)) {
+                    let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(g, format!("delete group {}", show(g)), &by));
+                    }
+                }
             }
+            (b, Some(a)) => {
+                let empty = BTreeSet::new();
+                let b = b.unwrap_or(&empty);
+                for k in a.difference(b) {
+                    let by = makers(&|x| x.holds(g, k));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(
+                            g,
+                            format!("give {k} the key of group {}", show(g)),
+                            &by,
+                        ));
+                    }
+                }
+                for k in b.difference(a) {
+                    if recorded_out(g, k) || !listed.contains(k) {
+                        continue;
+                    }
+                    let by = makers(&|x| x.groups.is_some() && !x.holds(g, k));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(
+                            g,
+                            format!("take {k} out of group {}", show(g)),
+                            &by,
+                        ));
+                    }
+                }
+                // A new key: only a member of the group makes one, and is in
+                // the group it makes the key for, as murk's own saves and
+                // merges are.
+                if let Some(env) = envelopes.groups.get(g.as_str())
+                    && !known.holds(g, &env.epoch)
+                {
+                    let mut by = makers(&|x| {
+                        x.envelopes
+                            .groups
+                            .get(g.as_str())
+                            .is_some_and(|e| e.epoch == env.epoch)
+                    });
+                    if by.is_empty()
+                        && let Some(f) = fallback
+                    {
+                        by.push(f);
+                    }
+                    let in_own = |x: &Input<'_>| {
+                        x.groups
+                            .and_then(|gs| gs.get(g.as_str()))
+                            .is_none_or(|m| m.contains(&x.signer))
+                    };
+                    if !by.iter().any(|x| may(x, g) && in_own(x)) {
+                        return Err(if single {
+                            format!(
+                                "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
+                                path.display(),
+                                show(g),
+                                inputs[0].signer,
+                                show(g)
+                            )
+                        } else {
+                            format!(
+                                "{} would give group {g} a new key, made by {}, and no maker of it is a member of group {g} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+                                path.display(),
+                                names(&by),
+                                g = show(g)
+                            )
+                        });
+                    }
+                }
+            }
+            (None, None) => {}
         }
     }
     Ok(())

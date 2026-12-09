@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 
 use super::seal::{Aud, AudienceKey, Slot};
 use super::{
-    KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs,
+    Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs,
     check_group_changes, check_groups, check_publish, epoch_records, format, fp_of, fp_text, json,
     judge_in, judge_signer, place_for_write_at, publish_locked, registry, rename_with_pending,
 };
@@ -632,7 +632,19 @@ fn judge_side_groups(
                 groups,
                 &sides[i].0.body.envelopes,
                 &KnownKeys::of(None, &[&sides[0].0.body.envelopes]),
-                &sides[i].1,
+                &[Input::of(
+                    name,
+                    &sides[i].1,
+                    groups,
+                    &sides[i].0.body.envelopes,
+                )],
+                None,
+                &sides[i]
+                    .1
+                    .recipients
+                    .iter()
+                    .map(|(_, f)| fp_text(f))
+                    .collect(),
                 Path::new(name),
                 "in the common ancestor",
             )
@@ -646,28 +658,13 @@ fn judge_side_groups(
     Ok(())
 }
 
-/// One input of a keyed merge, for [`judge_merge_groups`].
-struct Input<'a> {
-    name: &'static str,
-    signer: String,
-    /// Its groups; `None` for an ancestor the merging key cannot read.
-    groups: Option<&'a registry::GroupMap>,
-    envelopes: &'a format::Envelopes,
-}
-
-/// Rule 9 under Trust in a 4.0 vault, for a keyed merge: every difference
-/// between the result's groups and this machine's recorded groups (a member
-/// put in or taken out, a group created or deleted, a new key) traces to an
-/// input that made it, and that input's signer is a member of the group as
-/// this machine records it and not recorded as removed from it (a new group:
-/// a member of the group it made). The ancestor, ours and theirs are judged
-/// alike. An input made a change when the ancestor has it (so the sides
-/// carry it from there), else when a side has it; a new key no input holds
-/// is the merging key's, a member of the merged group. A member this machine
-/// recorded as removed is carried, not judged, and so is a member who left
-/// the vault and a group with no member left who is a recipient, as in a
-/// load (rule 7).
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the records, the three inputs, the result; one step per kind of group change
+/// Rule 9 under Trust in a 4.0 vault, for a keyed merge: the result's
+/// groups judged against this machine's records by the one group judgement
+/// ([`check_group_changes`]), with the ancestor, ours and theirs as the
+/// inputs that made its changes and the merging key as the maker of a key
+/// no input holds. The ancestor gives no authority of its own: what it
+/// changed is judged by its signer's membership as recorded here.
+#[allow(clippy::too_many_arguments)] // the records, the three inputs, the result
 fn judge_merge_groups(
     r: &PqTrust,
     sides: &[(Vault4, check::Header); 3],
@@ -676,7 +673,7 @@ fn judge_merge_groups(
     result_groups: &registry::GroupMap,
     result_envelopes: &format::Envelopes,
     result_listed: &BTreeSet<String>,
-    merger: &str,
+    merger: &check::Header,
 ) -> Result<(), String> {
     let inputs = [
         Input {
@@ -685,146 +682,33 @@ fn judge_merge_groups(
             groups: base_groups,
             envelopes: &sides[0].0.body.envelopes,
         },
-        Input {
-            name: "ours",
-            signer: fp_text(&sides[1].1.signer),
-            groups: Some(&side_groups[0]),
-            envelopes: &sides[1].0.body.envelopes,
-        },
-        Input {
-            name: "theirs",
-            signer: fp_text(&sides[2].1.signer),
-            groups: Some(&side_groups[1]),
-            envelopes: &sides[2].0.body.envelopes,
-        },
+        Input::of(
+            "ours",
+            &sides[1].1,
+            &side_groups[0],
+            &sides[1].0.body.envelopes,
+        ),
+        Input::of(
+            "theirs",
+            &sides[2].1,
+            &side_groups[1],
+            &sides[2].0.body.envelopes,
+        ),
     ];
-    let merged = Input {
-        name: "the merge",
-        signer: merger.to_string(),
-        groups: Some(result_groups),
-        envelopes: result_envelopes,
-    };
-    let known = KnownKeys::of(Some(r), &[]);
-    // Whether `x`'s signer may make a change to `g`.
-    let may = |x: &Input<'_>, g: &str| {
-        let s = &x.signer;
-        if r.is_removed(s) || r.is_group_removed(g, s) {
-            return false;
-        }
-        match r.groups.get(g) {
-            Some(m) => m.contains(s),
-            None => {
-                x.groups
-                    .and_then(|gs| gs.get(g))
-                    .is_some_and(|m| m.contains(s))
-                    && r.deleted_groups.get(g).is_none_or(|d| {
-                        d.contains(s) || d.iter().all(|k| !result_listed.contains(k))
-                    })
-            }
-        }
-    };
-    // The inputs that made a change: the ancestor when it has it, else the
-    // sides that have it.
-    let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
-        if has(&inputs[0]) {
-            vec![&inputs[0]]
-        } else {
-            inputs[1..].iter().filter(|x| has(x)).collect()
-        }
-    };
-    let judge = |g: &str, what: String, makers: Vec<&Input<'_>>| -> Result<(), String> {
-        if makers.iter().any(|x| may(x, g)) {
-            return Ok(());
-        }
-        let by = if makers.is_empty() {
-            "no input of the merge makes it".to_string()
-        } else {
-            makers
-                .iter()
-                .map(|x| format!("{} (signed by {})", x.name, x.signer))
-                .collect::<Vec<_>>()
-                .join(" and ")
-        };
-        Err(format!(
-            "the merged vault would {what}, a change {by} made, and no signer of it is a member of group {g} on this machine. A group's members and key are changed only by one of its members. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
-            g = show(g)
-        ))
-    };
-    let in_group = |x: &Input<'_>, g: &str, k: &str| {
-        x.groups
-            .and_then(|gs| gs.get(g))
-            .is_some_and(|m| m.contains(k))
-    };
-    let names: BTreeSet<&String> = r.groups.keys().chain(result_groups.keys()).collect();
-    for g in names {
-        let before = r.groups.get(g);
-        let after = result_groups.get(g);
-        match (before, after) {
-            (Some(b), None) => {
-                if b.iter().any(|k| result_listed.contains(k)) {
-                    judge(
-                        g,
-                        format!("delete group {}", show(g)),
-                        makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str()))),
-                    )?;
-                }
-            }
-            (b, Some(a)) => {
-                let empty = BTreeSet::new();
-                let b = b.unwrap_or(&empty);
-                for k in a.difference(b) {
-                    judge(
-                        g,
-                        format!("give {k} the key of group {}", show(g)),
-                        makers(&|x| in_group(x, g, k)),
-                    )?;
-                }
-                for k in b.difference(a) {
-                    if r.is_removed(k) || r.is_group_removed(g, k) || !result_listed.contains(k) {
-                        continue;
-                    }
-                    judge(
-                        g,
-                        format!("take {k} out of group {}", show(g)),
-                        makers(&|x| x.groups.is_some() && !in_group(x, g, k)),
-                    )?;
-                }
-                if let Some(env) = result_envelopes.groups.get(g.as_str())
-                    && !known.holds(g, &env.epoch)
-                {
-                    let with_key = |x: &Input<'_>| {
-                        x.envelopes
-                            .groups
-                            .get(g.as_str())
-                            .is_some_and(|e| e.epoch == env.epoch)
-                    };
-                    let mut by = makers(&with_key);
-                    if by.is_empty() {
-                        by.push(&merged);
-                    }
-                    // The key's maker is in the group it made the key for,
-                    // as murk's own saves and merges are.
-                    let in_own = |x: &Input<'_>| {
-                        x.groups
-                            .and_then(|gs| gs.get(g.as_str()))
-                            .is_none_or(|m| m.contains(&x.signer))
-                    };
-                    if !by.iter().any(|x| may(x, g) && in_own(x)) {
-                        return Err(format!(
-                            "the merged vault would give group {g} a new key, made by {}, and no maker of it is a member of group {g} on this machine. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
-                            by.iter()
-                                .map(|x| format!("{} (signed by {})", x.name, x.signer))
-                                .collect::<Vec<_>>()
-                                .join(" and "),
-                            g = show(g)
-                        ));
-                    }
-                }
-            }
-            (None, None) => {}
-        }
-    }
-    Ok(())
+    let merged = Input::of("the merge", merger, result_groups, result_envelopes);
+    check_group_changes(
+        &r.groups,
+        &r.deleted_groups,
+        Some((r, None)),
+        result_groups,
+        result_envelopes,
+        &KnownKeys::of(Some(r), &[]),
+        &inputs,
+        Some(&merged),
+        result_listed,
+        Path::new("the merged vault"),
+        "on this machine",
+    )
 }
 
 /// The keyed merge (SPEC.md, Format 4.0 and Removed members in a 4.0
@@ -930,7 +814,7 @@ fn keyed(
                             &result_groups,
                             &file.body.envelopes,
                             &listed,
-                            &fp_text(&h.signer),
+                            &h,
                         )
                     })
                 })
