@@ -846,3 +846,67 @@ fn row_pq_t_merge_side_checks() {
         Ok(())
     });
 }
+
+/// SPEC.md rule 10, Removal from a group: "`murk trust --re-add K`, which
+/// lifts K's removal from the vault and its removal from each group the
+/// reviewed vault gives K the key of; a removal from a group that vault
+/// does not give K stays". `old` is cut while carol is in `prod` and before
+/// `ops` exists. On `main` alice makes `ops` with carol, then takes carol
+/// out of `prod` and out of `ops`. On `old`, whose vault gives carol `prod`
+/// and has no `ops`, `murk trust --re-add carol` lifts carol's removal from
+/// `prod` only: her removal from `ops` stays, so a vault that gives her
+/// `ops` is still refused.
+///
+/// Mutant: let `murk trust --re-add K` lift K's removal from every group.
+#[test]
+fn row_pq_t_group_removal_re_add_scoped() {
+    check("PQ-T-group-removal:re-add-scoped", |p| {
+        let w = scene()?;
+        let alice = w.m("alice");
+        let c = w.key("carol").recipient_fp().to_string();
+        driver::group_create(alice, "ops").need("alice creates ops")?;
+        driver::group_add(alice, "ops", "carol", &Confirm::Yes).need("alice adds carol to ops")?;
+        driver::add(alice, "O1", "o", Some("ops")).need("alice stores an ops value")?;
+        w.commit("alice", "ops with carol")?;
+        let with_ops = w.head("alice")?;
+        driver::group_rm_member(alice, "prod", "carol").need("alice removes carol from prod")?;
+        driver::group_rm_member(alice, "ops", "carol").need("alice removes carol from ops")?;
+        w.commit("alice", "carol leaves prod and ops")?;
+        p.require(
+            driver::pq_records(alice).is_some_and(|r| {
+                r.counts_group_removed("prod", &c) && r.counts_group_removed("ops", &c)
+            }),
+            "alice's machine records carol's removal from prod and from ops",
+        )?;
+        w.git("alice", &["checkout", "-q", "-f", "old"])?;
+
+        p.reached();
+        let readd = driver::trust_re_add(alice, &c);
+        p.note(format!(
+            "murk trust --re-add carol on old: {}",
+            readd.summary()
+        ));
+        p.target(readd.ok, "murk trust --re-add carol on old goes through");
+        let r = driver::pq_records(alice);
+        p.target(
+            r.as_ref()
+                .is_some_and(|r| !r.counts_group_removed("prod", &c)),
+            "it lifts carol's removal from prod, which old gives her",
+        );
+        p.target(
+            r.as_ref()
+                .is_some_and(|r| r.counts_group_removed("ops", &c)),
+            "carol's removal from ops, which old does not give her, stays",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "--detach", &with_ops])?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok && load.says("ops"),
+            format!(
+                "a vault that gives carol ops is still refused: {}",
+                load.summary()
+            ),
+        );
+        Ok(())
+    });
+}

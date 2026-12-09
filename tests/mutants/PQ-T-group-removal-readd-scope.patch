@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -74,6 +74,8 @@
+ /// vault does not give K stays.
+ fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) {
+     r.lift_removal(key);
++    r.group_removals.retain(|x| x.key != key);
++    r.pending_group_removals.retain(|x| x.key != key);
+     for (g, members) in groups {
+         if members.contains(key) {
+             r.lift_group_removal(g, key);
