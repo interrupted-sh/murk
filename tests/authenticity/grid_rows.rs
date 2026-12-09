@@ -99,6 +99,17 @@ enum At {
     StaleViaMerge,
     /// A merged result the signer made, fast-forwarded and loaded.
     FastForward,
+    /// As `Theirs`, after the judge loaded a later save on main, so the
+    /// signer's change is numbered at or below the judge's mark (concurrent
+    /// numbering).
+    TheirsConcurrent,
+    /// As `Theirs`, merged by bob, a recipient outside every group, on a
+    /// machine with the judge's pin (the merging key's standing).
+    TheirsOutsiderMerger,
+    /// As `Ancestor`, with the change made on main and loaded by the judge
+    /// before the two sides are cut (the lagging-pin control: the pin
+    /// holds the change).
+    AncestorLoaded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +160,7 @@ const SIGNERS: [Signer; 5] = [
     Signer::Outsider,
     Signer::RemovedRecipient,
 ];
-const POSITIONS: [At; 9] = [
+const POSITIONS: [At; 12] = [
     At::Ours,
     At::Theirs,
     At::Ancestor,
@@ -159,6 +170,9 @@ const POSITIONS: [At; 9] = [
     At::StaleBefore,
     At::StaleViaMerge,
     At::FastForward,
+    At::TheirsConcurrent,
+    At::TheirsOutsiderMerger,
+    At::AncestorLoaded,
 ];
 const STATES: [MachineState; 3] = [
     MachineState::Current,
@@ -218,6 +232,65 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
     use Outcome::*;
     use Signer::*;
     let na = (NotApplicable, None, None);
+    let concurrent = "review, then `murk trust --vault .murk` on the branch that holds the change \
+                      (the value bound refuses a member's change numbered at or below this \
+                      machine's mark; see DESIGN.md §14.6)";
+    match c.at {
+        // As `Theirs`, except that the value bound refuses a member's value
+        // change numbered at or below the judge's mark.
+        TheirsConcurrent => {
+            let (o, rec, _) = expected(Cell { at: Theirs, ..c });
+            let bound = c.table == Table::Values
+                && c.signer == Member
+                && matches!(c.change, Change::Set | Change::Rotate)
+                && c.state != MachineState::NoPin;
+            let name =
+                (c.table == Table::Values && c.signer == Member && c.change == Change::Rotate)
+                    .then_some("concurrent numbering");
+            return if bound {
+                (Conflict, Some(concurrent), name)
+            } else {
+                (o, rec, name)
+            };
+        }
+        // As `Theirs`; a membership change that reaches the result stops,
+        // because the merging key must be a member of a group whose
+        // membership the merge changes relative to ours (existing rule).
+        TheirsOutsiderMerger => {
+            let (o, rec, _) = expected(Cell { at: Theirs, ..c });
+            let name =
+                (c.table == Table::Membership && c.signer == Member && c.change == Change::Add)
+                    .then_some("merger standing");
+            return match (c.table, c.state, c.signer) {
+                // frank's branch also adds him to `prod`, a membership change
+                // the outsider merging key may not carry.
+                (Table::Values, MachineState::NoPin, JoinedAfter) => (Conflict, None, name),
+                (Table::Values, ..) => (o, rec, name),
+                (_, MachineState::NoPin, RemovedRecipient) => (Refuse, None, name),
+                (_, MachineState::NoPin, _) => (Conflict, None, name),
+                _ if o == Accept => (Conflict, None, name),
+                _ => (o, rec, name),
+            };
+        }
+        // The judge loaded the change on main before the sides were cut,
+        // so the pin holds it when the signer may make it.
+        AncestorLoaded => {
+            let name =
+                (c.table == Table::Membership && c.signer == Member && c.change == Change::Add)
+                    .then_some("lagging-pin control");
+            let trust =
+                "review, then `murk trust --vault .murk` on the branch that holds the change";
+            return match (c.state, c.signer) {
+                (_, RemovedMember | RemovedRecipient) => na,
+                (MachineState::NoPin, _) => (Accept, None, name),
+                (_, Member) if c.change == Change::Override => (Conflict, None, name),
+                (_, Member) => (Accept, None, name),
+                (_, JoinedAfter) => (Conflict, Some(trust), name),
+                _ => (Conflict, None, name),
+            };
+        }
+        _ => {}
+    }
     // Cells that cannot be built.
     if c.signer == RemovedRecipient && (stale(c.at) || matches!(c.at, MergeCommit | FastForward)) {
         return na; // eve cannot read a vault written after her removal
@@ -280,6 +353,9 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
             (StaleViaMerge, _) => (Refuse, None),
             (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
             (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
+            (TheirsConcurrent | TheirsOutsiderMerger | AncestorLoaded, _) => {
+                unreachable!("handled above")
+            }
         },
         Table::Values => {
             let own = c.change == Change::Override;
@@ -305,6 +381,9 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
                 (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
                 (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
                 (MergeCommit, RemovedRecipient) => (NotApplicable, None),
+                (TheirsConcurrent | TheirsOutsiderMerger | AncestorLoaded, _) => {
+                    unreachable!("handled above")
+                }
             }
         }
     };
@@ -568,7 +647,18 @@ impl World {
 
     /// The judge merges `branch` into the branch checked out.
     fn judge_merges(&self, state: MachineState, branch: &str) -> Result<Outcome, String> {
-        let (ok, stderr) = self.judge_git(state, &["merge", "--no-edit", branch]);
+        self.merges_by(state, branch, false)
+    }
+
+    /// The judge, or (`by_bob`) bob with a copy of the judge's pin, merges
+    /// `branch` into the branch checked out.
+    fn merges_by(
+        &self,
+        state: MachineState,
+        branch: &str,
+        by_bob: bool,
+    ) -> Result<Outcome, String> {
+        let (ok, stderr) = self.git_by(state, &["merge", "--no-edit", branch], by_bob);
         if std::env::var_os("MURK_GRID_DEBUG").is_some() {
             eprintln!("GRID merge {branch} ok={ok}: {stderr}");
         }
@@ -612,15 +702,28 @@ impl World {
     }
 
     fn judge_git(&self, state: MachineState, args: &[&str]) -> (bool, String) {
-        let home = match state {
-            MachineState::NoPin => &self.bare.home,
-            _ => &self.judge.home,
+        self.git_by(state, args, false)
+    }
+
+    /// `git args` as the judge, or (`by_bob`) as bob on a machine holding a
+    /// copy of the judge's pin: the same trust state, another merging key.
+    fn git_by(&self, state: MachineState, args: &[&str], by_bob: bool) -> (bool, String) {
+        let home = match (state, by_bob) {
+            (MachineState::NoPin, _) => self.bare.home.clone(),
+            (_, false) => self.judge.home.clone(),
+            (_, true) => {
+                let home = self.judge.home.with_file_name("bob-merger-home");
+                let pins = Path::new(".config").join("murk").join("signer-pins");
+                let _ = fs::remove_dir_all(&home);
+                common::machines::copy_dir(&self.judge.home.join(&pins), &home.join(&pins));
+                home
+            }
         };
         let mut cmd = std::process::Command::new("git");
         cmd.args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(&self.repo)
-            .env("HOME", home)
+            .env("HOME", &home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_EDITOR", "true")
             .env("GIT_AUTHOR_NAME", "test")
@@ -630,9 +733,16 @@ impl World {
         for var in common::MURK_CONTEXT_VARS {
             cmd.env_remove(var);
         }
+        let key = if by_bob {
+            self.bob.key_file()
+        } else {
+            self.judge.key_file()
+        };
+        if by_bob || state == MachineState::NoPin {
+            cmd.env("MURK_KEY_FILE", key);
+        }
         if state == MachineState::NoPin {
-            cmd.env("MURK_KEY_FILE", self.judge.key_file())
-                .env("MURK_TRUSTED_SIGNERS", &self.env_signers);
+            cmd.env("MURK_TRUSTED_SIGNERS", &self.env_signers);
         }
         let out = cmd.output().unwrap();
         (
@@ -867,18 +977,23 @@ fn run(c: Cell) -> Result<Outcome, String> {
     let w = world();
     let main_gen = |w: &World| w.generation_of("main");
     match c.at {
-        At::Ours | At::Theirs => {
+        At::Ours | At::Theirs | At::TheirsConcurrent | At::TheirsOutsiderMerger => {
             w.checkout(&["-b", "x", start(c.signer)]);
             make_change(&w, c, None);
             w.checkout(&["main"]);
             w.w_harmless("MAIN_K");
+            if c.at == At::TheirsConcurrent && c.state != MachineState::NoPin {
+                // The judge's mark moves to main's later save, numbered as
+                // the signer's change is.
+                w.judge_loads();
+            }
             if c.at == At::Ours {
                 w.checkout(&["x"]);
                 w.settle(c.state);
                 w.judge_merges(c.state, "main")
             } else {
                 w.settle(c.state);
-                w.judge_merges(c.state, "x")
+                w.merges_by(c.state, "x", c.at == At::TheirsOutsiderMerger)
             }
         }
         At::Ancestor => {
@@ -887,6 +1002,22 @@ fn run(c: Cell) -> Result<Outcome, String> {
             w.checkout(&["-b", "x", "a"]);
             w.harmless(&w.bob, "X_K", None);
             w.checkout(&["-b", "y", "a"]);
+            w.harmless(&w.bob, "Y_K", None);
+            w.checkout(&["x"]);
+            w.settle(c.state);
+            w.judge_merges(c.state, "y")
+        }
+        At::AncestorLoaded => {
+            // The change goes onto main, and the judge loads main (refused,
+            // and so not recorded, when the signer may not make it).
+            w.checkout(&["main"]);
+            make_change(&w, c, None);
+            if c.state != MachineState::NoPin {
+                let _ = w.judge.murk(&w.repo).args(["get", "DB_URL"]).output();
+            }
+            w.checkout(&["-b", "x", "main"]);
+            w.harmless(&w.bob, "X_K", None);
+            w.checkout(&["-b", "y", "main"]);
             w.harmless(&w.bob, "Y_K", None);
             w.checkout(&["x"]);
             w.settle(c.state);
@@ -984,7 +1115,11 @@ fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
         .map(|c| (c, expected(c).0))
         .filter(|(_, e)| *e != Outcome::NotApplicable)
         // `MURK_GRID_FILTER` runs only the cells whose label contains it.
-        .filter(|(c, _)| std::env::var("MURK_GRID_FILTER").map_or(true, |f| label(*c).contains(&f)))
+        // (`|` separates alternatives).
+        .filter(|(c, _)| {
+            std::env::var("MURK_GRID_FILTER")
+                .map_or(true, |f| f.split('|').any(|p| label(*c).contains(p)))
+        })
         .collect();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
