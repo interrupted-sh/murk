@@ -10,7 +10,7 @@
 +        signed.push((
 +            &m.groups,
 +            inputs.base.sig.as_ref().map(|s| s.signer.as_str()),
-+            inputs.base.generation,
++            u64::MAX,
 +        ));
 +    }
      let no_deletions = BTreeMap::new();
