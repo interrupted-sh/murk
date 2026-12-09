@@ -1,0 +1,30 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1282,7 +1282,7 @@
+         &meta,
+         &ours_meta,
+         (vault_path, pin.as_ref(), &checkout),
+-        (inputs, &theirs_meta),
++        (inputs, &theirs_meta, base_meta.as_ref()),
+     ) {
+         conflicts.push(conflict);
+         return Ok(None);
+@@ -1469,12 +1469,15 @@
+         Option<&crate::pins::TrustPin>,
+         &crate::trust::Checkout,
+     ),
+-    sides: (&Inputs<'_>, &Meta),
++    sides: (&Inputs<'_>, &Meta, Option<&Meta>),
+ ) -> Option<MergeConflict> {
+     let (vault_path, pin, checkout) = trust;
+-    let (inputs, theirs_meta) = sides;
++    let (inputs, theirs_meta, base_meta) = sides;
+     let (ours, theirs) = (inputs.ours, inputs.theirs);
+-    let signed = signed_groups([(ours, ours_meta), (theirs, theirs_meta)]);
++    let mut signed = signed_groups([(ours, ours_meta), (theirs, theirs_meta)]);
++    if let Some(m) = base_meta {
++        signed.push((&m.groups, inputs.base.sig.as_ref().map(|s| s.signer.as_str())));
++    }
+     let no_deletions = BTreeMap::new();
+     if let Ok(me) = identity.pubkey_string()
+         && let Some(group) = crate::trust::group_change_violation(

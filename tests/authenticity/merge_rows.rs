@@ -2167,11 +2167,68 @@ fn row_r_i19_c() {
             p.target(!merged.ok, format!("{change:?}: the merge stops"));
             p.target(
                 merged.stderr.contains(&format!("groups.{group}"))
-                    && merged.stderr.contains("no input that holds the change"),
+                    && merged.stderr.contains("no side that holds the change")
+                    && merged.stderr.contains("murk trust --vault"),
                 format!("{change:?}: the conflict names group {group}"),
             );
             p.target(!merged.signed(), format!("{change:?}: nothing is signed"));
         }
+        Ok(())
+    });
+}
+
+// ── R-I19-d: the common ancestor never vouches for a group change ──
+
+/// Alice signs a vault with carol in `ops`, then removes carol. Bob adds a
+/// secret on each of two branches cut from the vault alice signed before
+/// the removal (`from_before`), or from the one after it. Alice merges one
+/// branch into the other.
+fn merge_from_member_signed_base(base: &Path, from_before: bool) -> Merged {
+    let (alice, bob, repo) = group_team(base);
+    alice.add(&repo, "ALICE_K", "alice");
+    commit(&repo, "alice signs with carol in ops");
+    git_ok(&repo, &["branch", "before"]);
+    murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+    commit(&repo, "alice removes carol from ops");
+    let from = if from_before { "before" } else { "main" };
+    git_ok(&repo, &["checkout", "-q", "-b", "b1", from]);
+    bob_adds(&bob, &repo, "B1_K");
+    git_ok(&repo, &["checkout", "-q", "-b", "b2", from]);
+    bob_adds(&bob, &repo, "B2_K");
+    git_ok(&repo, &["checkout", "-q", "b1"]);
+    Merged::merge(&alice, &repo, "b2")
+}
+
+/// A merge result's group change is credited only to ours or theirs, never
+/// to the common ancestor. The ancestor says which side changed what. A
+/// member signed it, but before this machine accepted a later change to
+/// the group, so its membership is not a change either side vouches for.
+/// Two sides a non-member signed, kept from such an ancestor, are a
+/// conflict naming the group, and nothing is signed. The control: the same
+/// sides cut after the change merge cleanly.
+#[test]
+fn row_r_i19_d() {
+    check("R-I19-d", |p| {
+        let control = TempDir::new().unwrap();
+        let merged = merge_from_member_signed_base(control.path(), false);
+        p.require(
+            merged.ok && merged.has("B1_K") && merged.has("B2_K"),
+            format!(
+                "sides cut after the change merge cleanly: {}",
+                merged.stderr
+            ),
+        )?;
+        let base = TempDir::new().unwrap();
+        let merged = merge_from_member_signed_base(base.path(), true);
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(!merged.ok, "the merge stops");
+        p.target(
+            merged.stderr.contains("groups.ops")
+                && merged.stderr.contains("no side that holds the change"),
+            "the conflict names group ops",
+        );
+        p.target(!merged.signed(), "nothing is signed");
         Ok(())
     });
 }

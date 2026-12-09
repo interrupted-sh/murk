@@ -2208,13 +2208,18 @@ pub fn group_change_violation(
 /// the three were judged against this machine's groups: a side is judged
 /// against the ancestor, and the ancestor is judged by its signer alone. So
 /// each member a result adds to a group, or removes from it while they are
-/// still a recipient, must be in that state in an input (`inputs`: each
-/// input's groups and its signer, `None` when unsigned) signed by a member
-/// of the group as `pin` holds it. The members of a group the pin does not
-/// hold are chosen as [`group_change_violation`] chooses them: the members
-/// a deleted group had while one of them is still a recipient, or else (a
-/// new group) each member must be in it in an input signed by one of that
-/// input's own members.
+/// still a recipient, must be in that state in a side (`inputs`: ours' and
+/// theirs' groups and signers, `None` when unsigned) signed by a member of
+/// the group as `pin` holds it. The ancestor is never an input: it decides
+/// which side changed what, not who may change it. The members of a group
+/// the pin does not hold are chosen as [`group_change_violation`] chooses
+/// them: the members a deleted group had while one of them is still a
+/// recipient, or else (a new group) each member must be in it in a side
+/// signed by one of that side's own members.
+///
+/// A side is credited with its whole membership state, as a load of it
+/// would be: a vault a member signed counts as that member's change even
+/// when this machine has since accepted a newer one (see SPEC, Keyed merge).
 pub fn unvouched_group_change(
     recipients: &[String],
     merged: &Groups,
@@ -5722,21 +5727,18 @@ mod tests {
             judge(&joined, &[(&pinned, A), (&joined, M)]),
             Some("ops".into())
         );
-        // A member's change, in the ancestor or a side, that non-members
-        // then carry.
+        // A member's change on one side, with or without the other side,
+        // which a non-member signed, holding it too.
         let with_carol = ops(&[A, B, "age1carol"]);
         assert_eq!(
             judge(&with_carol, &[(&with_carol, A), (&with_carol, M)]),
             None
         );
         assert_eq!(judge(&without_b, &[(&pinned, M), (&without_b, A)]), None);
-        // A stale ancestor from before B joined, signed by M: the result is
-        // the pinned state, so it needs no voucher.
+        // A side from before B joined, signed by M: the result is the pinned
+        // state, so it needs no voucher.
         let stale = ops(&[A]);
-        assert_eq!(
-            judge(&pinned, &[(&stale, M), (&pinned, M), (&stale, M)]),
-            None
-        );
+        assert_eq!(judge(&pinned, &[(&pinned, M), (&stale, M)]), None);
         // A new group that its signer is in, and one it is not in.
         let new = [("ops", &[A, B][..]), ("new", &[M][..])];
         assert_eq!(judge(&new, &[(&new, M)]), None);
@@ -5772,8 +5774,8 @@ mod tests {
         accepted.groups = groups(&[A]);
         let pin = pin_for(&accepted);
         let all = [A, B, M].map(String::from);
-        let (ancestor, ours, theirs) = (groups(&[A, B]), groups(&[A]), groups(&[A, B, M]));
-        let inputs = [(&ancestor, Some(A)), (&ours, Some(A)), (&theirs, Some(B))];
+        let (ours, theirs) = (groups(&[A]), groups(&[A, B, M]));
+        let inputs = [(&ours, Some(A)), (&theirs, Some(B))];
         assert_eq!(
             unvouched_group_change(&all, &groups(&[A, M]), &pin, &inputs),
             Some("ops".into())
