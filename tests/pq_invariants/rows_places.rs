@@ -525,7 +525,7 @@ fn layouts(p: &mut crate::common::rows::Probe, removal: bool) -> Result<(), Stri
 /// point of rule 12 (the pending removal applies in B), and with A and B
 /// swapped.
 ///
-/// Mutant: name the trust file by the pin's path hash again.
+/// Mutant: a load ignores the keys recorded as removed.
 #[test]
 fn row_pq_t_places_cross_clone_revoke() {
     check("PQ-T-places:cross-clone-revoke", |p| {
@@ -597,7 +597,7 @@ fn row_pq_t_places_cross_clone_revoke() {
 /// trust --re-add` in B (a new place, so at a terminal with the place
 /// decision answered "same"): the key loads again in A and in B.
 ///
-/// Mutant: name the trust file by the pin's path hash again.
+/// Mutant: `murk trust --re-add` lifts no removal.
 #[cfg(not(unix))]
 #[test]
 fn row_pq_t_places_cross_clone_re_add() {
