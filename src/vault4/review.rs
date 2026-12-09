@@ -288,7 +288,7 @@ pub fn trust(
                 lift_readd(&mut r, k, &meta.groups);
             }
             judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
-                && check_groups(&r, &meta.groups, &h, path).is_ok()
+                && check_groups(&r, &meta.groups, &v.body.envelopes, &[], &h, path).is_ok()
         });
     let review = Review {
         vault_id: id.clone(),

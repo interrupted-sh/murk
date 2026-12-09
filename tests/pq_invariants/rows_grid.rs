@@ -597,48 +597,84 @@ fn grid_table() {
     }
 }
 
-/// Review round 3 (sol's observation): dave, a vault member outside `prod`,
-/// makes a fresh key for `prod` and wraps it to `prod`'s members, who stay
-/// the same; he cannot open `prod`'s values, so he leaves them as they are
-/// (`keep`) or drops them (`drop`). SPEC.md rule 7 lets only a member of a
-/// group change it; a fresh key made by someone outside the group gives
-/// that someone every value sealed under it later. Targets: alice's load of
-/// dave's revision is refused, and a `prod` value alice stores after it does
-/// not open with dave's key.
+/// dave's rotation of `prod` in `r0`: a fresh key and epoch he made,
+/// wrapped to `prod`'s unchanged members, signed by him. He cannot open
+/// `prod`'s values, so he keeps them as they are or drops them. Returns the
+/// file and the key he made.
+fn outside_rotation(s: &Scene, drop: bool) -> Result<(Vault4, [u8; 32]), String> {
+    let w = &s.w;
+    let mut v = s.r0.clone();
+    let id = v.vault_id().ok_or("no vault id")?;
+    let aud = Aud::Group("prod".into());
+    let members = prod_members(w, &v).ok_or("no prod")?;
+    let to: Vec<_> = members
+        .iter()
+        .filter_map(|fp| member_of(w, fp).map(|m| m.recipient()))
+        .collect();
+    let (k, e) = (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>());
+    let mut env = Json::obj();
+    env.set("epoch", Json::str(vault4::to_hex(&e)));
+    env.set(
+        "wrap",
+        Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &e, &k))),
+    );
+    v.json
+        .at_mut(&["envelopes", "groups"])
+        .ok_or("no group envelopes")?
+        .set("prod", env);
+    if drop && let Some(secrets) = v.json.get_mut("secrets") {
+        secrets.remove("S1");
+    }
+    renumber(&mut v, s.r0.generation() + 1, &key(w, "dave"));
+    Ok((v, k))
+}
+
+/// Whether `blob`, the value `name` of `prod` in `v`, opens with `k`.
+fn opens_with(v: &Vault4, name: &str, k: &[u8; 32]) -> bool {
+    v.json
+        .at(&["secrets", name, "grouped", "prod"])
+        .and_then(Json::as_str)
+        .and_then(vault4::unb64)
+        .is_some_and(|blob| {
+            let place = vault4::Place::Sealed(Aud::Group("prod".into()), Slot::Secret(name.into()));
+            vault4::opens_with_retained(v, &place, &blob, k)
+        })
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault: "A new key for a group is a
+/// change to the group: only a member of the group as recorded here, and
+/// not recorded as removed from it, makes one". dave, a vault member
+/// outside `prod`, gives `prod` a fresh key with its members unchanged
+/// (review round 3, sol's observation: rule 7 judged only member lists, so
+/// whoever made the key read every value stored in `prod` after it).
+///
+/// - **Load:** alice's load of dave's rotation is refused, whether he kept
+///   `prod`'s values (their epoch gives it away) or dropped them.
+/// - **Save on top:** alice's `murk add --group prod` on dave's rotation is
+///   refused, and the vault holds no value that opens with dave's key.
+/// - **Merge side:** a keyed merge whose theirs is dave's rotation is
+///   refused (the grid's `Outside/Rotate` and `RemovedFromGroup/Rotate`
+///   cells cover the other places).
+/// - **Honest:** bob, a member of `prod`, gives it a fresh key with its
+///   members unchanged, and alice's load goes through.
+/// - **Values only:** dave deletes `prod`'s value and leaves the key; the
+///   row notes what alice's load does (no key of his reaches `prod`).
+///
+/// Mutant: drop the new-key judgement from `check_group_changes`.
 #[test]
 fn row_pq_t_group_authority_outside_rotation() {
     check("PQ-T-group-authority:outside-rotation", |p| {
+        let s = scene()?;
+        let w = &s.w;
+        let alice = w.m("alice");
+        let saved = save_state(&s);
+        p.reached();
+
         for drop in [false, true] {
-            let s = scene()?;
-            let w = &s.w;
-            let d = key(w, "dave");
-            let mut v = s.r0.clone();
-            let id = v.vault_id().ok_or("no vault id")?;
-            let aud = Aud::Group("prod".into());
-            let members = prod_members(w, &v).ok_or("no prod")?;
-            let to: Vec<_> = members
-                .iter()
-                .filter_map(|fp| member_of(w, fp).map(|m| m.recipient()))
-                .collect();
-            let (k, e) = (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>());
-            let mut env = Json::obj();
-            env.set("epoch", Json::str(vault4::to_hex(&e)));
-            env.set(
-                "wrap",
-                Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &e, &k))),
-            );
-            v.json
-                .at_mut(&["envelopes", "groups"])
-                .ok_or("no group envelopes")?
-                .set("prod", env);
-            if drop && let Some(secrets) = v.json.get_mut("secrets") {
-                secrets.remove("S1");
-            }
-            renumber(&mut v, s.r0.generation() + 1, &d);
-            w.put("alice", &v.bytes())?;
             let how = if drop { "drops S1" } else { "keeps S1" };
-            p.reached();
-            let load = driver::load(w.m("alice"));
+            let (v, k) = outside_rotation(&s, drop)?;
+            w.put("alice", &v.bytes())?;
+            let load = driver::load(alice);
             p.note(format!(
                 "alice loads dave's rotation ({how}): {}",
                 load.summary()
@@ -647,25 +683,81 @@ fn row_pq_t_group_authority_outside_rotation() {
                 !load.ok,
                 format!("alice's load of dave's rotation that {how} is refused"),
             );
-            if load.ok {
-                driver::add(w.m("alice"), "NEW", "after", Some("prod"))
-                    .need("alice stores NEW in prod")?;
-                let after = w.vault("alice")?;
-                let blob = after
-                    .json
-                    .at(&["secrets", "NEW", "grouped", "prod"])
-                    .and_then(Json::as_str)
-                    .and_then(vault4::unb64)
-                    .ok_or("no NEW in prod")?;
-                let place = vault4::Place::Sealed(aud.clone(), Slot::Secret("NEW".into()));
-                let leaks = vault4::opens_with_retained(&after, &place, &blob, &k);
-                p.note(format!("dave opens NEW with the key he made: {leaks}"));
+            if drop {
                 p.target(
-                    !leaks,
-                    format!("dave's key does not open NEW stored after his rotation ({how})"),
+                    load.says("new key"),
+                    format!(
+                        "the refusal says dave gave prod a new key: {}",
+                        load.summary()
+                    ),
                 );
             }
+            let add = driver::add(alice, "NEW", "after", Some("prod"));
+            let after = w.vault("alice")?;
+            p.note(format!(
+                "alice adds NEW to prod on it ({how}): {}",
+                add.summary()
+            ));
+            p.target(
+                !add.ok,
+                format!("alice's save on dave's rotation that {how} is refused"),
+            );
+            p.target(
+                !opens_with(&after, "NEW", &k),
+                format!("no value alice stores after dave's rotation ({how}) opens with his key"),
+            );
+            restore_state(&s, &saved)?;
         }
+
+        let (theirs, _) = outside_rotation(&s, true)?;
+        let g = s.r0.generation();
+        let ours = plus(w, &s.r0, "OURS", g + 1, &key(w, "alice"))?;
+        let theirs = plus(w, &theirs, "THEIRS", g + 1, &key(w, "dave"))?;
+        w.put("alice", &ours.bytes())?;
+        let (ran, _) =
+            driver::merge_driver(alice, &s.r0.bytes(), &ours.bytes(), &theirs.bytes(), &[])?;
+        p.target(
+            !ran.ok && ran.says("new key"),
+            format!(
+                "a merge whose theirs is dave's rotation is refused: {}",
+                ran.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        let honest = changed(w, &s.r0, Change::Rotate, g + 1, &key(w, "bob"))?;
+        w.put("alice", &honest.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "alice loads bob's rotation of prod, members unchanged: {}",
+                load.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        let mut values_only = s.r0.clone();
+        if let Some(secrets) = values_only.json.get_mut("secrets") {
+            secrets.remove("S1");
+        }
+        renumber(&mut values_only, g + 1, &key(w, "dave"));
+        w.put("alice", &values_only.bytes())?;
+        let load = driver::load(alice);
+        p.note(format!(
+            "dave deletes prod's value S1 and keeps its key; alice's load: {}",
+            load.summary()
+        ));
+        if load.ok {
+            driver::add(alice, "NEW", "after", Some("prod")).need("alice stores NEW in prod")?;
+            let after = w.vault("alice")?;
+            p.target(
+                after.envelope(&Aud::Group("prod".into())).map(|e| e.0)
+                    == s.r0.envelope(&Aud::Group("prod".into())).map(|e| e.0),
+                "after dave's deletion, NEW goes under the key alice already held",
+            );
+        }
+        restore_state(&s, &saved)?;
         Ok(())
     });
 }

@@ -32,9 +32,9 @@ use zeroize::Zeroizing;
 
 use super::seal::{Aud, AudienceKey, Slot};
 use super::{
-    MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs, check_group_changes,
-    check_groups, check_publish, epoch_records, format, fp_of, fp_text, json, judge_in,
-    judge_signer, publish_locked, registry, rename_with_pending,
+    KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs,
+    check_group_changes, check_groups, check_publish, epoch_records, format, fp_of, fp_text, json,
+    judge_in, judge_signer, publish_locked, registry, rename_with_pending,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::types::{SchemaEntry, SecretEntry};
@@ -636,11 +636,25 @@ fn judge_side_groups(
                     .cloned(),
             );
         }
+        // The ancestor's key for a group counts only where a side still
+        // holds it: one both sides rotated past never reaches the result.
+        let mut kept = sides[0].0.body.envelopes.clone();
+        kept.groups.retain(|g, e| {
+            sides[1..].iter().any(|s| {
+                s.0.body
+                    .envelopes
+                    .groups
+                    .get(g)
+                    .is_some_and(|x| x.epoch == e.epoch)
+            })
+        });
         check_group_changes(
             &r.groups,
             deleted,
-            None,
+            Some((r, None)),
             &grown,
+            &kept,
+            &KnownKeys::of(Some(r), &[]),
             &sides[0].1,
             Path::new("base"),
             "on this machine",
@@ -656,6 +670,8 @@ fn judge_side_groups(
         (None, Some(r)) => (&r.groups, "on this machine"),
         (None, None) => return Ok(()),
     };
+    let base_keys = base_groups.map(|_| &sides[0].0.body.envelopes);
+    let known = KnownKeys::of(records, &base_keys.into_iter().collect::<Vec<_>>());
     for (i, name) in [(1, "ours"), (2, "theirs")] {
         // Rule 10 at group level: a side that gives a key the key of a group
         // this machine recorded its removal from is accepted only when the
@@ -666,6 +682,8 @@ fn judge_side_groups(
             deleted,
             records.map(|r| (r, base_groups)),
             &side_groups[i - 1],
+            &sides[i].0.body.envelopes,
+            &known,
             &sides[i].1,
             Path::new(name),
             against,
@@ -751,9 +769,14 @@ fn keyed(
         );
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
+            // A side's key was judged with its side, and the ancestor's
+            // with the ancestor.
+            let also = sides.each_ref().map(|s| &s.0.body.envelopes);
             judge_in(&file, &h, me, records, env, &place, path)
                 .and_then(|()| {
-                    records.map_or(Ok(()), |r| check_groups(r, &result_groups, &h, path))
+                    records.map_or(Ok(()), |r| {
+                        check_groups(r, &result_groups, &file.body.envelopes, &also, &h, path)
+                    })
                 })
                 .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))
                 .map_err(|e| {

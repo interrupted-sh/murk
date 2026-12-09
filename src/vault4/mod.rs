@@ -813,7 +813,7 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
     // refuses; recording the load afterwards decides nothing.
     if let Some(r) = &records {
         check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))?;
-        check_groups(r, &meta.groups, &h, path)?;
+        check_groups(r, &meta.groups, &v.body.envelopes, &[], &h, path)?;
     }
 
     let mut keys = BTreeMap::new();
@@ -922,10 +922,14 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
 /// deleted is judged, when a vault holds it again, as a change from its
 /// members at deletion, unless none of them is still a recipient. Removing
 /// members who left the vault entirely is exempt, and so is deleting a group
-/// with no member left who is a recipient.
+/// with no member left who is a recipient. A new key for a group (an epoch
+/// this machine did not accept for it, nor holds in `also`) is a group
+/// change made only by a member of the group as recorded here.
 fn check_groups(
     r: &PqTrust,
     groups: &registry::GroupMap,
+    envelopes: &format::Envelopes,
+    also: &[&format::Envelopes],
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
@@ -934,10 +938,41 @@ fn check_groups(
         &r.deleted_groups,
         Some((r, None)),
         groups,
+        envelopes,
+        &KnownKeys::of(Some(r), also),
         h,
         path,
         "on this machine",
     )
+}
+
+/// The group keys a judge holds already: each group's epochs this machine
+/// accepted (rule 5), and those of the vaults in `also` (a keyed merge's
+/// ancestor and sides, each judged on its own).
+pub(crate) struct KnownKeys(BTreeMap<String, BTreeSet<String>>);
+
+impl KnownKeys {
+    pub(crate) fn of(r: Option<&PqTrust>, also: &[&format::Envelopes]) -> Self {
+        let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in r.into_iter().flat_map(|r| &r.epochs) {
+            if let Some(g) = e.audience.strip_prefix("group:") {
+                known
+                    .entry(g.to_string())
+                    .or_default()
+                    .insert(e.epoch.clone());
+            }
+        }
+        for env in also {
+            for (g, e) in &env.groups {
+                known.entry(g.clone()).or_default().insert(e.epoch.clone());
+            }
+        }
+        Self(known)
+    }
+
+    fn holds(&self, group: &str, epoch: &str) -> bool {
+        self.0.get(group).is_some_and(|k| k.contains(epoch))
+    }
 }
 
 /// The one group judgement every entry point runs (rules 7 and 9, and rule
@@ -948,12 +983,18 @@ fn check_groups(
 /// against this machine's records; a keyed merge's ancestor is judged
 /// against them too, and only then its sides against the ancestor's groups
 /// (SPEC.md, Keyed merge: "Group changes are judged against the authority
-/// ancestor's membership"). `against` names the judge in the refusal.
+/// ancestor's membership"). A group key in `envelopes` that `known` does not
+/// hold is a new key: its signer must be a member of the group before and
+/// after, and not recorded as removed from it (SPEC.md, rule 9 under Trust in
+/// a 4.0 vault). `against` names the judge in the refusal.
+#[allow(clippy::too_many_arguments)] // the judge's view, the judged vault, and where it is
 fn check_group_changes(
     before_groups: &registry::GroupMap,
     deleted: &registry::GroupMap,
     removals: Option<(&PqTrust, Option<&registry::GroupMap>)>,
     groups: &registry::GroupMap,
+    envelopes: &format::Envelopes,
+    known: &KnownKeys,
     h: &check::Header,
     path: &Path,
     against: &str,
@@ -1002,6 +1043,23 @@ fn check_group_changes(
                 show(g),
                 show(g)
             ));
+        }
+        // A new key for the group: only a member of it makes one, as murk's
+        // own save and merge do, and never one recorded as removed from it.
+        if let (Some(n), Some(env)) = (now, envelopes.groups.get(g))
+            && !known.holds(g, &env.epoch)
+        {
+            let maker = n.contains(&signer)
+                && (deleted || before.is_none_or(|b| b.contains(&signer)))
+                && !removals.is_some_and(|(r, _)| r.is_group_removed(g, &signer));
+            if !maker {
+                return Err(format!(
+                    "{} gives group {} a new key, but its signer {signer} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
+                    path.display(),
+                    show(g),
+                    show(g)
+                ));
+            }
         }
     }
     Ok(())
@@ -1098,7 +1156,16 @@ fn record_load(
                     place,
                     path,
                 )
-                .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+                .and_then(|()| {
+                    check_groups(
+                        txn,
+                        &o.meta.groups,
+                        &o.file.body.envelopes,
+                        &[],
+                        &o.header,
+                        path,
+                    )
+                })
                 .and_then(|()| check_epochs(txn, &epochs))
             };
             verdict = Some(judged.clone());
@@ -2232,7 +2299,14 @@ pub fn save_with(
             if let Some(r) = records {
                 check_epochs(r, &old_epochs)?;
                 check_epochs(r, &epochs)?;
-                check_groups(r, &o.meta.groups, &o.header, path)?;
+                check_groups(
+                    r,
+                    &o.meta.groups,
+                    &o.file.body.envelopes,
+                    &[],
+                    &o.header,
+                    path,
+                )?;
             }
             // What the save records must hold against the snapshot too, so a
             // refusal (a pair pinned otherwise, say) comes before anything is
@@ -2256,7 +2330,14 @@ pub fn save_with(
                         path,
                     )?;
                     if !txn.is_fresh() {
-                        check_groups(txn, &o.meta.groups, &o.header, path)?;
+                        check_groups(
+                            txn,
+                            &o.meta.groups,
+                            &o.file.body.envelopes,
+                            &[],
+                            &o.header,
+                            path,
+                        )?;
                     }
                     check_epochs(txn, &old_epochs)?;
                     check_epochs(txn, &epochs)?;
