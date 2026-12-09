@@ -25,7 +25,7 @@ fn passes_yes(command: &Command) -> bool {
     match command {
         Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
         Command::Circle {
-            sub: Some(CircleCommand::Authorize { yes, .. }),
+            sub: Some(CircleCommand::Authorize { yes, .. } | CircleCommand::Revoke { yes, .. }),
             ..
         } => *yes,
         Command::Group {

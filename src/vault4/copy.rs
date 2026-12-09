@@ -458,7 +458,12 @@ pub fn from_copy(
     let bytes = check_publish(&next, &new_meta)?;
     let nh = check::header(&next)?;
     let ngroups = check::meta(&next, &nh, &new_meta)?;
-    let epochs = epoch_records(&next.body.envelopes, &nh.shared, &ngroups);
+    let epochs = epoch_records(
+        &next.body.envelopes,
+        &nh.shared,
+        &ngroups,
+        &super::key_commits(&next, me),
+    );
     let fork = next.fork_fingerprint();
     let new_id_text = next.body.vault_id.clone();
 

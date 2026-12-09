@@ -232,7 +232,8 @@ pub fn trust(
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
-    let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups);
+    let commits = super::key_commits(&v, me);
+    let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups, &commits);
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
 
     let mut readd = BTreeSet::new();
@@ -331,7 +332,8 @@ pub fn trust(
                 lift_readd(&mut r, k, &meta.groups);
             }
             judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
-                && check_groups(&r, &meta.groups, &v.body.envelopes, &[], &h, path).is_ok()
+                && check_groups(&r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
+                    .is_ok()
         });
     // At a new place, a `murk trust` that would change the records needs the
     // place decision before its review: a trust decision or a `--re-add`.

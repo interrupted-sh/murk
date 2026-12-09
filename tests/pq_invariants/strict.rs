@@ -588,7 +588,18 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     let epochs = list(at("epochs"), "pq.json.epochs")?;
     for (i, e) in epochs.iter().enumerate() {
         let p = format!("pq.json.epochs[{i}]");
-        fixed(e, &p, &["audience", "epoch", "members_sha256"], &[])?;
+        fixed(
+            e,
+            &p,
+            &[
+                "audience",
+                "epoch",
+                "members_sha256",
+                "key_sha256",
+                "current",
+            ],
+            &[],
+        )?;
         let aud = string(e.get("audience").expect("checked"), &p)?;
         if aud != "shared"
             && !aud
@@ -609,6 +620,13 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             64,
             &format!("{p}.members_sha256"),
         )?;
+        let key = string(e.get("key_sha256").expect("checked"), &p)?;
+        if !key.is_empty() {
+            hex(key, 64, &format!("{p}.key_sha256"))?;
+        }
+        if !matches!(e.get("current"), Some(Json::Bool(_))) {
+            return Err(format!("{p}.current: not a boolean"));
+        }
     }
     sorted_unique(epochs, Some("epoch"), "pq.json.epochs")?;
     for k in ["revoked_grants_seen", "readmitted_grants"] {

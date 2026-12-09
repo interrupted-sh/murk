@@ -1046,3 +1046,61 @@ fn row_pq_t_group_join_ancestor_history() {
 fn carol_fp(w: &World) -> String {
     w.key("carol").recipient_fp().to_string()
 }
+
+/// SPEC.md, Removed members in a 4.0 merge: "A merge whose result changes
+/// the members of a group the merging key is not in is refused even when a
+/// member of that group made the change … the refusal says to ask a member
+/// of the group to make the merge". dave, a vault member outside `prod`,
+/// merges a branch where alice put bob in `prod`: refused, naming that way
+/// out, and ours is left as it was. alice, a member of `prod`, makes the
+/// same merge (dave's `main` into `b`): clean.
+///
+/// Mutant: the refusal gives no way out but `murk trust`.
+#[test]
+fn row_pq_t_merge_groups_merger_outside() {
+    check("PQ-T-merge-groups:merger-outside", |p| {
+        let w = World::team(&["alice", "bob", "dave"])?;
+        let (alice, dave) = (w.m("alice"), w.m("dave"));
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("dave")?;
+        driver::load(dave).need("dave loads prod")?;
+        w.branch("alice", "b")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes)
+            .need("alice adds bob to prod on b")?;
+        w.commit_push("alice", "b: bob joins prod")?;
+        driver::add(dave, "D", "d", None).need("dave saves on main")?;
+        w.commit_push("dave", "main: dave's value")?;
+        w.fetch("dave")?;
+        let ours = w.vault("dave")?;
+
+        p.reached();
+        let merged = w.merge("dave", "origin/b");
+        p.note(format!("dave merges b: {}", merged.git.summary()));
+        p.target(
+            !merged.clean(),
+            "dave's merge of alice's member-add is refused",
+        );
+        p.target(
+            merged
+                .git
+                .says("Ask a member of the group to make this merge"),
+            "the refusal names asking a member of the group to merge as the way out",
+        );
+        p.target(
+            Vault4::parse(&merged.file).is_ok_and(|v| v.bytes() == ours.bytes()),
+            "the refused merge leaves ours as it was",
+        );
+        w.fetch("alice")?;
+        let merged = w.merge("alice", "origin/main");
+        p.target(
+            merged.clean(),
+            format!(
+                "alice, a member of prod, merges dave's main into b cleanly: {}",
+                merged.git.summary()
+            ),
+        );
+        Ok(())
+    });
+}

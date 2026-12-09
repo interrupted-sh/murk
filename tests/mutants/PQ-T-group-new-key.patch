@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1300,7 +1300,7 @@
+@@ -1465,7 +1465,7 @@
                              .and_then(|gs| gs.get(g.as_str()))
                              .is_none_or(|m| m.contains(&x.signer))
                      };
@@ -8,4 +8,4 @@
 +                    if false && !by.iter().any(|x| may(x, g) && in_own(x)) {
                          return Err(if single {
                              format!(
-                                 "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
+                                 "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. If a member of the group made that key in a revision this machine has not loaded, load that revision first; otherwise review the vault and run `murk trust`",

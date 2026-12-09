@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -930,8 +930,7 @@
+@@ -1586,8 +1586,7 @@
      // A pending removal is completed only by the next write (rule 12), and a
      // read never writes the trust file around one: while one is pending, a
      // load is judged under the lock and records nothing.
@@ -8,5 +8,5 @@
 -        && known
 +    let records_something = known
          && r.pending_removals.is_empty()
+         && r.pending_group_removals.is_empty()
          && !(generation <= r.generation && mark >= generation);
-     let mut verdict = None;

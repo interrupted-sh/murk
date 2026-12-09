@@ -34,7 +34,8 @@ use super::seal::{Aud, AudienceKey, Slot};
 use super::{
     Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs,
     check_group_changes, check_groups, check_publish, epoch_records, format, fp_of, fp_text, json,
-    judge_in, judge_signer, place_for_write_at, publish_locked, registry, rename_with_pending,
+    judge_in, judge_signer, key_commits, place_for_write_at, publish_locked, registry,
+    rename_with_pending,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::types::{SchemaEntry, SecretEntry};
@@ -611,7 +612,50 @@ fn judge_side_groups(
     records: Option<&PqTrust>,
     base_groups: Option<&registry::GroupMap>,
     side_groups: &[registry::GroupMap; 2],
+    commits: &[BTreeMap<String, String>; 3],
 ) -> Result<(), String> {
+    if let Some(r) = records {
+        // A key under an epoch this machine accepted with another key, in
+        // the ancestor or a side, is judged before the merge (rules 5, 9).
+        let empty = registry::GroupMap::new();
+        let inputs = [
+            Input {
+                name: "the common ancestor",
+                signer: fp_text(&sides[0].1.signer),
+                groups: base_groups,
+                envelopes: &sides[0].0.body.envelopes,
+                commits: &commits[0],
+            },
+            Input::of(
+                "ours",
+                &sides[1].1,
+                side_groups.first().unwrap_or(&empty),
+                &sides[1].0.body.envelopes,
+                &commits[1],
+            ),
+            Input::of(
+                "theirs",
+                &sides[2].1,
+                side_groups.get(1).unwrap_or(&empty),
+                &sides[2].0.body.envelopes,
+                &commits[2],
+            ),
+        ];
+        let listed: BTreeSet<String> = sides[1]
+            .1
+            .recipients
+            .iter()
+            .chain(&sides[2].1.recipients)
+            .map(|(_, f)| fp_text(f))
+            .collect();
+        super::check_replaced_keys(
+            r,
+            &inputs,
+            &listed,
+            Path::new("the merge"),
+            "on this machine",
+        )?;
+    }
     for (i, name) in [(1, "ours"), (2, "theirs")] {
         let groups = &side_groups[i - 1];
         let refusal = match (records, base_groups) {
@@ -631,12 +675,14 @@ fn judge_side_groups(
                 None,
                 groups,
                 &sides[i].0.body.envelopes,
+                &commits[i],
                 &KnownKeys::of(None, &[&sides[0].0.body.envelopes]),
                 &[Input::of(
                     name,
                     &sides[i].1,
                     groups,
                     &sides[i].0.body.envelopes,
+                    &commits[i],
                 )],
                 None,
                 &sides[i]
@@ -670,8 +716,10 @@ fn judge_merge_groups(
     sides: &[(Vault4, check::Header); 3],
     base_groups: Option<&registry::GroupMap>,
     side_groups: &[registry::GroupMap; 2],
+    commits: &[BTreeMap<String, String>; 3],
     result_groups: &registry::GroupMap,
     result_envelopes: &format::Envelopes,
+    result_commits: &BTreeMap<String, String>,
     result_listed: &BTreeSet<String>,
     merger: &check::Header,
 ) -> Result<(), String> {
@@ -681,27 +729,37 @@ fn judge_merge_groups(
             signer: fp_text(&sides[0].1.signer),
             groups: base_groups,
             envelopes: &sides[0].0.body.envelopes,
+            commits: &commits[0],
         },
         Input::of(
             "ours",
             &sides[1].1,
             &side_groups[0],
             &sides[1].0.body.envelopes,
+            &commits[1],
         ),
         Input::of(
             "theirs",
             &sides[2].1,
             &side_groups[1],
             &sides[2].0.body.envelopes,
+            &commits[2],
         ),
     ];
-    let merged = Input::of("the merge", merger, result_groups, result_envelopes);
+    let merged = Input::of(
+        "the merge",
+        merger,
+        result_groups,
+        result_envelopes,
+        result_commits,
+    );
     check_group_changes(
         &r.groups,
         &r.deleted_groups,
         Some((r, None)),
         result_groups,
         result_envelopes,
+        result_commits,
         &KnownKeys::of(Some(r), &[]),
         &inputs,
         Some(&merged),
@@ -730,7 +788,13 @@ fn keyed(
     // place that failed the lineage check, the place decision first.
     let records = pqtrust::read(vault_path, &id)?;
     let info = super::places::assess(path, ours_bytes, &sides[1].0, records.as_ref());
-    let cleared = place_for_write_at(path, &info, &id, "merge the vault")?;
+    let cleared = place_for_write_at(
+        path,
+        &info,
+        &id,
+        "merge the vault",
+        "the members and group members the merge removes, and the revoked agent grants it writes",
+    )?;
     let at = pqtrust::At::Listing(&cleared);
     let result = publish_locked(path, target, &id, "merge", at, false, |token| {
         if token.file.as_deref() != Some(ours_bytes) {
@@ -751,7 +815,8 @@ fn keyed(
         let b = b.as_ref();
         let side_groups = [o.meta.groups.clone(), t.meta.groups.clone()];
         let base_groups = b.map(|base| base.meta.groups.clone());
-        judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
+        let commits = sides.each_ref().map(|s| key_commits(&s.0, me));
+        judge_side_groups(sides, records, base_groups.as_ref(), &side_groups, &commits)?;
         let mut found = Vec::new();
         let Some(m) = merge(b, o, t, &sides[0], me, records, &mut found)? else {
             conflicts = found;
@@ -777,7 +842,8 @@ fn keyed(
         let mut file = Vault4 { body, sig: None };
         file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
         let bytes = check_publish(&file, &meta)?;
-        let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
+        let result_commits = key_commits(&file, me);
+        let epochs = epoch_records(&file.body.envelopes, &shared, &groups, &result_commits);
         let place = token.place.clone();
         // The result, judged as a load on this machine would judge it
         // (SPEC.md, Keyed merge, The result): never sign what this machine
@@ -791,7 +857,8 @@ fn keyed(
             &members_after,
             &result_groups,
         );
-        let (base_groups_judged, side_groups_judged) = (base_groups.clone(), side_groups.clone());
+        let (base_groups_judged, side_groups_judged, commits_judged) =
+            (base_groups.clone(), side_groups.clone(), commits.clone());
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
             // A side's key was judged with its side, and the ancestor's
@@ -801,21 +868,39 @@ fn keyed(
             judge_in(&file, &h, me, records, env, &place, path)
                 .and_then(|()| {
                     records.map_or(Ok(()), |r| {
-                        check_groups(r, &result_groups, &file.body.envelopes, &also, &h, path)
-                    })
-                })
-                .and_then(|()| {
-                    records.map_or(Ok(()), |r| {
                         judge_merge_groups(
                             r,
                             sides,
                             base_groups_judged.as_ref(),
                             &side_groups_judged,
+                            &commits_judged,
                             &result_groups,
                             &file.body.envelopes,
+                            &result_commits,
                             &listed,
                             &h,
                         )
+                    })
+                })
+                .and_then(|()| {
+                    // Every change traced to a member; the result is still
+                    // signed by the merging key, which every machine judges
+                    // as the signer of those changes.
+                    records.map_or(Ok(()), |r| {
+                        check_groups(
+                            r,
+                            &result_groups,
+                            &file.body.envelopes,
+                            &result_commits,
+                            &also,
+                            &h,
+                            path,
+                        )
+                        .map_err(|e| {
+                            format!(
+                                "{e}. The merge carries a group change that a member of the group made, but the merged vault is signed by you, and you are not a member of that group on this machine, so machines that record the group would refuse it. Ask a member of the group to make this merge; or, when this machine already records the branch that made the change, load that branch first, so the merge no longer changes the group here"
+                            )
+                        })
                     })
                 })
                 .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))
@@ -829,7 +914,7 @@ fn keyed(
             move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
                 let records = (!txn.is_fresh()).then_some(&**txn);
                 judge_inputs(sides, me, records, env)?;
-                judge_side_groups(sides, records, base_groups.as_ref(), &side_groups)?;
+                judge_side_groups(sides, records, base_groups.as_ref(), &side_groups, &commits)?;
                 judge_result(records)?;
                 if generation <= txn.generation {
                     return Err(super::RETRY.into());

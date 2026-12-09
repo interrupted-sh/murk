@@ -15,15 +15,19 @@
 //!
 //! The scene: alice, bob, carol, dave, erin and frank share a vault. `prod`
 //! held alice, bob, carol and frank, with `S1` (the revision `pre`); alice
-//! then took carol out of `prod` and revoked erin from the vault (the
-//! revision `r0`, which her machine accepted). So on alice's machine bob is
+//! then took carol out of `prod` (the revision `mid`), bob gave `prod` a
+//! fresh key with the same members, and alice revoked erin from the vault
+//! (the revision `r0`); her machine accepted each. So on alice's machine bob is
 //! a member of `prod`, carol is recorded as removed from `prod`, dave is a
 //! vault member outside it, and erin is recorded as removed from the vault.
 //!
 //! A change is made by the harness on `r0` (or `pre`) and signed by the
 //! cell's signer: put dave in `prod` (a fresh key, as murk's add makes),
 //! take frank out (a fresh key, values sealed again), delete `prod` with
-//! its values, or give `prod` a fresh key with the same members.
+//! its values, give `prod` a fresh key with the same members, give it a
+//! fresh key under the epoch id it has, or move it back to the epoch and
+//! key it had in `mid`, before bob gave it a fresh key with the same
+//! members.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -60,6 +64,11 @@ pub enum Change {
     Delete,
     /// A fresh key for `prod`, the same members.
     Rotate,
+    /// A fresh key for `prod` under the epoch id it has, the same members.
+    Replay,
+    /// `prod` back to the older epoch and key it had in `mid` (the same
+    /// members), which alice's machine accepted before `r0`.
+    Revert,
 }
 
 /// Where in the merge the change sits.
@@ -102,7 +111,14 @@ pub const SIGNERS: [Signer; 4] = [
     Signer::Outside,
     Signer::RemovedFromVault,
 ];
-pub const CHANGES: [Change; 4] = [Change::Add, Change::Remove, Change::Delete, Change::Rotate];
+pub const CHANGES: [Change; 6] = [
+    Change::Add,
+    Change::Remove,
+    Change::Delete,
+    Change::Rotate,
+    Change::Replay,
+    Change::Revert,
+];
 pub const PLACES: [Where; 6] = [
     Where::Theirs,
     Where::Ours,
@@ -124,7 +140,7 @@ pub fn expect(s: Signer, c: Change, w: Where) -> Outcome {
         (_, Where::TheirsStale) if c == Change::Delete => Outcome::Conflict,
         // Both sides gave prod a key: the merging member makes a fresh one,
         // so the stale side's key never reaches the result.
-        (_, Where::TheirsStale) if c == Change::Rotate => Outcome::Merge,
+        (_, Where::TheirsStale) if matches!(c, Change::Rotate | Change::Revert) => Outcome::Merge,
         (Signer::Member, _) => Outcome::Merge,
         _ => Outcome::Refuse,
     }
@@ -147,6 +163,9 @@ pub struct Cell {
 struct Scene {
     w: World,
     pre: Vault4,
+    /// After carol's removal from `prod`, before bob gave `prod` a fresh key
+    /// with the same members: an older epoch of `prod` alice accepted.
+    mid: Vault4,
     r0: Vault4,
 }
 
@@ -167,11 +186,24 @@ fn scene() -> Result<Scene, String> {
     w.commit("alice", "prod")?;
     let pre = w.vault("alice")?;
     driver::group_rm_member(alice, "prod", "carol").need("alice takes carol out of prod")?;
+    w.commit("alice", "carol out of prod")?;
+    let mid = w.vault("alice")?;
+    let rotated = changed(
+        &w,
+        &mid,
+        Change::Rotate,
+        mid.generation() + 1,
+        &key(&w, "bob"),
+        None,
+    )?;
+    w.put("alice", &rotated.bytes())?;
+    driver::load(alice).need("alice loads bob's new key for prod")?;
+    w.commit("alice", "bob's new key for prod")?;
     driver::revoke(alice, "erin", &driver::Revoke::default()).need("alice revokes erin")?;
-    w.commit("alice", "carol out of prod, erin revoked")?;
+    w.commit("alice", "erin revoked")?;
     let r0 = w.vault("alice")?;
     driver::load(alice).need("alice loads r0")?;
-    Ok(Scene { w, pre, r0 })
+    Ok(Scene { w, pre, mid, r0 })
 }
 
 /// The members of `prod` in `v`, read with alice's key.
@@ -197,14 +229,31 @@ fn member_of(w: &World, fp: &str) -> Option<Member> {
         .find(|m| m.recipient_fp().to_string() == fp)
 }
 
-/// Give `prod` in `v` the members `members`, with `fresh` a new key and
-/// epoch (and every value of `prod` sealed again under it), else the key it
-/// has. `None` deletes `prod` and its values.
+/// The key `set_prod` gives `prod`.
+#[derive(Clone)]
+enum Key {
+    /// The key and epoch it has.
+    Keep,
+    /// A fresh key and epoch.
+    Fresh,
+    /// A fresh key under the epoch id it has.
+    SameEpoch,
+    /// This key and epoch, with this wrap (copied from another revision).
+    Of {
+        key: [u8; 32],
+        epoch: [u8; 16],
+        wrap: Vec<u8>,
+    },
+}
+
+/// Give `prod` in `v` the members `members` and the key `with` (every value
+/// of `prod` sealed again under a key that is not the one it has). `None`
+/// deletes `prod` and its values.
 fn set_prod(
     w: &World,
     v: &mut Vault4,
     members: Option<&BTreeSet<String>>,
-    fresh: bool,
+    with: Key,
 ) -> Result<(), String> {
     let a = key(w, "alice");
     let id = v.vault_id().ok_or("no vault id")?;
@@ -241,10 +290,12 @@ fn set_prod(
         })?;
         return Ok(());
     };
-    let (new_key, new_epoch) = if fresh {
-        (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>())
-    } else {
-        (old_key, old_epoch)
+    let fresh = !matches!(with, Key::Keep);
+    let (new_key, new_epoch, copied) = match with {
+        Key::Keep => (old_key, old_epoch, None),
+        Key::Fresh => (rand::random::<[u8; 32]>(), rand::random::<[u8; 16]>(), None),
+        Key::SameEpoch => (rand::random::<[u8; 32]>(), old_epoch, None),
+        Key::Of { key, epoch, wrap } => (key, epoch, Some(wrap)),
     };
     let to: Vec<_> = members
         .iter()
@@ -254,7 +305,7 @@ fn set_prod(
                 .ok_or(format!("no member {fp}"))
         })
         .collect::<Result<_, _>>()?;
-    let wrap = vault4::wrap(&to, &id, &aud, &new_epoch, &new_key);
+    let wrap = copied.unwrap_or_else(|| vault4::wrap(&to, &id, &aud, &new_epoch, &new_key));
     let mut env = Json::obj();
     env.set("epoch", Json::str(vault4::to_hex(&new_epoch)));
     env.set("wrap", Json::str(vault4::b64(&wrap)));
@@ -333,20 +384,41 @@ fn changed(
     change: Change,
     g: u64,
     by: &Member,
+    older: Option<&Vault4>,
 ) -> Result<Vault4, String> {
     let mut v = base.clone();
     let mut members = prod_members(w, base).ok_or("no prod")?;
     match change {
         Change::Add => {
             members.insert(key(w, "dave").recipient_fp().to_string());
-            set_prod(w, &mut v, Some(&members), true)?;
+            set_prod(w, &mut v, Some(&members), Key::Fresh)?;
         }
         Change::Remove => {
             members.remove(&key(w, "frank").recipient_fp().to_string());
-            set_prod(w, &mut v, Some(&members), true)?;
+            set_prod(w, &mut v, Some(&members), Key::Fresh)?;
         }
-        Change::Delete => set_prod(w, &mut v, None, false)?,
-        Change::Rotate => set_prod(w, &mut v, Some(&members), true)?,
+        Change::Delete => set_prod(w, &mut v, None, Key::Keep)?,
+        Change::Rotate => set_prod(w, &mut v, Some(&members), Key::Fresh)?,
+        Change::Replay => set_prod(w, &mut v, Some(&members), Key::SameEpoch)?,
+        Change::Revert => {
+            let older = older.ok_or("no older revision")?;
+            let aud = Aud::Group("prod".into());
+            let (epoch, wrap) = older.envelope(&aud).ok_or("no older prod")?;
+            let k = older
+                .audience_key(&aud, &key(w, "alice"))
+                .ok_or("alice cannot open the older prod key")?;
+            let members = prod_members(w, older).ok_or("no older prod members")?;
+            set_prod(
+                w,
+                &mut v,
+                Some(&members),
+                Key::Of {
+                    key: k,
+                    epoch,
+                    wrap,
+                },
+            )?;
+        }
     }
     renumber(&mut v, g, by);
     Ok(v)
@@ -422,38 +494,38 @@ fn run_cell(s: &Scene, signer: Signer, change: Change, place: Where) -> Result<C
     let saved = save_state(s);
     let (base, ours, theirs, changed_file) = match place {
         Where::Theirs => {
-            let t = changed(w, &s.r0, change, g + 1, &by)?;
+            let t = changed(w, &s.r0, change, g + 1, &by, Some(&s.mid))?;
             let t = plus(w, &t, "THEIRS", g + 1, &by)?;
             let o = plus(w, &s.r0, "OURS", g + 1, &alice)?;
             (s.r0.clone(), o, t.clone(), t)
         }
         Where::Ours => {
-            let o = changed(w, &s.r0, change, g + 1, &by)?;
+            let o = changed(w, &s.r0, change, g + 1, &by, Some(&s.mid))?;
             let o = plus(w, &o, "OURS", g + 1, &by)?;
             let t = plus(w, &s.r0, "THEIRS", g + 1, &bob)?;
             (s.r0.clone(), o.clone(), t, o)
         }
         Where::TheirsStale => {
             let gp = s.pre.generation();
-            let t = changed(w, &s.pre, change, gp + 1, &by)?;
+            let t = changed(w, &s.pre, change, gp + 1, &by, Some(&s.mid))?;
             let t = plus(w, &t, "THEIRS", gp + 1, &by)?;
             let o = plus(w, &s.r0, "OURS", g + 1, &alice)?;
             (s.pre.clone(), o, t.clone(), t)
         }
         Where::Both => {
-            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            let c = changed(w, &s.r0, change, g + 1, &by, Some(&s.mid))?;
             let o = plus(w, &c, "OURS", g + 2, &by)?;
             let t = plus(w, &c, "THEIRS", g + 2, &by)?;
             (s.r0.clone(), o, t, c)
         }
         Where::AncestorForged => {
-            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            let c = changed(w, &s.r0, change, g + 1, &by, Some(&s.mid))?;
             let o = plus(w, &c, "OURS", g + 2, &bob)?;
             let t = plus(w, &c, "THEIRS", g + 2, &bob)?;
             (c.clone(), o, t, c)
         }
         Where::AncestorHonest => {
-            let c = changed(w, &s.r0, change, g + 1, &by)?;
+            let c = changed(w, &s.r0, change, g + 1, &by, Some(&s.mid))?;
             w.put("alice", &c.bytes())?;
             let load = driver::load(w.m("alice"));
             if !load.ok {
@@ -524,11 +596,11 @@ fn label(c: &Cell) -> String {
 }
 
 /// The grid against `expect`.
-fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome) {
+fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome, only: Option<Change>) {
     check(id, |p: &mut Probe| {
         let cells = grid().as_ref().map_err(Clone::clone)?;
         p.reached();
-        for c in cells {
+        for c in cells.iter().filter(|c| only.is_none_or(|o| c.change == o)) {
             let want = expect(c.signer, c.change, c.place);
             if want == Outcome::NotApplicable {
                 continue;
@@ -549,7 +621,34 @@ fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome) {
 /// Mutant: the keyed merge does not judge its result's group changes.
 #[test]
 fn row_pq_t_merge_groups_grid_p() {
-    grid_row("PQ-T-merge-groups:grid-p", expect);
+    grid_row("PQ-T-merge-groups:grid-p", expect, None);
+}
+
+/// The grid's "same epoch id, new key" cells (`Change::Replay`): another
+/// key under the epoch id `prod` has, by each signer at each place.
+///
+/// Mutant: compare epoch ids only, not the keys bound to them.
+#[test]
+fn row_pq_t_merge_groups_grid_replay() {
+    grid_row(
+        "PQ-T-merge-groups:grid-replay",
+        expect,
+        Some(Change::Replay),
+    );
+}
+
+/// The grid's "back to an older epoch" cells (`Change::Revert`): `prod`
+/// back to the epoch and key it had in `mid`, by each signer at each place.
+///
+/// Mutant: count every epoch the records hold as known, not only the
+/// current one.
+#[test]
+fn row_pq_t_merge_groups_grid_revert() {
+    grid_row(
+        "PQ-T-merge-groups:grid-revert",
+        expect,
+        Some(Change::Revert),
+    );
 }
 
 /// Print the grid as a table, for the report: `cargo test --test
@@ -704,7 +803,7 @@ fn row_pq_t_group_authority_outside_rotation() {
         );
         restore_state(&s, &saved)?;
 
-        let honest = changed(w, &s.r0, Change::Rotate, g + 1, &key(w, "bob"))?;
+        let honest = changed(w, &s.r0, Change::Rotate, g + 1, &key(w, "bob"), None)?;
         w.put("alice", &honest.bytes())?;
         let load = driver::load(alice);
         p.target(
@@ -737,6 +836,260 @@ fn row_pq_t_group_authority_outside_rotation() {
             );
         }
         restore_state(&s, &saved)?;
+        Ok(())
+    });
+}
+
+/// `v` with a fresh key for `aud` under the epoch id `aud` has, wrapped to
+/// its members, numbered `g` and signed by `by`. The values of a group are
+/// dropped (a signer outside it cannot open them); the meta and the values
+/// of `shared` are sealed again (a member of `shared` can). Returns the file
+/// and the key.
+fn same_epoch_swap(
+    s: &Scene,
+    v: &Vault4,
+    aud: &Aud,
+    g: u64,
+    by: &Member,
+) -> Result<(Vault4, [u8; 32]), String> {
+    let w = &s.w;
+    let a = key(w, "alice");
+    let mut v = v.clone();
+    let id = v.vault_id().ok_or("no vault id")?;
+    let (epoch, _) = v.envelope(aud).ok_or("no envelope")?;
+    let old = v.audience_key(aud, &a).ok_or("alice cannot open it")?;
+    let meta = v.meta(&a).ok_or("cannot read the meta")?;
+    let members = v.audience_members(aud, &meta);
+    let to: Vec<_> = members
+        .iter()
+        .filter_map(|fp| member_of(w, fp).map(|m| m.recipient()))
+        .collect();
+    let k = rand::random::<[u8; 32]>();
+    let mut env = Json::obj();
+    env.set("epoch", Json::str(vault4::to_hex(&epoch)));
+    env.set(
+        "wrap",
+        Json::str(vault4::b64(&vault4::wrap(&to, &id, aud, &epoch, &k))),
+    );
+    let reseal = |slot: Slot, blob: &[u8]| -> Result<String, String> {
+        let b = vault4::binding(vault4::FORMAT_SEALED, &id, aud, Some(&epoch), &slot);
+        let plain = vault4::open(&old, &b, blob).ok_or("cannot open a sealed value")?;
+        Ok(vault4::b64(&vault4::seal(&k, &epoch, &b, &plain)))
+    };
+    let names: Vec<String> = v
+        .json
+        .get("secrets")
+        .map(|s| s.entries().iter().map(|(n, _)| n.clone()).collect())
+        .unwrap_or_default();
+    match aud {
+        Aud::Group(gname) => {
+            v.json
+                .at_mut(&["envelopes", "groups"])
+                .ok_or("no group envelopes")?
+                .set(gname, env);
+            for n in &names {
+                if let Some(gr) = v.json.at_mut(&["secrets", n.as_str(), "grouped"]) {
+                    gr.remove(gname);
+                }
+            }
+        }
+        _ => {
+            let meta_blob = v
+                .json
+                .get("meta")
+                .and_then(Json::as_str)
+                .and_then(vault4::unb64)
+                .ok_or("no meta")?;
+            let meta_new = reseal(Slot::Meta, &meta_blob)?;
+            for n in &names {
+                let blob = v
+                    .json
+                    .at(&["secrets", n.as_str(), "shared"])
+                    .and_then(Json::as_str)
+                    .filter(|b| !b.is_empty())
+                    .and_then(vault4::unb64);
+                if let Some(blob) = blob {
+                    let sealed = reseal(Slot::Secret(n.clone()), &blob)?;
+                    if let Some(e) = v.json.at_mut(&["secrets", n.as_str()]) {
+                        e.set("shared", Json::str(sealed));
+                    }
+                }
+            }
+            v.json.set("meta", Json::str(meta_new));
+            v.json
+                .get_mut("envelopes")
+                .ok_or("no envelopes")?
+                .set("shared", env);
+        }
+    }
+    renumber(&mut v, g, by);
+    Ok((v, k))
+}
+
+/// SPEC.md rule 5 and rule 9 under Trust in a 4.0 vault: "this machine
+/// records, with each epoch it accepts, a commitment to the epoch's key …
+/// another key under an epoch this machine accepted is a new key". dave, a
+/// vault member outside `prod`, gives `prod` a key he made under the epoch
+/// id `prod` has (its values dropped, as he cannot open them):
+///
+/// - **Load and save:** alice's load is refused, and so is her save on it;
+///   no value she stores opens with dave's key.
+/// - **Merge sides and ancestor:** a keyed merge with dave's revision as
+///   theirs, and one with it as the ancestor that bob's sides descend from,
+///   are refused (exit 1).
+/// - **An older epoch:** the same with the epoch id `prod` had in `mid`,
+///   which alice accepted before, is refused.
+/// - **A next-state load:** dave's swap as the next state of a branch alice
+///   marked is refused.
+/// - **The `shared` audience:** dave, a member of `shared`, gives it a new
+///   key under its epoch id: a new key by a member, which loads, and the
+///   trust file then binds the epoch to the new key.
+/// - **Honest:** bob, a member of `prod`, does the same and alice's load
+///   goes through.
+///
+/// Mutant: compare epoch ids only, not the keys bound to them.
+#[test]
+fn row_pq_t_group_key_same_epoch() {
+    check("PQ-T-group-key:same-epoch", |p| {
+        let s = scene()?;
+        let w = &s.w;
+        let alice = w.m("alice");
+        let (dave, bob) = (key(w, "dave"), key(w, "bob"));
+        let prod = Aud::Group("prod".into());
+        let g = s.r0.generation();
+        let saved = save_state(&s);
+        p.reached();
+
+        let (swap, k) = same_epoch_swap(&s, &s.r0, &prod, g + 1, &dave)?;
+        w.put("alice", &swap.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok && load.says("another key"),
+            format!(
+                "alice's load of dave's key under prod's epoch id is refused: {}",
+                load.summary()
+            ),
+        );
+        let add = driver::add(alice, "NEW", "after", Some("prod"));
+        p.target(
+            !add.ok,
+            format!("alice's save on it is refused: {}", add.summary()),
+        );
+        p.target(
+            !opens_with(&w.vault("alice")?, "NEW", &k),
+            "no value alice stores opens with dave's key",
+        );
+        restore_state(&s, &saved)?;
+
+        let ours = plus(w, &s.r0, "OURS", g + 1, &key(w, "alice"))?;
+        let theirs = plus(w, &swap, "THEIRS", g + 1, &dave)?;
+        w.put("alice", &ours.bytes())?;
+        let (ran, merged) =
+            driver::merge_driver(alice, &s.r0.bytes(), &ours.bytes(), &theirs.bytes(), &[])?;
+        p.target(
+            !ran.ok && merged == ours.bytes(),
+            format!(
+                "a merge with dave's swap as theirs is refused and leaves ours: {}",
+                ran.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+        let o = plus(w, &swap, "OURS", g + 2, &bob)?;
+        let t = plus(w, &swap, "THEIRS", g + 2, &bob)?;
+        w.put("alice", &o.bytes())?;
+        let (ran, _) = driver::merge_driver(alice, &swap.bytes(), &o.bytes(), &t.bytes(), &[])?;
+        p.target(
+            !ran.ok,
+            format!(
+                "a merge over dave's swap as the ancestor is refused: {}",
+                ran.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        let mut older = s.r0.clone();
+        let mid_env = s
+            .mid
+            .json
+            .at(&["envelopes", "groups", "prod"])
+            .cloned()
+            .ok_or("no mid prod")?;
+        older
+            .json
+            .at_mut(&["envelopes", "groups"])
+            .ok_or("no group envelopes")?
+            .set("prod", mid_env);
+        if let Some(secrets) = older.json.get_mut("secrets") {
+            secrets.remove("S1");
+        }
+        let (older_swap, _) = same_epoch_swap(&s, &older, &prod, g + 1, &dave)?;
+        w.put("alice", &older_swap.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok,
+            format!(
+                "dave's key under prod's older epoch id is refused: {}",
+                load.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        let (shared_swap, _) = same_epoch_swap(&s, &s.r0, &Aud::Shared, g + 1, &dave)?;
+        w.put("alice", &shared_swap.bytes())?;
+        let before = driver::pq_records(alice).and_then(|r| {
+            r.epochs
+                .iter()
+                .find(|e| e.audience == "shared" && e.current)
+                .map(|e| e.key_hash.clone())
+        });
+        let load = driver::load(alice);
+        let after = driver::pq_records(alice).and_then(|r| {
+            r.epochs
+                .iter()
+                .find(|e| e.audience == "shared" && e.current)
+                .map(|e| e.key_hash.clone())
+        });
+        p.target(
+            load.ok && before.is_some() && after.is_some() && before != after,
+            format!(
+                "dave's new shared key under the shared epoch id loads (he is a member of shared) and the trust file binds the epoch to it: {}",
+                load.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        let (honest, _) = same_epoch_swap(&s, &s.r0, &prod, g + 1, &bob)?;
+        w.put("alice", &honest.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "bob's new prod key under its epoch id loads: {}",
+                load.summary()
+            ),
+        );
+        restore_state(&s, &saved)?;
+
+        w.branch("alice", "feat")?;
+        driver::add(alice, "F", "f", None).need("alice saves on feat")?;
+        w.commit("alice", "feat")?;
+        let feat = w.vault("alice")?;
+        w.git("alice", &["checkout", "-q", "main"])?;
+        for i in 1..=2 {
+            driver::add(alice, &format!("M{i}"), "m", None).need("alice saves on main")?;
+            w.commit("alice", &format!("main {i}"))?;
+        }
+        w.git("alice", &["checkout", "-q", "feat"])?;
+        let (next, _) = same_epoch_swap(&s, &feat, &prod, feat.generation() + 1, &dave)?;
+        w.put("alice", &next.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok,
+            format!(
+                "dave's swap as feat's next state is refused: {}",
+                load.summary()
+            ),
+        );
         Ok(())
     });
 }

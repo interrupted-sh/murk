@@ -273,7 +273,7 @@ fn pq_file() -> String {
 "pending_group_removals":[{{"group":"ops","key":"{g}","generation":13,"path":"/abs/.murk"}}],
 "generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
 "members_at_mark":{{"main":["{r}"]}},"groups_at_mark":{{"main":{{"prod":["{r}"]}}}},
-"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}"}}],
+"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true}}],
 "deleted_groups":{{"ops":["{r}"]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
 "readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
         h = "ab".repeat(32)

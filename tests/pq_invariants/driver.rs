@@ -921,6 +921,11 @@ pub struct EpochRecord {
     pub audience: String,
     pub epoch: String,
     pub members_hash: String,
+    /// The key commitment, empty when the recording machine did not open
+    /// the key.
+    pub key_hash: String,
+    /// Whether it is the audience's current epoch.
+    pub current: bool,
 }
 
 /// What the one 4.0 trust file `<hash>.pq.json` holds (SPEC.md, Encodings,
@@ -1007,6 +1012,8 @@ impl PqRecords {
                     audience: s(&e["audience"]),
                     epoch: s(&e["epoch"]),
                     members_hash: s(&e["members_sha256"]),
+                    key_hash: s(&e["key_sha256"]),
+                    current: e["current"].as_bool().unwrap_or(false),
                 })
                 .collect(),
             generation: v["generation"].as_u64().unwrap_or(0),

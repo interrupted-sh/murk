@@ -122,6 +122,13 @@ pub struct EpochRecord {
     pub epoch: String,
     /// 64 lowercase hex characters.
     pub members_sha256: String,
+    /// The commitment to the epoch's key (rule 5): 64 lowercase hex
+    /// characters, or empty when this machine could not open the key (it is
+    /// not in the audience).
+    pub key_sha256: String,
+    /// Whether this is the audience's current epoch: the one of the vault
+    /// this machine accepted last that holds the audience.
+    pub current: bool,
 }
 
 /// One place where this machine used the vault (rule 7, First use at a
@@ -816,6 +823,18 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         text(&e.audience, "epochs.audience")?;
         hex(&e.epoch, 32, "epochs.epoch")?;
         hex(&e.members_sha256, 64, "epochs.members_sha256")?;
+        if !e.key_sha256.is_empty() {
+            hex(&e.key_sha256, 64, "epochs.key_sha256")?;
+        }
+    }
+    for (i, e) in w.epochs.iter().enumerate() {
+        if e.current
+            && w.epochs[..i]
+                .iter()
+                .any(|x| x.current && x.audience == e.audience)
+        {
+            return Err(format!("epochs: two current epochs for {:?}", e.audience));
+        }
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
@@ -2941,6 +2960,8 @@ mod tests {
                         audience: "shared".into(),
                         epoch: "ab".repeat(16),
                         members_sha256: "cd".repeat(32),
+                        key_sha256: "ef".repeat(32),
+                        current: true,
                     });
                     t.record_removal(&fp(7), 3);
                     *keep.lock().unwrap() = Some((**t).clone());

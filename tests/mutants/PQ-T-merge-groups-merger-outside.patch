@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -898,7 +898,7 @@
+                         )
+                         .map_err(|e| {
+                             format!(
+-                                "{e}. The merge carries a group change that a member of the group made, but the merged vault is signed by you, and you are not a member of that group on this machine, so machines that record the group would refuse it. Ask a member of the group to make this merge; or, when this machine already records the branch that made the change, load that branch first, so the merge no longer changes the group here"
++                                "{e}"
+                             )
+                         })
+                     })

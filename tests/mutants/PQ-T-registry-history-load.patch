@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -842,8 +842,8 @@
+@@ -1568,8 +1568,8 @@
      let env = env_pairs()?;
      let known = match place {
          Place::NotARepo => true,
@@ -9,5 +9,5 @@
 +        Place::Branch(_) => true,
 +        Place::Detached => true,
      };
-     let epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
-     let fork = o.file.fork_fingerprint();
+     let epochs = epoch_records(
+         &o.file.body.envelopes,
