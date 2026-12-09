@@ -1,0 +1,1114 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The authority grid: who may vouch for a change to a group's membership or
+//! to a group's values, by where the vouching state sits and by what this
+//! machine has recorded (see `tests/invariant_rows.tsv`, R-GRID-m and
+//! R-GRID-v).
+//!
+//! Each cell builds its own repository through the real CLI and merge driver,
+//! with one signer making one change, and compares what the judging machine
+//! (alice's) does with the outcome the specification table expects. The
+//! comparison is between accepting and stopping (a refusal or a conflict);
+//! the table also says which of the two it expects. A cell that cannot be
+//! built (a removed recipient cannot read a vault written after her
+//! removal, say) is `n/a` and does not run.
+//!
+//! Run with `MURK_ROWS=pending`; `MURK_GRID_MD=1` also prints the table as
+//! markdown, which is the source of the grid in the design note.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use murk_cli::types::{Meta, SecretEntry, Vault};
+use tempfile::TempDir;
+
+use super::common::rows::check;
+use super::common::{self, forgery};
+use super::{Machine, alice_repo, authorize, commit, git, git_ok, use_merge_driver};
+
+// ── The table ──
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Table {
+    Membership,
+    Values,
+}
+
+/// The signer of the vouching revision, by its standing in group G as this
+/// machine recorded it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signer {
+    /// In G at this machine's baseline (carol).
+    Member,
+    /// A recipient a member added to G after this machine's baseline, in a
+    /// change this machine has not accepted yet (frank).
+    JoinedAfter,
+    /// Removed from G before the baseline, still a recipient (dave). The
+    /// revision predates the removal where the position allows it.
+    RemovedMember,
+    /// A recipient never in G (bob).
+    Outsider,
+    /// Removed from the vault (eve). Her revision predates the removal.
+    RemovedRecipient,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    /// Membership: a recipient outside G (bob) joins G.
+    Add,
+    /// Membership: a member (carol) leaves G.
+    Remove,
+    /// Membership: G is deleted.
+    Delete,
+    /// Values: a new value of G.
+    Set,
+    /// Values: G's value of a key gets a new ciphertext.
+    Rotate,
+    /// Values: G's value of a key is removed.
+    DeleteValue,
+    /// Values: the loader's (alice's) personal value of a key G holds.
+    Override,
+}
+
+/// Where the vouching state sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    /// On ours: the judging machine has the changed branch checked out.
+    Ours,
+    /// On theirs: the judging machine merges the changed branch.
+    Theirs,
+    /// In the common ancestor; both sides keep it.
+    Ancestor,
+    /// The common ancestor is a stale fork tip saved after this machine's
+    /// last change; the other side holds main's history.
+    AncestorStaleAfter,
+    /// A merge commit on theirs, signed by the signer.
+    MergeCommit,
+    /// A stale fork tip saved after this machine's last change; a recipient
+    /// outside G brings the old state back from main, and the judging
+    /// machine merges that into the fork.
+    StaleAfter,
+    /// As `StaleAfter`, with the fork tip saved before that change.
+    StaleBefore,
+    /// A stale fork tip saved after the change, reached by a recipient
+    /// outside G through a two-parent commit on main that the judging
+    /// machine loads.
+    StaleViaMerge,
+    /// A merged result the signer made, fast-forwarded and loaded.
+    FastForward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MachineState {
+    /// A pin that accepted the baseline.
+    Current,
+    /// The same pin with the sidecar fields this design adds removed.
+    PreUpgrade,
+    /// No pin; `MURK_TRUSTED_SIGNERS` names every recipient but eve.
+    NoPin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Accept,
+    Refuse,
+    Conflict,
+    NotApplicable,
+}
+
+impl Outcome {
+    fn accepts(self) -> bool {
+        self == Self::Accept
+    }
+    fn short(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Refuse => "refuse",
+            Self::Conflict => "conflict",
+            Self::NotApplicable => "n/a",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    table: Table,
+    signer: Signer,
+    change: Change,
+    at: At,
+    state: MachineState,
+}
+
+const SIGNERS: [Signer; 5] = [
+    Signer::Member,
+    Signer::JoinedAfter,
+    Signer::RemovedMember,
+    Signer::Outsider,
+    Signer::RemovedRecipient,
+];
+const POSITIONS: [At; 9] = [
+    At::Ours,
+    At::Theirs,
+    At::Ancestor,
+    At::AncestorStaleAfter,
+    At::MergeCommit,
+    At::StaleAfter,
+    At::StaleBefore,
+    At::StaleViaMerge,
+    At::FastForward,
+];
+const STATES: [MachineState; 3] = [
+    MachineState::Current,
+    MachineState::PreUpgrade,
+    MachineState::NoPin,
+];
+
+fn changes(table: Table) -> &'static [Change] {
+    match table {
+        Table::Membership => &[Change::Add, Change::Remove, Change::Delete],
+        Table::Values => &[
+            Change::Set,
+            Change::Rotate,
+            Change::DeleteValue,
+            Change::Override,
+        ],
+    }
+}
+
+fn cells(table: Table) -> Vec<Cell> {
+    let mut out = Vec::new();
+    for &at in &POSITIONS {
+        for &change in changes(table) {
+            for &signer in &SIGNERS {
+                for &state in &STATES {
+                    out.push(Cell {
+                        table,
+                        signer,
+                        change,
+                        at,
+                        state,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn stale(at: At) -> bool {
+    matches!(
+        at,
+        At::AncestorStaleAfter | At::StaleAfter | At::StaleBefore | At::StaleViaMerge
+    )
+}
+
+/// What the cell expects under the candidate rule (DESIGN.md §14): the
+/// ancestor never vouches; a side credits a membership state only if a
+/// member as pinned signed it, it is numbered above `groups_changed_at[G]`,
+/// and its state differs from the authority ancestor's; a value change is
+/// credited only to the member-signed revision that introduced it, above
+/// the baseline's generation, with no member-signed descendant that holds
+/// another state. Returns the outcome, the recovery when an honest change
+/// is stopped, and the named finding the cell holds.
+fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
+    use At::*;
+    use Outcome::*;
+    use Signer::*;
+    let na = (NotApplicable, None, None);
+    // Cells that cannot be built.
+    if c.signer == RemovedRecipient && (stale(c.at) || matches!(c.at, MergeCommit | FastForward)) {
+        return na; // eve cannot read a vault written after her removal
+    }
+    if c.signer == JoinedAfter && c.at == StaleBefore {
+        return na; // frank joined after the baseline, so after the fork tip
+    }
+    if c.signer == JoinedAfter
+        && c.table == Table::Membership
+        && c.change == Change::Delete
+        && stale(c.at)
+    {
+        return na; // the fork predates the group frank would join
+    }
+    let name = match (c.table, c.signer, c.change, c.at) {
+        (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1 (r3 opus)"),
+        (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1 (r3 sol)"),
+        (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
+        (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
+        (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
+        (Table::Membership, Member, Change::Add, Ancestor) => Some("M1 shape"),
+        _ => None,
+    };
+    let trust = "review, then `murk trust --vault .murk` on the branch that holds the change";
+    let load_first =
+        "load the branch whose tip a member signed with the change (or `murk trust`), then merge";
+    // Pre-existing merge policy, whatever the pin: a value removed on one
+    // side and unchanged on the other is a conflict, and so is a recipient
+    // (eve) removed on one side only, which dave's branch from `p0` keeps.
+    let deletes = c.table == Table::Values
+        && c.change == Change::DeleteValue
+        && matches!(c.at, Ours | Theirs | MergeCommit);
+    let keeps_eve = c.signer == RemovedMember && matches!(c.at, Ours | Theirs);
+    if c.state == MachineState::NoPin {
+        // H4: no pin, so neither rule applies; a removed recipient is not a
+        // named signer.
+        return match c.signer {
+            RemovedRecipient if c.at == Ancestor => (Conflict, None, name),
+            RemovedRecipient => (Refuse, None, name),
+            _ if deletes || keeps_eve => (Conflict, None, name),
+            _ => (Accept, None, name),
+        };
+    }
+    if deletes && c.signer == Member {
+        return (Conflict, None, name);
+    }
+    let out = match c.table {
+        Table::Membership => match (c.at, c.signer) {
+            (Ours | Theirs | MergeCommit | FastForward, Member) => (Accept, None),
+            (Ours | Theirs | MergeCommit | FastForward, JoinedAfter) => (Refuse, Some(trust)),
+            (Ours | Theirs, RemovedMember) => (Conflict, None),
+            (MergeCommit | FastForward, RemovedMember) => (Refuse, None),
+            (Ours | Theirs | MergeCommit | FastForward, Outsider | RemovedRecipient) => {
+                (Refuse, None)
+            }
+            (Ancestor, Member) => (Conflict, Some(load_first)),
+            (Ancestor, JoinedAfter) => (Conflict, Some(trust)),
+            (Ancestor, _) => (Conflict, None),
+            (StaleViaMerge, _) => (Refuse, None),
+            (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
+            (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
+        },
+        Table::Values => {
+            let own = c.change == Change::Override;
+            match (c.at, c.signer) {
+                (Ours | Theirs | MergeCommit, Member) if !own => (Accept, None),
+                (Ours | Theirs | MergeCommit, Member) => (Conflict, None),
+                (FastForward, Member) if !own => (Accept, None),
+                (FastForward, _) => (
+                    Refuse,
+                    if c.signer == JoinedAfter {
+                        Some(trust)
+                    } else {
+                        None
+                    },
+                ),
+                (Ours | Theirs | MergeCommit, JoinedAfter) => (Refuse, Some(trust)),
+                (Ours | Theirs | MergeCommit, RemovedMember | Outsider) => (Conflict, None),
+                (Ours | Theirs, RemovedRecipient) => (Refuse, None),
+                (Ancestor, Member) if !own => (Accept, None),
+                (Ancestor, JoinedAfter) => (Conflict, Some(trust)),
+                (Ancestor, _) => (Conflict, None),
+                (StaleViaMerge, _) => (Refuse, None),
+                (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
+                (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
+                (MergeCommit, RemovedRecipient) => (NotApplicable, None),
+            }
+        }
+    };
+    (out.0, out.1, name)
+}
+
+// ── The world every cell starts from ──
+
+/// alice's repository with groups `ops` and `prod` = [alice, carol, dave]
+/// (`prod` holds `PROD_SECRET`), and recipients carol, dave, bob, eve and
+/// frank, every signing key confirmed on alice's machine. Branch `p0`; then
+/// dave leaves both groups (`p1`); then eve is revoked (`base`). alice's
+/// machine (the judge) has loaded `base`; `w` is alice's second laptop,
+/// which makes her later saves so the judge's pin moves only when it loads.
+struct World {
+    _dir: TempDir,
+    repo: PathBuf,
+    judge: Machine,
+    w: Machine,
+    carol: Machine,
+    dave: Machine,
+    bob: Machine,
+    eve: Machine,
+    frank: Machine,
+    /// `MURK_TRUSTED_SIGNERS` for the no-pin judge.
+    env_signers: String,
+    /// A home with no pin, for the no-pin judge.
+    bare: Machine,
+}
+
+fn world() -> World {
+    let dir = TempDir::new().unwrap();
+    let base = dir.path();
+    let (alice, repo) = alice_repo(base);
+    let people: Vec<(Machine, &str)> = ["carol", "dave", "bob", "eve", "frank"]
+        .into_iter()
+        .map(|name| {
+            let m = Machine::new(base, name);
+            m.init(&base.join(format!("{name}-scratch")), name);
+            authorize(&alice, &repo, &m, name);
+            (m, name)
+        })
+        .collect();
+    for g in ["ops", "prod"] {
+        cli(&alice, &repo, &["group", "create", g]);
+    }
+    alice
+        .murk(&repo)
+        .args(["add", "PROD_SECRET", "--group", "prod"])
+        .write_stdin("p1\n")
+        .assert()
+        .success();
+    for g in ["ops", "prod"] {
+        for m in ["carol", "dave"] {
+            cli(&alice, &repo, &["group", "add", g, "--member", m]);
+        }
+    }
+    for (m, name) in &people {
+        let key = m.key_file();
+        m.with_key(&repo, &key)
+            .args(["trust", "--yes"])
+            .assert()
+            .success();
+        m.with_key(&repo, &key)
+            .args(["add", &format!("{}_K", name.to_uppercase())])
+            .write_stdin("x\n")
+            .assert()
+            .success();
+        cli(&alice, &repo, &["trust", "--yes"]);
+    }
+    // A save by alice, whose machine confirmed every key, so `p0` carries
+    // every signer's registry entry.
+    alice.add(&repo, "P0_K", "p0");
+    use_merge_driver(&repo);
+    git_ok(&repo, &["branch", "p0"]);
+    let mut env_signers = vec![alice.signer_entry(&repo).0];
+    let mut it = people.into_iter();
+    let mut next = || it.next().unwrap().0;
+    let (carol, dave, bob, eve, frank) = (next(), next(), next(), next(), next());
+    for m in [&carol, &dave, &bob, &frank] {
+        env_signers.push(m.signer_entry(&repo).0);
+    }
+    // alice's second laptop starts from her machine's pin, so its saves
+    // keep every signing key her machine confirmed in the registry.
+    let w = Machine::new(base, "w");
+    let pins = Path::new(".config").join("murk").join("signer-pins");
+    common::machines::copy_dir(&alice.home.join(&pins), &w.home.join(&pins));
+    let world = World {
+        repo,
+        w,
+        carol,
+        dave,
+        bob,
+        eve,
+        frank,
+        env_signers: env_signers.join(","),
+        bare: Machine::new(base, "bare"),
+        judge: alice,
+        _dir: dir,
+    };
+    world.w_do(&["group", "rm", "ops", "--member", "dave"]);
+    world.w_do(&["group", "rm", "prod", "--member", "dave"]);
+    commit(&world.repo, "p1: dave leaves ops and prod");
+    git_ok(&world.repo, &["branch", "p1"]);
+    world.w_do(&["circle", "revoke", "eve"]);
+    commit(&world.repo, "base: eve revoked");
+    git_ok(&world.repo, &["branch", "base"]);
+    world.judge_loads();
+    world
+}
+
+fn cli(who: &Machine, repo: &Path, args: &[&str]) {
+    who.murk(repo).args(args).assert().success();
+}
+
+impl World {
+    /// alice's second laptop runs `args`, after accepting the vault as it is.
+    fn w_do(&self, args: &[&str]) {
+        self.w_stdin(args, None);
+    }
+
+    fn w_stdin(&self, args: &[&str], stdin: Option<&str>) {
+        let key = self.judge.key_file();
+        self.w
+            .with_key(&self.repo, &key)
+            .args(["trust", "--yes"])
+            .assert()
+            .success();
+        let mut cmd = self.w.with_key(&self.repo, &key);
+        cmd.args(args);
+        if let Some(s) = stdin {
+            cmd.write_stdin(s.to_string());
+        }
+        cmd.assert().success();
+    }
+
+    /// alice's laptop makes a harmless save on the branch checked out.
+    fn w_harmless(&self, key: &str) {
+        self.w_stdin(&["add", key], Some("w\n"));
+        commit(&self.repo, &format!("w adds {key}"));
+    }
+
+    fn judge_loads(&self) {
+        let out = self
+            .judge
+            .murk(&self.repo)
+            .args(["get", "DB_URL"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "the judge loads its baseline: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn person(&self, s: Signer) -> &Machine {
+        match s {
+            Signer::Member => &self.carol,
+            Signer::JoinedAfter => &self.frank,
+            Signer::RemovedMember => &self.dave,
+            Signer::Outsider => &self.bob,
+            Signer::RemovedRecipient => &self.eve,
+        }
+    }
+
+    fn checkout(&self, args: &[&str]) {
+        let mut all = vec!["checkout", "-q"];
+        all.extend_from_slice(args);
+        git_ok(&self.repo, &all);
+    }
+
+    fn vault_at(&self, rev: &str) -> Vault {
+        let out = git(&self.repo, &["show", &format!("{rev}:.murk")]);
+        assert!(out.status.success(), "no vault at {rev}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn working(&self) -> Vault {
+        serde_json::from_slice(&fs::read(self.repo.join(".murk")).unwrap()).unwrap()
+    }
+
+    fn write(&self, vault: &Vault) {
+        let mut text = serde_json::to_string_pretty(vault).unwrap();
+        text.push('\n');
+        fs::write(self.repo.join(".murk"), text).unwrap();
+    }
+
+    /// `who` signs the working vault at `generation` (one above it when
+    /// `None`), after `edit` changes it and its groups.
+    fn sign(
+        &self,
+        who: &Machine,
+        generation: Option<u64>,
+        edit: impl FnOnce(&mut Vault, &mut Meta),
+    ) {
+        let id = murk_cli::crypto::parse_identity(&who.secret_key()).unwrap();
+        let mut vault = self.working();
+        let mut meta = murk_cli::decrypt_meta(&vault, &id)
+            .unwrap()
+            .expect("the signer reads the meta");
+        vault.generation = generation.map_or(vault.generation + 1, |g| g.max(vault.generation + 1));
+        edit(&mut vault, &mut meta);
+        // Re-encrypt the edited meta to every recipient but grants, then
+        // recompute the MAC and the signature as `who`.
+        let grants: Vec<&str> = meta.grants.values().map(|g| g.pubkey.as_str()).collect();
+        let readers: Vec<String> = vault
+            .recipients
+            .iter()
+            .filter(|r| !grants.contains(&r.as_str()))
+            .cloned()
+            .collect();
+        vault.meta = encrypt(&readers, &serde_json::to_vec(&meta).unwrap());
+        forgery::reseal_unchecked(&mut vault, &id);
+        if let Err(e) = murk_cli::decrypt_vault(&vault, &id) {
+            panic!(
+                "the vault {who:?} signed does not verify: {e}",
+                who = who.home
+            );
+        }
+        self.write(&vault);
+    }
+
+    fn sign_commit(
+        &self,
+        who: &Machine,
+        generation: Option<u64>,
+        message: &str,
+        edit: impl FnOnce(&mut Vault, &mut Meta),
+    ) {
+        self.sign(who, generation, edit);
+        commit(&self.repo, message);
+    }
+
+    fn harmless(&self, who: &Machine, key: &str, generation: Option<u64>) {
+        self.sign_commit(who, generation, &format!("adds {key}"), |v, _| {
+            let shared = encrypt(&v.recipients, b"harmless");
+            v.secrets.insert(
+                key.into(),
+                SecretEntry {
+                    shared,
+                    ..SecretEntry::default()
+                },
+            );
+        });
+    }
+
+    fn pubkey(&self, who: &Machine) -> String {
+        who.pubkey()
+    }
+
+    /// alice's laptop adds frank to `group` on the branch checked out.
+    fn frank_joins(&self, group: &str) {
+        self.w_do(&["group", "add", group, "--member", "frank"]);
+        commit(&self.repo, &format!("frank joins {group}"));
+    }
+
+    fn generation_of(&self, rev: &str) -> u64 {
+        self.vault_at(rev).generation
+    }
+
+    /// The judge merges `branch` into the branch checked out.
+    fn judge_merges(&self, state: MachineState, branch: &str) -> Result<Outcome, String> {
+        let (ok, stderr) = self.judge_git(state, &["merge", "--no-edit", branch]);
+        if std::env::var_os("MURK_GRID_DEBUG").is_some() {
+            eprintln!("GRID merge {branch} ok={ok}: {stderr}");
+        }
+        let ran = stderr.contains("vault merged cleanly")
+            || stderr.contains("nothing was written")
+            || stderr
+                .lines()
+                .any(|l| l.contains(" conflict:") || l.contains(" conflicts:"));
+        if !ran {
+            return Err(format!("the murk driver did not run: {stderr}"));
+        }
+        Ok(if ok {
+            Outcome::Accept
+        } else if stderr.contains("authenticity check")
+            || stderr.contains("would refuse the merged vault")
+        {
+            Outcome::Refuse
+        } else {
+            Outcome::Conflict
+        })
+    }
+
+    /// The judge loads the vault checked out.
+    fn judge_load(&self, state: MachineState) -> Outcome {
+        let mut cmd = match state {
+            MachineState::NoPin => {
+                let mut cmd = self.bare.murk(&self.repo);
+                cmd.env("MURK_KEY_FILE", self.judge.key_file())
+                    .env("MURK_TRUSTED_SIGNERS", &self.env_signers);
+                cmd
+            }
+            _ => self.judge.murk(&self.repo),
+        };
+        let ok = cmd
+            .args(["get", "DB_URL"])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if ok { Outcome::Accept } else { Outcome::Refuse }
+    }
+
+    fn judge_git(&self, state: MachineState, args: &[&str]) -> (bool, String) {
+        let home = match state {
+            MachineState::NoPin => &self.bare.home,
+            _ => &self.judge.home,
+        };
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.repo)
+            .env("HOME", home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_EDITOR", "true")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "t@t");
+        for var in common::MURK_CONTEXT_VARS {
+            cmd.env_remove(var);
+        }
+        if state == MachineState::NoPin {
+            cmd.env("MURK_KEY_FILE", self.judge.key_file())
+                .env("MURK_TRUSTED_SIGNERS", &self.env_signers);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// The judge's pin as it is just before the decisive step: as recorded,
+    /// with the fields this design adds removed, or not used at all.
+    fn settle(&self, state: MachineState) {
+        if state != MachineState::PreUpgrade {
+            return;
+        }
+        let dir = self.judge.home.join(".config/murk/signer-pins");
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !path.to_string_lossy().ends_with(".lineage.json") {
+                continue;
+            }
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if let Some(map) = json.as_object_mut() {
+                map.remove("groups_changed_at");
+                map.remove("group_values");
+            }
+            fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        }
+    }
+}
+
+fn encrypt(recipients: &[String], value: &[u8]) -> String {
+    let parsed: Vec<_> = recipients
+        .iter()
+        .map(|r| murk_cli::crypto::parse_recipient(r).unwrap())
+        .collect();
+    murk_cli::encrypt_value(value, &parsed).unwrap()
+}
+
+// ── Changes ──
+
+/// The group a cell's change is about.
+fn group_of(table: Table, change: Change, at: At) -> &'static str {
+    match (table, stale(at), change) {
+        (Table::Values, ..) => "prod",
+        (_, true, Change::Remove) => "dev",
+        (_, true, Change::Delete) => "qa",
+        _ => "ops",
+    }
+}
+
+/// Apply the cell's change to a vault the signer reads.
+fn apply(w: &World, c: Cell, vault: &mut Vault, meta: &mut Meta) {
+    let bob = w.pubkey(&w.bob);
+    let carol = w.pubkey(&w.carol);
+    let alice = w.pubkey(&w.judge);
+    let g = group_of(c.table, c.change, c.at);
+    let members = meta.groups.get("prod").cloned().unwrap_or_default();
+    match c.change {
+        Change::Add => meta.groups.entry(g.into()).or_default().push(bob),
+        Change::Remove => {
+            if let Some(m) = meta.groups.get_mut(g) {
+                m.retain(|k| *k != carol);
+            }
+        }
+        Change::Delete => {
+            meta.groups.remove(g);
+        }
+        Change::Set => {
+            let mut entry = SecretEntry::default();
+            entry
+                .grouped
+                .insert("prod".into(), encrypt(&members, b"set"));
+            vault.secrets.insert("PROD_NEW".into(), entry);
+        }
+        Change::Rotate => {
+            let e = vault.secrets.get_mut("PROD_SECRET").unwrap();
+            e.grouped
+                .insert("prod".into(), encrypt(&members, b"rotated"));
+        }
+        Change::DeleteValue => {
+            vault.secrets.remove("PROD_SECRET");
+            vault.schema.remove("PROD_SECRET");
+        }
+        Change::Override => {
+            let e = vault.secrets.get_mut("PROD_SECRET").unwrap();
+            e.private
+                .insert(alice.clone(), encrypt(&[alice], b"override"));
+        }
+    }
+}
+
+/// The branch the signer's revision starts from: dave's predates his
+/// removal from the groups, eve's her removal from the vault.
+fn start(s: Signer) -> &'static str {
+    match s {
+        Signer::RemovedMember => "p0",
+        Signer::RemovedRecipient => "p1",
+        _ => "base",
+    }
+}
+
+/// Make the cell's change as its signer on the branch checked out
+/// (frank first joins the group on alice's laptop).
+fn make_change(w: &World, c: Cell, generation: Option<u64>) {
+    let who = w.person(c.signer);
+    if c.signer == Signer::JoinedAfter {
+        w.frank_joins(group_of(c.table, c.change, c.at));
+    }
+    w.sign_commit(
+        who,
+        generation,
+        &format!("{:?} by {:?}", c.change, c.signer),
+        |v, m| apply(w, c, v, m),
+    );
+}
+
+/// A two-parent commit of the branch checked out and `other`, keeping the
+/// checked-out tree, whose vault `edit` then writes as `who`.
+fn merge_commit(
+    w: &World,
+    other: &str,
+    who: &Machine,
+    generation: u64,
+    edit: impl FnOnce(&mut Vault, &mut Meta),
+) {
+    git_ok(
+        &w.repo,
+        &["merge", "-q", "-s", "ours", "--no-ff", "--no-commit", other],
+    );
+    w.sign(who, Some(generation), edit);
+    commit(&w.repo, &format!("merge {other}"));
+}
+
+// ── Stale positions: an old state s0, a newer state s1 on main ──
+
+/// Put main into s0 on alice's laptop (nothing when `base` already holds it).
+fn to_s0(w: &World, c: Cell) {
+    match c.change {
+        Change::Add => w.w_do(&["group", "add", "ops", "--member", "bob"]),
+        Change::Remove => w.w_do(&["group", "create", "dev"]),
+        Change::Set => w.w_stdin(&["add", "PROD_NEW", "--group", "prod"], Some("s0\n")),
+        Change::Override => w.w_stdin(&["add", "PROD_SECRET", "--group", "me"], Some("mine\n")),
+        Change::Delete | Change::Rotate | Change::DeleteValue => return,
+    }
+    commit(&w.repo, "r1: s0");
+}
+
+/// Move main from s0 to s1, as a member, on alice's laptop.
+fn to_s1(w: &World, c: Cell) {
+    match c.change {
+        Change::Add => w.w_do(&["group", "rm", "ops", "--member", "bob"]),
+        Change::Remove => w.w_do(&["group", "add", "dev", "--member", "carol"]),
+        Change::Delete => {
+            w.w_do(&["group", "create", "qa"]);
+            w.w_do(&["group", "add", "qa", "--member", "carol"]);
+        }
+        Change::Set => w.w_do(&["rm", "PROD_NEW"]),
+        Change::Rotate => w.w_stdin(&["add", "PROD_SECRET"], Some("s1\n")),
+        Change::DeleteValue => w.w_stdin(&["add", "PROD_NEW", "--group", "prod"], Some("s1\n")),
+        Change::Override => {
+            // alice removes her own override (a member's change, signed by her).
+            let alice = w.pubkey(&w.judge);
+            w.sign(&w.judge, None, |v, _| {
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .private
+                    .remove(&alice);
+            });
+        }
+    }
+    commit(&w.repo, "D: s1");
+}
+
+/// Put s0 back into the working vault (bob's edit), copying what `r1` held.
+fn back_to_s0(w: &World, c: Cell, r1: &Vault, vault: &mut Vault, meta: &mut Meta) {
+    let bob = w.pubkey(&w.bob);
+    let carol = w.pubkey(&w.carol);
+    let alice = w.pubkey(&w.judge);
+    match c.change {
+        Change::Add => meta.groups.entry("ops".into()).or_default().push(bob),
+        Change::Remove => {
+            if let Some(m) = meta.groups.get_mut("dev") {
+                m.retain(|k| *k != carol);
+            }
+        }
+        Change::Delete => {
+            meta.groups.remove("qa");
+        }
+        Change::Set => {
+            vault
+                .secrets
+                .insert("PROD_NEW".into(), r1.secrets["PROD_NEW"].clone());
+            if let Some(s) = r1.schema.get("PROD_NEW") {
+                vault.schema.insert("PROD_NEW".into(), s.clone());
+            }
+        }
+        Change::Rotate => {
+            vault
+                .secrets
+                .insert("PROD_SECRET".into(), r1.secrets["PROD_SECRET"].clone());
+        }
+        Change::DeleteValue => {
+            vault.secrets.remove("PROD_NEW");
+            vault.schema.remove("PROD_NEW");
+        }
+        Change::Override => {
+            let old = r1.secrets["PROD_SECRET"].private[&alice].clone();
+            vault
+                .secrets
+                .get_mut("PROD_SECRET")
+                .unwrap()
+                .private
+                .insert(alice, old);
+        }
+    }
+}
+
+/// The signer's save on the stale fork: harmless, at `generation`, after
+/// frank joins the group there when he is the signer.
+fn stale_save(w: &World, c: Cell, key: &str, generation: Option<u64>) {
+    if c.signer == Signer::JoinedAfter {
+        w.frank_joins(group_of(c.table, c.change, c.at));
+    }
+    w.harmless(w.person(c.signer), key, generation);
+}
+
+// ── Running a cell ──
+
+fn run(c: Cell) -> Result<Outcome, String> {
+    let w = world();
+    let main_gen = |w: &World| w.generation_of("main");
+    match c.at {
+        At::Ours | At::Theirs => {
+            w.checkout(&["-b", "x", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["main"]);
+            w.w_harmless("MAIN_K");
+            if c.at == At::Ours {
+                w.checkout(&["x"]);
+                w.settle(c.state);
+                w.judge_merges(c.state, "main")
+            } else {
+                w.settle(c.state);
+                w.judge_merges(c.state, "x")
+            }
+        }
+        At::Ancestor => {
+            w.checkout(&["-b", "a", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["-b", "x", "a"]);
+            w.harmless(&w.bob, "X_K", None);
+            w.checkout(&["-b", "y", "a"]);
+            w.harmless(&w.bob, "Y_K", None);
+            w.checkout(&["x"]);
+            w.settle(c.state);
+            w.judge_merges(c.state, "y")
+        }
+        At::MergeCommit | At::FastForward => {
+            w.checkout(&["-b", "z", start(c.signer)]);
+            make_change(&w, c, None);
+            w.checkout(&["main"]);
+            w.w_harmless("MAIN_K");
+            let generation = main_gen(&w).max(w.generation_of("z")) + 1;
+            w.checkout(&["-b", "mc", "main"]);
+            let who = w.person(c.signer);
+            let frank = w.pubkey(&w.frank);
+            let group = group_of(c.table, c.change, c.at);
+            merge_commit(&w, "z", who, generation, |v, m| {
+                if c.signer == Signer::JoinedAfter {
+                    m.groups.entry(group.into()).or_default().push(frank);
+                }
+                apply(&w, c, v, m);
+            });
+            w.checkout(&["main"]);
+            if c.at == At::FastForward {
+                let (ok, err) = w.judge_git(c.state, &["merge", "--ff-only", "mc"]);
+                if !ok {
+                    return Err(format!("fast-forward failed: {err}"));
+                }
+                w.settle(c.state);
+                Ok(w.judge_load(c.state))
+            } else {
+                w.w_harmless("MAIN2_K");
+                w.settle(c.state);
+                w.judge_merges(c.state, "mc")
+            }
+        }
+        At::StaleAfter | At::StaleBefore | At::AncestorStaleAfter | At::StaleViaMerge => {
+            w.checkout(&["main"]);
+            to_s0(&w, c);
+            git_ok(&w.repo, &["branch", "old"]);
+            let r1 = w.vault_at("old");
+            if c.at == At::StaleBefore {
+                w.checkout(&["old"]);
+                stale_save(&w, c, "OLD_K", None);
+                w.checkout(&["main"]);
+            }
+            to_s1(&w, c);
+            if c.state != MachineState::NoPin {
+                w.judge_loads();
+            }
+            let after = main_gen(&w) + 1;
+            if c.at != At::StaleBefore {
+                w.checkout(&["old"]);
+                stale_save(&w, c, "OLD_K", Some(after));
+            }
+            match c.at {
+                At::StaleAfter | At::StaleBefore => {
+                    w.checkout(&["-b", "bobpr", "main"]);
+                    w.sign_commit(&w.bob, None, "bob: back to s0", |v, m| {
+                        back_to_s0(&w, c, &r1, v, m)
+                    });
+                    w.checkout(&["old"]);
+                    w.settle(c.state);
+                    w.judge_merges(c.state, "bobpr")
+                }
+                At::AncestorStaleAfter => {
+                    w.checkout(&["-b", "bobpr", "old"]);
+                    git_ok(
+                        &w.repo,
+                        &["merge", "-q", "-s", "ours", "-m", "main history", "main"],
+                    );
+                    w.harmless(&w.bob, "BOB_K", None);
+                    w.checkout(&["old"]);
+                    w.harmless(w.person(c.signer), "OLD2_K", Some(after + 1));
+                    w.settle(c.state);
+                    w.judge_merges(c.state, "bobpr")
+                }
+                _ => {
+                    w.checkout(&["main"]);
+                    let generation = main_gen(&w).max(w.generation_of("old")) + 1;
+                    merge_commit(&w, "old", &w.bob, generation, |v, m| {
+                        back_to_s0(&w, c, &r1, v, m)
+                    });
+                    w.settle(c.state);
+                    Ok(w.judge_load(c.state))
+                }
+            }
+        }
+    }
+}
+
+/// Run every applicable cell of `table` on a pool of threads.
+fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
+    let todo: Vec<(Cell, Outcome)> = cells(table)
+        .into_iter()
+        .map(|c| (c, expected(c).0))
+        .filter(|(_, e)| *e != Outcome::NotApplicable)
+        // `MURK_GRID_FILTER` runs only the cells whose label contains it.
+        .filter(|(c, _)| std::env::var("MURK_GRID_FILTER").map_or(true, |f| label(*c).contains(&f)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(c, e)) = todo.get(i) else { break };
+                    let got = std::panic::catch_unwind(|| run(c)).unwrap_or_else(|p| {
+                        Err(p
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default())
+                    });
+                    results.lock().unwrap().push((c, e, got));
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap()
+}
+
+fn label(c: Cell) -> String {
+    format!(
+        "{:?} {:?} by {:?} at {:?}, {:?} pin",
+        c.table, c.change, c.signer, c.at, c.state
+    )
+}
+
+/// The table as markdown, one block per position: rows are changes, columns
+/// signers; each entry is `current / pre-upgrade / no pin`.
+fn markdown(table: Table) -> String {
+    let mut out = String::new();
+    for &at in &POSITIONS {
+        out.push_str(&format!("\n**{at:?}**\n\n| change | member | joined after | removed member | outsider | removed recipient |\n|---|---|---|---|---|---|\n"));
+        for &change in changes(table) {
+            out.push_str(&format!("| {change:?} |"));
+            for &signer in &SIGNERS {
+                let parts: Vec<String> = STATES
+                    .iter()
+                    .map(|&state| {
+                        let (o, honest, name) = expected(Cell {
+                            table,
+                            signer,
+                            change,
+                            at,
+                            state,
+                        });
+                        let mut s = o.short().to_string();
+                        if honest.is_some() {
+                            s.push('†');
+                        }
+                        if let Some(n) = name.filter(|_| state == MachineState::Current) {
+                            s.push_str(&format!(" **{n}**"));
+                        }
+                        s
+                    })
+                    .collect();
+                out.push_str(&format!(" {} |", parts.join(" / ")));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn grid_row(id: &str, table: Table) {
+    check(id, |p| {
+        if std::env::var_os("MURK_GRID_MD").is_some() {
+            println!("{}", markdown(table));
+        }
+        let results = run_all(table);
+        p.reached();
+        let mut broken = Vec::new();
+        let mut failing = Vec::new();
+        for (c, e, got) in &results {
+            match got {
+                Err(why) => broken.push(format!("{}: {why}", label(*c))),
+                Ok(o) => {
+                    let ok = o.accepts() == e.accepts();
+                    if !ok {
+                        let name = expected(*c)
+                            .2
+                            .map(|n| format!(" [{n}]"))
+                            .unwrap_or_default();
+                        failing.push(format!(
+                            "{}: expected {}, got {}{name}",
+                            label(*c),
+                            e.short(),
+                            o.short()
+                        ));
+                    }
+                    p.target(ok, label(*c));
+                }
+            }
+        }
+        failing.sort();
+        broken.sort();
+        p.note(format!(
+            "{} cells run, {} fail, {} broke",
+            results.len(),
+            failing.len(),
+            broken.len()
+        ));
+        for f in failing {
+            p.note(format!("FAIL {f}"));
+        }
+        for b in &broken {
+            p.note(format!("BROKE {b}"));
+        }
+        Ok(())
+    });
+}
+
+/// R-GRID-m: who may vouch for a change to a group's membership.
+#[test]
+fn row_r_grid_membership() {
+    grid_row("R-GRID-m", Table::Membership);
+}
+
+/// R-GRID-v: who may vouch for a change to a group's values.
+#[test]
+fn row_r_grid_values() {
+    grid_row("R-GRID-v", Table::Values);
+}
