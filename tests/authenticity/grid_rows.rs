@@ -242,8 +242,9 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
         _ => None,
     };
     let trust = "review, then `murk trust --vault .murk` on the branch that holds the change";
-    let load_first =
-        "load the branch whose tip a member signed with the change (or `murk trust`), then merge";
+    let load_first = "if this machine accepted the branch that holds the change before and its \
+                      vault is above that branch's mark, load it, then merge; otherwise review and \
+                      run `murk trust --vault .murk` on that branch";
     // Pre-existing merge policy, whatever the pin: a value removed on one
     // side and unchanged on the other is a conflict, and so is a recipient
     // (eve) removed on one side only, which dave's branch from `p0` keeps.
