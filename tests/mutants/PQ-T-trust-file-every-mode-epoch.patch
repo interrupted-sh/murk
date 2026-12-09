@@ -13,9 +13,9 @@
 +        })
 +        .and_then(|()| check_groups(r, &meta.groups, &h, path))
      {
-         return at_new_place(path, me, &info, records.as_ref(), refusal);
+         return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
      }
-@@ -989,7 +993,7 @@
+@@ -1003,7 +1007,7 @@
                      path,
                  )
                  .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))

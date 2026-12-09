@@ -1,20 +1,21 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -151,7 +151,8 @@
-     // A new place: the lineage check, and the place decision before the
-     // review when it fails (rule 7).
-     let info = places::assess(path, &bytes, &v, records.as_ref());
+@@ -155,7 +155,8 @@
+     // only the place decision gives it (rule 7: every `murk trust` there
+     // that would change the records needs it).
+     let mut decided: Option<places::Cleared> = None;
 -    if info.read_only()
 +    if false
 +        && info.read_only()
          && let Some(r) = &records
      {
-         places::decide(
-@@ -307,6 +308,7 @@
-     if info.is_new()
-         && !info.read_only()
-         && !already
-+        && false
-         && let Some(r) = &records
-     {
-         places::decide(
+         decided = Some(places::decide(
+@@ -324,7 +325,7 @@
+             ],
+         )
+     };
+-    if decided.is_none() && info.is_new() && (!already || !readd.is_empty()) {
++    if false && decided.is_none() && info.is_new() && (!already || !readd.is_empty()) {
+         decided = Some(ask(if already {
+             "`--re-add` changes its records"
+         } else {

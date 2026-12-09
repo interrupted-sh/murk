@@ -17,9 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::common::machines::Machine;
-use crate::common::rows::check;
-#[cfg(not(unix))]
-use crate::common::rows::not_applicable;
+use crate::common::rows::{check, not_applicable};
 use crate::driver::{self, Ran, StopAt};
 use crate::forge::Build;
 use crate::terminal;
@@ -229,7 +227,14 @@ fn plant(m: &Machine, id: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Re
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let mut v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     edit(&mut v);
-    for list in ["removed", "pairs", "trusted", "ever_trusted", "grants"] {
+    for list in [
+        "removed",
+        "pending_removals",
+        "pairs",
+        "trusted",
+        "ever_trusted",
+        "grants",
+    ] {
         if let Some(a) = v[list].as_array_mut() {
             a.sort_by_key(|e| {
                 e.get("key")
@@ -641,6 +646,13 @@ fn row_pq_t_places_cross_clone_re_add() {
 /// Mutant: leave the vault id lock out of the lock set.
 #[test]
 fn row_pq_t_places_concurrent() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-places:concurrent",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
     check("PQ-T-places:concurrent", |p| {
         let (mut w, _) = team3()?;
         let b = w.clone_on("alice", "alice-b")?;
@@ -1042,6 +1054,10 @@ fn row_pq_t_places_from_copy() {
 #[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-places:from-copy", "needs test-hooks (the stop hook)");
+        return;
+    }
     check("PQ-T-places:from-copy", |p| {
         let (mut w, _) = team3()?;
         let sep = separate_vault(&w, "alice", 5, "alice", None)?;
@@ -1271,6 +1287,28 @@ fn row_pq_t_places_from_copy_removed() {
             Vault4::parse(&b.vault())?.recipient_fps().contains(&c),
             "the new vault lists carol",
         );
+        // A removal still pending (a save stopped before it completed it)
+        // counts as committed.
+        let carol_listing = Vault4::parse(&listing)?;
+        plant(&a, &id, |v| {
+            if let Some(r) = v["removed"].as_array_mut() {
+                r.retain(|x| x["key"].as_str() != Some(&c));
+            }
+            if let Some(pend) = v["pending_removals"].as_array_mut() {
+                pend.push(serde_json::json!({
+                    "key": c, "generation": carol_listing.generation() + 1, "path": "/elsewhere/.murk"
+                }));
+            }
+        })?;
+        let pending_copy = repo_with(&mut w, "alice", "pending", &listing)?;
+        let ran = tty(&pending_copy, &["init", "--pq", "--from-copy"], &[], &["y"]);
+        p.target(
+            ran.refused() && ran.says("A copy does not lift a removal"),
+            format!(
+                "a copy listing a key whose removal is pending is refused: {}",
+                ran.summary()
+            ),
+        );
         // A copy signed by a removed key (bob), which lists him: refused
         // the same way.
         let b_fp = w.key("bob").recipient_fp().to_string();
@@ -1448,6 +1486,10 @@ fn row_pq_t_places_names_places_removed() {
 /// Mutant: leave the witness out of the loss rule.
 #[test]
 fn row_pq_t_places_witness() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-T-places:witness", "needs test-hooks (the stop hook)");
+        return;
+    }
     check("PQ-T-places:witness", |p| {
         let w = World::team(&["alice", "bob"])?;
         let bob = w.m("bob").clone();
@@ -1512,6 +1554,13 @@ fn row_pq_t_places_witness() {
 /// Mutant: one lock for every vault id.
 #[test]
 fn row_pq_p9_id_lock() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-P9-trust-records:id-lock",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
     check("PQ-P9-trust-records:id-lock", |p| {
         let (mut w, _) = team3()?;
         let sep = Build::new(&[w.key("alice")])
@@ -1825,6 +1874,20 @@ fn row_pq_t_places_lineage_bytes() {
             ran.ok && read_only(&ran),
             format!("past 64 MiB the walk fails: {}", ran.summary()),
         );
+        // One revision over the 8 MiB history limit ends the walk, not
+        // definitively: nothing is cached.
+        let big = walk_place(&mut w, "big", 7, vec![junk(99, 9 * 1024 * 1024)])?;
+        let id = id_of(w.m("alice"));
+        let cache = driver::pin_dir(w.m("alice")).join(format!("pq-{id}.lineage"));
+        let _ = fs::remove_file(&cache);
+        let ran = driver::load(&big);
+        p.target(
+            ran.ok && read_only(&ran) && !cache.exists(),
+            format!(
+                "a revision over 8 MiB ends the walk and caches nothing: {}",
+                ran.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -1871,6 +1934,22 @@ fn row_pq_t_places_lineage_shallow() {
             format!("after --unshallow the next load passes: {}", ran.summary()),
         );
         p.target(places(&a, &id).len() == n + 1, "the load listed the place");
+        // A repository with no commit caches nothing.
+        let sep = separate_vault(&w, "alice", 9, "alice", None)?;
+        let dir = w.root.path().join("unborn");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        git_at(&a, &dir, &["init", "-q", "-b", "main"])?;
+        fs::write(dir.join(".murk"), sep.bytes()).map_err(|e| e.to_string())?;
+        let unborn = w.adopt("unborn", Machine { dir, ..a.clone() });
+        let _ = fs::remove_file(&cache);
+        let ran = driver::load(&unborn);
+        p.target(
+            ran.ok && read_only(&ran) && !cache.exists(),
+            format!(
+                "a repository with no commit fails the check and caches nothing: {}",
+                ran.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -1992,6 +2071,13 @@ fn row_pq_t_places_decision_race() {
 #[cfg(unix)]
 #[test]
 fn row_pq_t_places_decision_race() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-places:decision-race",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
     check("PQ-T-places:decision-race", |p| {
         let (mut w, _) = team3()?;
         let sep = separate_vault(&w, "alice", 5, "alice", None)?;
@@ -2123,6 +2209,13 @@ fn row_pq_t_places_from_copy_changed() {
 #[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_changed() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-places:from-copy-changed",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
     check("PQ-T-places:from-copy-changed", |p| {
         let (mut w, _) = team3()?;
         let sep = separate_vault(&w, "alice", 5, "alice", None)?;
@@ -2271,6 +2364,225 @@ fn row_pq_t_places_marks_by_name_removed() {
         p.target(
             ran.refused() && ran.says("recorded as removed"),
             format!("the removal holds at A: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// Mark `who`'s pair verified in vault `id`'s records on `m` (a fixture,
+/// as `murk trust --verify` would).
+fn plant_verified(m: &Machine, id: &str, who: &str) -> Result<(), String> {
+    plant(m, id, |v| {
+        if let Some(pairs) = v["pairs"].as_array_mut() {
+            for p in pairs {
+                if p["recipient"].as_str() == Some(who) {
+                    p["verified"] = serde_json::json!(true);
+                }
+            }
+        }
+    })
+}
+
+/// SPEC.md rule 7, First use at a place: at a new place that failed the
+/// lineage check, no writer lists the place without the place decision.
+/// Every command that writes the trust file runs there headless (a load, a
+/// save, `murk trust`, `--re-add`, `circle authorize`, `group create`) and
+/// `murk trust --unverify` on a terminal; `places` stays as it was after
+/// each, and a headless save is still refused at the end.
+///
+/// Mutant: list the place in every trust-file write again.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_writers_unlisted() {
+    not_applicable("PQ-T-places:writers-unlisted", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_writers_unlisted() {
+    check("PQ-T-places:writers-unlisted", |p| {
+        let (mut w, _) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let b = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        let bob = w.key("bob").recipient_fp().to_string();
+        plant_verified(&a, &id, &bob)?;
+        w.machine("dave", "dave")?;
+        let bundle = w.bundle_of("dave")?;
+        let dave = w.key("dave").recipient_fp().to_string();
+        let before = places(&a, &id);
+
+        p.reached();
+        let headless: [(&str, Vec<&str>); 6] = [
+            ("a load", vec!["export", "--json"]),
+            ("a save", vec!["add", "NEW"]),
+            ("`murk trust --yes`", vec!["trust", "--yes"]),
+            (
+                "`murk trust --yes --re-add`",
+                vec!["trust", "--yes", "--re-add", &dave],
+            ),
+            (
+                "`circle authorize --yes`",
+                vec!["circle", "authorize", &bundle, "--name", "dave", "--yes"],
+            ),
+            ("`group create`", vec!["group", "create", "ops"]),
+        ];
+        for (what, args) in headless {
+            let ran = plain(&b, &args, &[]);
+            p.note(format!("{what}: {}", ran.summary()));
+            p.target(
+                places(&a, &id) == before,
+                format!("{what} at the read-only place lists no place"),
+            );
+        }
+        let ran = tty(&b, &["trust", "--unverify", &bob], &[], &["y"]);
+        p.note(format!("`murk trust --unverify`: {}", ran.summary()));
+        p.target(
+            !asked(&ran) && places(&a, &id) == before,
+            "`murk trust --unverify` lists no place",
+        );
+        let ran = plain(&b, &["add", "NEW"], &[]);
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal"),
+            format!("a headless save is still refused: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// The reviewers' repros of `murk trust --unverify` at a separate vault with
+/// A's id, in a repository and outside git: the flag is cleared, but the
+/// place is not listed, the vault still loads read-only, a headless save is
+/// refused, and A keeps loading.
+///
+/// Mutant: list the place in every trust-file write again.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_unverify_new_place() {
+    not_applicable("PQ-T-places:unverify-new-place", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_unverify_new_place() {
+    check("PQ-T-places:unverify-new-place", |p| {
+        let (mut w, _) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let in_git = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let dir = w.root.path().join("plain");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(dir.join(".murk"), sep.bytes()).map_err(|e| e.to_string())?;
+        let a = w.m("alice").clone();
+        let outside = w.adopt("plain", Machine { dir, ..a.clone() });
+        let id = id_of(&a);
+        let bob = w.key("bob").recipient_fp().to_string();
+        plant_verified(&a, &id, &bob)?;
+        let before = places(&a, &id);
+
+        p.reached();
+        for (kind, m) in [("in a repository", &in_git), ("outside git", &outside)] {
+            plant_verified(&a, &id, &bob)?;
+            let ran = tty(m, &["trust", "--unverify", &bob], &[], &["y"]);
+            p.note(format!("{kind}: unverify: {}", ran.summary()));
+            p.target(
+                places(&a, &id) == before,
+                format!("{kind}: `--unverify` lists no place"),
+            );
+            let ran = driver::load(m);
+            p.target(
+                ran.ok && read_only(&ran),
+                format!("{kind}: the vault still loads read-only: {}", ran.summary()),
+            );
+            let ran = plain(m, &["add", "NEW"], &[]);
+            p.target(
+                ran.refused() && ran.says("Run murk at a terminal"),
+                format!("{kind}: a headless save is refused: {}", ran.summary()),
+            );
+            let ran = driver::load(&a);
+            p.target(
+                ran.ok,
+                format!("{kind}: A keeps loading: {}", ran.summary()),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 7: at a new place that passes the lineage check, where the
+/// vault already loads, `murk trust --re-add` and a verified-flag write
+/// still change the records, so they need the place decision: headless, the
+/// re-add is refused naming it, and the place and the removal are as they
+/// were; on a terminal, "different" refuses the flag write.
+///
+/// Mutant: let a `murk trust` that already loads write at a new place
+/// without the decision.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_re_add_new_place() {
+    not_applicable("PQ-T-places:re-add-new-place", "needs a pty");
+}
+
+// Its decisive steps answer on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_re_add_new_place() {
+    check("PQ-T-places:re-add-new-place", |p| {
+        let (mut w, _) = team3()?;
+        // The vault at B is signed by bob, so `murk trust` asks to verify
+        // his pair; alice's own clone accepted it first.
+        driver::add(w.m("bob"), "BY_BOB", "v", None).need("bob saves")?;
+        w.commit_push("bob", "bob saves")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice accepts bob's save")?;
+        let b = w.clone_on("alice", "alice-b")?;
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        w.person("dave")?;
+        let dave = w.key("dave").recipient_fp().to_string();
+        plant_removal(&a, &id, &dave, 1)?;
+        let ran = driver::load(&b);
+        p.require(
+            ran.ok && noticed(&ran),
+            format!(
+                "control: B passes the lineage check and loads: {}",
+                ran.summary()
+            ),
+        )?;
+        let before = trust_state(&a);
+
+        p.reached();
+        let ran = plain(&b, &["trust", "--yes", "--re-add", &dave], &[]);
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal"),
+            format!(
+                "`--re-add` at the new place needs the place decision: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            trust_state(&a) == before && removed(&a, &id, &dave),
+            "the refused re-add wrote nothing",
+        );
+        let bob = w.key("bob").recipient_fp().to_string();
+        let ran = tty(&b, &["trust"], &[], &["y", "different"]);
+        p.note(format!("trust with verify: {}", ran.summary()));
+        let verified = records(&a, &id)
+            .and_then(|r| r["pairs"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|x| x["verified"] == serde_json::json!(true));
+        p.target(
+            !verified && trust_state(&a) == before,
+            format!(
+                "a verified-flag write at the new place needs the place decision (bob {bob}): {}",
+                ran.stdout.trim().lines().last().unwrap_or_default()
+            ),
         );
         Ok(())
     });
