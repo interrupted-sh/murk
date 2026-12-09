@@ -1,12 +1,12 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1884,7 +1884,8 @@
-     } else {
-         new_heads(&before, &txn.records)
-     };
--    txn.records.touch(listed, &heads);
-+    let _ = listed;
-+    txn.records.touch(Some(&Place::of(vault_path)), &heads);
+@@ -1888,7 +1888,8 @@
+     // place for the first time (Encodings, `seq`): a keyed merge at a listed
+     // place that removes nobody leaves the file as it was.
+     if txn.records != before || listed.is_some_and(|p| !before.lists(p)) {
+-        txn.records.touch(listed, &heads);
++        let _ = listed;
++        txn.records.touch(Some(&Place::of(vault_path)), &heads);
+     }
      txn.write(point).map_err(Unwritten)?;
      finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
-     Ok(out)

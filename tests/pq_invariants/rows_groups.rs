@@ -109,7 +109,7 @@ fn refused_here(p: &mut Probe, m: &Machine, where_: &str) {
 /// SPEC.md rule 10, Removal from a group: "a vault whose G holds K is
 /// refused on every branch, a detached HEAD and outside git, at any
 /// generation … so no save writes a vault that gives K the key of G". The
-/// reviewers' repro: after `group rm prod --member carol` on `main`, alice
+/// case: after `group rm prod --member carol` on `main`, alice
 /// checks out `old`, forked while carol was in `prod`, and stores `LATER`
 /// there; carol, who pulls `old`, would read it. The control: before the
 /// removal `old` loads and takes a save. Then on `old` and on a detached
@@ -433,7 +433,7 @@ fn drop_staged(dir: &Path) {
     }
 }
 
-// ── Every entry point (review round 2) ──
+// ── Every entry point ──
 
 /// alice, bob and carol as in `scene`, and a branch `B` that alice saved on
 /// once (so her machine holds a mark for it) and pushed. Then alice saves
@@ -468,7 +468,7 @@ fn bob_removes_on_b(w: &World) -> Result<(), String> {
 /// SPEC.md rule 10, Removal from a group: the removal is recorded by "an
 /// accepted vault, current or its branch's next state, whose G no longer
 /// holds K … measured on a branch this machine accepted from the groups of
-/// the vault accepted at that branch's mark". The reviewers' round-2 repro:
+/// the vault accepted at that branch's mark". The case:
 /// bob removes carol from `prod` on `B`; alice, whose overall mark is above
 /// it, loads `B` (its next state); then alice's load and save of a new
 /// `prod` value on `old`, forked before the removal, are refused, so carol
@@ -560,17 +560,15 @@ fn merge_refused(p: &mut Probe, w: &World, what: &str, base: &[u8], ours: &[u8],
     );
 }
 
-/// SPEC.md, Keyed merge (imported for 4.0): "Group changes are judged
-/// against the authority ancestor's membership", and rule 10 at group level:
-/// "a keyed merge judges its ancestor's groups against this machine's
-/// records before it uses them as the baseline for the sides". The
-/// reviewers' round-2 repro: the ancestor, and both sides that descend from
-/// it, carry xavier's own join to `prod`, which alice never loaded; a direct
-/// load of ours is refused (the control). alice's merge is refused, names
-/// the ancestor, and leaves ours as it was.
+/// SPEC.md rule 10 at group level: "a keyed merge judges its result's
+/// groups against this machine's records … The ancestor, ours and theirs
+/// are judged alike: an input made a change when the ancestor has it". The
+/// case: the ancestor, and both sides that descend from it, carry xavier's
+/// own join to `prod`, which alice never loaded; a direct load of ours is
+/// refused (the control). alice's merge is refused, names the ancestor as
+/// the input that made the join, and leaves ours as it was.
 ///
-/// Mutant: use the merge ancestor's groups as the sides' baseline without
-/// judging them against this machine's records.
+/// Mutant: the keyed merge does not judge its result's group changes.
 #[test]
 fn row_pq_t_group_join_ancestor() {
     check("PQ-T-group-join:ancestor", |p| {
@@ -600,8 +598,11 @@ fn row_pq_t_group_join_ancestor() {
         let (ran, _) =
             driver::merge_driver(alice, &anc.bytes(), &ours.bytes(), &theirs.bytes(), &[])?;
         p.target(
-            ran.says("common ancestor is not an authority"),
-            "the refusal says the ancestor is no authority on its groups",
+            ran.says("a change the common ancestor (signed by"),
+            format!(
+                "the refusal names the ancestor as the input that made the join: {}",
+                ran.summary()
+            ),
         );
         Ok(())
     });
@@ -981,16 +982,16 @@ fn row_pq_t_group_removal_mark_written() {
     mark_baseline("PQ-T-group-removal:mark-written");
 }
 
-/// SPEC.md, Keyed merge, the ancestor: "a key this machine recorded as
-/// removed (from the vault or from that group) is history it judged
-/// already, not an addition". dave, a vault member outside `prod`, signs
+/// SPEC.md rule 10, Removal from a group: "a keyed merge side whose G holds
+/// K is accepted only when the authority ancestor's G held K too (a branch
+/// made before the removal)", and the result's judgement: "A key this
+/// machine recorded as removed is carried, not judged". dave, a vault member outside `prod`, signs
 /// the ancestor (a shared value) while carol is still in `prod`; alice then
 /// takes carol out of `prod` on `main`. bob saves on a branch from dave's
 /// revision, and alice merges it: the ancestor still gives carol `prod`, but
 /// that is history, so the merge is clean and carol stays out of `prod`.
 ///
-/// Mutant: the ancestor judgement counts keys recorded as removed as
-/// additions.
+/// Mutant: a side's group-removal check ignores what the ancestor held.
 #[test]
 fn row_pq_t_group_join_ancestor_history() {
     check("PQ-T-group-join:ancestor-history", |p| {

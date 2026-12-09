@@ -1,11 +1,12 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -632,7 +632,7 @@
-             grown.entry(g.clone()).or_default().extend(
-                 members
+@@ -620,8 +620,7 @@
                      .iter()
--                    .filter(|k| !r.is_removed(k) && !r.is_group_removed(g, k))
-+                    .filter(|_| true)
-                     .cloned(),
-             );
-         }
+                     .find(|k| {
+                         r.is_group_removed(g, k)
+-                            && !base_groups
+-                                .is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
++                            && base_groups.is_none_or(|_| true)
+                     })
+                     .map(|k| super::group_removed_listed(Path::new(name), g, k))
+             }),

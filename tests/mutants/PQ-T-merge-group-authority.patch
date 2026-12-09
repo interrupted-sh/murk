@@ -1,10 +1,22 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -620,6 +620,7 @@
+@@ -612,6 +612,9 @@
      base_groups: Option<&registry::GroupMap>,
      side_groups: &[registry::GroupMap; 2],
  ) -> Result<(), String> {
-+    return Ok(());
-     let no_groups = registry::GroupMap::new();
-     let deleted = records.map_or(&no_groups, |r| &r.deleted_groups);
-     if let (Some(r), Some(b)) = (records, base_groups) {
++    if true {
++        return Ok(());
++    }
+     for (i, name) in [(1, "ours"), (2, "theirs")] {
+         let groups = &side_groups[i - 1];
+         let refusal = match (records, base_groups) {
+@@ -678,6 +681,9 @@
+     result_listed: &BTreeSet<String>,
+     merger: &str,
+ ) -> Result<(), String> {
++    if true {
++        return Ok(());
++    }
+     let inputs = [
+         Input {
+             name: "the common ancestor",

@@ -599,96 +599,230 @@ fn judge_inputs(
     Ok(())
 }
 
-/// Rule 9 under Trust in a 4.0 vault, and the 3.x Keyed merge rule "Group
-/// changes are judged against the authority ancestor's membership", with the
-/// ancestor judged first. The ancestor is a revision this machine may never
-/// have loaded, so it is an authority on groups only when what it adds to
-/// this machine's recorded groups passes the judgement a load would make
-/// (`check_group_changes` against the records): a key put in a group, or a
-/// new group, by a signer who is a member of it here. What it lacks is not
-/// judged: an older ancestor holds fewer members than the records, and that
-/// is no change of its own; nor is a key it holds that this machine recorded
-/// as removed, which is history this machine judged already. An ancestor that fails refuses the merge. Then
-/// each side's change from the ancestor's groups (or, when the merging key
-/// cannot read the ancestor, from this machine's records) is judged by the
-/// same function, with this machine's removals from a group, which exempt
-/// only what the ancestor held too. A side that breaks it is refused, as a
-/// load of it alone is.
+/// The sides' groups before the merge (rule 9 under Trust in a 4.0 vault).
+/// With this machine's records, a side that gives a key the key of a group
+/// this machine recorded its removal from is refused, unless the ancestor
+/// gave it too (a branch forked before the removal); every other group
+/// change is judged on the result ([`judge_merge_groups`]). With no records
+/// (a fresh machine), each side's change from the ancestor's groups is
+/// judged as a load judges a change, by the side's signer.
 fn judge_side_groups(
     sides: &[(Vault4, check::Header); 3],
     records: Option<&PqTrust>,
     base_groups: Option<&registry::GroupMap>,
     side_groups: &[registry::GroupMap; 2],
 ) -> Result<(), String> {
-    let no_groups = registry::GroupMap::new();
-    let deleted = records.map_or(&no_groups, |r| &r.deleted_groups);
-    if let (Some(r), Some(b)) = (records, base_groups) {
-        // What the ancestor adds to the recorded groups, and nothing it lacks.
-        // A key this machine recorded as removed (from the vault or from that
-        // group) is history it judged already, not an addition: a branch
-        // forked before a removal holds it.
-        let mut grown = r.groups.clone();
-        for (g, members) in b {
-            grown.entry(g.clone()).or_default().extend(
+    for (i, name) in [(1, "ours"), (2, "theirs")] {
+        let groups = &side_groups[i - 1];
+        let refusal = match (records, base_groups) {
+            (Some(r), _) => groups.iter().find_map(|(g, members)| {
                 members
                     .iter()
-                    .filter(|k| !r.is_removed(k) && !r.is_group_removed(g, k))
-                    .cloned(),
-            );
-        }
-        // The ancestor's key for a group counts only where a side still
-        // holds it: one both sides rotated past never reaches the result.
-        let mut kept = sides[0].0.body.envelopes.clone();
-        kept.groups.retain(|g, e| {
-            sides[1..].iter().any(|s| {
-                s.0.body
-                    .envelopes
-                    .groups
-                    .get(g)
-                    .is_some_and(|x| x.epoch == e.epoch)
-            })
-        });
-        check_group_changes(
-            &r.groups,
-            deleted,
-            Some((r, None)),
-            &grown,
-            &kept,
-            &KnownKeys::of(Some(r), &[]),
-            &sides[0].1,
-            Path::new("base"),
-            "on this machine",
-        )
-        .map_err(|e| {
-            format!(
-                "the common ancestor is not an authority on its groups ({e}). Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again"
+                    .find(|k| {
+                        r.is_group_removed(g, k)
+                            && !base_groups
+                                .is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
+                    })
+                    .map(|k| super::group_removed_listed(Path::new(name), g, k))
+            }),
+            (None, Some(b)) => check_group_changes(
+                b,
+                &registry::GroupMap::new(),
+                None,
+                groups,
+                &sides[i].0.body.envelopes,
+                &KnownKeys::of(None, &[&sides[0].0.body.envelopes]),
+                &sides[i].1,
+                Path::new(name),
+                "in the common ancestor",
             )
-        })?;
+            .err(),
+            (None, None) => None,
+        };
+        if let Some(e) = refusal {
+            return Err(format!("{name} is refused: {e}"));
+        }
     }
-    let (before, against) = match (base_groups, records) {
-        (Some(b), _) => (b, "in the common ancestor"),
-        (None, Some(r)) => (&r.groups, "on this machine"),
-        (None, None) => return Ok(()),
+    Ok(())
+}
+
+/// One input of a keyed merge, for [`judge_merge_groups`].
+struct Input<'a> {
+    name: &'static str,
+    signer: String,
+    /// Its groups; `None` for an ancestor the merging key cannot read.
+    groups: Option<&'a registry::GroupMap>,
+    envelopes: &'a format::Envelopes,
+}
+
+/// Rule 9 under Trust in a 4.0 vault, for a keyed merge: every difference
+/// between the result's groups and this machine's recorded groups (a member
+/// put in or taken out, a group created or deleted, a new key) traces to an
+/// input that made it, and that input's signer is a member of the group as
+/// this machine records it and not recorded as removed from it (a new group:
+/// a member of the group it made). The ancestor, ours and theirs are judged
+/// alike. An input made a change when the ancestor has it (so the sides
+/// carry it from there), else when a side has it; a new key no input holds
+/// is the merging key's, a member of the merged group. A member this machine
+/// recorded as removed is carried, not judged, and so is a member who left
+/// the vault and a group with no member left who is a recipient, as in a
+/// load (rule 7).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the records, the three inputs, the result; one step per kind of group change
+fn judge_merge_groups(
+    r: &PqTrust,
+    sides: &[(Vault4, check::Header); 3],
+    base_groups: Option<&registry::GroupMap>,
+    side_groups: &[registry::GroupMap; 2],
+    result_groups: &registry::GroupMap,
+    result_envelopes: &format::Envelopes,
+    result_listed: &BTreeSet<String>,
+    merger: &str,
+) -> Result<(), String> {
+    let inputs = [
+        Input {
+            name: "the common ancestor",
+            signer: fp_text(&sides[0].1.signer),
+            groups: base_groups,
+            envelopes: &sides[0].0.body.envelopes,
+        },
+        Input {
+            name: "ours",
+            signer: fp_text(&sides[1].1.signer),
+            groups: Some(&side_groups[0]),
+            envelopes: &sides[1].0.body.envelopes,
+        },
+        Input {
+            name: "theirs",
+            signer: fp_text(&sides[2].1.signer),
+            groups: Some(&side_groups[1]),
+            envelopes: &sides[2].0.body.envelopes,
+        },
+    ];
+    let merged = Input {
+        name: "the merge",
+        signer: merger.to_string(),
+        groups: Some(result_groups),
+        envelopes: result_envelopes,
     };
-    let base_keys = base_groups.map(|_| &sides[0].0.body.envelopes);
-    let known = KnownKeys::of(records, &base_keys.into_iter().collect::<Vec<_>>());
-    for (i, name) in [(1, "ours"), (2, "theirs")] {
-        // Rule 10 at group level: a side that gives a key the key of a group
-        // this machine recorded its removal from is accepted only when the
-        // authority ancestor gave it too (a branch forked before the
-        // removal); the result never does (the result's judgement).
-        check_group_changes(
-            before,
-            deleted,
-            records.map(|r| (r, base_groups)),
-            &side_groups[i - 1],
-            &sides[i].0.body.envelopes,
-            &known,
-            &sides[i].1,
-            Path::new(name),
-            against,
-        )
-        .map_err(|e| format!("{name} is refused: {e}"))?;
+    let known = KnownKeys::of(Some(r), &[]);
+    // Whether `x`'s signer may make a change to `g`.
+    let may = |x: &Input<'_>, g: &str| {
+        let s = &x.signer;
+        if r.is_removed(s) || r.is_group_removed(g, s) {
+            return false;
+        }
+        match r.groups.get(g) {
+            Some(m) => m.contains(s),
+            None => {
+                x.groups
+                    .and_then(|gs| gs.get(g))
+                    .is_some_and(|m| m.contains(s))
+                    && r.deleted_groups.get(g).is_none_or(|d| {
+                        d.contains(s) || d.iter().all(|k| !result_listed.contains(k))
+                    })
+            }
+        }
+    };
+    // The inputs that made a change: the ancestor when it has it, else the
+    // sides that have it.
+    let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
+        if has(&inputs[0]) {
+            vec![&inputs[0]]
+        } else {
+            inputs[1..].iter().filter(|x| has(x)).collect()
+        }
+    };
+    let judge = |g: &str, what: String, makers: Vec<&Input<'_>>| -> Result<(), String> {
+        if makers.iter().any(|x| may(x, g)) {
+            return Ok(());
+        }
+        let by = if makers.is_empty() {
+            "no input of the merge makes it".to_string()
+        } else {
+            makers
+                .iter()
+                .map(|x| format!("{} (signed by {})", x.name, x.signer))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        };
+        Err(format!(
+            "the merged vault would {what}, a change {by} made, and no signer of it is a member of group {g} on this machine. A group's members and key are changed only by one of its members. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+            g = show(g)
+        ))
+    };
+    let in_group = |x: &Input<'_>, g: &str, k: &str| {
+        x.groups
+            .and_then(|gs| gs.get(g))
+            .is_some_and(|m| m.contains(k))
+    };
+    let names: BTreeSet<&String> = r.groups.keys().chain(result_groups.keys()).collect();
+    for g in names {
+        let before = r.groups.get(g);
+        let after = result_groups.get(g);
+        match (before, after) {
+            (Some(b), None) => {
+                if b.iter().any(|k| result_listed.contains(k)) {
+                    judge(
+                        g,
+                        format!("delete group {}", show(g)),
+                        makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str()))),
+                    )?;
+                }
+            }
+            (b, Some(a)) => {
+                let empty = BTreeSet::new();
+                let b = b.unwrap_or(&empty);
+                for k in a.difference(b) {
+                    judge(
+                        g,
+                        format!("give {k} the key of group {}", show(g)),
+                        makers(&|x| in_group(x, g, k)),
+                    )?;
+                }
+                for k in b.difference(a) {
+                    if r.is_removed(k) || r.is_group_removed(g, k) || !result_listed.contains(k) {
+                        continue;
+                    }
+                    judge(
+                        g,
+                        format!("take {k} out of group {}", show(g)),
+                        makers(&|x| x.groups.is_some() && !in_group(x, g, k)),
+                    )?;
+                }
+                if let Some(env) = result_envelopes.groups.get(g.as_str())
+                    && !known.holds(g, &env.epoch)
+                {
+                    let with_key = |x: &Input<'_>| {
+                        x.envelopes
+                            .groups
+                            .get(g.as_str())
+                            .is_some_and(|e| e.epoch == env.epoch)
+                    };
+                    let mut by = makers(&with_key);
+                    if by.is_empty() {
+                        by.push(&merged);
+                    }
+                    // The key's maker is in the group it made the key for,
+                    // as murk's own saves and merges are.
+                    let in_own = |x: &Input<'_>| {
+                        x.groups
+                            .and_then(|gs| gs.get(g.as_str()))
+                            .is_none_or(|m| m.contains(&x.signer))
+                    };
+                    if !by.iter().any(|x| may(x, g) && in_own(x)) {
+                        return Err(format!(
+                            "the merged vault would give group {g} a new key, made by {}, and no maker of it is a member of group {g} on this machine. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+                            by.iter()
+                                .map(|x| format!("{} (signed by {})", x.name, x.signer))
+                                .collect::<Vec<_>>()
+                                .join(" and "),
+                            g = show(g)
+                        ));
+                    }
+                }
+            }
+            (None, None) => {}
+        }
     }
     Ok(())
 }
@@ -773,15 +907,31 @@ fn keyed(
             &members_after,
             &result_groups,
         );
+        let (base_groups_judged, side_groups_judged) = (base_groups.clone(), side_groups.clone());
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
             // A side's key was judged with its side, and the ancestor's
             // with the ancestor.
             let also = sides.each_ref().map(|s| &s.0.body.envelopes);
+            let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
             judge_in(&file, &h, me, records, env, &place, path)
                 .and_then(|()| {
                     records.map_or(Ok(()), |r| {
                         check_groups(r, &result_groups, &file.body.envelopes, &also, &h, path)
+                    })
+                })
+                .and_then(|()| {
+                    records.map_or(Ok(()), |r| {
+                        judge_merge_groups(
+                            r,
+                            sides,
+                            base_groups_judged.as_ref(),
+                            &side_groups_judged,
+                            &result_groups,
+                            &file.body.envelopes,
+                            &listed,
+                            &fp_text(&h.signer),
+                        )
                     })
                 })
                 .and_then(|()| records.map_or(Ok(()), |r| check_epochs(r, &epochs)))

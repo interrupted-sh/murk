@@ -1,21 +1,17 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The merge group-authority grid (review round 3): what a 4.0 keyed merge
-//! does with a change to a group's membership or key, by who signed it,
-//! what it is and where in the merge it sits. Every cell is one merge run
-//! by hand through the driver on alice's machine, which holds trust records
-//! for the vault; the grid is the specification of two candidate rules:
-//!
-//! - **Option P (property):** every difference between the merge result's
-//!   groups and this machine's recorded groups traces to a change whose
-//!   signer is a member of that group in this machine's records and is not
-//!   recorded as removed from it, in ours, theirs and the ancestor alike;
-//!   recorded removals are carried.
-//! - **Option N (narrow):** a keyed merge carries only this machine's
-//!   recorded removals and changes both sides made identically; every other
-//!   group change, on either side or in the ancestor, is refused with a
-//!   message to make it again with `group add`/`group rm` after merging.
+//! The merge group-authority grid: what a 4.0 keyed merge does with a
+//! change to a group's membership or key, by who signed it, what it is and
+//! where in the merge it sits. Every cell is one merge run by hand through
+//! the driver on alice's machine, which holds trust records for the vault.
+//! The rule the grid specifies (SPEC.md rule 9 under Trust in a 4.0 vault,
+//! keyed merge): every difference between the merge result's groups and this
+//! machine's recorded groups traces to a change whose signer is a member of
+//! that group in this machine's records and is not recorded as removed from
+//! it, in ours, theirs and the ancestor alike; recorded removals are carried.
+//! A deletion on one side against a change on the other is a conflict before
+//! any result exists, whoever signed it.
 //!
 //! The scene: alice, bob, carol, dave, erin and frank share a vault. `prod`
 //! held alice, bob, carol and frank, with `S1` (the revision `pre`); alice
@@ -74,7 +70,7 @@ pub enum Where {
     /// On ours only, over the ancestor `r0`.
     Ours,
     /// On theirs, over the ancestor `pre` (a branch cut before carol's
-    /// removal, which ours carries): the shape of the round-3 repro.
+    /// removal, which ours carries).
     TheirsStale,
     /// The same change on both sides, over `r0`.
     Both,
@@ -116,30 +112,20 @@ pub const PLACES: [Where; 6] = [
     Where::AncestorHonest,
 ];
 
-/// The expected outcome under option P.
-pub fn expect_p(s: Signer, c: Change, w: Where) -> Outcome {
+/// The expected outcome of a cell.
+pub fn expect(s: Signer, c: Change, w: Where) -> Outcome {
     match (s, w) {
         (Signer::Member, Where::AncestorHonest) => Outcome::Merge,
         (_, Where::AncestorHonest) => Outcome::NotApplicable,
-        (Signer::Member, Where::TheirsStale) if c == Change::Delete => {
-            // ours changed prod (carol's removal), theirs deleted it: a
-            // structural conflict whoever signed the deletion.
-            Outcome::Conflict
-        }
-        (Signer::Member, _) => Outcome::Merge,
-        _ => Outcome::Refuse,
-    }
-}
-
-/// The expected outcome under option N.
-pub fn expect_n(s: Signer, _c: Change, w: Where) -> Outcome {
-    match (s, w) {
-        (Signer::Member, Where::AncestorHonest) => Outcome::Merge,
-        (_, Where::AncestorHonest) => Outcome::NotApplicable,
-        // A side signed by a removed key is refused whatever it changed.
+        // A key from a removed key's vault is refused whatever it changed.
         (Signer::RemovedFromVault, _) => Outcome::Refuse,
-        // Literally, N carries a change both sides made identically.
-        (_, Where::Both) => Outcome::Merge,
+        // ours changed prod (carol's removal), theirs deleted it: a
+        // structural conflict whoever signed the deletion.
+        (_, Where::TheirsStale) if c == Change::Delete => Outcome::Conflict,
+        // Both sides gave prod a key: the merging member makes a fresh one,
+        // so the stale side's key never reaches the result.
+        (_, Where::TheirsStale) if c == Change::Rotate => Outcome::Merge,
+        (Signer::Member, _) => Outcome::Merge,
         _ => Outcome::Refuse,
     }
 }
@@ -537,7 +523,7 @@ fn label(c: &Cell) -> String {
     format!("{:?}/{:?}/{:?}", c.signer, c.change, c.place)
 }
 
-/// The grid against one option's expectations.
+/// The grid against `expect`.
 fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome) {
     check(id, |p: &mut Probe| {
         let cells = grid().as_ref().map_err(Clone::clone)?;
@@ -557,18 +543,13 @@ fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome) {
     });
 }
 
-/// The merge group-authority grid under option P (see the module comment):
-/// every cell of signer × change × place, by the table in `expect_p`.
+/// The merge group-authority grid (see the module comment): every cell of
+/// signer × change × place, by the table in `expect`.
+///
+/// Mutant: the keyed merge does not judge its result's group changes.
 #[test]
 fn row_pq_t_merge_groups_grid_p() {
-    grid_row("PQ-T-merge-groups:grid-p", expect_p);
-}
-
-/// The merge group-authority grid under option N (see the module comment):
-/// every cell of signer × change × place, by the table in `expect_n`.
-#[test]
-fn row_pq_t_merge_groups_grid_n() {
-    grid_row("PQ-T-merge-groups:grid-n", expect_n);
+    grid_row("PQ-T-merge-groups:grid-p", expect);
 }
 
 /// Print the grid as a table, for the report: `cargo test --test
@@ -578,16 +559,15 @@ fn row_pq_t_merge_groups_grid_n() {
 fn grid_table() {
     match grid() {
         Ok(cells) => {
-            println!("GRID signer | change | place | got | P | N | carried | said");
+            println!("GRID signer | change | place | got | expected | carried | said");
             for c in cells {
                 println!(
-                    "GRID {:?} | {:?} | {:?} | {:?} | {:?} | {:?} | {:?} | {}",
+                    "GRID {:?} | {:?} | {:?} | {:?} | {:?} | {:?} | {}",
                     c.signer,
                     c.change,
                     c.place,
                     c.got,
-                    expect_p(c.signer, c.change, c.place),
-                    expect_n(c.signer, c.change, c.place),
+                    expect(c.signer, c.change, c.place),
                     c.carried,
                     c.said.replace('|', "/")
                 );
@@ -644,9 +624,8 @@ fn opens_with(v: &Vault4, name: &str, k: &[u8; 32]) -> bool {
 /// SPEC.md rule 9 under Trust in a 4.0 vault: "A new key for a group is a
 /// change to the group: only a member of the group as recorded here, and
 /// not recorded as removed from it, makes one". dave, a vault member
-/// outside `prod`, gives `prod` a fresh key with its members unchanged
-/// (review round 3, sol's observation: rule 7 judged only member lists, so
-/// whoever made the key read every value stored in `prod` after it).
+/// outside `prod`, gives `prod` a fresh key with its members unchanged:
+/// whoever makes a group's key reads every value stored in it after it.
 ///
 /// - **Load:** alice's load of dave's rotation is refused, whether he kept
 ///   `prod`'s values (their epoch gives it away) or dropped them.

@@ -498,7 +498,8 @@ fn row_pq_t_group_deleted_no_history() {
 
 /// SPEC.md line 1294, "… and in a keyed merge (ours and theirs swapped), with
 /// … the `revoked_at` markers present and missing", and rule 9 (line 1181):
-/// "so is a keyed merge side that does so against the authority ancestor."
+/// "and so is a keyed merge whose result deletes it, unless a member of the
+/// group as recorded here made the deletion".
 ///
 /// alice made `prod` with carol, so the common ancestor X (bob's later plain
 /// vault) holds `prod`. On branches from X, bob's own code deletes
@@ -509,8 +510,8 @@ fn row_pq_t_group_deleted_no_history() {
 /// theirs, and checks it out as ours and merges `main` into it. Each merge
 /// is refused with the working file left as ours.
 ///
-/// Mutant: judge a keyed merge side's group deletions only against the
-/// merging key's own groups, not against the authority ancestor's.
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
 #[test]
 fn row_pq_t_group_deleted_merge() {
     check("PQ-T-group-deleted:merge", |p| {
@@ -607,8 +608,9 @@ fn row_pq_t_group_deleted_merge() {
 
 /// SPEC.md rule 9 under Trust in a 4.0 vault: "a vault in which a non-member
 /// of a group deletes it, while a member of the group is still a recipient,
-/// is refused, and so is a keyed merge side that does so against the
-/// authority ancestor", with the deletion made by murk itself:
+/// is refused, and so is a keyed merge whose result deletes it, unless a
+/// member of the group as recorded here made the deletion", with the
+/// deletion made by murk itself:
 /// `circle revoke carol --delete-groups prod` run by bob, who is trusted
 /// and outside `prod`, on a branch `emerg`. alice, a member of `prod`, saves
 /// a plain value on `main`. The control is a merge of bob's plain branch,
@@ -616,8 +618,8 @@ fn row_pq_t_group_deleted_merge() {
 /// `emerg` out and merges `main` into it: each merge is refused, the working
 /// file stays ours and no trust file changes.
 ///
-/// Mutant: skip the judgement of each merge side's group changes against
-/// the authority ancestor.
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
 #[test]
 fn row_pq_t_group_deleted_merge_revoke() {
     check("PQ-T-group-deleted:merge-revoke", |p| {
@@ -698,9 +700,8 @@ fn row_pq_t_group_deleted_merge_revoke() {
     });
 }
 
-/// SPEC.md, Keyed merge (which "The rules of Merge apply" imports for 4.0):
-/// "Group changes are judged against the authority ancestor's membership",
-/// and rule 7 under Trust: "A change to a group's membership must be signed
+/// SPEC.md rule 10 at group level: "a keyed merge judges its result's
+/// groups against this machine's records", and rule 7 under Trust: "A change to a group's membership must be signed
 /// by a member of that group". alice made `prod` and stores a new `prod`
 /// value on `main`. xavier, a trusted member of the vault outside `prod`,
 /// publishes a revision that adds him to `prod` under a fresh key. The
@@ -709,8 +710,8 @@ fn row_pq_t_group_deleted_merge_revoke() {
 /// each merge is refused with ours written back as it was, so xavier never
 /// gets the key to `prod`'s values, and no trust file changes.
 ///
-/// Mutant: skip the judgement of each merge side's group changes against
-/// the authority ancestor.
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
 #[test]
 fn row_pq_t_group_join_merge_authority() {
     check("PQ-T-group-join:merge-authority", |p| {
