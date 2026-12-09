@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -645,7 +645,7 @@
+         _ => r.trusted.clone(),
+     };
+     let groups = branch
+-        .and_then(|b| r.groups_at_mark.get(b))
++        .and_then(|b| r.groups_at_mark.get(b).filter(|_| false))
+         .cloned()
+         .unwrap_or_else(|| r.groups.clone());
+     (members, groups)

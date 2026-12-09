@@ -910,3 +910,138 @@ fn row_pq_t_group_removal_re_add_scoped() {
         Ok(())
     });
 }
+
+/// alice keeps `prod` = {alice, bob} on a branch `B` she saved on (so `B`
+/// has a mark), then adds carol to `prod` on `main`. bob saves on `B`, and
+/// alice pulls it: a load on `B` that is not current (main is newer), so it
+/// only raises `B`'s mark and records the removals since that mark. `B`
+/// never had carol in `prod`, so the load records no removal of carol from
+/// `prod`, and `main`, which gives her `prod`, still loads.
+fn mark_baseline(id: &str) {
+    check(id, |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (alice, bob) = (w.m("alice"), w.m("bob"));
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.branch("alice", "B")?;
+        driver::add(alice, "ON_B", "b", None).need("alice saves on B")?;
+        w.commit_push("alice", "B: a value")?;
+        w.checkout("alice", "main")?;
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes)
+            .need("alice adds carol to prod on main")?;
+        w.commit_push("alice", "main: carol joins prod")?;
+        w.fetch("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "B", "origin/B"])?;
+        driver::load(bob).need("bob loads B")?;
+        driver::add(bob, "BOB_B", "b2", None).need("bob saves on B")?;
+        w.commit_push("bob", "B: bob's value")?;
+        w.checkout("alice", "B")?;
+        w.pull("alice")?;
+        let c = carol_fp(&w);
+
+        p.reached();
+        let load = driver::load(alice);
+        p.note(format!("alice loads bob's B: {}", load.summary()));
+        p.target(load.ok, "alice loads bob's revision of B");
+        p.target(
+            driver::pq_records(alice).is_some_and(|r| !r.counts_group_removed("prod", &c)),
+            "the load records no removal of carol from prod, which B never gave her",
+        );
+        w.checkout("alice", "main")?;
+        let main = driver::load(alice);
+        p.target(
+            main.ok,
+            format!(
+                "main, which gives carol prod, still loads: {}",
+                main.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: a load on a marked branch measures
+/// its removals from a group from "the groups of the vault accepted at that
+/// branch's mark" (`groups_at_mark`), not from the records' groups.
+///
+/// Mutant: `load_baseline` ignores `groups_at_mark`.
+#[test]
+fn row_pq_t_group_removal_mark_baseline() {
+    mark_baseline("PQ-T-group-removal:mark-baseline");
+}
+
+/// The same scene: a branch's mark keeps the groups of the vault accepted at
+/// it, written when the mark moves.
+///
+/// Mutant: `advance_branch` never writes `groups_at_mark`.
+#[test]
+fn row_pq_t_group_removal_mark_written() {
+    mark_baseline("PQ-T-group-removal:mark-written");
+}
+
+/// SPEC.md, Keyed merge, the ancestor: "a key this machine recorded as
+/// removed (from the vault or from that group) is history it judged
+/// already, not an addition". dave, a vault member outside `prod`, signs
+/// the ancestor (a shared value) while carol is still in `prod`; alice then
+/// takes carol out of `prod` on `main`. bob saves on a branch from dave's
+/// revision, and alice merges it: the ancestor still gives carol `prod`, but
+/// that is history, so the merge is clean and carol stays out of `prod`.
+///
+/// Mutant: the ancestor judgement counts keys recorded as removed as
+/// additions.
+#[test]
+fn row_pq_t_group_join_ancestor_history() {
+    check("PQ-T-group-join:ancestor-history", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        for who in ["bob", "carol"] {
+            driver::group_add(alice, "prod", who, &Confirm::Yes)
+                .need(&format!("alice adds {who}"))?;
+        }
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
+        }
+        driver::add(w.m("dave"), "DV", "d", None).need("dave saves a shared value")?;
+        w.commit_push("dave", "dave's value")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads dave's revision")?;
+        w.git("alice", &["push", "-q", "origin", "main:old"])?;
+        driver::group_rm_member(alice, "prod", "carol").need("alice takes carol out of prod")?;
+        w.commit_push("alice", "carol leaves prod")?;
+        w.fetch("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        driver::load(w.m("bob")).need("bob loads old")?;
+        driver::add(w.m("bob"), "X", "x", None).need("bob saves on old")?;
+        w.commit_push("bob", "old: a value")?;
+        w.fetch("alice")?;
+
+        p.reached();
+        let merged = w.merge("alice", "origin/old");
+        p.note(format!("alice merges old: {}", merged.git.summary()));
+        p.target(
+            merged.clean(),
+            "alice's merge of bob's branch from dave's revision is clean",
+        );
+        let v = Vault4::parse(&merged.file).ok();
+        p.target(
+            v.as_ref().is_some_and(|v| {
+                v.meta(&w.key("alice")).is_some_and(|m| {
+                    !v.audience_members(&Aud::Group("prod".into()), &m)
+                        .contains(&carol_fp(&w))
+                })
+            }),
+            "carol stays out of prod in the result",
+        );
+        Ok(())
+    });
+}
+
+fn carol_fp(w: &World) -> String {
+    w.key("carol").recipient_fp().to_string()
+}
