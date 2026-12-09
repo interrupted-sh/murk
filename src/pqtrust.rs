@@ -1874,7 +1874,16 @@ fn update_locked<T>(
         listing: listed.cloned(),
     };
     let out = f(&mut txn).map_err(Refused)?;
-    let heads = new_heads(&before, &txn.records);
+    // A write that lists no place adds no accepted head either (rule 7):
+    // a head is accepted only through a place that passed the lineage
+    // check or the place decision, so an unlisted write (`--unverify`, a
+    // write at a place this machine has not cleared) cannot widen the
+    // lineage check. Fresh records list nothing yet and keep their heads.
+    let heads = if listed.is_none() && !fresh {
+        Vec::new()
+    } else {
+        new_heads(&before, &txn.records)
+    };
     txn.records.touch(listed, &heads);
     txn.write(point).map_err(Unwritten)?;
     finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
@@ -2400,6 +2409,39 @@ mod tests {
             let wrong_id = places::Cleared::for_tests(other, "fedcba9876543210fedcba9876543210");
             assert!(super::update(other, ID, "trust", At::Listing(&wrong_id), |_| Ok(())).is_err());
             assert_eq!(read(vault, ID).unwrap().unwrap().places, before);
+        });
+    }
+
+    /// An unlisted write that moves a head accepts no new fork head: only a
+    /// write that lists its place (a place that passed the lineage check or
+    /// the place decision) widens the lineage check.
+    #[test]
+    fn an_unlisted_write_accepts_no_head() {
+        with_home(|_, vault| {
+            update(vault, ID, "trust", |t| {
+                t.trusted.insert(fp(1));
+                t.ever_trusted.insert(fp(1));
+                Ok(())
+            })
+            .unwrap();
+            let before = read(vault, ID).unwrap().unwrap().accepted_heads;
+            let dir = tempfile::tempdir().unwrap();
+            let other = dir.path().join(".murk");
+            let other = other.to_str().unwrap();
+            let fork = "ab".repeat(16);
+            super::update(other, ID, "unverify", At::Unlisted, |t| {
+                t.head.clone_from(&fork);
+                t.branch_heads.insert("main".into(), fork.clone());
+                Ok(())
+            })
+            .unwrap();
+            let r = read(vault, ID).unwrap().unwrap();
+            assert_eq!(r.head, fork, "the write itself is kept");
+            assert_eq!(
+                r.accepted_heads, before,
+                "an unlisted write accepts no head"
+            );
+            assert!(!r.accepted(&fork));
         });
     }
 

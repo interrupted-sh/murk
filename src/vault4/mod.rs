@@ -1013,8 +1013,18 @@ fn at_new_place(
 /// failed there (rule 7): asked before anything is staged. On "same vault"
 /// the place is listed, and the write goes on as at a known place.
 pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cleared, String> {
-    let id = &o.file.body.vault_id;
-    if let Some(cleared) = o.place.cleared(id) {
+    place_for_write_at(path, &o.place, &o.file.body.vault_id, what)
+}
+
+/// [`place_for_write`] for a write that holds no [`Opened`] (a keyed merge):
+/// `info` is where the vault `id` at `path` stands ([`places::assess`]).
+pub(crate) fn place_for_write_at(
+    path: &Path,
+    info: &places::PlaceInfo,
+    id: &str,
+    what: &str,
+) -> Result<places::Cleared, String> {
+    if let Some(cleared) = info.cleared(id) {
         return Ok(cleared);
     }
     let Some(r) = pqtrust::read(&path.to_string_lossy(), id)? else {
@@ -1022,7 +1032,7 @@ pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cl
     };
     places::decide(
         path,
-        &o.place,
+        info,
         &r,
         places::NO_LINEAGE,
         vec![
