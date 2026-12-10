@@ -3535,7 +3535,7 @@ fn row_r_ga_d6_rotate() {
 #[test]
 fn row_r_ga_d6_stale() {
     check("R-GA-D6:stale", |p| {
-        let mut got = Vec::new();
+        let mut arms = Vec::new();
         for way in ["merge main", "group rm"] {
             let base = TempDir::new().unwrap();
             let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
@@ -3546,33 +3546,41 @@ fn row_r_ga_d6_stale() {
                 .write_stdin("o\n")
                 .output()
                 .unwrap();
-            if way == "merge main" {
+            if first.status.success() {
+                commit(&repo, "old: the write went through");
+            }
+            arms.push((way, base, alice, repo, first));
+        }
+        p.reached();
+        for (way, _base, alice, repo, first) in arms {
+            p.target(
+                !first.status.success(),
+                format!("{way}: the first write is refused"),
+            );
+            let ready = if way == "merge main" {
                 let merged = Merged::merge(&alice, &repo, "main");
-                require_ran(p, &merged, "merge of main into old")?;
-                p.require(
+                p.target(
                     merged.ok,
                     format!("main merges into old: {}", merged.stderr),
-                )?;
+                );
+                merged.ok
             } else {
-                murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "bob"]);
-                commit(&repo, "old: alice removes bob from ops");
-            }
+                let rm = alice
+                    .murk(&repo)
+                    .args(["group", "rm", "ops", "--member", "bob"])
+                    .output()
+                    .unwrap();
+                p.target(rm.status.success(), "murk group rm goes through");
+                rm.status.success()
+            };
             let then = alice
                 .murk(&repo)
                 .args(["add", "OPS_OLD", "--group", "ops"])
                 .write_stdin("o\n")
                 .output()
                 .unwrap();
-            got.push((way, first, then));
-        }
-        p.reached();
-        for (way, first, then) in got {
             p.target(
-                !first.status.success(),
-                format!("{way}: the first write is refused"),
-            );
-            p.target(
-                then.status.success(),
+                ready && then.status.success(),
                 format!(
                     "{way}: then it goes through: {}",
                     String::from_utf8_lossy(&then.stderr)
@@ -3600,7 +3608,9 @@ fn row_r_ga_d6_rejoin() {
             .write_stdin("new\n")
             .output()
             .unwrap();
-        commit(&repo, "pr: alice's change");
+        if save.status.success() {
+            commit(&repo, "pr: alice's change");
+        }
         let read = bob_reads(&bob, &repo, "OPS_PR");
         p.reached();
         p.target(
