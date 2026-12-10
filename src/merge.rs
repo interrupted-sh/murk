@@ -1524,7 +1524,7 @@ fn result_conflict(
     {
         return Some(membership_conflict(
             &group,
-            vault_path,
+            (vault_path, pin),
             [&ours_meta.groups, &theirs_meta.groups],
             base_meta.map(|m| &m.groups),
             &meta.groups,
@@ -1584,10 +1584,13 @@ fn result_conflict(
 /// (see [`crate::trust::unvouched_group_change`]). When both sides only
 /// carry the result's state of the group from their common ancestor, this
 /// machine has not accepted that change yet, and the message says how to
-/// accept it; a member's save on top would be another carry.
+/// accept it; a member's save on top would be another carry. When the
+/// result lists a member this machine recorded leaving the group (a branch
+/// cut before the removal), `murk trust` there would record nothing, so the
+/// message leads with merging the removal in.
 fn membership_conflict(
     group: &str,
-    vault_path: &str,
+    (vault_path, pin): (&str, &crate::pins::TrustPin),
     sides: [&Groups; 2],
     base: Option<&Groups>,
     merged: &Groups,
@@ -1603,7 +1606,24 @@ fn membership_conflict(
         let (b, result) = (state(b), state(merged));
         b == result && sides.iter().all(|s| state(s) == b)
     });
-    let ending = if carried {
+    let left: Vec<String> = state(merged)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            pin.sidecar
+                .group_members_seen
+                .get(group)
+                .and_then(|s| s.get(m))
+                .is_some_and(|seen| !seen.in_group)
+        })
+        .collect();
+    let ending = if carried && !left.is_empty() {
+        let who: Vec<String> = left.iter().map(|m| crate::truncate_pubkey(m)).collect();
+        format!(
+            "this machine accepted {} leaving {group}; merge the branch that removed them into this branch first, then merge again",
+            who.join(", ")
+        )
+    } else if carried {
         format!(
             "both sides only carry this change from their common ancestor, so this machine has not accepted it yet; if this machine accepted the branch that holds the change before and its vault is above that branch's mark, load it, then merge again; otherwise review it and run `murk trust --vault {vault_path}` on that branch"
         )

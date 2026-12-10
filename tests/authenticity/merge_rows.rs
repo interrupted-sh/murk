@@ -3385,8 +3385,10 @@ fn row_r_ga_k3_fresh_control() {
 
 /// A merge on a branch cut before a removal, whose sides both still list
 /// the removed member, does not put them back: keeping them is that
-/// branch's own state. (Both sides only carry that state from their common
-/// ancestor, so the side rule still stops the merge, with its recovery.)
+/// branch's own state. Both sides only carry that state from their common
+/// ancestor, so the side rule stops the merge; its message leads with the
+/// recovery that works there (merging the removal in first, since `murk
+/// trust` on that branch records nothing), and after it the merge is clean.
 #[test]
 fn row_r_ga_stale_merge() {
     check("R-GA-stale-merge", |p| {
@@ -3412,6 +3414,23 @@ fn row_r_ga_stale_merge() {
                 "the stale branch's own state is not a put-back: {}",
                 merged.stderr
             ),
+        );
+        p.target(
+            merged.stderr.contains(
+                "leaving prod; merge the branch that removed them into this branch first",
+            ),
+            format!(
+                "the conflict names the recovery that works: {}",
+                merged.stderr
+            ),
+        );
+        git_ok(&repo, &["merge", "--abort"]);
+        let main = Merged::merge(&alice, &repo, "main");
+        p.target(main.ok, format!("main merges into old: {}", main.stderr));
+        let again = Merged::merge(&alice, &repo, "feat");
+        p.target(
+            again.ok,
+            format!("after that, the branch merges cleanly: {}", again.stderr),
         );
         Ok(())
     });
@@ -3587,6 +3606,55 @@ fn row_r_ga_d6_stale() {
                 ),
             );
         }
+        Ok(())
+    });
+}
+
+/// A recipient removal (`circle revoke carol`) on an honest branch cut
+/// before bob left `ops` re-encrypts `ops`'s values while the vault lists
+/// bob, so it is refused, though the values do not change (a stated limit).
+/// The refusal names the recovery for a removal: make it on the branch that
+/// removed bob, or merge that branch in first; after merging main, it goes
+/// through.
+#[test]
+fn row_r_ga_d6_revoke() {
+    check("R-GA-D6:revoke", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        let first = alice
+            .murk(&repo)
+            .args(["circle", "revoke", "carol"])
+            .output()
+            .unwrap();
+        p.reached();
+        let said = String::from_utf8_lossy(&first.stderr);
+        p.target(
+            !first.status.success(),
+            "the revoke is refused on the stale branch",
+        );
+        p.target(
+            said.contains("this save removes a recipient, which re-encrypts ops's values; make that removal on the branch that removed bob")
+                && said.contains("or merge that branch into this one first"),
+            format!("the refusal names the recovery for a removal: {said}"),
+        );
+        let merged = Merged::merge(&alice, &repo, "main");
+        p.target(
+            merged.ok,
+            format!("main merges into old: {}", merged.stderr),
+        );
+        let then = alice
+            .murk(&repo)
+            .args(["circle", "revoke", "carol"])
+            .output()
+            .unwrap();
+        p.target(
+            then.status.success(),
+            format!(
+                "after merging main, the revoke goes through: {}",
+                String::from_utf8_lossy(&then.stderr)
+            ),
+        );
         Ok(())
     });
 }
