@@ -407,6 +407,13 @@ fn decide(
         try_or_die(inspected.record_trust(vault_path, reset_counter, readmit));
     }
     eprintln!("{} trusted {vault_path} on this machine", "◆".magenta());
+    if values {
+        // Only a key that cannot sign gets here: a signing key re-signed above.
+        eprintln!(
+            "{} your key cannot sign, so this accepts the values on this machine only; the group's other members load them once a member whose key can sign runs `murk trust --vault {vault_path}` and commits the re-signed file",
+            "⚠".yellow()
+        );
+    }
 }
 
 /// Ask `question` on a terminal; without one, stop and point at `--yes`.
