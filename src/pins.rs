@@ -233,9 +233,6 @@ pub struct Sidecar {
 pub struct GroupValues {
     /// The generation of the vault the digests come from.
     pub generation: u64,
-    /// The commit holding that vault, when its file was as committed there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
     /// Group → key → digest of the grouped ciphertext.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<String, BTreeMap<String, String>>,
@@ -1601,7 +1598,6 @@ mod tests {
             "main".into(),
             GroupValues {
                 generation: 7,
-                commit: Some("c".repeat(40)),
                 groups: BTreeMap::from([(
                     "ops".to_string(),
                     BTreeMap::from([("K".to_string(), "d".repeat(32))]),

@@ -2,25 +2,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Who may write a grouped value (see SPEC, Group values): a change to a
-//! group's value is accepted only when a member of that group wrote it, and
+//! group's value is accepted only when a member of that group signed it, and
 //! a recipient's personal value of a key that also holds a group value only
-//! when that recipient wrote it.
+//! when that recipient signed it.
 //!
 //! A value is a *slot*: `(group, key)`, or `(me: R, key)` for R's personal
 //! value of a key that also holds a group value. Slots are compared by a
-//! digest of their ciphertext, so nothing is decrypted. A changed slot is
-//! vouched for by (a) the judged vault's signer being a member, (b) a
-//! member-signed revision in git history that introduced the state and that
-//! no later member-signed revision replaced, or (c) the removal of a value of
-//! a group with no member who is a recipient.
+//! digest of their ciphertext, so nothing is decrypted. Only signed data
+//! decides: a vault's contents, its signer and its counter. Git history is
+//! not read, because nothing signs the commit graph.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
-use crate::git::{HeadState, HistoryCheck};
+use crate::git::HeadState;
 use crate::pins::{GroupValues, TrustPin};
 use crate::recipients::canonical_recipient;
-use crate::trust::{Checkout, Groups, TrustedSigners};
+use crate::trust::{Checkout, Groups};
 use crate::types::Vault;
 
 /// Group → key → slot digest.
@@ -75,10 +72,9 @@ pub fn me_digests(vault: &Vault, owner: &str) -> BTreeMap<String, String> {
 /// The value record of an accepted `vault` (see
 /// [`crate::pins::Sidecar::group_values`]): every group's digests, and the
 /// personal-value digests of `me` (the recording key), if known.
-pub fn record(vault: &Vault, me: Option<&str>, commit: Option<String>) -> GroupValues {
+pub fn record(vault: &Vault, me: Option<&str>) -> GroupValues {
     GroupValues {
         generation: vault.generation,
-        commit,
         groups: group_digests(vault),
         me: me
             .map(|m| (m.to_string(), me_digests(vault, m)))
@@ -171,203 +167,48 @@ fn orphaned(members: &BTreeSet<String>, vault: &Vault) -> bool {
     members.is_disjoint(&recipients(vault))
 }
 
-/// History attribution (vouch (b)) for one judgement.
-struct History<'a> {
-    pin: &'a TrustPin,
-    external: Option<&'a TrustedSigners>,
-    checkout: &'a Checkout,
-    vault_id: &'a str,
-    /// The vault file, absolute; `None` outside git.
-    abs: Option<&'a Path>,
-    /// The walk's starts: HEAD, and in the merge driver `MERGE_HEAD`.
-    starts: Vec<String>,
-    /// `REBASE_HEAD`, `CHERRY_PICK_HEAD` and `REVERT_HEAD`, where they
-    /// resolve: a start only for a group the merging key is a member of.
-    picked: Vec<String>,
-    /// For a merge driver run with no merge head (a cherry-pick, a rebase,
-    /// a revert): theirs and the common ancestor, which git gives as the
-    /// picked commit and its parent. Theirs counts as the picked revision
-    /// for a group the merging key is a member of.
-    picked_side: Option<(&'a Vault, &'a Vault)>,
-}
-
-impl History<'_> {
-    /// The signers that count for `members`, with the verifying key this
-    /// machine has for each (`MURK_TRUSTED_SIGNERS`, else the pin).
-    fn anchor(&self, members: &BTreeSet<String>) -> TrustedSigners {
-        members
-            .iter()
-            .filter_map(|m| match self.external {
-                Some(ext) => ext.get(m).map(|vk| (m.clone(), vk.clone())),
-                None => (self.pin.trusted.contains(m) || self.pin.removed.contains_key(m))
-                    .then(|| (m.clone(), self.pin.pinned_key(m).cloned())),
-            })
-            .collect()
-    }
-
-    /// Whether a member-signed revision introduced `state` for `slot` (see
-    /// [`crate::git::member_introduced_revision`]).
-    fn introduced(
-        &self,
-        slot: Slot<'_>,
-        state: Option<&String>,
-        members: &BTreeSet<String>,
-        bound: Option<u64>,
-        with_picked: bool,
-    ) -> HistoryCheck {
-        let anchor = self.anchor(members);
-        let counts = |v: &Vault| {
-            crate::trust::verify_anchored(v, &anchor).is_ok_and(|signer| {
-                !self.pin.removed.contains_key(&signer)
-                    || crate::trust::signed_before_removal(
-                        self.pin,
-                        &signer,
-                        v.generation,
-                        self.checkout,
-                    )
-            })
-        };
-        let candidate = |v: &Vault| {
-            v.version.starts_with("3.")
-                && v.vault_id == self.vault_id
-                && slot.state(v).as_ref() == state
-                && bound.is_none_or(|b| v.generation > b)
-                && counts(v)
-        };
-        if with_picked
-            && let Some((theirs, base)) = self.picked_side
-            && candidate(theirs)
-            && slot.state(base).as_ref() != state
-        {
-            return HistoryCheck::Found;
-        }
-        let Some(abs) = self.abs else {
-            return HistoryCheck::NotFound;
-        };
-        let mut starts = self.starts.clone();
-        if with_picked {
-            starts.extend(self.picked.iter().cloned());
-        }
-        if starts.is_empty() {
-            return HistoryCheck::NotFound;
-        }
-        let parse = |bytes: &[u8]| serde_json::from_slice::<Vault>(bytes).ok();
-        let holds = |bytes: &[u8]| parse(bytes).map(|v| slot.state(&v).as_ref() == state);
-        let candidate = |bytes: &[u8]| parse(bytes).map(|v| candidate(&v));
-        let replaces = |bytes: &[u8]| {
-            parse(bytes).map(|v| {
-                v.vault_id == self.vault_id && slot.state(&v).as_ref() != state && counts(&v)
-            })
-        };
-        crate::git::member_introduced_revision(
-            abs,
-            &starts,
-            &crate::git::IntroducerTests {
-                holds,
-                candidate,
-                replaces,
-                absent_holds: state.is_none(),
-            },
-        )
-    }
-
-    /// The bound a revision must be numbered above (condition 5): the
-    /// generation of a branch's entry, unless the commit the entry was taken
-    /// at is an ancestor of a start (ancestry then sees every later state).
-    /// The overall entry (`""`) has none.
-    fn bound(&self, name: &str, entry: &GroupValues) -> Option<u64> {
-        if name.is_empty() {
-            return None;
-        }
-        let Some(abs) = self.abs else {
-            return Some(entry.generation);
-        };
-        let commit = entry.commit.clone().or_else(|| {
-            // An entry an own save recorded has no commit; it is HEAD's when
-            // HEAD holds the vault at the mark.
-            let at_mark = self.pin.branch_heads.get(name)?;
-            let head = crate::git::head_commit(abs)?;
-            let bytes = crate::git::vault_at_commit(abs, &head)?;
-            let vault: Vault = serde_json::from_slice(&bytes).ok()?;
-            (crate::trust::vault_fingerprint(&vault) == *at_mark).then_some(head)
-        });
-        let dir = abs.parent()?;
-        let reachable = commit.is_some_and(|c| {
-            self.starts
-                .iter()
-                .any(|s| crate::git::is_ancestor(dir, &c, s))
-        });
-        (!reachable).then_some(entry.generation)
-    }
-}
-
 /// A changed slot nothing vouches for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unvouched {
     /// A grouped value.
-    Group {
-        group: String,
-        key: String,
-        /// Why git history could not decide, when that is why.
-        undecided: Option<HistoryCheck>,
-    },
+    Group { group: String, key: String },
     /// The judging key's own personal value.
-    Me {
-        key: String,
-        undecided: Option<HistoryCheck>,
-    },
+    Me { key: String },
 }
 
 /// Why a keyed merge result's values are a conflict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeIssue {
-    /// A changed slot nothing vouches for.
+    /// A changed slot no side vouches for.
     Unvouched(Unvouched),
     /// The branch has no value record and ours is not the vault at the
     /// mark: `key` differs from ours.
     NoBaseline { key: String },
 }
 
-fn undecided(check: HistoryCheck) -> Option<HistoryCheck> {
-    (check != HistoryCheck::NotFound).then_some(check)
-}
-
 /// The changed slot of a vault being loaded that nothing vouches for, if
 /// any (see SPEC, Group values): the grouped values of the groups the loader
 /// is a member of as pinned, and the loader's own personal values of keys
-/// that also hold a grouped value, against the value baseline. With no
-/// baseline, nothing is judged (it is recorded when accepted).
+/// that also hold a grouped value, against the value record. A changed
+/// grouped value is vouched for only by the vault's signer being a member of
+/// the group as pinned, or (removal only) by the group having no member who
+/// is a recipient. A changed personal value only by the loader's own
+/// signature; its removal needs nothing (the group value applies). With no
+/// record, nothing is judged (it is recorded when accepted).
 pub fn load_violation(
     vault: &Vault,
     signer: &str,
     loader: &str,
     pin: &TrustPin,
-    external: Option<&TrustedSigners>,
     checkout: &Checkout,
 ) -> Option<Unvouched> {
-    let (name, entry) = baseline(pin, &checkout.head)?;
+    let (_, entry) = baseline(pin, &checkout.head)?;
     let signer = canonical_recipient(signer).into_owned();
     let loader = canonical_recipient(loader).into_owned();
-    let abs = checkout.vault_path();
-    let history = History {
-        pin,
-        external,
-        checkout,
-        vault_id: &vault.vault_id,
-        abs,
-        starts: abs
-            .and_then(crate::git::head_commit_holding_vault)
-            .into_iter()
-            .collect(),
-        picked: Vec::new(),
-        picked_side: None,
-    };
-    let mut bound = None;
-    let mut bound_for = || *bound.get_or_insert_with(|| history.bound(name, entry));
     let now = group_digests(vault);
     let none = BTreeMap::new();
     for (group, members) in &pin.groups {
-        if !members.contains(&loader) {
+        if !members.contains(&loader) || members.contains(&signer) {
             continue;
         }
         let (is, was) = (
@@ -377,119 +218,87 @@ pub fn load_violation(
         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();
         for key in keys {
             let state = is.get(key);
-            if state == was.get(key) || members.contains(&signer) {
+            if state == was.get(key) || (state.is_none() && orphaned(members, vault)) {
                 continue;
             }
-            if state.is_none() && orphaned(members, vault) {
-                continue;
-            }
-            let slot = Slot::Group { group, key };
-            match history.introduced(slot, state, members, bound_for(), false) {
-                HistoryCheck::Found => {}
-                check => {
-                    return Some(Unvouched::Group {
-                        group: group.clone(),
-                        key: key.clone(),
-                        undecided: undecided(check),
-                    });
-                }
-            }
+            return Some(Unvouched::Group {
+                group: group.clone(),
+                key: key.clone(),
+            });
         }
     }
     if signer == loader {
         return None;
     }
     let was = entry.me.get(&loader).unwrap_or(&none);
-    let only = BTreeSet::from([loader.clone()]);
-    for (key, state) in me_digests(vault, &loader) {
-        if was.get(&key) == Some(&state) {
-            continue;
-        }
-        let slot = Slot::Me {
-            owner: &loader,
-            key: &key,
-        };
-        match history.introduced(slot, Some(&state), &only, bound_for(), false) {
-            HistoryCheck::Found => {}
-            check => {
-                return Some(Unvouched::Me {
-                    key,
-                    undecided: undecided(check),
-                });
-            }
-        }
-    }
-    None
+    me_digests(vault, &loader)
+        .into_iter()
+        .find(|(key, state)| was.get(key) != Some(state))
+        .map(|(key, _)| Unvouched::Me { key })
+}
+
+/// One input of a keyed merge, as [`merge_violation`] judges it.
+#[derive(Debug, Clone, Copy)]
+pub struct Sides<'a> {
+    /// The authority ancestor, `None` for a two-way merge.
+    pub base: Option<&'a Vault>,
+    pub ours: &'a Vault,
+    pub theirs: &'a Vault,
 }
 
 /// The changed slot of a keyed merge result that nothing vouches for, if
 /// any (see SPEC, Keyed merge): every group's values and the merging key's
-/// own personal values, against this machine's value baseline for the
-/// branch checked out, never the ancestor. Only (b) from the merge heads
-/// and (c) vouch: the merging key signs the result, so its signature
-/// vouches for nothing the merge carried. A revision reachable only from
-/// `REBASE_HEAD`, `CHERRY_PICK_HEAD` or `REVERT_HEAD` vouches only for a
-/// group the merging key is a member of.
+/// own personal values, against this machine's value record for the branch
+/// checked out, never the ancestor. The merging key signs the result, so its
+/// signature vouches for nothing the merge carried. A changed slot is
+/// credited only to ours or theirs: a side that holds the result's state,
+/// is signed by a member of the group as pinned (for a personal value, by
+/// its owner), and whose state differs from the authority ancestor's (it
+/// made the change, rather than carrying it). A two-way merge credits
+/// nothing. A removal in a group with no member who is a recipient, and a
+/// personal value's removal, need nothing.
 ///
-/// The merge heads are `MERGE_HEAD` and the commits git names in
-/// `GITHEAD_<id>` variables while `git merge` runs the driver. A driver run
-/// with neither (a cherry-pick, a rebase, a revert) has no merge head: then
-/// theirs, whose common ancestor git gives as the picked commit's parent,
-/// counts as the picked revision.
-///
-/// With no value record for the branch or overall, `ours` is the baseline
+/// With no value record for the branch or overall, `ours` is the record
 /// when it is the vault at the mark; otherwise any slot that differs from
 /// ours is a conflict ([`MergeIssue::NoBaseline`]).
 pub fn merge_violation(
     merged: &Vault,
     groups: &Groups,
-    [base, ours, theirs]: [&Vault; 3],
+    sides: Sides<'_>,
     merger: &str,
     pin: &TrustPin,
-    external: Option<&TrustedSigners>,
     checkout: &Checkout,
 ) -> Option<MergeIssue> {
     let merger = canonical_recipient(merger).into_owned();
-    let abs = checkout.vault_path();
     let in_memory;
-    let (name, entry) = if let Some(found) = baseline(pin, &checkout.head) {
+    let entry = if let Some((_, found)) = baseline(pin, &checkout.head) {
         found
     } else {
         let at_mark = match &checkout.head {
             HeadState::Branch(b) => pin.branch_heads.get(b),
             _ => Some(&pin.head),
         };
-        if at_mark != Some(&crate::trust::vault_fingerprint(ours)) {
-            return no_baseline(merged, ours, &merger);
+        if at_mark != Some(&crate::trust::vault_fingerprint(sides.ours)) {
+            return no_baseline(merged, sides.ours, &merger);
         }
-        in_memory = record(ours, Some(&merger), None);
-        ("", &in_memory)
+        in_memory = record(sides.ours, Some(&merger));
+        &in_memory
     };
-    let resolve = |rev: &str| abs.and_then(|a| crate::git::resolve_commit(a, rev));
-    let merge_heads: Vec<String> = std::iter::once("MERGE_HEAD".to_string())
-        .chain(
-            std::env::vars_os()
-                .filter_map(|(k, _)| k.into_string().ok())
-                .filter_map(|k| k.strip_prefix("GITHEAD_").map(str::to_string)),
-        )
-        .filter_map(|rev| resolve(&rev))
-        .collect();
-    let picked_side = merge_heads.is_empty().then_some((theirs, base));
-    let history = History {
-        pin,
-        external,
-        checkout,
-        vault_id: &merged.vault_id,
-        abs,
-        starts: resolve("HEAD").into_iter().chain(merge_heads).collect(),
-        picked: ["REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
-            .into_iter()
-            .filter_map(resolve)
-            .collect(),
-        picked_side,
+    // A side that holds `state` for `slot`, whose ancestor holds another,
+    // signed by one of `signers`.
+    let credited = |slot: Slot<'_>, state: Option<&String>, signers: &BTreeSet<String>| {
+        let Some(base) = sides.base else {
+            return false;
+        };
+        slot.state(base).as_ref() != state
+            && [sides.ours, sides.theirs].iter().any(|side| {
+                slot.state(side).as_ref() == state
+                    && side
+                        .sig
+                        .as_ref()
+                        .is_some_and(|s| signers.contains(canonical_recipient(&s.signer).as_ref()))
+            })
     };
-    let mut bound = None;
-    let mut bound_for = || *bound.get_or_insert_with(|| history.bound(name, entry));
     let now = group_digests(merged);
     let none = BTreeMap::new();
     let names: BTreeSet<&String> = now.keys().chain(entry.groups.keys()).collect();
@@ -502,44 +311,34 @@ pub fn merge_violation(
         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();
         for key in keys {
             let state = is.get(key);
-            if state == was.get(key) || (state.is_none() && orphaned(&members, merged)) {
+            if state == was.get(key)
+                || (state.is_none() && orphaned(&members, merged))
+                || credited(Slot::Group { group, key }, state, &members)
+            {
                 continue;
             }
-            let slot = Slot::Group { group, key };
-            let picked = members.contains(&merger);
-            match history.introduced(slot, state, &members, bound_for(), picked) {
-                HistoryCheck::Found => {}
-                check => {
-                    return Some(MergeIssue::Unvouched(Unvouched::Group {
-                        group: group.clone(),
-                        key: key.clone(),
-                        undecided: undecided(check),
-                    }));
-                }
-            }
+            return Some(MergeIssue::Unvouched(Unvouched::Group {
+                group: group.clone(),
+                key: key.clone(),
+            }));
         }
     }
     let was = entry.me.get(&merger).unwrap_or(&none);
-    let only = BTreeSet::from([merger.clone()]);
-    for (key, state) in me_digests(merged, &merger) {
-        if was.get(&key) == Some(&state) {
-            continue;
-        }
-        let slot = Slot::Me {
-            owner: &merger,
-            key: &key,
-        };
-        match history.introduced(slot, Some(&state), &only, bound_for(), true) {
-            HistoryCheck::Found => {}
-            check => {
-                return Some(MergeIssue::Unvouched(Unvouched::Me {
-                    key,
-                    undecided: undecided(check),
-                }));
-            }
-        }
-    }
-    None
+    let owner = BTreeSet::from([merger.clone()]);
+    me_digests(merged, &merger)
+        .into_iter()
+        .find(|(key, state)| {
+            was.get(key) != Some(state)
+                && !credited(
+                    Slot::Me {
+                        owner: &merger,
+                        key,
+                    },
+                    Some(state),
+                    &owner,
+                )
+        })
+        .map(|(key, _)| MergeIssue::Unvouched(Unvouched::Me { key }))
 }
 
 /// The first grouped value or personal value of `merger` that differs
@@ -566,6 +365,60 @@ fn no_baseline(merged: &Vault, ours: &Vault, merger: &str) -> Option<MergeIssue>
         .chain(was.keys())
         .find(|k| is.get(*k) != was.get(*k))
         .map(|k| MergeIssue::NoBaseline { key: k.clone() })
+}
+
+/// The value record an own save of `saved` leaves for a mark whose record
+/// was `prior` (see [`crate::pins::Sidecar::group_values`]): `prior` with
+/// only the slots the save changed against the file it loaded (`loaded`)
+/// replaced, numbered as `saved`. A save on a stale checkout therefore does
+/// not record the stale values it only carried. With no `prior` or no loaded
+/// file, the whole of `saved`.
+pub fn own_save_record(
+    prior: Option<&GroupValues>,
+    loaded: Option<&Vault>,
+    saved: &Vault,
+    me: Option<&str>,
+) -> GroupValues {
+    let (Some(prior), Some(loaded)) = (prior, loaded) else {
+        return record(saved, me);
+    };
+    let mut out = prior.clone();
+    out.generation = saved.generation;
+    let (before, after) = (group_digests(loaded), group_digests(saved));
+    let none = BTreeMap::new();
+    let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for group in names {
+        let (was, is) = (
+            before.get(group).unwrap_or(&none),
+            after.get(group).unwrap_or(&none),
+        );
+        for key in was.keys().chain(is.keys()) {
+            if was.get(key) == is.get(key) {
+                continue;
+            }
+            let slots = out.groups.entry(group.clone()).or_default();
+            match is.get(key) {
+                Some(d) => slots.insert(key.clone(), d.clone()),
+                None => slots.remove(key),
+            };
+        }
+    }
+    out.groups.retain(|_, slots| !slots.is_empty());
+    if let Some(me) = me {
+        let (was, is) = (me_digests(loaded, me), me_digests(saved, me));
+        for key in was.keys().chain(is.keys()) {
+            if was.get(key) == is.get(key) {
+                continue;
+            }
+            let slots = out.me.entry(me.to_string()).or_default();
+            match is.get(key) {
+                Some(d) => slots.insert(key.clone(), d.clone()),
+                None => slots.remove(key),
+            };
+        }
+        out.me.retain(|_, slots| !slots.is_empty());
+    }
+    out
 }
 
 /// Why a save may not write a value, if it may not (see SPEC, Group
@@ -757,18 +610,18 @@ mod tests {
             ["age1alice".to_string(), "age1carol".to_string()].into(),
         );
         let before = vault(&[("K", &[("ops", "c1")], &[])]);
-        let mut entry = record(&before, Some("age1alice"), None);
+        let mut entry = record(&before, Some("age1alice"));
         entry.generation = 5;
         pin.sidecar.group_values.insert(String::new(), entry);
         let mut older = vault(&[("K", &[("ops", "c2")], &[])]);
         older.version = "2.1".into();
         let checkout = Checkout::at(HeadState::Detached);
         assert!(matches!(
-            load_violation(&older, "age1bob", "age1alice", &pin, None, &checkout),
+            load_violation(&older, "age1bob", "age1alice", &pin, &checkout),
             Some(Unvouched::Group { .. })
         ));
         assert_eq!(
-            load_violation(&older, "age1carol", "age1alice", &pin, None, &checkout),
+            load_violation(&older, "age1carol", "age1alice", &pin, &checkout),
             None
         );
     }

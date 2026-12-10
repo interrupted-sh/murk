@@ -294,22 +294,16 @@ pub enum Refusal {
     /// accepted as current (see [`is_current`]); a history load warns.
     RevokedGrant { key: String, ids: Vec<String> },
     /// A grouped value of a group the loading key is a member of changed,
-    /// and neither the signer nor a revision in git history that a member
-    /// of the group signed vouches for it (see SPEC, Group values).
-    /// `undecided` says why git history could not decide, when that is why.
+    /// and the signer was not a member of the group (see SPEC, Group
+    /// values).
     GroupValueChange {
         group: String,
         key: String,
         signer: String,
-        undecided: Option<crate::git::HistoryCheck>,
     },
     /// The loading key's own personal value of a key that also holds a
-    /// grouped value changed, and it did not write it.
-    OverrideChange {
-        key: String,
-        signer: String,
-        undecided: Option<crate::git::HistoryCheck>,
-    },
+    /// grouped value changed, and the signer is not the loading key.
+    OverrideChange { key: String, signer: String },
 }
 
 impl Refusal {
@@ -594,9 +588,6 @@ pub struct Checkout {
     /// The vault file, absolute, when git history may be asked: on a branch,
     /// with a pin.
     vault: Option<std::path::PathBuf>,
-    /// The vault file, absolute, in a git checkout (any HEAD), for the group
-    /// value rule's history walk.
-    file: Option<std::path::PathBuf>,
     /// Removed key (canonical) → what git showed about its removal in the
     /// history of the commit checked out, for each key asked so far.
     reached: std::cell::RefCell<BTreeMap<String, crate::git::HistoryCheck>>,
@@ -610,15 +601,8 @@ impl Checkout {
             head,
             before: BTreeSet::new(),
             vault: None,
-            file: None,
             reached: std::cell::RefCell::default(),
         }
-    }
-
-    /// The vault file, absolute, when it is in a git checkout and its
-    /// history may be read.
-    pub fn vault_path(&self) -> Option<&std::path::Path> {
-        self.file.as_deref()
     }
 
     /// The checkout holding `vault_path`, judged against `pin`. Asks git only
@@ -638,12 +622,8 @@ impl Checkout {
 
     fn judged(vault_path: &str, pin: Option<&TrustPin>, with_before: bool) -> Self {
         let head = head_of(vault_path);
-        let file = (head != HeadState::NotARepo).then(|| absolute(vault_path));
         let (HeadState::Branch(_), Some(pin)) = (&head, pin) else {
-            return Self {
-                file,
-                ..Self::at(head)
-            };
+            return Self::at(head);
         };
         let abs = absolute(vault_path);
         let mut by_commit: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
@@ -659,7 +639,6 @@ impl Checkout {
             head,
             before,
             vault: Some(abs),
-            file,
             reached: std::cell::RefCell::default(),
         }
     }
@@ -1148,7 +1127,7 @@ fn load_verdict(
     // `values::merge_violation`): its own signature vouches for none.
     if grant_rule.is_none()
         && core == Verdict::Trusted
-        && let Some(refusal) = group_value_refusal(loaded, pin, external_signers, checkout)
+        && let Some(refusal) = group_value_refusal(loaded, pin, checkout)
     {
         return Verdict::Refused(refusal);
     }
@@ -1161,7 +1140,6 @@ fn load_verdict(
 fn group_value_refusal(
     loaded: &Loaded<'_>,
     pin: Option<&TrustPin>,
-    external_signers: Option<&TrustedSigners>,
     checkout: &Checkout,
 ) -> Option<Refusal> {
     let pin = pin.filter(|p| p.has_trust())?;
@@ -1171,29 +1149,11 @@ fn group_value_refusal(
     let loader = loaded.loader_key.as_deref()?;
     let signer = signer.clone();
     Some(
-        match crate::values::load_violation(
-            loaded.vault,
-            &signer,
-            loader,
-            pin,
-            external_signers,
-            checkout,
-        )? {
-            crate::values::Unvouched::Group {
-                group,
-                key,
-                undecided,
-            } => Refusal::GroupValueChange {
-                group,
-                key,
-                signer,
-                undecided,
-            },
-            crate::values::Unvouched::Me { key, undecided } => Refusal::OverrideChange {
-                key,
-                signer,
-                undecided,
-            },
+        match crate::values::load_violation(loaded.vault, &signer, loader, pin, checkout)? {
+            crate::values::Unvouched::Group { group, key } => {
+                Refusal::GroupValueChange { group, key, signer }
+            }
+            crate::values::Unvouched::Me { key } => Refusal::OverrideChange { key, signer },
         },
     )
 }
@@ -2421,9 +2381,16 @@ pub enum Acceptance<'a> {
     /// This machine's own signed save of a vault that listed `before`
     /// (canonical recipients; `None` for a new file). It changes the trusted
     /// set only by what the save itself added or removed, so saving over a
-    /// vault read as history does not trust the keys it carried.
+    /// vault read as history does not trust the keys it carried. Likewise it
+    /// replaces only the groups, and records only the group values, that the
+    /// save changed against what it loaded (`loaded`: the groups and the
+    /// vault file it loaded; `None` for a new file, which replaces all), so
+    /// a save on a stale checkout does not pin the groups or values it only
+    /// carried. Without a prior trust decision there is nothing to keep, and
+    /// the save's groups are taken whole.
     OwnSave {
         before: Option<&'a BTreeSet<String>>,
+        loaded: Option<(&'a Groups, &'a types::Vault)>,
     },
 }
 
@@ -2528,7 +2495,7 @@ pub fn accepted_pin(
     match how {
         Acceptance::Load => {}
         Acceptance::Trust { readmit, .. } => pin.removed.retain(|k, _| !readmit.contains(k)),
-        Acceptance::OwnSave { before } => pin
+        Acceptance::OwnSave { before, .. } => pin
             .removed
             .retain(|k, _| !(trusted.contains(k) && before.is_none_or(|b| !b.contains(k)))),
     }
@@ -2540,10 +2507,13 @@ pub fn accepted_pin(
     // A vault accepted as current replaces the pinned groups: entries are
     // judged against its groups as well as the groups as pinned before.
     let replaces_groups = current && !older_copy;
-    let judged_groups = if replaces_groups {
-        canonical_groups(loaded.groups)
-    } else {
-        BTreeMap::new()
+    let judged_groups = match how {
+        _ if !replaces_groups => BTreeMap::new(),
+        Acceptance::OwnSave {
+            loaded: Some((was, _)),
+            ..
+        } if had_trust => own_save_groups(&pin.groups, was, loaded.groups),
+        _ => canonical_groups(loaded.groups),
     };
     let confirms_signer = !matches!(how, Acceptance::Load);
     pin_signing_keys(&mut pin, loaded, &judged_groups, current, confirms_signer);
@@ -2558,13 +2528,32 @@ pub fn accepted_pin(
         record_grant_state(&mut pin, loaded, head, commit);
     }
     if !written_by_0_13(loaded.vault) {
-        let commit = match how {
-            Acceptance::OwnSave { .. } => None,
-            Acceptance::Load | Acceptance::Trust { .. } => commit,
-        };
-        record_group_values(&mut pin, prior_v2, loaded, head, commit);
+        record_group_values(&mut pin, prior_v2, loaded, head, how);
     }
     pin
+}
+
+/// The pinned groups after an own save: `pinned`, with each group whose
+/// membership the save changed (`saved` against `was`, the groups it
+/// loaded) set to its saved membership, or dropped when the save deleted
+/// it.
+fn own_save_groups(
+    pinned: &BTreeMap<String, BTreeSet<String>>,
+    was: &Groups,
+    saved: &Groups,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let (was, saved) = (canonical_groups(was), canonical_groups(saved));
+    let mut out = pinned.clone();
+    for name in was.keys().chain(saved.keys()) {
+        if was.get(name) == saved.get(name) {
+            continue;
+        }
+        match saved.get(name) {
+            Some(members) => out.insert(name.clone(), members.clone()),
+            None => out.remove(name),
+        };
+    }
+    out
 }
 
 /// Give each group `pin` holds or saw deleted with no record of when it
@@ -2590,15 +2579,17 @@ fn record_groups_changed_at(pin: &mut TrustPin) {
 /// [`pins::Sidecar::group_values`]) for each mark that holds it: the
 /// branch's (`head`) and the overall one (`""`). An entry is written where
 /// the mark moved to this vault, or where there is none and the mark is
-/// already this vault (the first load after an upgrade). An entry for this
-/// vault with no commit gets `commit` (the commit holding the vault file, as
-/// committed there). Entries of branches with no mark are dropped.
+/// already this vault (the first load after an upgrade). For an own save
+/// (`how`), only the slots the save changed against the file it loaded
+/// replace the mark's record (else the overall one), so a save on a stale
+/// checkout does not record the values it only carried. Entries of branches
+/// with no mark are dropped.
 fn record_group_values(
     pin: &mut TrustPin,
     prior: Option<&TrustPin>,
     loaded: &Loaded<'_>,
     head: &HeadState,
-    commit: Option<&str>,
+    how: Acceptance<'_>,
 ) {
     let fingerprint = vault_fingerprint(loaded.vault);
     let mut marks: Vec<(String, Option<String>, Option<String>)> = vec![(
@@ -2613,26 +2604,23 @@ fn record_group_values(
             pin.branch_heads.get(b).cloned(),
         ));
     }
+    let me = loaded.loader_key.as_deref();
     for (name, was, now) in marks {
         if fingerprint.is_empty() || now.as_ref() != Some(&fingerprint) {
             continue;
         }
-        let entry = pin.sidecar.group_values.get_mut(&name);
-        match entry {
-            Some(entry) if was == now => {
-                if entry.commit.is_none() {
-                    entry.commit = commit.map(str::to_string);
-                }
-            }
-            _ => {
-                let record = crate::values::record(
-                    loaded.vault,
-                    loaded.loader_key.as_deref(),
-                    commit.map(str::to_string),
-                );
-                pin.sidecar.group_values.insert(name, record);
-            }
+        let values = &pin.sidecar.group_values;
+        if was == now && values.contains_key(&name) {
+            continue;
         }
+        let record = match how {
+            Acceptance::OwnSave { loaded: file, .. } => {
+                let base = values.get(&name).or_else(|| values.get(""));
+                crate::values::own_save_record(base, file.map(|(_, v)| v), loaded.vault, me)
+            }
+            Acceptance::Load | Acceptance::Trust { .. } => crate::values::record(loaded.vault, me),
+        };
+        pin.sidecar.group_values.insert(name, record);
     }
     let branches = &pin.branches;
     pin.sidecar
@@ -2917,6 +2905,7 @@ fn replace_trusted(
         Acceptance::Load if !current => BTreeSet::new(),
         Acceptance::OwnSave {
             before: Some(before),
+            ..
         } => {
             let dropped: BTreeSet<String> = pin
                 .trusted
@@ -3488,59 +3477,16 @@ fn group_value_message(
             "vault {vault_path} changes the membership of group {group}, but the signer {} was not a member of it\n{review}",
             label(loaded.names, signer)
         ),
-        Refusal::GroupValueChange {
-            group,
-            key,
-            signer,
-            undecided,
-        } => format!(
-            "vault {vault_path} changes the value of {key} in group {group}, but the signer {} was not a member of it{}\n{review}",
-            label(loaded.names, signer),
-            history_note(undecided.as_ref())
+        Refusal::GroupValueChange { group, key, signer } => format!(
+            "vault {vault_path} changes the value of {key} in group {group}, but the signer {} was not a member of it\n{review}, and save once so your signature carries the value to the group's other members",
+            label(loaded.names, signer)
         ),
-        Refusal::OverrideChange {
-            key,
-            signer,
-            undecided,
-        } => format!(
-            "vault {vault_path} changes your personal value of {key}, but the signer {} is not you{}\n{review}",
-            label(loaded.names, signer),
-            history_note(undecided.as_ref())
+        Refusal::OverrideChange { key, signer } => format!(
+            "vault {vault_path} changes your personal value of {key}, but the signer {} is not you\n{review}",
+            label(loaded.names, signer)
         ),
         other => format!("{other:?}"),
     }
-}
-
-/// Why git history could not show who introduced a value (see
-/// [`crate::values`]), for a refusal or a merge conflict.
-pub fn history_check_reason(why: &crate::git::HistoryCheck) -> String {
-    use crate::git::HistoryCheck;
-    match why {
-        HistoryCheck::TooLong => format!(
-            "its git history is too long to check (more than {} commits)",
-            crate::git::VAULT_HISTORY_CAP
-        ),
-        HistoryCheck::Shallow => "this is a shallow clone, and the history murk needs is past its boundary; `git fetch --unshallow` fetches it".to_string(),
-        HistoryCheck::Partial { remote } => format!(
-            "this is a partial clone of {remote}, and vault revisions murk needs were not downloaded"
-        ),
-        HistoryCheck::Gone
-        | HistoryCheck::Unreadable
-        | HistoryCheck::Found
-        | HistoryCheck::NotFound => "a vault revision in its history cannot be read".to_string(),
-    }
-}
-
-/// The clause a group value refusal adds when git history could not decide
-/// who introduced the value.
-fn history_note(why: Option<&crate::git::HistoryCheck>) -> String {
-    why.map(|w| {
-        format!(
-            ", and git history could not show a member introduced it: {}",
-            history_check_reason(w)
-        )
-    })
-    .unwrap_or_default()
 }
 
 /// The message for [`Refusal::SignerKeyChanged`]: it names the key the
@@ -3642,7 +3588,10 @@ mod tests {
         let pin = super::accepted_pin(
             &at(6).loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &feature,
             None,
         );
@@ -3691,7 +3640,10 @@ mod tests {
         let pin = super::accepted_pin(
             &Case::new(&[A], 1, A).loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &feature,
             None,
         );
@@ -3740,7 +3692,10 @@ mod tests {
         let pin = super::accepted_pin(
             &Case::new(&[A], 2, A).loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             None,
         );
@@ -3776,7 +3731,10 @@ mod tests {
         let pin = super::accepted_pin(
             &upgrade.loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             None,
         );
@@ -3847,7 +3805,10 @@ mod tests {
         let upgraded = super::accepted_pin(
             &Case::new(&[A, B], 1, A).loaded(),
             Some(&old),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             None,
         );
@@ -3899,7 +3860,10 @@ mod tests {
         let pin = super::accepted_pin(
             &Case::new(&[A], 1, A).loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             None,
         );
@@ -3941,7 +3905,10 @@ mod tests {
         let upgraded = super::accepted_pin(
             &Case::new(&[A], 2, A).loaded(),
             Some(&trusted),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &side,
             None,
         );
@@ -3972,7 +3939,10 @@ mod tests {
         let pin = super::accepted_pin(
             &upgraded.loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &feature,
             None,
         );
@@ -5884,7 +5854,10 @@ mod tests {
         let saved = accept(
             &Case::new(&[A, B], 3, A),
             &pin,
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             "c2",
         );
@@ -5902,7 +5875,10 @@ mod tests {
         let removed = accept(
             &Case::new(&[A], 2, A),
             &pin,
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &main,
             "c2",
         );
@@ -6334,7 +6310,10 @@ mod tests {
         let recorded = super::accepted_pin(
             &bound.loaded(),
             Some(&pin),
-            Acceptance::OwnSave { before: None },
+            Acceptance::OwnSave {
+                before: None,
+                loaded: None,
+            },
             &HeadState::NotARepo,
             None,
         );
@@ -6582,6 +6561,7 @@ mod tests {
             &vault(&[A], 4),
             Acceptance::OwnSave {
                 before: Some(&before),
+                loaded: None,
             },
             true,
             true,

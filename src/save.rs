@@ -496,10 +496,13 @@ pub fn save_vault(
             own_save_pin(
                 vault_path,
                 vault,
-                current,
+                (
+                    prepared.replaced.as_ref().and_then(|(_, g)| g.as_ref()),
+                    current,
+                ),
                 (
                     &prepared.registry,
-                    prepared.replaced.as_ref(),
+                    prepared.replaced.as_ref().map(|(file, _)| file),
                     &prepared.revoked,
                 ),
                 prior,
@@ -549,8 +552,9 @@ struct Prepared {
     staged: vault::Staged,
     /// The signer registry the save signed.
     registry: BTreeMap<String, String>,
-    /// The vault file the save replaces, as it was read.
-    replaced: Option<types::Vault>,
+    /// The vault file the save replaces, as it was read, with its groups
+    /// read with the saving key (`None` when it cannot read them).
+    replaced: Option<(types::Vault, Option<crate::trust::Groups>)>,
     /// The state after expired and narrowed grants were dropped, if any were.
     pruned: Option<types::Murk>,
     /// The revoked grant set the save wrote, and the grant keys whose
@@ -850,7 +854,7 @@ fn prepare_save(
 
     vault.secrets = new_secrets;
     crate::agents::rebuild(vault, original, current)?;
-    refuse_foreign_values(vault, on_disk.as_ref(), original, current, &saver)?;
+    let loaded = refuse_foreign_values(vault, on_disk.as_ref(), original, current, &saver)?;
 
     let meta = build_meta(vault, current, &saver, pin, revoked.set.clone());
     crate::validate::meta(&meta)
@@ -863,7 +867,7 @@ fn prepare_save(
     Ok(Prepared {
         staged,
         registry: meta.signers,
-        replaced: on_disk,
+        replaced: on_disk.map(|file| (file, loaded)),
         pruned,
         revoked,
     })
@@ -874,16 +878,16 @@ fn prepare_save(
 /// is not a member of, or another recipient's personal value of a key that
 /// also holds a grouped value. The CLI never writes either; this holds for
 /// the bindings and the library API too. Judged against the file the save
-/// replaces.
+/// replaces. Returns that file's groups, read with the saving key.
 fn refuse_foreign_values(
     vault: &types::Vault,
     on_disk: Option<&types::Vault>,
     original: &types::Murk,
     current: &types::Murk,
     saver: &crypto::MurkIdentity,
-) -> Result<(), MurkError> {
+) -> Result<Option<crate::trust::Groups>, MurkError> {
     let (Some(before), Some(me)) = (on_disk, crypto::loader_key(saver)) else {
-        return Ok(());
+        return Ok(None);
     };
     let grant_keys: BTreeSet<String> = original
         .grants
@@ -891,10 +895,11 @@ fn refuse_foreign_values(
         .chain(current.grants.values())
         .map(|g| crate::recipients::canonical_recipient(&g.pubkey).into_owned())
         .collect();
+    let loaded = groups_of(before, saver);
     match crate::values::save_violation(
         before,
         vault,
-        &original.groups,
+        loaded.as_ref().unwrap_or(&original.groups),
         &current.groups,
         &grant_keys,
         &me,
@@ -902,8 +907,17 @@ fn refuse_foreign_values(
         Some(why) => Err(MurkError::Secret(format!(
             "refusing to save: {why}\nnothing was written"
         ))),
-        None => Ok(()),
+        None => Ok(loaded),
     }
+}
+
+/// The groups of `file` (the vault file a save replaces), read with the
+/// saving key; `None` when the key cannot read its meta.
+fn groups_of(file: &types::Vault, saver: &crypto::MurkIdentity) -> Option<crate::trust::Groups> {
+    crate::decrypt_meta(file, saver)
+        .ok()
+        .flatten()
+        .map(|m| m.groups)
 }
 
 /// Sign `vault` and write it to a temporary file next to the vault file.
@@ -1113,7 +1127,7 @@ fn announce_new_group_members(original: &types::Murk, current: &types::Murk) {
 fn own_save_pin(
     vault_path: &str,
     vault: &types::Vault,
-    current: &types::Murk,
+    (replaced_groups, current): (Option<&crate::trust::Groups>, &types::Murk),
     (registry, replaced, revoked): (
         &BTreeMap<String, String>,
         Option<&types::Vault>,
@@ -1160,6 +1174,9 @@ fn own_save_pin(
         prior,
         crate::trust::Acceptance::OwnSave {
             before: before.as_ref(),
+            loaded: replaced
+                .zip(replaced_groups)
+                .map(|(file, groups)| (groups, file)),
         },
         head,
         commit,

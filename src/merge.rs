@@ -1455,7 +1455,8 @@ fn merged_generation(
 /// the inputs with theirs' meta and the authority ancestor's meta), since
 /// the sides were judged against the ancestor and not against this machine;
 /// each change to a group's values, or to the merging key's own personal
-/// values, must be vouched for by git history (see
+/// values, must be made by ours or theirs, signed by a member of the group
+/// (by the owner, for a personal value) (see
 /// [`crate::values::merge_violation`]); no grant key this machine holds
 /// as revoked may be in it (see [`revoked_grant_conflict`]); a key removed
 /// on this machine must stay out where its removal applies, and elsewhere
@@ -1518,10 +1519,13 @@ fn result_conflict(
         && let Some(issue) = crate::values::merge_violation(
             merged,
             &meta.groups,
-            [inputs.base, ours, theirs],
+            crate::values::Sides {
+                base: inputs.authority.then_some(inputs.base),
+                ours,
+                theirs,
+            },
             &me,
             pin,
-            crate::trust::env_trusted_signers().ok().flatten().as_ref(),
             checkout,
         )
     {
@@ -1600,29 +1604,17 @@ fn membership_conflict(
 fn value_conflict(issue: crate::values::MergeIssue, vault_path: &str) -> MergeConflict {
     use crate::values::{MergeIssue, Unvouched};
     let review = format!("review `git log -p -- {vault_path}` and `murk diff`");
-    let why = |undecided: &Option<crate::git::HistoryCheck>| {
-        undecided
-            .as_ref()
-            .map(|u| format!(" ({})", crate::trust::history_check_reason(u)))
-            .unwrap_or_default()
-    };
     match issue {
-        MergeIssue::Unvouched(Unvouched::Group {
-            group,
-            key,
-            undecided,
-        }) => MergeConflict {
+        MergeIssue::Unvouched(Unvouched::Group { group, key }) => MergeConflict {
             field: format!("secrets.{key}.grouped.{group}"),
             reason: format!(
-                "the merge changes the value of {key} in group {group} from what this machine accepted, and no member-signed revision introduced it{}; {review}, then have a member of {group} save the change before it is merged, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it",
-                why(&undecided)
+                "the merge changes the value of {key} in group {group} from what this machine accepted, and no side that holds the change is signed by a member of {group} and made the change in this merge; {review}, then run `murk trust --vault {vault_path}` on the branch that holds it if you accept it, and save once there"
             ),
         },
-        MergeIssue::Unvouched(Unvouched::Me { key, undecided }) => MergeConflict {
+        MergeIssue::Unvouched(Unvouched::Me { key }) => MergeConflict {
             field: format!("secrets.{key}.scoped"),
             reason: format!(
-                "the merge changes your personal value of {key} from what this machine accepted, and no revision you signed introduced it{}; {review}, then save it yourself, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it",
-                why(&undecided)
+                "the merge changes your personal value of {key} from what this machine accepted, and no side you signed made the change in this merge; {review}, then save it yourself, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it"
             ),
         },
         MergeIssue::NoBaseline { key } => MergeConflict {
