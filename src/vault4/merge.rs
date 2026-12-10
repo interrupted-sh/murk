@@ -676,7 +676,7 @@ fn judge_side_groups(
                 groups,
                 &sides[i].0.body.envelopes,
                 &commits[i],
-                &KnownKeys::of(None, &[&sides[0].0.body.envelopes], None),
+                &KnownKeys::of(None, &[(&sides[0].0.body.envelopes, &commits[0])], None),
                 &[Input::of(
                     name,
                     &sides[i].1,
@@ -864,7 +864,7 @@ fn keyed(
             let h = check::header(&file)?;
             // A side's key was judged with its side, and the ancestor's
             // with the ancestor.
-            let also = sides.each_ref().map(|s| &s.0.body.envelopes);
+            let also = [0, 1, 2].map(|i| (&sides[i].0.body.envelopes, &commits_judged[i]));
             let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
             judge_in(&file, &h, me, records, env, &place, path)
                 .and_then(|()| {

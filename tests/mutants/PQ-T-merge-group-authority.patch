@@ -10,9 +10,9 @@
      if let Some(r) = records {
          // A key under an epoch this machine accepted with another key, in
          // the ancestor or a side, is judged before the merge (rules 5, 9).
-@@ -723,6 +726,9 @@
-     result_listed: &BTreeSet<String>,
+@@ -724,6 +727,9 @@
      merger: &check::Header,
+     branch: Option<&str>,
  ) -> Result<(), String> {
 +    if true {
 +        return Ok(());

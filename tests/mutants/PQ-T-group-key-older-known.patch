@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1155,7 +1155,7 @@
- impl KnownKeys {
-     pub(crate) fn of(r: Option<&PqTrust>, also: &[&format::Envelopes]) -> Self {
+@@ -1169,7 +1169,7 @@
+     ) -> Self {
          let mut known: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+         let filled = |k: &str| (!k.is_empty()).then(|| k.to_string());
 -        for e in r.into_iter().flat_map(|r| &r.epochs).filter(|e| e.current) {
 +        for e in r.into_iter().flat_map(|r| &r.epochs).filter(|e| e.current || true) {
-             known.entry(e.audience.clone()).or_default().push((
-                 e.epoch.clone(),
-                 (!e.key_sha256.is_empty()).then(|| e.key_sha256.clone()),
+             known
+                 .entry(e.audience.clone())
+                 .or_default()

@@ -1,15 +1,15 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1182,7 +1182,7 @@
-     fn holds(&self, label: &str, epoch: &str, commit: Option<&String>) -> bool {
-         self.0.get(label).is_some_and(|k| {
+@@ -1211,7 +1211,7 @@
              k.iter().any(|(e, c)| {
--                e == epoch && (c.is_none() || commit.is_none() || c.as_ref() == commit)
-+                e == epoch && (true || c.is_none() || commit.is_none() || c.as_ref() == commit)
+                 e == epoch
+                     && match commit {
+-                        Some(mine) => c.as_ref() == Some(mine),
++                        Some(mine) => true || c.as_ref() == Some(mine),
+                         None => true,
+                     }
              })
-         })
-     }
-@@ -1231,7 +1231,7 @@
+@@ -1262,7 +1262,7 @@
          };
          let mine = self.commits.get(&aud.label());
          env.is_some_and(|e| e.epoch == epoch)
@@ -18,7 +18,7 @@
      }
  
      fn holds(&self, g: &str, k: &str) -> bool {
-@@ -1268,7 +1268,7 @@
+@@ -1299,7 +1299,7 @@
                  e.audience == *label
                      && e.epoch == *epoch
                      && !e.key_sha256.is_empty()

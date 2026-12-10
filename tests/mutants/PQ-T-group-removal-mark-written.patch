@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1389,7 +1389,7 @@
+@@ -1957,7 +1957,7 @@
              r.branch_heads.insert(b.clone(), fork.to_string());
              r.members_at_mark
                  .insert(b.clone(), members.iter().map(fp_text).collect());
 -            r.groups_at_mark.insert(b.clone(), groups.clone());
 +            let _ = groups;
-         }
-     }
- }
+             r.epochs_at_mark.insert(
+                 b.clone(),
+                 epochs

@@ -1130,7 +1130,7 @@ fn check_groups(
     groups: &registry::GroupMap,
     envelopes: &format::Envelopes,
     commits: &BTreeMap<String, String>,
-    also: &[&format::Envelopes],
+    also: &[(&format::Envelopes, &BTreeMap<String, String>)],
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
@@ -1152,19 +1152,20 @@ fn check_groups(
 }
 
 /// The audience keys a judge holds already (rules 5 and 9): each audience's
-/// current epoch this machine accepted, with its key commitment, and the
-/// epochs of the vaults in `also` (a keyed merge's ancestor and sides, each
-/// judged on its own). A key is known only under its epoch and, when both
-/// the record and the judge hold a commitment, with that commitment: the
-/// same epoch with another key, or an older epoch the audience had before,
-/// is a new key.
+/// current epoch this machine accepted and, on a branch, its epoch at the
+/// branch's mark, each with its key commitment, and the epochs of the vaults
+/// in `also` (a keyed merge's ancestor and sides, each judged on its own)
+/// with the commitments the judge computed for them. A key is known only
+/// under its epoch and, when the judge opens it, with the same commitment:
+/// the same epoch with another key, an older epoch the audience had before,
+/// or a record with no commitment, is a new key.
 pub(crate) struct KnownKeys(BTreeMap<String, Vec<(String, Option<String>)>>);
 
 impl KnownKeys {
     /// The keys known for a judgement of a vault checked out on `branch`.
     pub(crate) fn of(
         r: Option<&PqTrust>,
-        also: &[&format::Envelopes],
+        also: &[(&format::Envelopes, &BTreeMap<String, String>)],
         branch: Option<&str>,
     ) -> Self {
         let mut known: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
@@ -1182,17 +1183,18 @@ impl KnownKeys {
                 .or_default()
                 .push((m.epoch.clone(), filled(&m.key_sha256)));
         }
-        for env in also {
+        for (env, commits) in also {
             let shared = (Aud::Shared.label(), &env.shared);
             let groups = env
                 .groups
                 .iter()
                 .map(|(g, e)| (Aud::Group(g.clone()).label(), e));
             for (label, e) in std::iter::once(shared).chain(groups) {
+                let commit = commits.get(&label).cloned();
                 known
                     .entry(label)
                     .or_default()
-                    .push((e.epoch.clone(), None));
+                    .push((e.epoch.clone(), commit));
             }
         }
         Self(known)
