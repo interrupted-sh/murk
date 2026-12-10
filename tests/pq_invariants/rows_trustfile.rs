@@ -310,6 +310,7 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         "branch_heads": {},
         "members_at_mark": {},
         "groups_at_mark": {},
+        "epochs_at_mark": {},
         "epochs": [],
         "deleted_groups": {},
         "revoked_grants_seen": {},

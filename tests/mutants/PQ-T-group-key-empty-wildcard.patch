@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1209,7 +1209,7 @@
+             k.iter().any(|(e, c)| {
+                 e == epoch
+                     && match commit {
+-                        Some(mine) => c.as_ref() == Some(mine),
++                        Some(mine) => c.is_none() || c.as_ref() == Some(mine),
+                         None => true,
+                     }
+             })

@@ -438,7 +438,7 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 26] = [
+    const FIELDS: [&str; 27] = [
         "v",
         "vault_id",
         "kind",
@@ -460,6 +460,7 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "branch_heads",
         "members_at_mark",
         "groups_at_mark",
+        "epochs_at_mark",
         "epochs",
         "deleted_groups",
         "revoked_grants_seen",
@@ -513,6 +514,25 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     }
     map_of(at("groups_at_mark"), "pq.json.groups_at_mark", |_, x, p| {
         map_of(x, p, |_, y, q| fp_list(y, q))
+    })?;
+    map_of(at("epochs_at_mark"), "pq.json.epochs_at_mark", |_, x, p| {
+        map_of(x, p, |label, y, q| {
+            if label != "shared"
+                && !label
+                    .strip_prefix("group:")
+                    .is_some_and(|g| !g.is_empty() && !g.contains(':'))
+            {
+                return Err(format!("{q}: {label:?} is neither shared nor group:<name>"));
+            }
+            fixed(y, q, &["epoch", "key_sha256"], &[])?;
+            hex(string(y.get("epoch").expect("checked"), q)?, 32, q)?;
+            let key = string(y.get("key_sha256").expect("checked"), q)?;
+            if key.is_empty() {
+                Ok(())
+            } else {
+                hex(key, 64, q)
+            }
+        })
     })?;
     let pairs = list(at("pairs"), "pq.json.pairs")?;
     for (i, pair) in pairs.iter().enumerate() {

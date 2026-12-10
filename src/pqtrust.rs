@@ -131,6 +131,15 @@ pub struct EpochRecord {
     pub current: bool,
 }
 
+/// An audience's epoch at a branch's mark, with its key commitment (empty
+/// when this machine did not open the key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkEpoch {
+    pub epoch: String,
+    pub key_sha256: String,
+}
+
 /// One place where this machine used the vault (rule 7, First use at a
 /// place): a repository's common git directory with the vault's path in
 /// the work tree, or outside git (`repo` `None`) the vault's real absolute
@@ -240,6 +249,10 @@ pub struct PqTrust {
     /// Branch → the groups of the vault accepted at that branch's mark: the
     /// baseline a load on the branch measures removals from a group against.
     pub groups_at_mark: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// Branch → each audience's epoch, with its key commitment, in the vault
+    /// accepted at that branch's mark: with the audience's current epoch,
+    /// the keys a load on that branch knows (rule 9).
+    pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
@@ -272,6 +285,7 @@ impl PqTrust {
             branch_heads: BTreeMap::new(),
             members_at_mark: BTreeMap::new(),
             groups_at_mark: BTreeMap::new(),
+            epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
             deleted_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -604,6 +618,7 @@ struct Wire {
     branch_heads: StrictMap<String>,
     members_at_mark: StrictMap<Vec<String>>,
     groups_at_mark: StrictMap<StrictMap<Vec<String>>>,
+    epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
     deleted_groups: StrictMap<Vec<String>>,
     revoked_grants_seen: StrictMap<Vec<String>>,
@@ -809,6 +824,25 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         }
         groups_at_mark.insert(b, fp_lists(groups, &field)?);
     }
+    let mut epochs_at_mark = BTreeMap::new();
+    for (b, auds) in w.epochs_at_mark.0 {
+        text(&b, "epochs_at_mark")?;
+        for (label, m) in &auds.0 {
+            let field = format!("epochs_at_mark.{b}.{label}");
+            let ok = label == "shared"
+                || label
+                    .strip_prefix("group:")
+                    .is_some_and(|g| !g.is_empty() && !g.contains(':'));
+            if !ok {
+                return Err(format!("{field}: neither shared nor group:<name>"));
+            }
+            hex(&m.epoch, 32, &field)?;
+            if !m.key_sha256.is_empty() {
+                hex(&m.key_sha256, 64, &field)?;
+            }
+        }
+        epochs_at_mark.insert(b, auds.0);
+    }
     for e in &w.epochs {
         let ok = e.audience == "shared"
             || e.audience
@@ -871,6 +905,7 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         branch_heads: w.branch_heads.0,
         members_at_mark,
         groups_at_mark,
+        epochs_at_mark,
         epochs: w.epochs,
         deleted_groups,
         revoked_grants_seen,
@@ -2558,7 +2593,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 26);
+            assert_eq!(v.as_object().unwrap().len(), 27);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),

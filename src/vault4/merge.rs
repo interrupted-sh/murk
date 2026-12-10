@@ -676,7 +676,7 @@ fn judge_side_groups(
                 groups,
                 &sides[i].0.body.envelopes,
                 &commits[i],
-                &KnownKeys::of(None, &[&sides[0].0.body.envelopes]),
+                &KnownKeys::of(None, &[&sides[0].0.body.envelopes], None),
                 &[Input::of(
                     name,
                     &sides[i].1,
@@ -722,6 +722,7 @@ fn judge_merge_groups(
     result_commits: &BTreeMap<String, String>,
     result_listed: &BTreeSet<String>,
     merger: &check::Header,
+    branch: Option<&str>,
 ) -> Result<(), String> {
     let inputs = [
         Input {
@@ -760,7 +761,7 @@ fn judge_merge_groups(
         result_groups,
         result_envelopes,
         result_commits,
-        &KnownKeys::of(Some(r), &[]),
+        &KnownKeys::of(Some(r), &[], branch),
         &inputs,
         Some(&merged),
         result_listed,
@@ -879,6 +880,7 @@ fn keyed(
                             &result_commits,
                             &listed,
                             &h,
+                            super::branch_of(path).as_deref(),
                         )
                     })
                 })

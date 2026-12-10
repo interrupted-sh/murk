@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1175,7 +1175,7 @@
+                 .or_default()
+                 .push((e.epoch.clone(), filled(&e.key_sha256)));
+         }
+-        let at_mark = r.zip(branch).and_then(|(r, b)| r.epochs_at_mark.get(b));
++        let at_mark = r.zip(branch).and_then(|(r, b)| r.epochs_at_mark.get(b)).filter(|_| false);
+         for (label, m) in at_mark.into_iter().flatten() {
+             known
+                 .entry(label.clone())

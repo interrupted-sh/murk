@@ -335,6 +335,14 @@ enum Place {
     Detached,
 }
 
+/// The branch the vault at `path` is checked out on, if any.
+pub(crate) fn branch_of(path: &Path) -> Option<String> {
+    match place_of(path) {
+        Place::Branch(b) => Some(b),
+        _ => None,
+    }
+}
+
 fn place_of(path: &Path) -> Place {
     let Ok(abs) = std::path::absolute(path) else {
         return Place::NotARepo;
@@ -1134,7 +1142,7 @@ fn check_groups(
         groups,
         envelopes,
         commits,
-        &KnownKeys::of(Some(r), also),
+        &KnownKeys::of(Some(r), also, branch_of(path).as_deref()),
         &[Input::of("the vault", h, groups, envelopes, commits)],
         None,
         &listed,
@@ -1153,13 +1161,26 @@ fn check_groups(
 pub(crate) struct KnownKeys(BTreeMap<String, Vec<(String, Option<String>)>>);
 
 impl KnownKeys {
-    pub(crate) fn of(r: Option<&PqTrust>, also: &[&format::Envelopes]) -> Self {
+    /// The keys known for a judgement of a vault checked out on `branch`.
+    pub(crate) fn of(
+        r: Option<&PqTrust>,
+        also: &[&format::Envelopes],
+        branch: Option<&str>,
+    ) -> Self {
         let mut known: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+        let filled = |k: &str| (!k.is_empty()).then(|| k.to_string());
         for e in r.into_iter().flat_map(|r| &r.epochs).filter(|e| e.current) {
-            known.entry(e.audience.clone()).or_default().push((
-                e.epoch.clone(),
-                (!e.key_sha256.is_empty()).then(|| e.key_sha256.clone()),
-            ));
+            known
+                .entry(e.audience.clone())
+                .or_default()
+                .push((e.epoch.clone(), filled(&e.key_sha256)));
+        }
+        let at_mark = r.zip(branch).and_then(|(r, b)| r.epochs_at_mark.get(b));
+        for (label, m) in at_mark.into_iter().flatten() {
+            known
+                .entry(label.clone())
+                .or_default()
+                .push((m.epoch.clone(), filled(&m.key_sha256)));
         }
         for env in also {
             let shared = (Aud::Shared.label(), &env.shared);
@@ -1178,11 +1199,19 @@ impl KnownKeys {
     }
 
     /// Whether the key of audience `label` at `epoch`, with commitment
-    /// `commit` when the judge opens it, is known.
+    /// `commit` when the judge opens it, is known. A judge that opens the
+    /// key knows it only through a record that holds the same commitment:
+    /// a record with none (made where the key could not be opened) never
+    /// vouches for a key a member opens. A judge that cannot open the key
+    /// compares epoch ids only.
     fn holds(&self, label: &str, epoch: &str, commit: Option<&String>) -> bool {
         self.0.get(label).is_some_and(|k| {
             k.iter().any(|(e, c)| {
-                e == epoch && (c.is_none() || commit.is_none() || c.as_ref() == commit)
+                e == epoch
+                    && match commit {
+                        Some(mine) => c.as_ref() == Some(mine),
+                        None => true,
+                    }
             })
         })
     }
@@ -1591,6 +1620,10 @@ fn record_load(
         && r.pending_removals.is_empty()
         && r.pending_group_removals.is_empty()
         && !(generation <= r.generation && mark >= generation);
+    // A key this machine recorded with no commitment (a load by a key
+    // outside the audience), judged now by a member's load: the load
+    // records its commitment even when it records nothing else.
+    let fills = env.is_none() && epochs.iter().any(|e| fills_commitment(r, e));
     let mut verdict = None;
     let cleared = o.place.cleared(&o.file.body.vault_id);
     let at = cleared
@@ -1636,6 +1669,14 @@ fn record_load(
                 || !txn.pending_removals.is_empty()
                 || !txn.pending_group_removals.is_empty()
             {
+                if fills
+                    && txn.pending_removals.is_empty()
+                    && txn.pending_group_removals.is_empty()
+                    && epochs.iter().any(|e| fills_commitment(txn, e))
+                {
+                    fill_commitments(txn, &epochs);
+                    return Ok(());
+                }
                 return Err(NOTHING_TO_RECORD.into());
             }
             if generation > txn.generation {
@@ -1684,6 +1725,7 @@ fn record_load(
                     txn,
                     &o.header.shared,
                     &o.meta.groups,
+                    &epochs,
                     generation,
                     place,
                     &fork,
@@ -1826,7 +1868,7 @@ fn accept(
         r.generation = generation;
         r.head = fork.to_string();
     }
-    advance_branch(r, members, groups, generation, place, fork, own);
+    advance_branch(r, members, groups, epochs, generation, place, fork, own);
     Ok(())
 }
 
@@ -1857,12 +1899,50 @@ fn record_epochs(r: &mut PqTrust, epochs: &[EpochRecord]) {
     }
 }
 
+/// Whether `e`, an epoch a member's accepted load opened, fills a record
+/// this machine holds for it with no key commitment.
+fn fills_commitment(r: &PqTrust, e: &EpochRecord) -> bool {
+    !e.key_sha256.is_empty()
+        && (r
+            .epochs
+            .iter()
+            .any(|x| x.audience == e.audience && x.epoch == e.epoch && x.key_sha256.is_empty())
+            || r.epochs_at_mark.values().any(|m| {
+                m.get(&e.audience)
+                    .is_some_and(|x| x.epoch == e.epoch && x.key_sha256.is_empty())
+            }))
+}
+
+/// Give each record of `epochs` this machine holds with no key commitment
+/// the commitment the accepted load computed (rule 5).
+fn fill_commitments(r: &mut PqTrust, epochs: &[EpochRecord]) {
+    for e in epochs.iter().filter(|e| !e.key_sha256.is_empty()) {
+        for x in r
+            .epochs
+            .iter_mut()
+            .filter(|x| x.audience == e.audience && x.epoch == e.epoch && x.key_sha256.is_empty())
+        {
+            x.key_sha256.clone_from(&e.key_sha256);
+        }
+        for m in r.epochs_at_mark.values_mut() {
+            if let Some(x) = m.get_mut(&e.audience)
+                && x.epoch == e.epoch
+                && x.key_sha256.is_empty()
+            {
+                x.key_sha256.clone_from(&e.key_sha256);
+            }
+        }
+    }
+}
+
 /// Raise the mark of the branch checked out to `generation` (a branch with
 /// no mark only when `own`), with its fork fingerprint and members.
+#[allow(clippy::too_many_arguments)]
 fn advance_branch(
     r: &mut PqTrust,
     members: &BTreeSet<[u8; 32]>,
     groups: &registry::GroupMap,
+    epochs: &[EpochRecord],
     generation: u64,
     place: &Place,
     fork: &str,
@@ -1878,6 +1958,21 @@ fn advance_branch(
             r.members_at_mark
                 .insert(b.clone(), members.iter().map(fp_text).collect());
             r.groups_at_mark.insert(b.clone(), groups.clone());
+            r.epochs_at_mark.insert(
+                b.clone(),
+                epochs
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.audience.clone(),
+                            pqtrust::MarkEpoch {
+                                epoch: e.epoch.clone(),
+                                key_sha256: e.key_sha256.clone(),
+                            },
+                        )
+                    })
+                    .collect(),
+            );
         }
     }
 }

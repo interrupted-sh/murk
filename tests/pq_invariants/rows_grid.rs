@@ -38,6 +38,7 @@ use super::json::Json;
 use super::keys::Member;
 use super::vault4::{self, Aud, Slot, Vault4};
 use super::world::World;
+use crate::common::machines::Machine;
 use crate::common::rows::{Probe, check};
 
 /// Who signed the change, as alice's machine knows them.
@@ -103,6 +104,9 @@ pub enum Outcome {
     /// The cell cannot be built honestly (an accepted ancestor carrying a
     /// change by a signer alice would never accept).
     NotApplicable,
+    /// The cell's revisions could not be built or its merge not run (the
+    /// reason is in `said`): never an expected outcome.
+    Broken,
 }
 
 pub const SIGNERS: [Signer; 4] = [
@@ -584,7 +588,19 @@ static GRID: LazyLock<Result<Vec<Cell>, String>> = LazyLock::new(|| {
     for signer in SIGNERS {
         for change in CHANGES {
             for place in PLACES {
-                out.push(run_cell(&s, signer, change, place)?);
+                let saved = save_state(&s);
+                let cell = run_cell(&s, signer, change, place);
+                if cell.is_err() {
+                    restore_state(&s, &saved)?;
+                }
+                out.push(cell.unwrap_or_else(|e| Cell {
+                    signer,
+                    change,
+                    place,
+                    got: Outcome::Broken,
+                    said: e,
+                    carried: None,
+                }));
             }
         }
     }
@@ -598,16 +614,10 @@ fn label(c: &Cell) -> String {
 /// The grid against `expect`.
 fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome, only: Option<Change>) {
     check(id, |p: &mut Probe| {
-        // The grid runs the merges themselves, so it is the decisive step: a
-        // cell that cannot be built or run fails a target, never the setup.
+        // The scene is the setup; the cells' merges are the decisive step: a
+        // cell that cannot be built or run is `Broken`, a failed target.
+        let cells = grid().as_ref().map_err(Clone::clone)?;
         p.reached();
-        let cells = match grid() {
-            Ok(cells) => cells,
-            Err(e) => {
-                p.target(false, format!("the grid ran every cell: {e}"));
-                return Ok(());
-            }
-        };
         for c in cells.iter().filter(|c| only.is_none_or(|o| c.change == o)) {
             let want = expect(c.signer, c.change, c.place);
             if want == Outcome::NotApplicable {
@@ -1098,6 +1108,146 @@ fn row_pq_t_group_key_same_epoch() {
                 load.summary()
             ),
         );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 5: "A machine outside an audience … records the epoch with
+/// no commitment … A record with no commitment never vouches for a key a
+/// member opens". Two operator keys on one HOME: `ci` holds the vault and
+/// first loads it as dave, outside `prod`, so its trust file records
+/// `prod`'s epoch with no commitment. dave then gives `prod` a key he made
+/// under that epoch id (its values dropped). bob, a member of `prod`, uses
+/// the same HOME: his load of dave's revision is refused, his `murk add
+/// --group prod` on it is refused, and no value opens with dave's key. The
+/// honest control: on another such HOME, bob's load of the honest revision
+/// passes and records the commitment.
+///
+/// Mutant: a record with no commitment matches any key.
+#[test]
+fn row_pq_t_group_key_outsider_record() {
+    check("PQ-T-group-key:outsider-record", |p| {
+        let mut s = scene()?;
+        s.w.push("alice")?;
+        let mut home = |name: &str| -> Result<Machine, String> {
+            s.w.machine(name, "dave")?;
+            s.w.pull(name)?;
+            let m = s.w.m(name).clone();
+            driver::trust(&m).need("dave trusts the vault")?;
+            driver::load(&m).need("dave loads the vault")?;
+            Ok(m)
+        };
+        let (ci, honest) = (home("ci")?, home("honest")?);
+        let w = &s.w;
+        let bob_file = w.key_file("bob").ok_or("no key file for bob")?;
+        let bob_file = bob_file.to_string_lossy().to_string();
+        let as_bob = [("MURK_KEY_FILE", bob_file.as_str())];
+        let prod_record = |m: &Machine| {
+            driver::pq_records(m).and_then(|r| {
+                r.epochs
+                    .iter()
+                    .find(|e| e.audience == "group:prod" && e.current)
+                    .map(|e| e.key_hash.clone())
+            })
+        };
+        p.require(
+            prod_record(&ci).is_some_and(|k| k.is_empty()),
+            "control: dave's load records prod's epoch with no commitment",
+        )?;
+        let (forged, k) = same_epoch_swap(
+            &s,
+            &s.r0,
+            &Aud::Group("prod".into()),
+            s.r0.generation() + 1,
+            &key(w, "dave"),
+        )?;
+        w.put("ci", &forged.bytes())?;
+
+        p.reached();
+        let load = driver::murk_env(&ci, &["export", "--json"], &as_bob);
+        p.target(
+            !load.ok,
+            format!(
+                "bob's load of dave's key under prod's epoch id on that HOME is refused: {}",
+                load.summary()
+            ),
+        );
+        let mut cmd = ci.murk();
+        cmd.env("MURK_KEY_FILE", &bob_file)
+            .args(["add", "NEW", "--group", "prod"])
+            .write_stdin("after-swap");
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        p.target(
+            !out.status.success(),
+            "bob's save of a prod value on it is refused",
+        );
+        p.target(
+            !opens_with(&w.vault("ci")?, "NEW", &k),
+            "no value bob stores opens with dave's key",
+        );
+
+        let load = driver::murk_env(&honest, &["export", "--json"], &as_bob);
+        p.target(
+            load.ok,
+            format!(
+                "on the other HOME, bob's load of the honest revision passes: {}",
+                load.summary()
+            ),
+        );
+        p.target(
+            prod_record(&honest).is_some_and(|k| !k.is_empty()),
+            "and records prod's key commitment",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9: "a load on a branch also knows the key of the audience
+/// at that branch's mark". alice accepts main's tip, signed by dave
+/// (outside `prod`) with `prod`'s key; on branch B, bob gives `prod` a
+/// fresh key and alice loads it. Back on main, her load and a save of the
+/// tip she accepted before go through.
+///
+/// Mutant: a load knows only each audience's current epoch.
+#[test]
+fn row_pq_t_group_key_branch_switch() {
+    check("PQ-T-group-key:branch-switch", |p| {
+        let s = scene()?;
+        let w = &s.w;
+        let alice = w.m("alice");
+        let g = s.r0.generation();
+        let v_main = plus(w, &s.r0, "DMAIN", g + 1, &key(w, "dave"))?;
+        w.put("alice", &v_main.bytes())?;
+        driver::load(alice).need("alice loads dave's main tip")?;
+        w.commit("alice", "dave on main")?;
+        w.git("alice", &["checkout", "-q", "-b", "B"])?;
+        driver::add(alice, "ONB", "b", None).need("alice saves on B")?;
+        w.commit("alice", "alice on B")?;
+        let v_onb = w.vault("alice")?;
+        let v_b = changed(
+            w,
+            &v_onb,
+            Change::Rotate,
+            v_onb.generation() + 1,
+            &key(w, "bob"),
+            None,
+        )?;
+        w.put("alice", &v_b.bytes())?;
+        driver::load(alice).need("alice loads bob's new prod key on B")?;
+        w.commit("alice", "bob's new prod key on B")?;
+        w.git("alice", &["checkout", "-q", "main"])?;
+
+        p.reached();
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "back on main, alice's load of the tip she accepted goes through: {}",
+                load.summary()
+            ),
+        );
+        let add = driver::add(alice, "M2", "m2", None);
+        p.target(add.ok, format!("and her save there: {}", add.summary()));
         Ok(())
     });
 }
