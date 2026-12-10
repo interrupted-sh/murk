@@ -3752,12 +3752,12 @@ mod tests {
         );
     }
 
-    /// D3: an own save that cannot read the groups of the file it replaced
+    /// An own save that cannot read the groups of the file it replaced
     /// keeps the pinned groups and their stamps, and adds only a group this
     /// machine has no record of (one the save created).
     #[test]
-    fn row_r_ga_d3() {
-        eprintln!("ROW R-GA-D3 DECISIVE");
+    fn row_r_ga_unreadable_meta() {
+        eprintln!("ROW R-GA-unreadable-meta DECISIVE");
         let head = HeadState::Branch("main".into());
         let mut first = Case::new(&[A, B], 5, A);
         first.groups.insert("prod".into(), vec![A.into()]);

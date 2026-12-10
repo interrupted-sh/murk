@@ -2624,7 +2624,7 @@ fn row_r_i12_a_first_write() {
     });
 }
 
-// ── R-GA-K1, R-GA-recommit, R-GA-dates: a member's own save on a stale
+// ── R-GA-own-save-membership, R-GA-recommit, R-GA-dates: a member's own save on a stale
 // checkout, and history a repository writer arranges ──
 
 /// What bob gets for `key` with his own key, when he can read it.
@@ -2688,8 +2688,8 @@ fn stale_own_save_merge(base: &Path, as_ancestor: bool) -> (Machine, Machine, Pa
 /// removed is a conflict, and the removed member never reads a group value
 /// written after it.
 #[test]
-fn row_r_ga_k1() {
-    check("R-GA-K1", |p| {
+fn row_r_ga_own_save_membership() {
+    check("R-GA-own-save-membership", |p| {
         let mut got = Vec::new();
         for as_ancestor in [false, true] {
             let base = TempDir::new().unwrap();
@@ -2737,8 +2737,8 @@ fn row_r_ga_k1() {
 /// back, loaded at a detached HEAD (judged against the overall record), is
 /// refused.
 #[test]
-fn row_r_ga_k1_values() {
-    check("R-GA-K1:values", |p| {
+fn row_r_ga_own_save_values() {
+    check("R-GA-own-save-values", |p| {
         let base = TempDir::new().unwrap();
         let (alice, bob, repo) = group_team(base.path());
         // `old` starts from a save of alice's.
@@ -3226,8 +3226,8 @@ enum Place {
 /// removed bob), is not credited by the merge: the result would put bob back
 /// into prod, which this machine accepted him leaving.
 #[test]
-fn row_r_ga_k3() {
-    check("R-GA-K3", |p| {
+fn row_r_ga_recommitted_membership() {
+    check("R-GA-recommitted-membership", |p| {
         let base = TempDir::new().unwrap();
         let (alice, bob, repo, merged) = recommitted_stale_side(base.path(), true, Place::Main);
         require_ran(p, &merged, "merge")?;
@@ -3256,8 +3256,8 @@ fn row_r_ga_k3() {
 /// own saves, on a branch) still merge cleanly into main after main moved
 /// on. A join this machine accepted clears the removal it recorded.
 #[test]
-fn row_r_ga_k3_control() {
-    check("R-GA-K3-control", |p| {
+fn row_r_ga_removal_record_control() {
+    check("R-GA-removal-record-control", |p| {
         let base = TempDir::new().unwrap();
         let (alice, _bob, repo) = group_team(base.path());
         murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
@@ -3306,8 +3306,8 @@ fn row_r_ga_k3_control() {
 /// judges against those of the overall record too. The merge is a conflict
 /// and the replaced value is not served.
 #[test]
-fn row_r_ga_k3_fresh() {
-    check("R-GA-K3:fresh", |p| {
+fn row_r_ga_recommitted_fresh() {
+    check("R-GA-recommitted-fresh", |p| {
         let mut got = Vec::new();
         for place in [Place::FreshBranch, Place::Detached] {
             let base = TempDir::new().unwrap();
@@ -3346,8 +3346,8 @@ fn row_r_ga_k3_fresh() {
 /// keeps that branch's own value (one the overall record replaced since) is
 /// clean, because ours holds it.
 #[test]
-fn row_r_ga_k3_fresh_control() {
-    check("R-GA-K3:fresh-control", |p| {
+fn row_r_ga_merge_own_value() {
+    check("R-GA-merge-own-value", |p| {
         let base = TempDir::new().unwrap();
         let (alice, _bob, repo) = group_team(base.path());
         alice.add(&repo, "PRE_K", "x");
@@ -3418,7 +3418,7 @@ fn row_r_ga_stale_merge() {
         p.target(
             merged.stderr.contains(
                 "leaving prod; merge the branch that removed them into this branch first",
-            ),
+            ) && !merged.stderr.contains("murk trust --vault"),
             format!(
                 "the conflict names the recovery that works: {}",
                 merged.stderr
@@ -3514,8 +3514,8 @@ fn write_refused(
 /// record (alice's second laptop, trusting the PR branch first) writes it:
 /// only machines that hold the record are protected.
 #[test]
-fn row_r_ga_d6() {
-    check("R-GA-D6", |p| {
+fn row_r_ga_removed_write() {
+    check("R-GA-removed-write", |p| {
         let (save, read) = write_on_stale_pr("OPS_PR", "new");
         let base = TempDir::new().unwrap();
         let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
@@ -3537,10 +3537,10 @@ fn row_r_ga_d6() {
     });
 }
 
-/// As R-GA-D6, for a rotation of a value `ops` already holds.
+/// As R-GA-removed-write, for a rotation of a value `ops` already holds.
 #[test]
-fn row_r_ga_d6_rotate() {
-    check("R-GA-D6:rotate", |p| {
+fn row_r_ga_removed_write_rotate() {
+    check("R-GA-removed-write:rotate", |p| {
         let (save, read) = write_on_stale_pr("OPS_K", "k2");
         p.reached();
         write_refused(p, "OPS_K", "k2", &save, read.as_deref());
@@ -3552,8 +3552,8 @@ fn row_r_ga_d6_rotate() {
 /// write into `ops` there is refused, and goes through after main (which
 /// removed bob) is merged in, or after `murk group rm`.
 #[test]
-fn row_r_ga_d6_stale() {
-    check("R-GA-D6:stale", |p| {
+fn row_r_ga_removed_write_stale() {
+    check("R-GA-removed-write:stale", |p| {
         let mut arms = Vec::new();
         for way in ["merge main", "group rm"] {
             let base = TempDir::new().unwrap();
@@ -3617,8 +3617,8 @@ fn row_r_ga_d6_stale() {
 /// removed bob, or merge that branch in first; after merging main, it goes
 /// through.
 #[test]
-fn row_r_ga_d6_revoke() {
-    check("R-GA-D6:revoke", |p| {
+fn row_r_ga_removed_write_revoke() {
+    check("R-GA-removed-write:revoke", |p| {
         let base = TempDir::new().unwrap();
         let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
         git_ok(&repo, &["checkout", "-q", "old"]);
@@ -3634,8 +3634,9 @@ fn row_r_ga_d6_revoke() {
             "the revoke is refused on the stale branch",
         );
         p.target(
-            said.contains("this save removes a recipient, which re-encrypts ops's values; make that removal on the branch that removed bob")
-                && said.contains("or merge that branch into this one first"),
+            said.contains(
+                "which re-encrypts ops's values; make that change on the branch that removed bob",
+            ) && said.contains("or merge that branch into this one first"),
             format!("the refusal names the recovery for a removal: {said}"),
         );
         let merged = Merged::merge(&alice, &repo, "main");
@@ -3663,8 +3664,8 @@ fn row_r_ga_d6_revoke() {
 /// refusal says) is recorded, so later writes into `ops` go through, and
 /// bob reads them.
 #[test]
-fn row_r_ga_d6_rejoin() {
-    check("R-GA-D6:rejoin", |p| {
+fn row_r_ga_removed_write_rejoin() {
+    check("R-GA-removed-write:rejoin", |p| {
         let base = TempDir::new().unwrap();
         let (alice, bob, repo) = stale_membership_pr(base.path(), true);
         murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "bob"]);
@@ -3698,8 +3699,8 @@ fn row_r_ga_d6_rejoin() {
 /// only steps that work (`murk group rm`, or `murk group rm` then `murk group
 /// add`), never `murk group add` alone, and each works.
 #[test]
-fn row_r_ga_d5() {
-    check("R-GA-D5", |p| {
+fn row_r_ga_removed_hint() {
+    check("R-GA-removed-hint", |p| {
         let mut got = Vec::new();
         for readd in [false, true] {
             let base = TempDir::new().unwrap();
@@ -3752,8 +3753,8 @@ fn row_r_ga_d5() {
 /// hold the value this machine replaced, so the merge is a conflict and the
 /// older value is not served.
 #[test]
-fn row_r_ga_k3_values() {
-    check("R-GA-K3:values", |p| {
+fn row_r_ga_recommitted_values() {
+    check("R-GA-recommitted-values", |p| {
         let base = TempDir::new().unwrap();
         let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false, Place::Main);
         require_ran(p, &merged, "merge")?;

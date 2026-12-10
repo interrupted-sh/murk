@@ -1024,14 +1024,17 @@ fn refuse_writes_to_removed(
             continue;
         }
         let who = crate::trust::label(&current.recipients, &member);
-        // A recipient removal (`circle revoke`) re-encrypts the group's
-        // values without changing them: the listed member already reads
-        // them, but the rule judges ciphertexts (see SPEC, rule 7).
-        let revoke =
-            before.is_some_and(|b| b.recipients.iter().any(|r| !vault.recipients.contains(r)));
-        let lead = if revoke {
+        // A change of recipients (`circle revoke`, `circle authorize`)
+        // re-encrypts the group's values without changing them: the listed
+        // member already reads them, but the rule judges ciphertexts (see
+        // SPEC, rule 7).
+        let recipients_change = before.is_some_and(|b| {
+            b.recipients.iter().any(|r| !vault.recipients.contains(r))
+                || vault.recipients.iter().any(|r| !b.recipients.contains(r))
+        });
+        let lead = if recipients_change {
             format!(
-                "this save removes a recipient, which re-encrypts {group}'s values; make that removal on the branch that removed {who} from {group}, or merge that branch into this one first"
+                "this save changes the vault's recipients (`murk circle revoke` or `murk circle authorize`), which re-encrypts {group}'s values; make that change on the branch that removed {who} from {group}, or merge that branch into this one first"
             )
         } else {
             "merge the branch that removed them into this one first".to_string()
