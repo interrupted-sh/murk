@@ -1390,7 +1390,7 @@ pub(crate) fn check_group_changes(
     let members_refused = |g: &str, what: String, by: &[&Input<'_>]| {
         if single {
             format!(
-                "{} changes the members of group {}, but its signer {} is not a member of {} {against}. A group's members are changed only by one of its members. If a member of the group made that change in a revision this machine has not loaded, load that revision first; otherwise review the vault and run `murk trust`",
+                "{} changes the members of group {}, but its signer {} is not a member of {} {against}. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
                 path.display(),
                 show(g),
                 inputs[0].signer,
@@ -1468,7 +1468,7 @@ pub(crate) fn check_group_changes(
                     if !by.iter().any(|x| may(x, g) && in_own(x)) {
                         return Err(if single {
                             format!(
-                                "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. If a member of the group made that key in a revision this machine has not loaded, load that revision first; otherwise review the vault and run `murk trust`",
+                                "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
                                 path.display(),
                                 show(g),
                                 inputs[0].signer,

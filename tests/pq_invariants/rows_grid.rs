@@ -598,8 +598,16 @@ fn label(c: &Cell) -> String {
 /// The grid against `expect`.
 fn grid_row(id: &str, expect: fn(Signer, Change, Where) -> Outcome, only: Option<Change>) {
     check(id, |p: &mut Probe| {
-        let cells = grid().as_ref().map_err(Clone::clone)?;
+        // The grid runs the merges themselves, so it is the decisive step: a
+        // cell that cannot be built or run fails a target, never the setup.
         p.reached();
+        let cells = match grid() {
+            Ok(cells) => cells,
+            Err(e) => {
+                p.target(false, format!("the grid ran every cell: {e}"));
+                return Ok(());
+            }
+        };
         for c in cells.iter().filter(|c| only.is_none_or(|o| c.change == o)) {
             let want = expect(c.signer, c.change, c.place);
             if want == Outcome::NotApplicable {

@@ -2696,3 +2696,43 @@ fn row_pq_t_places_merge_new_place() {
         Ok(())
     });
 }
+
+/// SPEC.md rule 7, The place decision: "never … with `--yes`". At B, a new
+/// place whose lineage check failed, `murk circle revoke carol --yes` at a
+/// terminal is refused naming the place decision, without asking it, and
+/// leaves the trust file unchanged.
+///
+/// Mutant: `circle revoke --yes` asks the place decision.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_revoke_yes() {
+    not_applicable("PQ-T-places:revoke-yes", "needs a pty");
+}
+
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_revoke_yes() {
+    check("PQ-T-places:revoke-yes", |p| {
+        let (mut w, c) = team3()?;
+        let sep = separate_vault(&w, "alice", 5, "alice", None)?;
+        let b = repo_with(&mut w, "alice", "sep", &sep.bytes())?;
+        let a = w.m("alice").clone();
+        let before = trust_state(&a);
+
+        p.reached();
+        let ran = tty(&b, &["circle", "revoke", &c, "--yes"], &[], &["same"]);
+        p.target(
+            !asked(&ran),
+            format!(
+                "`circle revoke --yes` does not ask the place decision: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            ran.refused() && ran.says("Run murk at a terminal"),
+            format!("it is refused naming the place decision: {}", ran.summary()),
+        );
+        p.target(trust_state(&a) == before, "the trust file is unchanged");
+        Ok(())
+    });
+}

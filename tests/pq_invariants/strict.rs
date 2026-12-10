@@ -629,6 +629,17 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         }
     }
     sorted_unique(epochs, Some("epoch"), "pq.json.epochs")?;
+    let mut current = std::collections::BTreeSet::new();
+    for e in epochs {
+        if matches!(e.get("current"), Some(Json::Bool(true)))
+            && !current.insert(string(
+                e.get("audience").expect("checked"),
+                "pq.json.epochs",
+            )?)
+        {
+            return Err("pq.json.epochs: two current epochs for one audience".into());
+        }
+    }
     for k in ["revoked_grants_seen", "readmitted_grants"] {
         map_of(at(k), &format!("pq.json.{k}"), |key, x, p| {
             fingerprint(key, p)?;

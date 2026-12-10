@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -25,7 +25,7 @@
+     match command {
+         Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
+         Command::Circle {
+-            sub: Some(CircleCommand::Authorize { yes, .. } | CircleCommand::Revoke { yes, .. }),
++            sub: Some(CircleCommand::Authorize { yes, .. }),
+             ..
+         } => *yes,
+         Command::Group {
