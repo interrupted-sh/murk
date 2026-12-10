@@ -1,7 +1,7 @@
 --- a/src/values.rs
 +++ b/src/values.rs
-@@ -393,7 +393,7 @@
-             }
+@@ -227,7 +227,7 @@
+             });
          }
      }
 -    if signer == loader {

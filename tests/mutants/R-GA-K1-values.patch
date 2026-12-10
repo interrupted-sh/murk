@@ -1,0 +1,14 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2615,7 +2615,10 @@
+         let record = match how {
+             Acceptance::OwnSave { loaded: file, .. } => {
+                 let base = values.get(&name).or_else(|| values.get(""));
+-                crate::values::own_save_record(base, file.map(|(_, v)| v), loaded.vault, me)
++                {
++                    let _ = (base, file);
++                    crate::values::record(loaded.vault, me)
++                }
+             }
+             Acceptance::Load | Acceptance::Trust { .. } => crate::values::record(loaded.vault, me),
+         };

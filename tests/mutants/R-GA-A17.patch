@@ -1,6 +1,6 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2375,7 +2375,7 @@
+@@ -2335,7 +2335,7 @@
                      })
              };
          let vouched = if let Some(was) = was {

@@ -1,6 +1,6 @@
 --- a/src/values.rs
 +++ b/src/values.rs
-@@ -625,6 +625,20 @@
+@@ -481,6 +481,20 @@
                  return Some(format!(
                      "the personal value of {key} for {} can be changed only by them",
                      crate::truncate_pubkey(&owner)

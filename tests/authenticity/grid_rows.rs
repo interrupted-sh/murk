@@ -54,6 +54,10 @@ enum Signer {
     Outsider,
     /// Removed from the vault (eve). Her revision predates the removal.
     RemovedRecipient,
+    /// The judging machine itself (alice, a member), saving through murk on
+    /// that machine and pin: its own saves are where "the judge saved the
+    /// stale tip" happens.
+    Judge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,12 +184,13 @@ struct Cell {
     state: MachineState,
 }
 
-const SIGNERS: [Signer; 5] = [
+const SIGNERS: [Signer; 6] = [
     Signer::Member,
     Signer::JoinedAfter,
     Signer::RemovedMember,
     Signer::Outsider,
     Signer::RemovedRecipient,
+    Signer::Judge,
 ];
 const POSITIONS: [At; 19] = [
     At::Ours,
@@ -311,6 +316,10 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
             RemovedRecipient => (Refuse, None, name),
             _ if deletes => (Conflict, None, name),
             JoinedAfter if c.at == TheirsOutsiderMerger && values => (Conflict, None, name),
+            // An existing driver rule: the picked commit's parent (carol's
+            // join of frank) is numbered as ours, so ours is refused as not
+            // above the common ancestor.
+            JoinedAfter if c.at == CherryPick && c.state == NoPin => (Refuse, None, name),
             // The pick leaves frank's join behind, so the merge removes him
             // from `prod` while theirs' value is encrypted to him.
             JoinedAfter
@@ -360,6 +369,9 @@ fn not_buildable(c: Cell) -> Option<&'static str> {
     if matches!(s, RemovedMember | RemovedRecipient) && c.at == AncestorLoaded {
         return Some("the judge never loads it, so the cell is the ancestor cell");
     }
+    if matches!(s, Judge | JoinedAfter) && c.at == TwoWay {
+        return Some("the judge's own save cannot start from the unsigned ancestor it refuses");
+    }
     (c.table == Table::Values && c.at == MergeCommit && s == RemovedRecipient)
         .then_some("eve cannot read the merge")
 }
@@ -371,8 +383,10 @@ fn finding(c: Cell) -> Option<&'static str> {
     use Signer::*;
     let current = c.state == Current;
     match (c.table, c.signer, c.change, c.at) {
-        (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1 (r3 opus)"),
-        (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1 (r3 sol)"),
+        (Table::Membership, Judge, Change::Add, StaleAfter) => Some("X1 (r3 opus, K1)"),
+        (Table::Membership, Judge, Change::Add, AncestorStaleAfter) => Some("S1 (r3 sol, K1)"),
+        (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1, a member's save"),
+        (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1, a member's save"),
         (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
         (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
         (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
@@ -380,7 +394,7 @@ fn finding(c: Cell) -> Option<&'static str> {
         (Table::Membership, Member, Change::Add, TheirsOutsiderMerger) => Some("merger standing"),
         (Table::Membership, Member, Change::Add, AncestorLoaded) => Some("lagging-pin control"),
         (Table::Values, Member, Change::Rotate, TheirsConcurrent) => Some("concurrent numbering"),
-        (Table::Values, Member, Change::Rotate, ForcePushed) => Some("force-push bound"),
+        (Table::Values, Member, Change::Rotate, Ancestor) => Some("carried member value (B)"),
         (Table::Values, Outsider, Change::Rotate, FastForward) if c.state == NeverLoaded => {
             Some("pull-first window (§10)")
         }
@@ -414,6 +428,43 @@ fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static
     // take.
     if values && (c.signer != JoinedAfter || c.at == StaleViaMerge) {
         return (Accept, None);
+    }
+    // The judge's own save of the change pinned it, so a result that only
+    // carries it equals the pin. Elsewhere the judge is a member.
+    if c.signer == Judge {
+        if matches!(
+            c.at,
+            Ancestor
+                | ForcePushed
+                | TheirsConcurrent
+                | Ours
+                | Theirs
+                | MergeCommit
+                | CherryPick
+                | Rebase
+                | Squash
+        ) {
+            return (Accept, None);
+        }
+        return membership_outcome(
+            Cell {
+                signer: Member,
+                ..c
+            },
+            trust,
+        );
+    }
+    // A pin with no record of when a group last changed reads it as the
+    // mark, which the judge's own later save on main moved above the
+    // member's change: the documented over-refusal.
+    if c.signer == Member
+        && matches!(c.state, NeverLoaded | Backfilled)
+        && matches!(
+            c.at,
+            Ours | Theirs | MergeCommit | CherryPick | Rebase | Squash
+        )
+    {
+        return (Conflict, Some(trust));
     }
     match (c.at, c.signer) {
         // The merging key is outside the group: an existing rule needs a
@@ -479,6 +530,32 @@ fn value_outcome(
     use MachineState::*;
     use Outcome::*;
     use Signer::*;
+    // The judge writes its own personal value, and its own saves record
+    // what they change: elsewhere it is a member.
+    if c.signer == Judge {
+        return match c.at {
+            // The judge's own save recorded the change, or its own save on
+            // the stale branch recorded that branch's state.
+            Ancestor | AncestorLoaded | StaleBefore => (Accept, None),
+            _ if c.change == Change::Override && !stale(c.at) && c.at != Revert => value_outcome(
+                Cell {
+                    signer: Member,
+                    change: Change::Rotate,
+                    ..c
+                },
+                trust,
+                first,
+            ),
+            _ => value_outcome(
+                Cell {
+                    signer: Member,
+                    ..c
+                },
+                trust,
+                first,
+            ),
+        };
+    }
     let own = c.change == Change::Override;
     let member = c.signer == Member && !own;
     // A pin with no value record (and no load since): a load skips the
@@ -491,7 +568,19 @@ fn value_outcome(
     }
     // eve's vault is refused for listing a removed recipient, whatever the
     // value rule says.
-    if c.state == NeverLoaded && c.at != TheirsConcurrent && c.signer != RemovedRecipient {
+    // Where ours is the judge's own save at the mark, a merge judges against
+    // ours, as with a record.
+    let ours_at_mark = matches!(
+        c.at,
+        TheirsConcurrent
+            | Theirs
+            | TheirsOutsiderMerger
+            | MergeCommit
+            | CherryPick
+            | Rebase
+            | Squash
+    );
+    if c.state == NeverLoaded && !ours_at_mark && c.signer != RemovedRecipient {
         if is_load(c.at) {
             return (Accept, None);
         }
@@ -506,20 +595,21 @@ fn value_outcome(
             (Accept, None)
         };
     }
+    let honest = "a member reviews, runs `murk trust --vault .murk` on the branch that holds \
+                  the change, then saves once, so their signature carries it";
     match (c.at, c.signer) {
-        // The member's revision introduced the value, and nothing a member
-        // signed since replaced it.
+        // A load of a vault the member signed, or a merge side the member
+        // signed that changed the value against the common ancestor.
         (
             Ours | Theirs | MergeCommit | TheirsConcurrent | TheirsOutsiderMerger | CherryPick
-            | Rebase | Squash | FastForward | DetachedLoad | Ancestor | AncestorLoaded,
+            | Rebase | Squash | FastForward | DetachedLoad | AncestorLoaded,
             Member,
         ) if !own => (Accept, None),
-        // The judge reverts: a change it never accepted goes back to the
-        // record, and one it accepted goes back to a value alice's revision
-        // introduced.
+        // Both sides only carry the member's value from their ancestor, and
+        // the merging key's signature vouches for nothing it carried.
+        (Ancestor, Member) if !own => (Conflict, Some(honest)),
         (Revert, _) => (Accept, None),
-        // The record's commit is not in the force-pushed history, so the
-        // member's revision must be numbered above the record.
+        // bob's save on top: its signer is not a member.
         (ForcePushed, _) => (Refuse, None),
         (FastForward | DetachedLoad, JoinedAfter) => (Refuse, Some(trust)),
         (FastForward | DetachedLoad, _) => (Refuse, None),
@@ -607,11 +697,10 @@ fn world() -> World {
     for m in [&carol, &dave, &bob, &frank] {
         env_signers.push(m.signer_entry(&repo).0);
     }
-    // alice's second laptop starts from her machine's pin, so its saves
-    // keep every signing key her machine confirmed in the registry.
-    let w = Machine::new(base, "w");
-    let pins = Path::new(".config").join("murk").join("signer-pins");
-    common::machines::copy_dir(&alice.home.join(&pins), &w.home.join(&pins));
+    // alice's own later saves are made on the judging machine, with its pin.
+    let w = Machine {
+        home: alice.home.clone(),
+    };
     let world = World {
         repo,
         w,
@@ -641,18 +730,13 @@ fn cli(who: &Machine, repo: &Path, args: &[&str]) {
 }
 
 impl World {
-    /// alice's second laptop runs `args`, after accepting the vault as it is.
+    /// The judging machine (alice) runs `args`: a save on its own pin.
     fn w_do(&self, args: &[&str]) {
         self.w_stdin(args, None);
     }
 
     fn w_stdin(&self, args: &[&str], stdin: Option<&str>) {
         let key = self.judge.key_file();
-        self.w
-            .with_key(&self.repo, &key)
-            .args(["trust", "--yes"])
-            .assert()
-            .success();
         let mut cmd = self.w.with_key(&self.repo, &key);
         cmd.args(args);
         if let Some(s) = stdin {
@@ -661,7 +745,7 @@ impl World {
         cmd.assert().success();
     }
 
-    /// alice's laptop makes a harmless save on the branch checked out.
+    /// The judging machine makes a harmless save on the branch checked out.
     fn w_harmless(&self, key: &str) {
         self.w_stdin(&["add", key], Some("w\n"));
         commit(&self.repo, &format!("w adds {key}"));
@@ -688,6 +772,7 @@ impl World {
             Signer::RemovedMember => &self.dave,
             Signer::Outsider => &self.bob,
             Signer::RemovedRecipient => &self.eve,
+            Signer::Judge => &self.judge,
         }
     }
 
@@ -776,10 +861,18 @@ impl World {
         who.pubkey()
     }
 
-    /// alice's laptop adds frank to `group` on the branch checked out.
+    /// carol, a member, adds frank to `group` on the branch checked out: a
+    /// change this machine has not accepted.
     fn frank_joins(&self, group: &str) {
-        self.w_do(&["group", "add", group, "--member", "frank"]);
-        commit(&self.repo, &format!("frank joins {group}"));
+        let frank = self.pubkey(&self.frank);
+        self.sign_commit(
+            &self.carol,
+            None,
+            &format!("frank joins {group}"),
+            |_, m| {
+                m.groups.entry(group.into()).or_default().push(frank);
+            },
+        );
     }
 
     fn generation_of(&self, rev: &str) -> u64 {
@@ -1006,6 +1099,10 @@ fn start(s: Signer) -> &'static str {
 /// Make the cell's change as its signer on the branch checked out
 /// (frank first joins the group on alice's laptop).
 fn make_change(w: &World, c: Cell, generation: Option<u64>) {
+    if c.signer == Signer::Judge {
+        judge_change(w, c);
+        return;
+    }
     let who = w.person(c.signer);
     if c.signer == Signer::JoinedAfter {
         w.frank_joins(group_of(c.table, c.change, c.at));
@@ -1016,6 +1113,24 @@ fn make_change(w: &World, c: Cell, generation: Option<u64>) {
         &format!("{:?} by {:?}", c.change, c.signer),
         |v, m| apply(w, c, v, m),
     );
+}
+
+/// The cell's change, made by the judging machine through murk, so its pin
+/// records it as an own save.
+fn judge_change(w: &World, c: Cell) {
+    let g = group_of(c.table, c.change, c.at);
+    match c.change {
+        Change::Add => w.w_do(&["group", "add", g, "--member", "bob"]),
+        Change::Remove => w.w_do(&["group", "rm", g, "--member", "carol"]),
+        Change::Delete => w.w_do(&["group", "rm", g]),
+        Change::Set => w.w_stdin(&["add", "PROD_NEW", "--group", "prod"], Some("set\n")),
+        Change::Rotate => w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n")),
+        Change::DeleteValue => w.w_do(&["rm", "PROD_SECRET"]),
+        Change::Override => {
+            w.w_stdin(&["add", "PROD_SECRET", "--group", "me"], Some("override\n"));
+        }
+    }
+    commit(&w.repo, &format!("{:?} by the judge", c.change));
 }
 
 /// A two-parent commit of the branch checked out and `other`, keeping the
@@ -1126,6 +1241,10 @@ fn stale_save(w: &World, c: Cell, key: &str, generation: Option<u64>) {
     if c.signer == Signer::JoinedAfter {
         w.frank_joins(group_of(c.table, c.change, c.at));
     }
+    if c.signer == Signer::Judge {
+        w.w_harmless(key);
+        return;
+    }
     w.harmless(w.person(c.signer), key, generation);
 }
 
@@ -1233,7 +1352,9 @@ fn run(c: Cell) -> Result<Outcome, String> {
             if c.state != MachineState::NoPin {
                 let _ = w.judge.murk(&w.repo).args(["get", "DB_URL"]).output();
             }
-            w.w_harmless("MAIN_K");
+            // A later save by bob: the judge's own save would refuse to
+            // write over a change its pin refused.
+            w.harmless(&w.bob, "MAIN_K", None);
             w.settle(c.state);
             w.drives(c.state, &["revert", "--no-edit", change.trim()], false)
         }
@@ -1314,7 +1435,11 @@ fn run(c: Cell) -> Result<Outcome, String> {
                     );
                     w.harmless(&w.bob, "BOB_K", None);
                     w.checkout(&["old"]);
-                    w.harmless(w.person(c.signer), "OLD2_K", Some(after + 1));
+                    if c.signer == Signer::Judge {
+                        w.w_harmless("OLD2_K");
+                    } else {
+                        w.harmless(w.person(c.signer), "OLD2_K", Some(after + 1));
+                    }
                     w.settle(c.state);
                     w.judge_merges(c.state, "bobpr")
                 }
@@ -1381,7 +1506,7 @@ fn label(c: Cell) -> String {
 fn markdown(table: Table) -> String {
     let mut out = String::new();
     for &at in &POSITIONS {
-        out.push_str(&format!("\n**{at:?}**\n\n| change | member | joined after | removed member | outsider | removed recipient |\n|---|---|---|---|---|---|\n"));
+        out.push_str(&format!("\n**{at:?}**\n\n| change | member | joined after | removed member | outsider | removed recipient | judge |\n|---|---|---|---|---|---|---|\n"));
         for &change in changes(table) {
             out.push_str(&format!("| {change:?} |"));
             for &signer in &SIGNERS {
@@ -1601,14 +1726,29 @@ fn row_r_ga_a12b() {
     );
 }
 
+/// carol adds bob to ops on a branch from `base`; bob saves on main, so
+/// main's tip is not the vault at the judge's mark; the judge, in `state`,
+/// merges the branch.
+fn member_branch_after_other_save(state: MachineState, change: Change) -> Result<Outcome, String> {
+    let w = world();
+    w.checkout(&["-b", "x", "base"]);
+    match change {
+        Change::Add => carol_adds_bob_to_ops(&w),
+        _ => rotates(&w, &w.carol, b"carol"),
+    }
+    w.checkout(&["main"]);
+    w.harmless(&w.bob, "MAIN_K", None);
+    w.settle(state);
+    w.judge_merges(state, "x")
+}
+
 /// A12c: with no record of when a group last changed, a member's change
 /// numbered above the mark still merges.
 #[test]
 fn row_r_ga_a12c() {
-    cell_row(
-        "R-GA-A12c",
-        &[cell(Membership, Add, Member, Theirs, Backfilled)],
-    );
+    scenario_row("R-GA-A12c", Outcome::Accept, || {
+        member_branch_after_other_save(Backfilled, Add)
+    });
 }
 
 /// A12e: two branches cut from a member's group change merge once this
@@ -1638,10 +1778,9 @@ fn row_r_ga_a14() {
 /// the mark, conflicts on a value theirs changes.
 #[test]
 fn row_r_ga_a16() {
-    cell_row(
-        "R-GA-A16",
-        &[cell(Values, Rotate, Member, Theirs, NeverLoaded)],
-    );
+    scenario_row("R-GA-A16", Outcome::Conflict, || {
+        member_branch_after_other_save(NeverLoaded, Rotate)
+    });
 }
 
 /// A16c: a keyed merge with no value record whose ours is the vault at the
@@ -1654,8 +1793,8 @@ fn row_r_ga_a16c() {
     );
 }
 
-/// G1: a member's change numbered at or below this machine's mark merges
-/// while the record's commit is in the history.
+/// A member's value change numbered at or below this machine's mark merges:
+/// the side the member signed made the change, whatever its number.
 #[test]
 fn row_r_ga_concurrent() {
     cell_row(
@@ -1667,8 +1806,9 @@ fn row_r_ga_concurrent() {
     );
 }
 
-/// G1: on a force-pushed marked branch, a member's value numbered at or
-/// below the record is refused.
+/// A marked branch force-pushed to a fork where a member changed a value,
+/// with a non-member's save on top: refused, because its signer is not a
+/// member.
 #[test]
 fn row_r_ga_force_pushed() {
     cell_row(
@@ -1689,10 +1829,11 @@ fn row_r_ga_a6() {
                 .map(|s| serde_json::json!([s.get("group_values"), s.get("groups_changed_at")]))
                 .collect()
         };
+        // carol's change, newer than this machine's mark: a load without
+        // the variable would record it.
         w.checkout(&["main"]);
-        w.w_stdin(&["add", "PROD_SECRET"], Some("rotated\n"));
-        w.w_do(&["group", "add", "ops", "--member", "bob"]);
-        commit(&w.repo, "alice rotates and adds bob to ops");
+        rotates(&w, &w.carol, b"carol");
+        carol_adds_bob_to_ops(&w);
         let before = records(&w);
         let o = w.judge_load(EnvPin);
         if records(&w) != before {
@@ -1872,51 +2013,12 @@ fn row_r_ga_bound_missing() {
     });
 }
 
-/// G3: a cherry-pick of a member's rotation by a key outside the group
-/// vouches for nothing; by a member it merges.
-#[test]
-fn row_r_ga_g3() {
-    check("R-GA-G3", |p| {
-        let mut got = Vec::new();
-        for by_bob in [false, true] {
-            let w = world();
-            w.checkout(&["-b", "x", "base"]);
-            w.sign_commit(&w.carol, None, "carol rotates", |v, m| {
-                let members = m.groups["prod"].clone();
-                v.secrets
-                    .get_mut("PROD_SECRET")
-                    .unwrap()
-                    .grouped
-                    .insert("prod".into(), encrypt(&members, b"rotated"));
-            });
-            w.checkout(&["main"]);
-            w.w_harmless("MAIN_K");
-            got.push((by_bob, w.drives(Current, &["cherry-pick", "x"], by_bob)));
-        }
-        p.reached();
-        for (by_bob, o) in got {
-            let want = if by_bob {
-                Outcome::Conflict
-            } else {
-                Outcome::Accept
-            };
-            p.target(
-                matches!(&o, Ok(x) if x.accepts() == want.accepts()),
-                format!(
-                    "cherry-pick (by bob: {by_bob}): expected {}, got {o:?}",
-                    want.short()
-                ),
-            );
-        }
-        Ok(())
-    });
-}
-
-/// A21: a branch cut before a rotation, with a non-member's save on it,
-/// loads where this machine has no mark for it (a stated limit).
+/// A21: a branch cut before a rotation, with a non-member's save on it, is
+/// refused where this machine has no mark for it: its signer is not a
+/// member, and the value differs from the overall record.
 #[test]
 fn row_r_ga_a21() {
-    scenario_row("R-GA-A21", Outcome::Accept, || {
+    scenario_row("R-GA-A21", Outcome::Refuse, || {
         let w = world();
         w.checkout(&["-b", "x", "base"]);
         w.harmless(&w.bob, "X_K", None);
@@ -2195,8 +2297,10 @@ fn extra_scenarios() -> Vec<Scenario> {
                 };
                 frank(&["trust", "--yes"]);
                 rotates(&w, &w.carol, b"carol");
+                // carol's join does not re-encrypt prod's values to frank:
+                // whether his load is accepted is the question.
                 w.frank_joins("prod");
-                Ok(if frank(&["get", "PROD_SECRET"]).status.success() {
+                Ok(if frank(&["get", "DB_URL"]).status.success() {
                     Accept
                 } else {
                     Refuse

@@ -1,12 +1,12 @@
 --- a/src/values.rs
 +++ b/src/values.rs
-@@ -342,6 +342,9 @@
-     external: Option<&TrustedSigners>,
+@@ -202,6 +202,9 @@
+     pin: &TrustPin,
      checkout: &Checkout,
  ) -> Option<Unvouched> {
 +    if !vault.version.starts_with("3.") {
 +        return None;
 +    }
-     let (name, entry) = baseline(pin, &checkout.head)?;
+     let (_, entry) = baseline(pin, &checkout.head)?;
      let signer = canonical_recipient(signer).into_owned();
      let loader = canonical_recipient(loader).into_owned();

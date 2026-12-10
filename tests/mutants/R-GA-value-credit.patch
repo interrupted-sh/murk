@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -287,7 +287,7 @@
+     // A side that holds `state` for `slot`, whose ancestor holds another,
+     // signed by one of `signers`.
+     let credited = |slot: Slot<'_>, state: Option<&String>, signers: &BTreeSet<String>| {
+-        let Some(base) = sides.base else {
++        let Some(base) = sides.base.filter(|_| false) else {
+             return false;
+         };
+         slot.state(base).as_ref() != state

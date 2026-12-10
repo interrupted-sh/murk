@@ -1,11 +1,11 @@
 --- a/src/values.rs
 +++ b/src/values.rs
-@@ -457,7 +457,7 @@
+@@ -279,7 +279,7 @@
              _ => Some(&pin.head),
          };
-         if at_mark != Some(&crate::trust::vault_fingerprint(ours)) {
--            return no_baseline(merged, ours, &merger);
+         if at_mark != Some(&crate::trust::vault_fingerprint(sides.ours)) {
+-            return no_baseline(merged, sides.ours, &merger);
 +            return None;
          }
-         in_memory = record(ours, Some(&merger), None);
-         ("", &in_memory)
+         in_memory = record(sides.ours, Some(&merger));
+         &in_memory

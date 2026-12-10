@@ -1,6 +1,6 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2367,7 +2367,7 @@
+@@ -2327,7 +2327,7 @@
                  let in_ancestor = ancestor
                      .as_ref()
                      .map(|a| a.get(group).is_some_and(|g| g.contains(m)));

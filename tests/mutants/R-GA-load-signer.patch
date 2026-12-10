@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -208,7 +208,7 @@
+     let now = group_digests(vault);
+     let none = BTreeMap::new();
+     for (group, members) in &pin.groups {
+-        if !members.contains(&loader) || members.contains(&signer) {
++        if !members.contains(&loader) || members.contains(&signer) || pin.trusted.contains(&signer) {
+             continue;
+         }
+         let (is, was) = (

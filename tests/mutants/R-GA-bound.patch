@@ -1,6 +1,6 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2377,7 +2377,7 @@
+@@ -2337,7 +2337,7 @@
          let vouched = if let Some(was) = was {
              let bound = group_changed_at(pin, group).unwrap_or(0);
              let member = |_: &BTreeSet<String>, s: &str, generation: u64| {
