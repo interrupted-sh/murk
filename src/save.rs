@@ -888,7 +888,13 @@ fn refuse_foreign_values(
     pin: Option<&crate::pins::TrustPin>,
 ) -> Result<Option<crate::trust::Groups>, MurkError> {
     let (Some(before), Some(me)) = (on_disk, crypto::loader_key(saver)) else {
-        refuse_carried_reversals(vault_path, vault, &original.groups, (current, saver), pin)?;
+        refuse_carried_reversals(
+            vault_path,
+            (vault, on_disk),
+            &original.groups,
+            (current, saver),
+            pin,
+        )?;
         return Ok(None);
     };
     let grant_keys: BTreeSet<String> = original
@@ -906,7 +912,13 @@ fn refuse_foreign_values(
             "refusing to save: {why}\nnothing was written"
         )));
     }
-    refuse_carried_reversals(vault_path, vault, judged, (current, saver), pin)?;
+    refuse_carried_reversals(
+        vault_path,
+        (vault, Some(before)),
+        judged,
+        (current, saver),
+        pin,
+    )?;
     Ok(loaded)
 }
 
@@ -922,7 +934,7 @@ fn refuse_foreign_values(
 /// own, and a save there is not refused (a merge of it is judged).
 fn refuse_carried_reversals(
     vault_path: &str,
-    vault: &types::Vault,
+    (vault, before): (&types::Vault, Option<&types::Vault>),
     loaded: &crate::trust::Groups,
     (current, saver): (&types::Murk, &crypto::MurkIdentity),
     pin: Option<&crate::pins::TrustPin>,
@@ -949,10 +961,12 @@ fn refuse_carried_reversals(
         if in_loaded {
             let who = crate::trust::label(&current.recipients, &member);
             return Err(MurkError::Secret(format!(
-                "refusing to save: {who} is back in group {group} after this machine accepted them leaving it, and this save only carries that from the file it replaces\nto keep them out, run `murk group rm {group} --member {who}` first; to re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {who}`\nnothing was written"
+                "refusing to save: {who} is back in group {group} after this machine accepted them leaving it, and this save only carries that from the file it replaces\n{}\nnothing was written",
+                removed_member_recovery(&group, &member, current)
             )));
         }
     }
+    refuse_writes_to_removed(vault, before, loaded, current, pin)?;
     if let Some(entry) = crate::values::own_record(pin, &head) {
         let slots: Vec<crate::values::Unvouched> = crate::values::replaced_in_save(entry, vault)
             .into_iter()
@@ -967,6 +981,70 @@ fn refuse_carried_reversals(
         }
     }
     Ok(())
+}
+
+/// Refuse a save that writes a value of group G (adds one, or gives one a new
+/// ciphertext) while the saved vault and the file it replaces both list a
+/// member this machine accepted leaving G, on any branch: the member would
+/// read it. A save that adds the member itself (`murk group add`) writes
+/// the deliberate re-add and is not judged here. Only a machine that holds
+/// the removal record refuses (see SPEC, rule 7).
+fn refuse_writes_to_removed(
+    vault: &types::Vault,
+    before: Option<&types::Vault>,
+    loaded: &crate::trust::Groups,
+    current: &types::Murk,
+    pin: &crate::pins::TrustPin,
+) -> Result<(), MurkError> {
+    let lists = |groups: &crate::trust::Groups, group: &str, member: &str| {
+        groups.get(group).is_some_and(|m| {
+            m.iter()
+                .any(|k| crate::recipients::canonical_recipient(k) == member)
+        })
+    };
+    let (now, was) = (
+        crate::values::group_digests(vault),
+        before.map(crate::values::group_digests).unwrap_or_default(),
+    );
+    let none = BTreeMap::new();
+    for (group, member, _) in crate::trust::reversed_membership(pin, &current.groups) {
+        if !lists(loaded, &group, &member) {
+            continue;
+        }
+        let (is, had) = (
+            now.get(&group).unwrap_or(&none),
+            was.get(&group).unwrap_or(&none),
+        );
+        let written: Vec<&str> = is
+            .iter()
+            .filter(|(key, digest)| had.get(*key) != Some(*digest))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        if written.is_empty() {
+            continue;
+        }
+        let who = crate::trust::label(&current.recipients, &member);
+        return Err(MurkError::Secret(format!(
+            "refusing to save: this save writes {} in group {group}, and this vault still lists {who}, who this machine accepted leaving {group}; they would read it\nmerge the branch that removed them into this one first, or {}\nnothing was written",
+            written.join(", "),
+            removed_member_recovery(&group, &member, current)
+        )));
+    }
+    Ok(())
+}
+
+/// The ways out of a save refused because the file already lists `member`
+/// in `group` after this machine accepted them leaving it. `murk group add`
+/// alone would answer that they are already in the group.
+fn removed_member_recovery(group: &str, member: &str, current: &types::Murk) -> String {
+    let arg = current
+        .recipients
+        .get(member)
+        .filter(|name| !name.is_empty())
+        .map_or(member, String::as_str);
+    format!(
+        "to keep them out, run `murk group rm {group} --member {arg}`, then make the change again; to re-add them on purpose, run `murk group rm {group} --member {arg}`, then `murk group add {group} --member {arg}`, then make the change again"
+    )
 }
 
 /// The groups of `file` (the vault file a save replaces), read with the
