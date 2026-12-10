@@ -3227,6 +3227,52 @@ fn row_r_ga_k3() {
     });
 }
 
+/// The control for K3: a re-add and a removal this machine accepted (its
+/// own saves, on a branch) still merge cleanly into main after main moved
+/// on. A join this machine accepted clears the removal it recorded.
+#[test]
+fn row_r_ga_k3_control() {
+    check("R-GA-K3-control", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "bob joins prod");
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+        commit(&repo, "bob leaves prod");
+        git_ok(&repo, &["checkout", "-q", "-b", "readd"]);
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "readd: alice adds bob back to prod");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        let readd = Merged::merge(&alice, &repo, "readd");
+        require_ran(p, &readd, "re-add merge")?;
+
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        alice.add(&repo, "PRE_K", "x");
+        commit(&repo, "alice saves");
+        git_ok(&repo, &["checkout", "-q", "-b", "rm"]);
+        murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+        commit(&repo, "rm: alice removes carol from ops");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        let removal = Merged::merge(&alice, &repo, "rm");
+        require_ran(p, &removal, "removal merge")?;
+        p.reached();
+        p.target(
+            readd.ok,
+            format!("the accepted re-add merges cleanly: {}", readd.stderr),
+        );
+        p.target(
+            removal.ok,
+            format!("the accepted removal merges cleanly: {}", removal.stderr),
+        );
+        Ok(())
+    });
+}
+
 /// K3 for values: the same construction with a rotation. The result would
 /// hold the value this machine replaced, so the merge is a conflict and the
 /// older value is not served.
