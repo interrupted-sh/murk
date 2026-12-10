@@ -888,7 +888,7 @@ fn refuse_foreign_values(
     pin: Option<&crate::pins::TrustPin>,
 ) -> Result<Option<crate::trust::Groups>, MurkError> {
     let (Some(before), Some(me)) = (on_disk, crypto::loader_key(saver)) else {
-        refuse_carried_reversals(vault_path, vault, &original.groups, current, pin)?;
+        refuse_carried_reversals(vault_path, vault, &original.groups, (current, saver), pin)?;
         return Ok(None);
     };
     let grant_keys: BTreeSet<String> = original
@@ -906,7 +906,7 @@ fn refuse_foreign_values(
             "refusing to save: {why}\nnothing was written"
         )));
     }
-    refuse_carried_reversals(vault_path, vault, judged, current, pin)?;
+    refuse_carried_reversals(vault_path, vault, judged, (current, saver), pin)?;
     Ok(loaded)
 }
 
@@ -924,7 +924,7 @@ fn refuse_carried_reversals(
     vault_path: &str,
     vault: &types::Vault,
     loaded: &crate::trust::Groups,
-    current: &types::Murk,
+    (current, saver): (&types::Murk, &crypto::MurkIdentity),
     pin: Option<&crate::pins::TrustPin>,
 ) -> Result<(), MurkError> {
     let Some(pin) = pin.filter(|p| p.has_trust()) else {
@@ -949,7 +949,7 @@ fn refuse_carried_reversals(
         if in_loaded {
             let who = crate::trust::label(&current.recipients, &member);
             return Err(MurkError::Secret(format!(
-                "refusing to save: {who} is back in group {group} after this machine accepted them leaving it, and this save only carries that from the file it replaces\nto re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {who}`\nnothing was written"
+                "refusing to save: {who} is back in group {group} after this machine accepted them leaving it, and this save only carries that from the file it replaces\nto keep them out, run `murk group rm {group} --member {who}` first; to re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {who}`\nnothing was written"
             )));
         }
     }
@@ -962,7 +962,7 @@ fn refuse_carried_reversals(
             return Err(MurkError::Secret(format!(
                 "refusing to save: this vault holds values this machine has not accepted: {}\n{}\nnothing was written",
                 crate::trust::describe_slots(&slots, None),
-                crate::trust::value_recovery(vault_path)
+                crate::trust::value_recovery(vault_path, saver.is_signing_capable())
             )));
         }
     }

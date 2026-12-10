@@ -273,7 +273,7 @@ pub struct GroupValues {
 /// The most replaced digests a value record keeps for one slot. Past it the
 /// oldest is dropped, and a vault holding that value is judged as any other
 /// change again.
-pub const RETIRED_PER_SLOT: usize = 64;
+pub const RETIRED_PER_SLOT: usize = 256;
 
 impl Sidecar {
     /// Whether the sidecar records any trust state: a field past its

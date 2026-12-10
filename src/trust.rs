@@ -1206,11 +1206,15 @@ pub fn describe_slots(slots: &[crate::values::Unvouched], signer: Option<&str>) 
     parts.join("; ")
 }
 
-/// The one command that accepts a value refusal after review.
-pub fn value_recovery(vault_path: &str) -> String {
-    format!(
-        "review it with `murk diff`, then run `murk trust --vault {vault_path}`: it accepts these values and signs the vault with your key, so the group's other members load it"
-    )
+/// The one command that accepts a value refusal after review, worded for
+/// whether the key that runs it can sign (`can_sign`).
+pub fn value_recovery(vault_path: &str, can_sign: bool) -> String {
+    let what = if can_sign {
+        "it accepts these values and signs the vault with your key; commit the re-signed file so the group's other members load it"
+    } else {
+        "it accepts these values on this machine; your key cannot sign, so the group's other members load them only after a member whose key can sign does the same and commits the re-signed file"
+    };
+    format!("review it with `murk diff`, then run `murk trust --vault {vault_path}`: {what}")
 }
 
 /// Verify `vault`'s signature against `anchor` alone, for a loader that
@@ -3615,7 +3619,7 @@ fn group_value_message(
         Refusal::GroupValueChange { slots, signer } => format!(
             "vault {vault_path} holds values this machine has not accepted: {}\n{}",
             describe_slots(slots, Some(&label(loaded.names, signer))),
-            value_recovery(vault_path)
+            value_recovery(vault_path, loaded.loader_can_sign)
         ),
         other => format!("{other:?}"),
     }

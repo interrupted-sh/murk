@@ -1497,10 +1497,19 @@ fn result_conflict(
             ),
         });
     }
+    // A put-back only where ours has them out: on a branch that still lists
+    // them (one cut before the removal), keeping them is that branch's own
+    // state.
+    let ours_lists = |group: &str, member: &str| {
+        ours_meta.groups.get(group).is_some_and(|m| {
+            m.iter()
+                .any(|k| crate::recipients::canonical_recipient(k) == member)
+        })
+    };
     if let Some(pin) = pin.filter(|p| p.has_trust())
         && let Some((group, member, _)) = crate::trust::reversed_membership(pin, &meta.groups)
             .into_iter()
-            .next()
+            .find(|(group, member, _)| !ours_lists(group, member))
     {
         return Some(reversal_conflict(&group, &member, vault_path));
     }
@@ -1537,7 +1546,11 @@ fn result_conflict(
         )
         && !issues.is_empty()
     {
-        return Some(value_conflict(issues, vault_path));
+        return Some(value_conflict(
+            issues,
+            vault_path,
+            identity.is_signing_capable(),
+        ));
     }
     if let Some(conflict) = revoked_grant_conflict(merged, meta, vault_path) {
         return Some(conflict);
@@ -1617,14 +1630,18 @@ fn reversal_conflict(group: &str, member: &str, vault_path: &str) -> MergeConfli
     MergeConflict {
         field: format!("groups.{group}"),
         reason: format!(
-            "the merge {what}, and no side that holds the change can vouch for that: whoever wrote the commits chose the sides' common ancestor. If a member changed it on purpose, load that branch (if this machine accepted it before and its vault is above the branch's mark), or review it with `murk diff` and run `murk trust --vault {vault_path}` on that branch, then merge again"
+            "the merge {what}, and no side that holds the change can vouch for that: whoever wrote the commits chose the sides' common ancestor. Merge the branch that removed them into the other branch first, then merge again. If a member re-added them on purpose, load that branch (if this machine accepted it before and its vault is above the branch's mark), or review it with `murk diff` and run `murk trust --vault {vault_path}` on that branch, then merge again"
         ),
     }
 }
 
 /// The conflict for a result whose values nothing vouches for (see
 /// [`crate::values::merge_violation`]): every changed slot, key names only.
-fn value_conflict(issues: Vec<crate::values::MergeIssue>, vault_path: &str) -> MergeConflict {
+fn value_conflict(
+    issues: Vec<crate::values::MergeIssue>,
+    vault_path: &str,
+    can_sign: bool,
+) -> MergeConflict {
     use crate::values::MergeIssue;
     let mut slots = Vec::new();
     let mut no_baseline = Vec::new();
@@ -1659,7 +1676,7 @@ fn value_conflict(issues: Vec<crate::values::MergeIssue>, vault_path: &str) -> M
         reason: format!(
             "the merge holds values this machine has not accepted: {}; on the branch that holds them, {}, then merge again",
             crate::trust::describe_slots(&slots, None),
-            crate::trust::value_recovery(vault_path)
+            crate::trust::value_recovery(vault_path, can_sign)
         ),
     }
 }

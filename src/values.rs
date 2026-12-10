@@ -392,8 +392,10 @@ pub struct Sides<'a> {
 /// its owner), and whose state differs from the authority ancestor's (it
 /// made the change, rather than carrying it). A two-way merge credits
 /// nothing. A removal in a group with no member who is a recipient, and a
-/// personal value's removal, need nothing. A slot that holds a value the
-/// branch's own record replaced (see [`own_record`]) is never credited: a
+/// personal value's removal, need nothing. A slot that holds a value this
+/// machine replaced, in the branch's own record or in the overall one, is
+/// never credited, unless ours holds it too (ours is this checkout's own
+/// state, already accepted, such as a branch cut before a rotation): a
 /// writer chooses the commit graph, and so the ancestor.
 ///
 /// With no value record for the branch or overall, `ours` is the record
@@ -438,7 +440,9 @@ pub fn merge_violation(
             })
     };
     let mut out = Vec::new();
-    let own = own_record(pin, &checkout.head);
+    let replaced_here = |slot: Slot<'_>, state: Option<&String>| {
+        replaced_in_merge(pin, checkout, sides.ours, slot, state)
+    };
     let now = group_digests(merged);
     let none = BTreeMap::new();
     let names: BTreeSet<&String> = now.keys().chain(entry.groups.keys()).collect();
@@ -454,7 +458,7 @@ pub fn merge_violation(
             if state == was.get(key) {
                 continue;
             }
-            let issue = if replaced(own, group, key, state) {
+            let issue = if replaced_here(Slot::Group { group, key }, state) {
                 Unvouched::ReplacedGroup {
                     group: group.clone(),
                     key: key.clone(),
@@ -478,7 +482,13 @@ pub fn merge_violation(
         if was.get(&key) == Some(&state) {
             continue;
         }
-        let issue = if replaced_me(own, &merger, &key, &state) {
+        let issue = if replaced_here(
+            Slot::Me {
+                owner: &merger,
+                key: &key,
+            },
+            Some(&state),
+        ) {
             Unvouched::ReplacedMe { key }
         } else if credited(
             Slot::Me {
@@ -495,6 +505,28 @@ pub fn merge_violation(
         out.push(MergeIssue::Unvouched(issue));
     }
     out
+}
+
+/// Whether a merge result's `state` for `slot` is a value this machine
+/// replaced, on the branch merged into (its own record) or on any branch it
+/// accepted (the overall record), and is not ours' own state.
+fn replaced_in_merge(
+    pin: &TrustPin,
+    checkout: &Checkout,
+    ours: &Vault,
+    slot: Slot<'_>,
+    state: Option<&String>,
+) -> bool {
+    let records = [
+        own_record(pin, &checkout.head),
+        pin.sidecar.group_values.get(""),
+    ];
+    state.is_some()
+        && slot.state(ours).as_ref() != state
+        && records.iter().any(|r| match slot {
+            Slot::Group { group, key } => replaced(*r, group, key, state),
+            Slot::Me { owner, key } => state.is_some_and(|s| replaced_me(*r, owner, key, s)),
+        })
 }
 
 /// Every grouped value or personal value of `merger` that differs between
