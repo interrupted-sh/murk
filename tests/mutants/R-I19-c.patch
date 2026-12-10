@@ -1,8 +1,8 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1496,7 +1496,8 @@
-             ),
-         });
+@@ -1510,7 +1510,8 @@
+             vault_path,
+         ));
      }
 -    if let Some(pin) = pin.filter(|p| p.has_trust())
 +    if false

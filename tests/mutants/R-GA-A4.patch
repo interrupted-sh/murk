@@ -1,6 +1,6 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2609,7 +2609,7 @@
+@@ -2688,7 +2688,7 @@
              continue;
          }
          let values = &pin.sidecar.group_values;
@@ -8,4 +8,4 @@
 +        if was == now {
              continue;
          }
-         let record = match how {
+         let prior_entry = values.get(&name);

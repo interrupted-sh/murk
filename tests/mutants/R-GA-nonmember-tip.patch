@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -434,7 +434,7 @@
+                     && side
+                         .sig
+                         .as_ref()
+-                        .is_some_and(|s| signers.contains(canonical_recipient(&s.signer).as_ref()))
++                        .is_some_and(|s| !s.signer.is_empty() || signers.is_empty())
+             })
+     };
+     let mut out = Vec::new();

@@ -102,6 +102,10 @@ enum At {
     /// outside G through a two-parent commit on main that the judging
     /// machine loads.
     StaleViaMerge,
+    /// The vault of a stale fork tip saved after the change, committed again
+    /// by a writer on the change's commit as its parent; the judging machine
+    /// merges that commit into main (K3).
+    Recommitted,
     /// A merged result the signer made, fast-forwarded and loaded.
     FastForward,
     /// As `Theirs`, after the judge loaded a later save on main, so the
@@ -192,7 +196,7 @@ const SIGNERS: [Signer; 6] = [
     Signer::RemovedRecipient,
     Signer::Judge,
 ];
-const POSITIONS: [At; 19] = [
+const POSITIONS: [At; 20] = [
     At::Ours,
     At::Theirs,
     At::Ancestor,
@@ -201,6 +205,7 @@ const POSITIONS: [At; 19] = [
     At::StaleAfter,
     At::StaleBefore,
     At::StaleViaMerge,
+    At::Recommitted,
     At::FastForward,
     At::TheirsConcurrent,
     At::TheirsOutsiderMerger,
@@ -256,7 +261,11 @@ fn cells(table: Table) -> Vec<Cell> {
 fn stale(at: At) -> bool {
     matches!(
         at,
-        At::AncestorStaleAfter | At::StaleAfter | At::StaleBefore | At::StaleViaMerge
+        At::AncestorStaleAfter
+            | At::StaleAfter
+            | At::StaleBefore
+            | At::StaleViaMerge
+            | At::Recommitted
     )
 }
 
@@ -296,6 +305,7 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
                 | CherryPick
                 | Rebase
                 | Squash
+                | Recommitted
         );
     // An existing driver rule: a revert's theirs (the reverted commit's
     // parent) is numbered below the ancestor, so it fails its check.
@@ -315,6 +325,10 @@ fn expected(c: Cell) -> (Outcome, Option<&'static str>, Option<&'static str>) {
             RemovedRecipient if c.at == Ancestor => (Conflict, None, name),
             RemovedRecipient => (Refuse, None, name),
             _ if deletes => (Conflict, None, name),
+            // An existing driver rule: this pinless machine never loaded
+            // the signed removal of its override (s1), so its own stale save
+            // is numbered as that ancestor and is refused as rolled back.
+            Judge if c.at == Recommitted && c.change == Change::Override => (Refuse, None, name),
             JoinedAfter if c.at == TheirsOutsiderMerger && values => (Conflict, None, name),
             // An existing driver rule: the picked commit's parent (carol's
             // join of frank) is numbered as ours, so ours is refused as not
@@ -388,6 +402,8 @@ fn finding(c: Cell) -> Option<&'static str> {
         (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1, a member's save"),
         (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1, a member's save"),
         (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
+        (Table::Membership, Member, Change::Add, Recommitted) => Some("K3 (c2 opus)"),
+        (Table::Values, Member, Change::Rotate, Recommitted) => Some("K3, value form (c2 opus)"),
         (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
         (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
         (Table::Membership, Member, Change::Add, Ancestor) => Some("M1 shape"),
@@ -513,8 +529,9 @@ fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static
         (Revert, _) => (Accept, None),
         (ForcePushed, _) => (Refuse, None),
         (StaleViaMerge, _) => (Refuse, None),
-        (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
-        (AncestorStaleAfter | StaleAfter | StaleBefore, _) => (Conflict, None),
+        (StaleAfter | AncestorStaleAfter | Recommitted, JoinedAfter) => (Refuse, None),
+        // K3: the result would reverse a change this machine accepted.
+        (AncestorStaleAfter | StaleAfter | StaleBefore | Recommitted, _) => (Conflict, None),
         (TwoWay, _) => (Conflict, None),
     }
 }
@@ -530,6 +547,19 @@ fn value_outcome(
     use MachineState::*;
     use Outcome::*;
     use Signer::*;
+    // The stated residual of K3's fix: a pin from before this release keeps
+    // no replaced values, so a stale vault a member signed (the judge, for
+    // its own override), committed again, is credited by the merge.
+    if c.at == Recommitted && c.state == NeverLoaded {
+        let credited = match c.change {
+            Change::Set | Change::Rotate => matches!(c.signer, Member | Judge),
+            Change::Override => c.signer == Judge,
+            Change::DeleteValue | Change::Add | Change::Remove | Change::Delete => false,
+        };
+        if credited {
+            return (Accept, None);
+        }
+    }
     // The judge writes its own personal value, and its own saves record
     // what they change: elsewhere it is a member.
     if c.signer == Judge {
@@ -586,10 +616,18 @@ fn value_outcome(
         }
         let differs_from_ours = matches!(
             c.at,
-            Theirs | TheirsOutsiderMerger | MergeCommit | CherryPick | Rebase | Squash | Revert
+            Theirs
+                | TheirsOutsiderMerger
+                | MergeCommit
+                | CherryPick
+                | Rebase
+                | Squash
+                | Revert
+                | Recommitted
         );
         return if differs_from_ours {
-            let honest = member || (c.at == Revert && c.signer != JoinedAfter);
+            let honest =
+                (member && c.at != Recommitted) || (c.at == Revert && c.signer != JoinedAfter);
             (Conflict, honest.then_some(first))
         } else {
             (Accept, None)
@@ -616,7 +654,7 @@ fn value_outcome(
         (AncestorLoaded, JoinedAfter) => (Conflict, Some(trust)),
         (_, JoinedAfter) if !stale(c.at) => (Refuse, Some(trust)),
         (StaleViaMerge, _) => (Refuse, None),
-        (StaleAfter | AncestorStaleAfter, JoinedAfter) => (Refuse, None),
+        (StaleAfter | AncestorStaleAfter | Recommitted, JoinedAfter) => (Refuse, None),
         _ => (Conflict, None),
     }
 }
@@ -1004,8 +1042,10 @@ impl World {
     /// at all.
     fn settle(&self, state: MachineState) {
         let strip: &[&str] = match state {
-            MachineState::NeverLoaded => &["groups_changed_at", "group_values"],
-            MachineState::Backfilled => &["groups_changed_at"],
+            MachineState::NeverLoaded => {
+                &["groups_changed_at", "group_values", "group_members_seen"]
+            }
+            MachineState::Backfilled => &["groups_changed_at", "group_members_seen"],
             _ => return,
         };
         let dir = self.judge.home.join(".config/murk/signer-pins");
@@ -1398,7 +1438,11 @@ fn run(c: Cell) -> Result<Outcome, String> {
             w.settle(c.state);
             w.judge_merges(c.state, "x")
         }
-        At::StaleAfter | At::StaleBefore | At::AncestorStaleAfter | At::StaleViaMerge => {
+        At::StaleAfter
+        | At::StaleBefore
+        | At::AncestorStaleAfter
+        | At::StaleViaMerge
+        | At::Recommitted => {
             w.checkout(&["main"]);
             to_s0(&w, c);
             git_ok(&w.repo, &["branch", "old"]);
@@ -1409,6 +1453,7 @@ fn run(c: Cell) -> Result<Outcome, String> {
                 w.checkout(&["main"]);
             }
             to_s1(&w, c);
+            let s1 = String::from_utf8(git(&w.repo, &["rev-parse", "HEAD"]).stdout).unwrap();
             if c.state != MachineState::NoPin {
                 w.judge_loads();
             }
@@ -1418,6 +1463,17 @@ fn run(c: Cell) -> Result<Outcome, String> {
                 stale_save(&w, c, "OLD_K", Some(after));
             }
             match c.at {
+                At::Recommitted => {
+                    let stale = git(&w.repo, &["show", "old:.murk"]).stdout;
+                    w.checkout(&["main"]);
+                    w.w_harmless("MAIN_K");
+                    w.checkout(&["-b", "fab", s1.trim()]);
+                    fs::write(w.repo.join(".murk"), stale).unwrap();
+                    commit(&w.repo, "the stale tip's vault on the change's commit");
+                    w.checkout(&["main"]);
+                    w.settle(c.state);
+                    w.judge_merges(c.state, "fab")
+                }
                 At::StaleAfter | At::StaleBefore => {
                     w.checkout(&["-b", "bobpr", "main"]);
                     w.sign_commit(&w.bob, None, "bob: back to s0", |v, m| {

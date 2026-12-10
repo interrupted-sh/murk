@@ -1,0 +1,10 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1502,6 +1502,7 @@
+             crate::trust::reversed_membership(pin, &meta.groups, &merged.recipients)
+                 .into_iter()
+                 .next()
++                .filter(|_| false)
+     {
+         return Some(reversal_conflict(
+             &group,

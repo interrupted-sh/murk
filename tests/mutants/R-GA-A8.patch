@@ -1,11 +1,11 @@
 --- a/src/values.rs
 +++ b/src/values.rs
-@@ -227,7 +227,7 @@
-             });
+@@ -366,7 +366,7 @@
+         }
+         if replaced_me(own, &loader, &key, &state) {
+             out.push(Unvouched::ReplacedMe { key });
+-        } else if signer != loader {
++        } else if signer != loader && signer.is_empty() {
+             out.push(Unvouched::Me { key });
          }
      }
--    if signer == loader {
-+    if signer == loader || !signer.is_empty() {
-         return None;
-     }
-     let was = entry.me.get(&loader).unwrap_or(&none);

@@ -2728,9 +2728,10 @@ fn row_r_ga_k1() {
 }
 
 /// The value form of K1: alice's own save on a branch from before she
-/// rotated a group value does not record the branch's older value, so a
-/// merge into that branch of bob's side from main, which writes the older
-/// value back, is a conflict.
+/// rotated a group value records only what the save changed into the
+/// overall value record, so a non-member's vault that writes the older value
+/// back, loaded at a detached HEAD (judged against the overall record), is
+/// refused.
 #[test]
 fn row_r_ga_k1_values() {
     check("R-GA-K1:values", |p| {
@@ -2765,18 +2766,20 @@ fn row_r_ga_k1_values() {
             },
             |_| {},
         );
-        git_ok(&repo, &["checkout", "-q", "old"]);
-        let merged = Merged::merge(&alice, &repo, "bobpr");
-        require_ran(p, &merged, "merge")?;
+        git_ok(&repo, &["checkout", "-q", "--detach"]);
+        let out = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
         p.reached();
         p.target(
-            !merged.ok && merged.stderr.contains("PROD_SECRET"),
+            !out.status.success() && String::from_utf8_lossy(&out.stdout).is_empty(),
             format!(
-                "the merge is a conflict naming PROD_SECRET: {}",
-                merged.stderr
+                "the older value is refused at a detached HEAD: {}",
+                String::from_utf8_lossy(&out.stderr)
             ),
         );
-        p.target(!merged.signed(), "nothing is signed");
         Ok(())
     });
 }
@@ -2961,45 +2964,294 @@ fn row_r_ga_value_carry() {
     });
 }
 
-/// A non-member's save on top of a member's rotation, loaded before the
-/// rotation reached this machine, is refused (the cost of the rule). A
-/// member's review, `murk trust` and a save of their own carry the value:
-/// afterwards the member's machine and another member's machine load it.
+/// A non-member's save on top of a member's rotation of two values, loaded
+/// before the rotation reached this machine, is refused (the cost of the
+/// rule): the refusal names both keys, shows no value and gives the one
+/// recovery command. After a member's review and `murk trust`, which signs
+/// the vault, another member's machine loads it too.
 #[test]
 fn row_r_ga_honest() {
     check("R-GA-honest", |p| {
         let base = TempDir::new().unwrap();
         let (alice, bob, repo) = group_team(base.path());
+        let carol = Machine::new(base.path(), "carol");
+        murk_ok(
+            &alice,
+            &repo,
+            &["group", "add", "prod", "--member", "carol"],
+        );
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_TWO", "--group", "prod"])
+            .write_stdin("two\n")
+            .assert()
+            .success();
+        commit(&repo, "carol joins prod; prod holds two values");
+        let carol_key = carol.key_file();
+        carol
+            .with_key(&repo, &carol_key)
+            .args(["trust", "--yes"])
+            .assert()
+            .success();
+        carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_TWO"])
+            .assert()
+            .success();
         let laptop = Laptop::new(base.path(), "laptop", &alice);
         laptop.ok(&repo, &["trust", "--yes"]);
         laptop.ok(&repo, &["get", "PROD_SECRET"]);
-        laptop
-            .machine
-            .with_key(&repo, &laptop.key)
-            .args(["add", "PROD_SECRET"])
-            .write_stdin("rotated\n")
+        for (key, value) in [("PROD_SECRET", "rotated-one"), ("PROD_TWO", "rotated-two")] {
+            laptop
+                .command(&repo)
+                .args(["add", key])
+                .write_stdin(format!("{value}\n"))
+                .assert()
+                .success();
+        }
+        commit(&repo, "the laptop rotates both values");
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "BOB_K"])
+            .write_stdin("harmless\n")
             .assert()
             .success();
-        commit(&repo, "the laptop rotates PROD_SECRET");
-        bob_adds(&bob, &repo, "BOB_K");
+        commit(&repo, "bob saves on top");
         let first = alice
             .murk(&repo)
             .args(["get", "PROD_SECRET"])
             .output()
             .unwrap();
+        let carol_first = carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
         p.reached();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&first.stderr),
+            String::from_utf8_lossy(&first.stdout)
+        );
         p.target(!first.status.success(), "the member's machine refuses it");
+        p.target(
+            said.contains("PROD_SECRET") && said.contains("PROD_TWO"),
+            format!("the refusal names both keys: {said}"),
+        );
+        p.target(
+            !said.contains("rotated-one") && !said.contains("rotated-two"),
+            "the refusal shows no value",
+        );
+        p.target(
+            said.contains("review it with `murk diff`, then run `murk trust --vault .murk`"),
+            format!("the refusal gives the one recovery command: {said}"),
+        );
+        p.target(
+            !carol_first.status.success(),
+            "another member's machine refuses it too",
+        );
         murk_ok(&alice, &repo, &["trust", "--yes"]);
-        alice.add(&repo, "AFTER", "x");
-        commit(&repo, "alice accepts and saves");
+        commit(&repo, "alice reviews and accepts");
         let after = alice
             .murk(&repo)
             .args(["get", "PROD_SECRET"])
             .output()
             .unwrap();
+        let carol_after = carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_TWO"])
+            .output()
+            .unwrap();
         p.target(
-            after.status.success() && String::from_utf8_lossy(&after.stdout) == "rotated\n",
-            "after review, trust and a save, it loads",
+            after.status.success() && String::from_utf8_lossy(&after.stdout) == "rotated-one\n",
+            "after review and murk trust, the member's machine loads it",
+        );
+        p.target(
+            carol_after.status.success()
+                && String::from_utf8_lossy(&carol_after.stdout) == "rotated-two\n",
+            format!(
+                "another member's machine then loads it: {}",
+                String::from_utf8_lossy(&carol_after.stderr)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A merge, by a member, of a branch whose tip a non-member signed on top of
+/// a member's rotation is a conflict (the cost of the rule for a merge). The
+/// recovery is the same: a member reviews the branch and runs `murk trust`
+/// there, which signs it, and the merge then goes through.
+#[test]
+fn row_r_ga_nonmember_tip() {
+    check("R-GA-nonmember-tip", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        alice.add(&repo, "BASE_K", "x");
+        commit(&repo, "base");
+        git_ok(&repo, &["checkout", "-q", "-b", "rot"]);
+        let laptop = Laptop::new(base.path(), "laptop", &alice);
+        laptop.ok(&repo, &["trust", "--yes"]);
+        laptop.ok(&repo, &["get", "PROD_SECRET"]);
+        laptop
+            .command(&repo)
+            .args(["add", "PROD_SECRET"])
+            .write_stdin("rotated\n")
+            .assert()
+            .success();
+        commit(&repo, "rot: the laptop rotates PROD_SECRET");
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "BOB_K"])
+            .write_stdin("harmless\n")
+            .assert()
+            .success();
+        commit(&repo, "bob saves on top");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        let first = Merged::merge(&alice, &repo, "rot");
+        require_ran(p, &first, "first merge")?;
+        p.reached();
+        p.target(
+            !first.ok && first.stderr.contains("PROD_SECRET"),
+            format!(
+                "the merge is a conflict naming PROD_SECRET: {}",
+                first.stderr
+            ),
+        );
+        p.target(
+            first.stderr.contains("murk trust --vault"),
+            "the conflict gives the recovery command",
+        );
+        git_ok(&repo, &["merge", "--abort"]);
+        git_ok(&repo, &["checkout", "-q", "rot"]);
+        murk_ok(&alice, &repo, &["trust", "--yes"]);
+        commit(&repo, "rot: alice reviews and accepts");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        let second = Merged::merge(&alice, &repo, "rot");
+        require_ran(p, &second, "second merge")?;
+        let got = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.target(
+            second.ok,
+            format!(
+                "after murk trust on the branch, the merge goes through: {}",
+                second.stderr
+            ),
+        );
+        p.target(
+            got.status.success() && String::from_utf8_lossy(&got.stdout) == "rotated\n",
+            "and the rotated value loads",
+        );
+        Ok(())
+    });
+}
+
+/// The stale branch of a member's save, numbered after a change on main,
+/// whose vault a writer commits again on a parent of their choosing (K3).
+/// `membership`: alice removed bob from prod on main; else she rotated
+/// PROD_SECRET there. The merge of that commit into main is judged against
+/// this machine's records, not the chosen ancestor.
+fn recommitted_stale_side(base: &Path, membership: bool) -> (Machine, Machine, PathBuf, Merged) {
+    let (alice, bob, repo) = group_team(base);
+    if membership {
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+    } else {
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v1-old\n")
+            .assert()
+            .success();
+    }
+    commit(&repo, "R1");
+    git_ok(&repo, &["branch", "old"]);
+    if membership {
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+    } else {
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v2-new\n")
+            .assert()
+            .success();
+    }
+    commit(&repo, "R2");
+    let r2 = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "old"]);
+    alice.add(&repo, "OLD_K", "x");
+    commit(&repo, "Rm: alice saves on the older branch");
+    let rm = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    alice.add(&repo, "M1", "x");
+    alice.add(&repo, "M2", "x");
+    commit(&repo, "main advances");
+    git_ok(&repo, &["checkout", "-q", "-b", "fab", &r2]);
+    let file = git(&repo, &["show", &format!("{rm}:.murk")]).stdout;
+    fs::write(repo.join(".murk"), file).unwrap();
+    commit(&repo, "Rm's vault on R2");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    let merged = Merged::merge(&alice, &repo, "fab");
+    (alice, bob, repo, merged)
+}
+
+/// K3: a member's stale-branch vault, committed again on R2 (where alice
+/// removed bob), is not credited by the merge: the result would put bob back
+/// into prod, which this machine accepted him leaving.
+#[test]
+fn row_r_ga_k3() {
+    check("R-GA-K3", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo, merged) = recommitted_stale_side(base.path(), true);
+        require_ran(p, &merged, "merge")?;
+        let read = if merged.ok {
+            alice
+                .murk(&repo)
+                .args(["add", "PROD_NEW", "--group", "prod"])
+                .write_stdin("s2\n")
+                .output()
+                .unwrap();
+            bob_reads(&bob, &repo, "PROD_NEW")
+        } else {
+            None
+        };
+        p.reached();
+        p.target(
+            !merged.ok && merged.stderr.contains("groups.prod"),
+            format!("the merge is a conflict naming prod: {}", merged.stderr),
+        );
+        p.target(read.is_none(), format!("bob reads nothing: {read:?}"));
+        Ok(())
+    });
+}
+
+/// K3 for values: the same construction with a rotation. The result would
+/// hold the value this machine replaced, so the merge is a conflict and the
+/// older value is not served.
+#[test]
+fn row_r_ga_k3_values() {
+    check("R-GA-K3:values", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false);
+        require_ran(p, &merged, "merge")?;
+        let got = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(
+            !merged.ok && merged.stderr.contains("PROD_SECRET"),
+            format!(
+                "the merge is a conflict naming PROD_SECRET: {}",
+                merged.stderr
+            ),
+        );
+        p.target(
+            String::from_utf8_lossy(&got.stdout) != "v1-old\n",
+            "the replaced value is not served",
         );
         Ok(())
     });
