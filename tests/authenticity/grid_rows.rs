@@ -104,7 +104,7 @@ enum At {
     StaleViaMerge,
     /// The vault of a stale fork tip saved after the change, committed again
     /// by a writer on the change's commit as its parent; the judging machine
-    /// merges that commit into main (K3).
+    /// merges that commit into main.
     Recommitted,
     /// A merged result the signer made, fast-forwarded and loaded.
     FastForward,
@@ -269,7 +269,7 @@ fn stale(at: At) -> bool {
     )
 }
 
-/// What the cell expects under the rule (DESIGN.md §14): the ancestor
+/// What the cell expects under the rule: the ancestor
 /// never vouches; a side credits a membership state only if a member as
 /// pinned signed it, it is numbered above `groups_changed_at[G]`, and its
 /// state differs from the authority ancestor's; a value change is credited
@@ -397,25 +397,41 @@ fn finding(c: Cell) -> Option<&'static str> {
     use Signer::*;
     let current = c.state == Current;
     match (c.table, c.signer, c.change, c.at) {
-        (Table::Membership, Judge, Change::Add, StaleAfter) => Some("X1 (r3 opus, K1)"),
-        (Table::Membership, Judge, Change::Add, AncestorStaleAfter) => Some("S1 (r3 sol, K1)"),
-        (Table::Membership, Member, Change::Add, StaleAfter) => Some("X1, a member's save"),
-        (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1, a member's save"),
-        (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
-        (Table::Membership, Member, Change::Add, Recommitted) => Some("K3 (c2 opus)"),
-        (Table::Membership, Member, Change::Remove, Recommitted) => {
-            Some("K3, join form: stated limit")
+        (Table::Membership, Judge, Change::Add, StaleAfter) => Some("own save on a stale fork"),
+        (Table::Membership, Judge, Change::Add, AncestorStaleAfter) => {
+            Some("own save as the merge base")
         }
-        (Table::Values, Member, Change::Rotate, Recommitted) => Some("K3, value form (c2 opus)"),
-        (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
-        (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
-        (Table::Membership, Member, Change::Add, Ancestor) => Some("M1 shape"),
+        (Table::Membership, Member, Change::Add, StaleAfter) => {
+            Some("member's save on a stale fork")
+        }
+        (Table::Membership, Member, Change::Add, AncestorStaleAfter) => {
+            Some("member's save as the merge base")
+        }
+        (Table::Membership, Member, Change::Add, StaleBefore) => Some("stale tip before an add"),
+        (Table::Membership, Member, Change::Add, Recommitted) => {
+            Some("stale vault on a chosen parent")
+        }
+        (Table::Membership, Member, Change::Remove, Recommitted) => {
+            Some("stale vault takes out a later member: stated limit")
+        }
+        (Table::Values, Member, Change::Rotate, Recommitted) => {
+            Some("stale value on a chosen parent")
+        }
+        (Table::Membership, Member, Change::Remove, StaleBefore) => {
+            Some("stale tip before a removal")
+        }
+        (Table::Values, Member, Change::Rotate, StaleViaMerge) => {
+            Some("carried value through a merge commit")
+        }
+        (Table::Membership, Member, Change::Add, Ancestor) => {
+            Some("unvouched change in the ancestor")
+        }
         (Table::Membership, Member, Change::Add, TheirsOutsiderMerger) => Some("merger standing"),
         (Table::Membership, Member, Change::Add, AncestorLoaded) => Some("lagging-pin control"),
         (Table::Values, Member, Change::Rotate, TheirsConcurrent) => Some("concurrent numbering"),
         (Table::Values, Member, Change::Rotate, Ancestor) => Some("carried member value (B)"),
         (Table::Values, Outsider, Change::Rotate, FastForward) if c.state == NeverLoaded => {
-            Some("pull-first window (§10)")
+            Some("pull-first window")
         }
         _ if current => None,
         _ => None,
@@ -544,7 +560,7 @@ fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static
         {
             (Accept, None)
         }
-        // K3: the result would put back a member this machine accepted
+        // The result would put back a member this machine accepted
         // leaving, or (pins from before this release) fails the bound.
         (AncestorStaleAfter | StaleAfter | StaleBefore | Recommitted, _) => (Conflict, None),
         (TwoWay, _) => (Conflict, None),
@@ -562,7 +578,7 @@ fn value_outcome(
     use MachineState::*;
     use Outcome::*;
     use Signer::*;
-    // The stated residual of K3's fix: a pin from before this release keeps
+    // The stated residual: a pin from before this release keeps
     // no replaced values, so a stale vault a member signed (the judge, for
     // its own override), committed again, is credited by the merge.
     if c.at == Recommitted && c.state == NeverLoaded {
@@ -1768,7 +1784,7 @@ fn row_r_ga_a8() {
     );
 }
 
-/// A12 (M3) and A13 (N3): a stale tip a member signed before a change to
+/// A12 and A13: a stale tip a member signed before a change to
 /// the group, merged with a side that keeps the old state, is a conflict,
 /// with a current pin and with one that has no record of when the group
 /// last changed.
@@ -1785,7 +1801,7 @@ fn row_r_ga_a12() {
     );
 }
 
-/// A12b (X1) and A12d (S1): a member's save after the change, on a stale
+/// A12b and A12d: a member's save after the change, on a stale
 /// fork or as the merge base, only carries the old state, so no side
 /// vouches for it.
 #[test]
@@ -1839,7 +1855,7 @@ fn row_r_ga_a12e() {
     );
 }
 
-/// A14 (R2-1): a member's save that only carried an old value, reached
+/// A14: a member's save that only carried an old value, reached
 /// through a non-member's two-parent commit, vouches for nothing.
 #[test]
 fn row_r_ga_a14() {

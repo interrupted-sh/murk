@@ -1,6 +1,6 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2392,7 +2392,7 @@
+@@ -2396,7 +2396,7 @@
          let vouched = if let Some(was) = was {
              let bound = group_changed_at(pin, group).unwrap_or(0);
              let member = |_: &BTreeSet<String>, s: &str, generation: u64| {
@@ -11,10 +11,10 @@
                  && was
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1501,6 +1501,7 @@
+@@ -1510,6 +1510,7 @@
          && let Some((group, member, _)) = crate::trust::reversed_membership(pin, &meta.groups)
              .into_iter()
-             .next()
+             .find(|(group, member, _)| !ours_lists(group, member))
 +            .filter(|_| false)
      {
          return Some(reversal_conflict(&group, &member, vault_path));

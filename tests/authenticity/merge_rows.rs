@@ -2682,8 +2682,8 @@ fn stale_own_save_merge(base: &Path, as_ancestor: bool) -> (Machine, Machine, Pa
     (alice, bob, repo, merged)
 }
 
-/// X1 (r3 opus) and S1 (r3 sol), with alice's own saves on the judging
-/// machine: her save on a branch from before a group change does not pin
+/// With alice's own saves on the judging machine, on a plain fork and as
+/// the merge base: her save on a branch from before a group change does not pin
 /// that branch's membership, so a merge that brings back a member she
 /// removed is a conflict, and the removed member never reads a group value
 /// written after it.
@@ -2710,7 +2710,11 @@ fn row_r_ga_k1() {
         }
         p.reached();
         for (as_ancestor, merged, read) in got {
-            let shape = if as_ancestor { "S1" } else { "X1" };
+            let shape = if as_ancestor {
+                "as the merge base"
+            } else {
+                "on a fork"
+            };
             p.target(
                 !merged.ok && merged.stderr.contains("groups.prod"),
                 format!(
@@ -2727,7 +2731,7 @@ fn row_r_ga_k1() {
     });
 }
 
-/// The value form of K1: alice's own save on a branch from before she
+/// For values: alice's own save on a branch from before she
 /// rotated a group value records only what the save changed into the
 /// overall value record, so a non-member's vault that writes the older value
 /// back, loaded at a detached HEAD (judged against the overall record), is
@@ -2785,7 +2789,7 @@ fn row_r_ga_k1_values() {
 }
 
 /// A member-signed vault file committed again under a parent that lacks
-/// its value (K2): only signed data decides, so bob's save on top that
+/// its value: only signed data decides, so bob's save on top that
 /// holds a value alice rotated away is refused, whatever the commit graph.
 #[test]
 fn row_r_ga_recommit() {
@@ -3150,11 +3154,15 @@ fn row_r_ga_nonmember_tip() {
 }
 
 /// The stale branch of a member's save, numbered after a change on main,
-/// whose vault a writer commits again on a parent of their choosing (K3).
+/// whose vault a writer commits again on a parent of their choosing.
 /// `membership`: alice removed bob from prod on main; else she rotated
 /// PROD_SECRET there. The merge of that commit into main is judged against
 /// this machine's records, not the chosen ancestor.
-fn recommitted_stale_side(base: &Path, membership: bool) -> (Machine, Machine, PathBuf, Merged) {
+fn recommitted_stale_side(
+    base: &Path,
+    membership: bool,
+    place: Place,
+) -> (Machine, Machine, PathBuf, Merged) {
     let (alice, bob, repo) = group_team(base);
     if membership {
         murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
@@ -3193,18 +3201,35 @@ fn recommitted_stale_side(base: &Path, membership: bool) -> (Machine, Machine, P
     fs::write(repo.join(".murk"), file).unwrap();
     commit(&repo, "Rm's vault on R2");
     git_ok(&repo, &["checkout", "-q", "main"]);
+    match place {
+        Place::Main => {}
+        Place::FreshBranch => {
+            git_ok(&repo, &["checkout", "-q", "-b", "feature"]);
+            murk_ok(&alice, &repo, &["ls"]);
+        }
+        Place::Detached => git_ok(&repo, &["checkout", "-q", "--detach"]),
+    }
     let merged = Merged::merge(&alice, &repo, "fab");
     (alice, bob, repo, merged)
 }
 
-/// K3: a member's stale-branch vault, committed again on R2 (where alice
+/// Where the judging machine stands when it merges.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Main,
+    /// A topic branch just cut from main, which this machine has loaded once.
+    FreshBranch,
+    Detached,
+}
+
+/// A member's stale-branch vault, committed again on R2 (where alice
 /// removed bob), is not credited by the merge: the result would put bob back
 /// into prod, which this machine accepted him leaving.
 #[test]
 fn row_r_ga_k3() {
     check("R-GA-K3", |p| {
         let base = TempDir::new().unwrap();
-        let (alice, bob, repo, merged) = recommitted_stale_side(base.path(), true);
+        let (alice, bob, repo, merged) = recommitted_stale_side(base.path(), true, Place::Main);
         require_ran(p, &merged, "merge")?;
         let read = if merged.ok {
             alice
@@ -3227,7 +3252,7 @@ fn row_r_ga_k3() {
     });
 }
 
-/// The control for K3: a re-add and a removal this machine accepted (its
+/// The control for the removal record: a re-add and a removal this machine accepted (its
 /// own saves, on a branch) still merge cleanly into main after main moved
 /// on. A join this machine accepted clears the removal it recorded.
 #[test]
@@ -3252,12 +3277,15 @@ fn row_r_ga_k3_control() {
         let (alice, _bob, repo) = group_team(base.path());
         alice.add(&repo, "PRE_K", "x");
         commit(&repo, "alice saves");
-        git_ok(&repo, &["checkout", "-q", "-b", "rm"]);
+        // Fork first and move main on, so nothing loads a vault that still
+        // lists carol after the removal.
+        git_ok(&repo, &["branch", "rm"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        git_ok(&repo, &["checkout", "-q", "rm"]);
         murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
         commit(&repo, "rm: alice removes carol from ops");
         git_ok(&repo, &["checkout", "-q", "main"]);
-        alice.add(&repo, "MAIN_K", "x");
-        commit(&repo, "main moves on");
         let removal = Merged::merge(&alice, &repo, "rm");
         require_ran(p, &removal, "removal merge")?;
         p.reached();
@@ -3273,14 +3301,130 @@ fn row_r_ga_k3_control() {
     });
 }
 
-/// K3 for values: the same construction with a rotation. The result would
+/// The value form, merged on a topic branch just cut from main and at a
+/// detached HEAD: neither has replaced values of its own, so the merge
+/// judges against those of the overall record too. The merge is a conflict
+/// and the replaced value is not served.
+#[test]
+fn row_r_ga_k3_fresh() {
+    check("R-GA-K3:fresh", |p| {
+        let mut got = Vec::new();
+        for place in [Place::FreshBranch, Place::Detached] {
+            let base = TempDir::new().unwrap();
+            let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false, place);
+            require_ran(p, &merged, &format!("{place:?} merge"))?;
+            let read = alice
+                .murk(&repo)
+                .args(["get", "PROD_SECRET"])
+                .output()
+                .unwrap();
+            got.push((
+                place,
+                merged,
+                String::from_utf8_lossy(&read.stdout).into_owned(),
+            ));
+        }
+        p.reached();
+        for (place, merged, read) in got {
+            p.target(
+                !merged.ok && merged.stderr.contains("PROD_SECRET"),
+                format!(
+                    "{place:?}: the merge is a conflict naming PROD_SECRET: {}",
+                    merged.stderr
+                ),
+            );
+            p.target(
+                read != "v1-old\n",
+                format!("{place:?}: the replaced value is not served"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// The control: on a branch cut between two rotations, a merge whose result
+/// keeps that branch's own value (one the overall record replaced since) is
+/// clean, because ours holds it.
+#[test]
+fn row_r_ga_k3_fresh_control() {
+    check("R-GA-K3:fresh-control", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        alice.add(&repo, "PRE_K", "x");
+        commit(&repo, "alice saves");
+        git_ok(&repo, &["branch", "feat"]);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v1\n")
+            .assert()
+            .success();
+        commit(&repo, "R1: rotate to v1");
+        git_ok(&repo, &["branch", "old"]);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v2\n")
+            .assert()
+            .success();
+        commit(&repo, "R2: rotate to v2");
+        git_ok(&repo, &["checkout", "-q", "feat"]);
+        alice.add(&repo, "FEAT_K", "x");
+        commit(&repo, "feat: alice's work from before the rotations");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        let merged = Merged::merge(&alice, &repo, "feat");
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(
+            merged.ok,
+            format!("the branch's own value merges cleanly: {}", merged.stderr),
+        );
+        Ok(())
+    });
+}
+
+/// A merge on a branch cut before a removal, whose sides both still list
+/// the removed member, does not put them back: keeping them is that
+/// branch's own state. (Both sides only carry that state from their common
+/// ancestor, so the side rule still stops the merge, with its recovery.)
+#[test]
+fn row_r_ga_stale_merge() {
+    check("R-GA-stale-merge", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "R1: bob joins prod");
+        git_ok(&repo, &["branch", "old"]);
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+        commit(&repo, "R2: bob leaves prod");
+        git_ok(&repo, &["checkout", "-q", "-b", "feat", "old"]);
+        alice.add(&repo, "FEAT_K", "x");
+        commit(&repo, "feat");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        alice.add(&repo, "OLD_K", "x");
+        commit(&repo, "old work");
+        let merged = Merged::merge(&alice, &repo, "feat");
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(
+            !merged.stderr.contains("back into group"),
+            format!(
+                "the stale branch's own state is not a put-back: {}",
+                merged.stderr
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// For values: the same construction with a rotation. The result would
 /// hold the value this machine replaced, so the merge is a conflict and the
 /// older value is not served.
 #[test]
 fn row_r_ga_k3_values() {
     check("R-GA-K3:values", |p| {
         let base = TempDir::new().unwrap();
-        let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false);
+        let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false, Place::Main);
         require_ran(p, &merged, "merge")?;
         let got = alice
             .murk(&repo)
