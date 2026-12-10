@@ -1,6 +1,6 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1478,7 +1478,14 @@
+@@ -1479,7 +1479,14 @@
      let (vault_path, pin, checkout) = trust;
      let (inputs, theirs_meta, base_meta) = sides;
      let (ours, theirs) = (inputs.ours, inputs.theirs);
@@ -16,7 +16,15 @@
      let no_deletions = BTreeMap::new();
      if let Ok(me) = identity.pubkey_string()
          && let Some(group) = crate::trust::group_change_violation(
-@@ -1502,7 +1509,7 @@
+@@ -1501,6 +1508,7 @@
+         && let Some((group, member, _)) = crate::trust::reversed_membership(pin, &meta.groups)
+             .into_iter()
+             .next()
++            .filter(|_| false)
+     {
+         return Some(reversal_conflict(&group, &member, vault_path));
+     }
+@@ -1510,7 +1518,7 @@
              &meta.groups,
              pin,
              &signed,
@@ -27,7 +35,7 @@
          return Some(membership_conflict(
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2367,7 +2367,7 @@
+@@ -2382,7 +2382,7 @@
                  let in_ancestor = ancestor
                      .as_ref()
                      .map(|a| a.get(group).is_some_and(|g| g.contains(m)));

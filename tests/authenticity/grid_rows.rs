@@ -403,6 +403,9 @@ fn finding(c: Cell) -> Option<&'static str> {
         (Table::Membership, Member, Change::Add, AncestorStaleAfter) => Some("S1, a member's save"),
         (Table::Membership, Member, Change::Add, StaleBefore) => Some("M3"),
         (Table::Membership, Member, Change::Add, Recommitted) => Some("K3 (c2 opus)"),
+        (Table::Membership, Member, Change::Remove, Recommitted) => {
+            Some("K3, join form: stated limit")
+        }
         (Table::Values, Member, Change::Rotate, Recommitted) => Some("K3, value form (c2 opus)"),
         (Table::Membership, Member, Change::Remove, StaleBefore) => Some("N3"),
         (Table::Values, Member, Change::Rotate, StaleViaMerge) => Some("R2-1"),
@@ -530,7 +533,19 @@ fn membership_outcome(c: Cell, trust: &'static str) -> (Outcome, Option<&'static
         (ForcePushed, _) => (Refuse, None),
         (StaleViaMerge, _) => (Refuse, None),
         (StaleAfter | AncestorStaleAfter | Recommitted, JoinedAfter) => (Refuse, None),
-        // K3: the result would reverse a change this machine accepted.
+        // The stated limit: this machine's record judges only a member put
+        // back after leaving. A stale vault that takes out a member who
+        // joined since (carol, here) is judged by the side rule and the
+        // `groups_changed_at` bound, which it passes: it is numbered above
+        // both.
+        (Recommitted, Member)
+            if matches!(c.change, Change::Remove | Change::Delete)
+                && matches!(c.state, Current | EnvPin) =>
+        {
+            (Accept, None)
+        }
+        // K3: the result would put back a member this machine accepted
+        // leaving, or (pins from before this release) fails the bound.
         (AncestorStaleAfter | StaleAfter | StaleBefore | Recommitted, _) => (Conflict, None),
         (TwoWay, _) => (Conflict, None),
     }
@@ -565,8 +580,12 @@ fn value_outcome(
     if c.signer == Judge {
         return match c.at {
             // The judge's own save recorded the change, or its own save on
-            // the stale branch recorded that branch's state.
+            // the stale branch recorded that branch's state: that branch's
+            // record takes the saved vault whole (its own state), so a
+            // write-back of that state merges there. A merge of the branch
+            // into main is judged against main's record.
             Ancestor | AncestorLoaded | StaleBefore => (Accept, None),
+            StaleAfter | AncestorStaleAfter if c.state != NeverLoaded => (Accept, None),
             _ if c.change == Change::Override && !stale(c.at) && c.at != Revert => value_outcome(
                 Cell {
                     signer: Member,

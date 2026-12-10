@@ -1,8 +1,8 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1510,7 +1510,8 @@
-             vault_path,
-         ));
+@@ -1504,7 +1504,8 @@
+     {
+         return Some(reversal_conflict(&group, &member, vault_path));
      }
 -    if let Some(pin) = pin.filter(|p| p.has_trust())
 +    if false
