@@ -2818,28 +2818,23 @@ fn replace_groups(
     group_members_seen.retain(|g, _| groups.contains_key(g) || deleted_groups.contains_key(g));
 }
 
-/// Every place in a group this machine accepted a member leaving or joining
-/// that `groups` reverses: the group, the member and the change this machine
-/// recorded (see [`pins::Sidecar::group_members_seen`]). `recipients` are the vault's: a
-/// member who joined is reversed only while still a recipient (a recipient
-/// removal takes them out of every group). A merge result that reverses one
-/// is a conflict, and a save that only carries one is refused: a writer
-/// chooses the commit graph, and so a merge's ancestor, but not this record.
+/// Every member that `groups` puts back into a group this machine accepted
+/// them leaving (a removal from the group, or the group's deletion): the
+/// group, the member and the change this machine recorded (see
+/// [`pins::Sidecar::group_members_seen`]). A join is recorded too, so that a
+/// deliberate re-add this machine accepted clears the removal. A merge result
+/// that puts one back is a conflict, and a save that only carries one is
+/// refused: a writer chooses the commit graph, and so a merge's ancestor,
+/// but not this record.
 pub fn reversed_membership(
     pin: &TrustPin,
     groups: &Groups,
-    recipients: &[String],
 ) -> Vec<(String, String, pins::MemberSeen)> {
-    let recipients: BTreeSet<String> = recipients
-        .iter()
-        .map(|r| canonical_recipient(r).into_owned())
-        .collect();
     let now = canonical_groups(groups);
     let mut out = Vec::new();
     for (group, members) in &pin.sidecar.group_members_seen {
         for (member, seen) in members {
-            let is_in = now.get(group).is_some_and(|m| m.contains(member));
-            if is_in != seen.in_group && (is_in || recipients.contains(member)) {
+            if !seen.in_group && now.get(group).is_some_and(|m| m.contains(member)) {
                 out.push((group.clone(), member.clone(), seen.clone()));
             }
         }

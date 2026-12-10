@@ -911,8 +911,8 @@ fn refuse_foreign_values(
 }
 
 /// Refuse a save that only carries what this machine recorded as replaced
-/// (see SPEC, Group values): a member back in, or out of, a group that this
-/// machine accepted them leaving or joining, when the file the save replaces
+/// (see SPEC, Group values): a member back in a group that this machine
+/// accepted them leaving, when the file the save replaces
 /// (`loaded`, its groups) already held that state, on the branch this
 /// machine accepted that change on (or outside git); or a grouped value the
 /// checkout's own value record replaced. A save that makes the membership
@@ -938,37 +938,18 @@ fn refuse_carried_reversals(
         crate::trust::HeadState::NotARepo => true,
         crate::trust::HeadState::Detached => false,
     };
-    if let Some((group, member, seen)) =
-        crate::trust::reversed_membership(pin, &current.groups, &vault.recipients)
-            .into_iter()
-            .find(|(_, _, seen)| accepted_here(&seen.on))
+    if let Some((group, member, _)) = crate::trust::reversed_membership(pin, &current.groups)
+        .into_iter()
+        .find(|(_, _, seen)| accepted_here(&seen.on))
     {
-        let was_in = seen.in_group;
         let in_loaded = loaded.get(&group).is_some_and(|m| {
             m.iter()
                 .any(|k| crate::recipients::canonical_recipient(k) == member.as_str())
         });
-        if in_loaded != was_in {
+        if in_loaded {
             let who = crate::trust::label(&current.recipients, &member);
-            let (state, way) = if was_in {
-                (
-                    format!(
-                        "leaves group {group} again after this machine accepted them joining it"
-                    ),
-                    format!(
-                        "to take them out on purpose, start from the latest vault of this branch and run `murk group rm {group} --member {who}`"
-                    ),
-                )
-            } else {
-                (
-                    format!("is back in group {group} after this machine accepted them leaving it"),
-                    format!(
-                        "to re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {who}`"
-                    ),
-                )
-            };
             return Err(MurkError::Secret(format!(
-                "refusing to save: {who} {state}, and this save only carries that from the file it replaces\n{way}\nnothing was written"
+                "refusing to save: {who} is back in group {group} after this machine accepted them leaving it, and this save only carries that from the file it replaces\nto re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {who}`\nnothing was written"
             )));
         }
     }

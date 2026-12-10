@@ -1498,17 +1498,11 @@ fn result_conflict(
         });
     }
     if let Some(pin) = pin.filter(|p| p.has_trust())
-        && let Some((group, member, seen)) =
-            crate::trust::reversed_membership(pin, &meta.groups, &merged.recipients)
-                .into_iter()
-                .next()
+        && let Some((group, member, _)) = crate::trust::reversed_membership(pin, &meta.groups)
+            .into_iter()
+            .next()
     {
-        return Some(reversal_conflict(
-            &group,
-            &member,
-            seen.in_group,
-            vault_path,
-        ));
+        return Some(reversal_conflict(&group, &member, vault_path));
     }
     if let Some(pin) = pin.filter(|p| p.has_trust())
         && let Some(group) = crate::trust::unvouched_group_change(
@@ -1613,16 +1607,13 @@ fn membership_conflict(
     }
 }
 
-/// The conflict for a result that puts `member` back into `group`, or takes
-/// them out of it, against a change this machine accepted (see
+/// The conflict for a result that puts `member` back into `group` after
+/// this machine accepted them leaving it (see
 /// [`crate::trust::reversed_membership`]).
-fn reversal_conflict(group: &str, member: &str, was_in: bool, vault_path: &str) -> MergeConflict {
+fn reversal_conflict(group: &str, member: &str, vault_path: &str) -> MergeConflict {
     let who = crate::truncate_pubkey(member);
-    let what = if was_in {
-        format!("takes {who} out of group {group}, after this machine accepted them joining it")
-    } else {
-        format!("puts {who} back into group {group}, after this machine accepted them leaving it")
-    };
+    let what =
+        format!("puts {who} back into group {group}, after this machine accepted them leaving it");
     MergeConflict {
         field: format!("groups.{group}"),
         reason: format!(
