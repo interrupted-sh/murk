@@ -458,7 +458,12 @@ pub fn from_copy(
     let bytes = check_publish(&next, &new_meta)?;
     let nh = check::header(&next)?;
     let ngroups = check::meta(&next, &nh, &new_meta)?;
-    let epochs = epoch_records(&next.body.envelopes, &nh.shared, &ngroups);
+    let epochs = epoch_records(
+        &next.body.envelopes,
+        &nh.shared,
+        &ngroups,
+        &super::key_commits(&next, me),
+    );
     let fork = next.fork_fingerprint();
     let new_id_text = next.body.vault_id.clone();
 
@@ -468,35 +473,48 @@ pub fn from_copy(
     let p = p.as_str();
     let cleared = places::Cleared::first_records(path, &new_id_text);
     let at = crate::pqtrust::At::Listing(&cleared);
-    publish_locked(path, &new_id_text, "trust", at, false, |token| {
+    publish_locked(path, path, &new_id_text, "trust", at, false, |token| {
         if token.file.as_deref() != Some(reviewed.as_slice()) {
             return Err(changed(p));
         }
         let place = token.place.clone();
         let (nh, epochs, fork, new_meta) = (&nh, &epochs, &fork, &new_meta);
         let (signer, signer_fp, reviewed) = (&signer, &signer_fp, &reviewed);
-        Ok((bytes.clone(), move |txn: &mut pqtrust::Txn| {
-            if !txn.is_fresh() {
-                return Err(format!(
-                    "internal error: the new vault id {} already has trust records",
-                    txn.vault_id
-                ));
-            }
-            txn.trusted = nh.shared.iter().map(fp_text).collect();
-            let trusted = txn.trusted.clone();
-            txn.ever_trusted.extend(trusted);
-            if confirm_signer {
-                registry::confirm(txn, signer, signer_fp, false)?;
-            }
-            accept(txn, me, &nh.shared, epochs, 1, &place, fork, true)?;
-            txn.groups = new_meta.groups.clone();
-            txn.touch_now(std::slice::from_ref(fork));
-            txn.write("trust")?;
-            if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
-                return Err(changed(p));
-            }
-            Ok(())
-        }))
+        Ok((
+            bytes.clone(),
+            move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
+                if !txn.is_fresh() {
+                    return Err(format!(
+                        "internal error: the new vault id {} already has trust records",
+                        txn.vault_id
+                    ));
+                }
+                txn.trusted = nh.shared.iter().map(fp_text).collect();
+                let trusted = txn.trusted.clone();
+                txn.ever_trusted.extend(trusted);
+                if confirm_signer {
+                    registry::confirm(txn, signer, signer_fp, false)?;
+                }
+                accept(
+                    txn,
+                    me,
+                    &nh.shared,
+                    &new_meta.groups,
+                    epochs,
+                    1,
+                    &place,
+                    fork,
+                    true,
+                )?;
+                txn.groups = new_meta.groups.clone();
+                txn.touch_now(std::slice::from_ref(fork));
+                txn.write("trust")?;
+                if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
+                    return Err(changed(p));
+                }
+                rename()
+            },
+        ))
     })?;
     Ok(new_id_text)
 }

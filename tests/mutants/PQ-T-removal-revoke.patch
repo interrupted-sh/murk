@@ -1,0 +1,15 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -798,11 +798,7 @@
+         } else if !members.contains(&mine) {
+             outside.push(g.clone());
+         } else {
+-            changes
+-                .groups
+-                .get_mut(g)
+-                .expect("a group of the meta")
+-                .remove(&r);
++            let _ = g;
+         }
+     }
+     if !orphaned.is_empty() {

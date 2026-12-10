@@ -1,0 +1,1106 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Rows of SPEC.md rule 10 under Trust in a 4.0 vault, **Removal from a
+//! group**: once this machine records that a key was taken out of a group
+//! while it stays a member of the vault, no load or save here, on any branch,
+//! worktree or detached HEAD, accepts or publishes a revision that still
+//! gives the key that group's key, until a merge of the removal or a
+//! deliberate re-add (`group add --member`, `murk trust --re-add`).
+//!
+//! Every row shares one scene (see `scene`): alice, bob and carol share a
+//! vault; `prod` holds all three and the value `S1`; a branch `old` is cut
+//! while carol is still in `prod`; then alice takes carol out of `prod` on
+//! `main`. carol stays a member of the vault.
+
+use std::path::Path;
+
+use super::driver::{self, Confirm, Ran, StopAt};
+use super::forge;
+use super::vault4::{Aud, Vault4};
+use super::world::World;
+use crate::common::machines::Machine;
+use crate::common::rows::{Probe, check, not_applicable};
+
+/// The fragments every refusal of rule 10 at group level carries: the
+/// group, the recorded removal, and the two ways out.
+const REFUSAL: [&str; 5] = [
+    "prod",
+    "recorded",
+    "as removed from",
+    "murk group add prod --member",
+    "murk trust --re-add",
+];
+
+/// alice, bob and carol; `prod` holds all three and `S1`; every machine
+/// loaded it; the branch `old` is pushed while carol is in `prod`.
+fn scene() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, "prod").need("alice creates prod")?;
+    for who in ["bob", "carol"] {
+        driver::group_add(alice, "prod", who, &Confirm::Yes)
+            .need(&format!("alice adds {who} to prod"))?;
+    }
+    driver::add(alice, "S1", "one", Some("prod")).need("alice stores a prod value")?;
+    w.commit_push("alice", "prod with bob and carol")?;
+    for who in ["bob", "carol"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
+    }
+    w.git("alice", &["push", "-q", "origin", "main:old"])?;
+    w.fetch("alice")?;
+    Ok(w)
+}
+
+/// alice takes carol out of `prod` on `main` and commits it.
+fn remove_carol(w: &World) -> Result<(), String> {
+    driver::group_rm_member(w.m("alice"), "prod", "carol").need("alice removes carol from prod")?;
+    w.commit("alice", "carol leaves prod")?;
+    Ok(())
+}
+
+/// Whether carol is a member of `prod` in `v`, read with alice's key.
+fn carol_in_prod(w: &World, v: &Vault4) -> bool {
+    v.meta(&w.key("alice")).is_some_and(|m| {
+        v.audience_members(&Aud::Group("prod".into()), &m)
+            .contains(&w.key("carol").recipient_fp().to_string())
+    })
+}
+
+/// `ran` is rule 10's refusal at group level, and `m`'s vault file is as it
+/// was (`before`).
+fn refused(p: &mut Probe, m: &Machine, ran: &Ran, before: &[u8], what: &str) {
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(ran.refused(), format!("{what} is refused"));
+    let text = format!("{}{}", ran.stdout, ran.stderr);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let missing: Vec<&str> = REFUSAL
+        .iter()
+        .copied()
+        .filter(|f| !text.contains(f))
+        .collect();
+    p.target(
+        missing.is_empty(),
+        format!("{what}: the refusal is rule 10's at group level (missing {missing:?})"),
+    );
+    p.target(
+        m.vault() == before,
+        format!("{what} leaves the vault file as it was"),
+    );
+}
+
+/// A load and a save (a new `prod` value) at `m` are both refused, and
+/// write nothing.
+fn refused_here(p: &mut Probe, m: &Machine, where_: &str) {
+    let before = m.vault();
+    let load = driver::load(m);
+    refused(p, m, &load, &before, &format!("a load {where_}"));
+    let save = driver::add(m, "LATER", "later-secret", Some("prod"));
+    refused(
+        p,
+        m,
+        &save,
+        &before,
+        &format!("a save of a new prod value {where_}"),
+    );
+}
+
+/// SPEC.md rule 10, Removal from a group: "a vault whose G holds K is
+/// refused on every branch, a detached HEAD and outside git, at any
+/// generation … so no save writes a vault that gives K the key of G". The
+/// case: after `group rm prod --member carol` on `main`, alice
+/// checks out `old`, forked while carol was in `prod`, and stores `LATER`
+/// there; carol, who pulls `old`, would read it. The control: before the
+/// removal `old` loads and takes a save. Then on `old` and on a detached
+/// HEAD at it, alice's load and save are refused, so `LATER` is never
+/// written where carol holds the key.
+///
+/// Mutant: drop the check of recorded removals from a group from the
+/// judgement of a vault's groups.
+#[test]
+fn row_pq_t_group_removal_stale() {
+    check("PQ-T-group-removal:stale", |p| {
+        let w = scene()?;
+        let alice = w.m("alice");
+        w.checkout("alice", "old")?;
+        p.require(
+            driver::load(alice).ok,
+            "control: before the removal, old loads",
+        )?;
+        let ctl = driver::add(alice, "CTL", "ctl", None);
+        p.require(
+            ctl.ok,
+            "control: before the removal, a save on old goes through",
+        )?;
+        w.commit("alice", "old: a plain value")?;
+        w.checkout("alice", "main")?;
+        remove_carol(&w)?;
+        p.require(
+            !carol_in_prod(&w, &w.vault("alice")?),
+            "the removal took carol out of prod on main",
+        )?;
+
+        p.reached();
+        w.checkout("alice", "old")?;
+        refused_here(p, alice, "on old");
+        w.git("alice", &["checkout", "-q", "-f", "--detach", "old"])?;
+        refused_here(p, alice, "on a detached HEAD at old");
+        p.target(
+            w.vault("alice")
+                .is_ok_and(|v| !v.secret_names().contains("LATER")),
+            "no revision of old holds LATER, so carol has nothing new to read",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        p.target(
+            driver::load(alice).ok,
+            "main, without carol in prod, still loads",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: the removal is recorded also by
+/// "an accepted current vault … whose G no longer holds K while the vault
+/// still lists K". bob, another member of `prod`, pulls and loads alice's
+/// removal; then on `old` his load and his save of a new `prod` value are
+/// refused.
+///
+/// Mutant: a load does not record the removals from a group of the vault it
+/// accepts.
+#[test]
+fn row_pq_t_group_removal_other_member() {
+    check("PQ-T-group-removal:other-member", |p| {
+        let w = scene()?;
+        remove_carol(&w)?;
+        w.push("alice")?;
+        let bob = w.m("bob");
+        w.pull("bob")?;
+        p.require(driver::load(bob).ok, "bob loads alice's removal")?;
+        w.fetch("bob")?;
+
+        p.reached();
+        w.git("bob", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        refused_here(p, bob, "by bob on old");
+        p.target(
+            driver::pq_records(bob).is_some_and(|r| {
+                r.counts_group_removed("prod", &w.key("carol").recipient_fp().to_string())
+            }),
+            "bob's trust file records carol's removal from prod",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group, "on every branch": the trust file
+/// is shared by every worktree of the repository. alice has a sibling
+/// worktree on a branch from `old`, which loads before the removal. After
+/// the removal in her main worktree, a load and a save in the sibling are
+/// refused.
+///
+/// Mutant: drop the check of recorded removals from a group from the
+/// judgement of a vault's groups.
+#[test]
+fn row_pq_t_group_removal_worktree() {
+    check("PQ-T-group-removal:worktree", |p| {
+        let w = scene()?;
+        let tree = w.root.path().join("alice-old-wt");
+        let other = w.worktree("alice", &tree, "old-wt", "origin/old")?;
+        p.require(
+            driver::load(&other).ok,
+            "control: before the removal, the sibling worktree loads",
+        )?;
+        remove_carol(&w)?;
+
+        p.reached();
+        refused_here(p, &other, "in the sibling worktree");
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: "a keyed merge side whose G holds
+/// K is accepted only when the authority ancestor's G held K too (a branch
+/// made before the removal), and the result never gives K the key of G: the
+/// merge takes the removal side's rotated epoch and re-seals the other
+/// side's values of G with `revoked_at`". bob, who has not seen the removal,
+/// stores `LATER` in `prod` on `old`. alice merges `old` into `main`, and
+/// `main` into `old`: each merge is clean, the result keeps carol out of
+/// `prod`, marks `LATER` `revoked_at`, and loads. Then bob, on a branch from
+/// `main` after the removal, puts carol back in `prod`: that side's `prod`
+/// holds carol where the ancestor's did not, so alice's merge of it is
+/// refused and leaves ours as it was.
+///
+/// Mutant: refuse every merge side whose group gives the key, the stale
+/// branch's too, so the removal never merges.
+#[test]
+fn row_pq_t_group_removal_merge() {
+    check("PQ-T-group-removal:merge", |p| {
+        let w = scene()?;
+        let bob = w.m("bob");
+        w.fetch("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        driver::add(bob, "LATER", "later-secret", Some("prod")).need("bob stores LATER on old")?;
+        w.commit_push("bob", "LATER on old")?;
+        w.git("bob", &["checkout", "-q", "main"])?;
+        remove_carol(&w)?;
+        w.push("alice")?;
+        w.fetch("alice")?;
+        let alice = w.m("alice");
+        let main_head = w.head("alice")?;
+
+        p.reached();
+        // Each merge runs on a branch of its own, so the load of its result
+        // records that branch's mark, not `main`'s.
+        for (label, from, theirs) in [
+            ("old merged into main", main_head.as_str(), "origin/old"),
+            ("main merged into old", "origin/old", "main"),
+        ] {
+            w.git("alice", &["checkout", "-q", "-B", "merging", from])?;
+            let merged = w.merge("alice", theirs);
+            p.note(format!("{label}: {}", merged.git.summary()));
+            p.target(merged.clean(), format!("{label} is clean"));
+            let v = Vault4::parse(&merged.file);
+            p.target(
+                v.as_ref().is_ok_and(|v| !carol_in_prod(&w, v)),
+                format!("{label}: the result keeps carol out of prod"),
+            );
+            p.target(
+                v.as_ref().is_ok_and(|v| v.revoked_at("LATER").is_some()),
+                format!("{label}: LATER is re-sealed with revoked_at"),
+            );
+            p.target(
+                driver::load(alice).ok,
+                format!("{label}: the merged vault loads"),
+            );
+            w.checkout("alice", "main")?;
+        }
+
+        w.pull("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "readd", "main"])?;
+        driver::group_add(bob, "prod", "carol", &Confirm::Yes)
+            .need("bob puts carol back in prod")?;
+        w.commit_push("bob", "carol back in prod")?;
+        // main moves on, so git runs the driver instead of a fast-forward.
+        driver::add(alice, "MAIN", "main", None).need("alice saves on main")?;
+        w.commit("alice", "main moves on")?;
+        w.fetch("alice")?;
+        let before = alice.vault();
+        let merged = w.merge("alice", "origin/readd");
+        p.note(format!(
+            "bob's re-add merged into main: {}",
+            merged.git.summary()
+        ));
+        p.target(
+            !merged.clean(),
+            "a side that puts carol back in prod is refused",
+        );
+        p.target(
+            merged.file == before,
+            "the refused merge leaves ours as it was",
+        );
+        p.target(
+            merged.git.says("prod") && merged.git.says("murk group add prod --member"),
+            "the refusal is rule 10's at group level",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: "Only a deliberate re-add lifts
+/// it: this machine's own save that puts K in G again (`group add G --member
+/// K`), or `murk trust --re-add K`". After the removal, `old` is refused
+/// (the control). alice's own `group add prod --member carol` on `main`
+/// lifts the record, and `old` loads again. In a second world, `murk trust
+/// --re-add carol` on `old` lifts it the same way.
+///
+/// Mutant: an own save that puts a key back in a group leaves the record of
+/// its removal from that group.
+#[test]
+fn row_pq_t_group_removal_re_add() {
+    check("PQ-T-group-removal:re-add", |p| {
+        let carol_fp = |w: &World| w.key("carol").recipient_fp().to_string();
+        let w = scene()?;
+        let alice = w.m("alice");
+        remove_carol(&w)?;
+        w.git("alice", &["checkout", "-q", "-f", "old"])?;
+
+        p.reached();
+        p.target(
+            !driver::load(alice).ok,
+            "after the removal and before any re-add, old is refused",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        let add = driver::group_add(alice, "prod", "carol", &Confirm::Yes);
+        p.note(format!("group add: {}", add.summary()));
+        p.target(add.ok, "alice puts carol back in prod on main");
+        p.target(
+            driver::pq_records(alice)
+                .is_some_and(|r| !r.counts_group_removed("prod", &carol_fp(&w))),
+            "the group add lifts carol's removal from prod",
+        );
+        p.target(
+            driver::load(alice).ok,
+            "main, with carol in prod again, loads",
+        );
+        w.commit("alice", "carol back in prod")?;
+        w.checkout("alice", "old")?;
+        p.target(driver::load(alice).ok, "after the re-add, old loads again");
+
+        let w = scene()?;
+        let alice = w.m("alice");
+        remove_carol(&w)?;
+        w.checkout("alice", "old")?;
+        let readd = driver::trust_re_add(alice, &carol_fp(&w));
+        p.note(format!("murk trust --re-add: {}", readd.summary()));
+        p.target(readd.ok, "murk trust --re-add carol on old goes through");
+        p.target(
+            driver::load(alice).ok,
+            "after murk trust --re-add, old loads",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 12, which a removal from a group follows "with its pending
+/// record … in `pending_group_removals`, and everything this rule says of a
+/// pending removal holds for it". alice's `group rm prod --member carol`
+/// stops after each publish point. Whatever the stop left, a checkout of
+/// `old` is refused, and the trust file counts the removal, pending or
+/// committed.
+///
+/// The decisive step is the stopped group rm: its stop after
+/// `pending-removal` is reached only when it writes the pending record.
+///
+/// Mutant: a save that takes a key out of a group writes no pending record
+/// before its rename.
+#[test]
+fn row_pq_t_group_removal_stops() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-group-removal:stops",
+            "needs test-hooks (the stop hook, to stop a save at a publish point)",
+        );
+        return;
+    }
+    check("PQ-T-group-removal:stops", |p| {
+        for at in [
+            StopAt::PendingRemoval,
+            StopAt::BeforeRename,
+            StopAt::Rename,
+            StopAt::PqJson,
+            StopAt::Pin,
+        ] {
+            let w = scene()?;
+            let alice = w.m("alice");
+            let c = w.key("carol").recipient_fp().to_string();
+            p.require(
+                driver::load(alice).ok,
+                "control: alice's vault loads before the group rm",
+            )?;
+
+            p.reached();
+            let ran =
+                driver::murk_stopped(alice, &["group", "rm", "prod", "--member", "carol"], at);
+            let stop = format!("stop after {}", at.name());
+            // The stop point is reached only when the step before it ran:
+            // `pending-removal` exists only for a save that writes a pending
+            // record.
+            p.target(
+                ran.stopped(),
+                format!("group rm stops after {}: {}", at.name(), ran.summary()),
+            );
+            drop_staged(&alice.dir);
+            w.git("alice", &["checkout", "-q", "-f", "old"])?;
+            refused_here(p, alice, &format!("on old ({stop})"));
+            p.target(
+                driver::pq_records(alice).is_some_and(|r| r.counts_group_removed("prod", &c)),
+                format!("{stop}: the trust file counts carol's removal from prod"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Remove the staged new vault (`.tmp…`) a save stopped before its rename
+/// leaves beside the vault file.
+fn drop_staged(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+// ── Every entry point ──
+
+/// alice, bob and carol as in `scene`, and a branch `B` that alice saved on
+/// once (so her machine holds a mark for it) and pushed. Then alice saves
+/// three times on `main`, so her overall mark is above anything `B` carries
+/// next: a load of `B`'s next revision is its branch's next state, not
+/// current.
+fn scene_branch() -> Result<World, String> {
+    let w = scene()?;
+    let alice = w.m("alice");
+    w.git("alice", &["checkout", "-q", "-b", "B"])?;
+    driver::add(alice, "ON_B", "b1", None).need("alice saves on B")?;
+    w.commit_push("alice", "B: a plain value")?;
+    w.checkout("alice", "main")?;
+    for i in 1..=3 {
+        driver::add(alice, &format!("M{i}"), "m", None).need("alice saves on main")?;
+        w.commit_push("alice", &format!("main: {i}"))?;
+    }
+    Ok(w)
+}
+
+/// bob, on `B`, takes carol out of `prod` and pushes it.
+fn bob_removes_on_b(w: &World) -> Result<(), String> {
+    let bob = w.m("bob");
+    w.fetch("bob")?;
+    w.git("bob", &["checkout", "-q", "-B", "B", "origin/B"])?;
+    driver::trust(bob).need("bob accepts B")?;
+    driver::group_rm_member(bob, "prod", "carol").need("bob removes carol from prod on B")?;
+    w.commit_push("bob", "B: carol leaves prod")?;
+    Ok(())
+}
+
+/// SPEC.md rule 10, Removal from a group: the removal is recorded by "an
+/// accepted vault, current or its branch's next state, whose G no longer
+/// holds K … measured on a branch this machine accepted from the groups of
+/// the vault accepted at that branch's mark". The case:
+/// bob removes carol from `prod` on `B`; alice, whose overall mark is above
+/// it, loads `B` (its next state); then alice's load and save of a new
+/// `prod` value on `old`, forked before the removal, are refused, so carol
+/// never reads them.
+///
+/// Mutant: a load of a branch's next state records no removal from a group.
+#[test]
+fn row_pq_t_group_removal_next_state() {
+    check("PQ-T-group-removal:next-state", |p| {
+        let w = scene_branch()?;
+        bob_removes_on_b(&w)?;
+        let alice = w.m("alice");
+        let c = w.key("carol").recipient_fp().to_string();
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "B"])?;
+        w.git("alice", &["reset", "-q", "--hard", "origin/B"])?;
+        let marks = driver::pq_records(alice).ok_or("alice's trust file")?;
+        let b_gen = w.vault("alice")?.generation();
+        p.require(
+            b_gen < marks.generation && b_gen > marks.branches.get("B").copied().unwrap_or(0),
+            "B's new revision is its branch's next state, below alice's overall mark",
+        )?;
+
+        p.reached();
+        let load = driver::load(alice);
+        p.note(format!("alice's load of B: {}", load.summary()));
+        p.target(load.ok, "alice loads bob's removal on B");
+        p.target(
+            driver::pq_records(alice).is_some_and(|r| r.counts_group_removed("prod", &c)),
+            "the next-state load records carol's removal from prod",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "old"])?;
+        refused_here(p, alice, "on old after the next-state load");
+        Ok(())
+    });
+}
+
+/// xavier's own code: `prod` with alice and xavier, `STRIPE` in it, the
+/// shared value `DB`, and `OTHER` when given, at generation `g`, signed by
+/// xavier, a trusted member of the vault outside `prod` on alice's machine.
+fn forged_join(
+    w: &World,
+    base: &Vault4,
+    g: u64,
+    db: &str,
+    other: Option<&str>,
+) -> Result<Vault4, String> {
+    let (a, x) = (w.key("alice"), w.key("xavier"));
+    let mut b = forge::Build::new(&[a.clone(), x.clone()])
+        .group("prod", &[a.clone(), x.clone()])
+        .grouped("prod", "STRIPE", "sk-1")
+        .shared("DB", db);
+    if let Some(o) = other {
+        b = b.shared("OTHER", o);
+    }
+    b.vault_id = base.vault_id().ok_or("the vault has no id")?;
+    b.generation = g;
+    Ok(b.file(&x))
+}
+
+/// alice and xavier; alice made `prod` alone with `STRIPE`, and pushed it.
+fn join_world() -> Result<(World, Vault4), String> {
+    let w = World::team(&["alice", "xavier"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, "prod").need("alice creates prod")?;
+    driver::add(alice, "STRIPE", "sk-1", Some("prod")).need("alice stores a prod value")?;
+    w.commit_push("alice", "prod with alice")?;
+    let base = w.vault("alice")?;
+    Ok((w, base))
+}
+
+/// A keyed merge run by hand on alice's machine is refused, leaves ours as
+/// it was and changes no trust file.
+fn merge_refused(p: &mut Probe, w: &World, what: &str, base: &[u8], ours: &[u8], theirs: &[u8]) {
+    let alice = w.m("alice");
+    let before = driver::trust_files(alice);
+    match driver::merge_driver(alice, base, ours, theirs, &[]) {
+        Ok((ran, merged)) => {
+            p.note(format!("{what}: {}", ran.summary()));
+            p.target(ran.refused(), format!("{what} is refused"));
+            p.target(merged == ours, format!("{what} leaves ours as it was"));
+        }
+        Err(e) => p.target(false, format!("{what} ran: {e}")),
+    }
+    let moved = super::oracles::p9_unchanged(&before, &driver::trust_files(alice), what);
+    p.target(
+        moved.is_empty(),
+        format!("{what} changes no trust file: {moved:?}"),
+    );
+}
+
+/// SPEC.md rule 10 at group level: "a keyed merge judges its result's
+/// groups against this machine's records … The ancestor, ours and theirs
+/// are judged alike: an input made a change when the ancestor has it". The
+/// case: the ancestor, and both sides that descend from it, carry xavier's
+/// own join to `prod`, which alice never loaded; a direct load of ours is
+/// refused (the control). alice's merge is refused, names the ancestor as
+/// the input that made the join, and leaves ours as it was.
+///
+/// Mutant: the keyed merge does not judge its result's group changes.
+#[test]
+fn row_pq_t_group_join_ancestor() {
+    check("PQ-T-group-join:ancestor", |p| {
+        let (w, start) = join_world()?;
+        let g0 = start.generation();
+        // ours changes DB, theirs adds OTHER: no value conflict, so only the
+        // judgement of the ancestor's groups can refuse the merge.
+        let anc = forged_join(&w, &start, g0 + 1, "db-a", None)?;
+        let ours = forged_join(&w, &start, g0 + 2, "db-ours", None)?;
+        let theirs = forged_join(&w, &start, g0 + 2, "db-a", Some("o"))?;
+        let alice = w.m("alice");
+        w.put("alice", &ours.bytes())?;
+        p.require(
+            !driver::load(alice).ok,
+            "control: a direct load of ours, which carries xavier's join, is refused",
+        )?;
+
+        p.reached();
+        merge_refused(
+            p,
+            &w,
+            "alice's merge over an ancestor that carries xavier's join",
+            &anc.bytes(),
+            &ours.bytes(),
+            &theirs.bytes(),
+        );
+        let (ran, _) =
+            driver::merge_driver(alice, &anc.bytes(), &ours.bytes(), &theirs.bytes(), &[])?;
+        p.target(
+            ran.says("a change the common ancestor (signed by"),
+            format!(
+                "the refusal names the ancestor as the input that made the join: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rules 7 and 9, and rule 10 at group level, at every entry point
+/// a revision comes in by: xavier's own join to `prod` (a key put in a
+/// group by a non-member) is refused by a current load, a load of a
+/// branch's next state, a load on a detached HEAD (history), a save made
+/// from it, a keyed merge with it as theirs and a keyed merge with it as the
+/// ancestor. Each one runs the one shared group judgement.
+///
+/// Mutant: make the shared group judgement accept every change.
+#[test]
+fn row_pq_t_group_authority_entry_points() {
+    check("PQ-T-group-authority:entry-points", |p| {
+        let (w, start) = join_world()?;
+        let alice = w.m("alice");
+        let g0 = start.generation();
+        // A branch alice accepted, below her overall mark.
+        w.git("alice", &["checkout", "-q", "-b", "B"])?;
+        driver::add(alice, "ON_B", "b", None).need("alice saves on B")?;
+        w.commit("alice", "B")?;
+        let b_mark = w.vault("alice")?.generation();
+        w.checkout("alice", "main")?;
+        for i in 1..=3 {
+            driver::add(alice, &format!("M{i}"), "m", None).need("alice saves on main")?;
+            w.commit("alice", &format!("main {i}"))?;
+        }
+        let top = w.vault("alice")?.generation();
+        let ours_main = w.vault("alice")?;
+        p.require(
+            b_mark + 1 < top,
+            "B's next state is below alice's overall mark",
+        )?;
+
+        p.reached();
+        // A current load, and a save made from it.
+        let current = forged_join(&w, &start, top + 1, "c", None)?;
+        w.put("alice", &current.bytes())?;
+        let before = alice.vault();
+        let load = driver::load(alice);
+        p.target(
+            !load.ok,
+            format!("a current load of the join is refused: {}", load.summary()),
+        );
+        let save = driver::add(alice, "NEW", "n", None);
+        p.target(
+            !save.ok && alice.vault() == before,
+            format!("a save made from the join is refused: {}", save.summary()),
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        // The branch's next state.
+        w.git("alice", &["checkout", "-q", "B"])?;
+        let next = forged_join(&w, &start, b_mark + 1, "n", None)?;
+        w.put("alice", &next.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok,
+            format!(
+                "a next-state load of the join is refused: {}",
+                load.summary()
+            ),
+        );
+        w.git("alice", &["checkout", "-q", "-f", "B"])?;
+        // History: a detached HEAD.
+        w.git("alice", &["checkout", "-q", "--detach", "main"])?;
+        w.put("alice", &current.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok,
+            format!("a history load of the join is refused: {}", load.summary()),
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        // A keyed merge with the join as theirs, and as the ancestor.
+        merge_refused(
+            p,
+            &w,
+            "a merge with the join as theirs",
+            &start.bytes(),
+            &ours_main.bytes(),
+            &forged_join(&w, &start, top + 1, "t", None)?.bytes(),
+        );
+        let anc = forged_join(&w, &start, g0 + 1, "a", None)?;
+        merge_refused(
+            p,
+            &w,
+            "a merge with the join as the ancestor",
+            &anc.bytes(),
+            &forged_join(&w, &start, g0 + 2, "o", None)?.bytes(),
+            &forged_join(&w, &start, g0 + 2, "a", Some("t"))?.bytes(),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group, at every entry point a removal is
+/// recorded by: alice's own `group rm --member` (a save), bob's current load
+/// of it, alice's load of bob's removal on a branch's next state, and
+/// alice's keyed merge of a branch that took carol out of `prod`. After
+/// each, the trust file counts carol's removal from `prod`. Each one runs
+/// the one shared recording.
+///
+/// Mutant: make the shared recording of removals skip the removals from a
+/// group.
+#[test]
+fn row_pq_t_group_removal_entry_points() {
+    check("PQ-T-group-removal:entry-points", |p| {
+        let counted = |m: &Machine, w: &World| {
+            driver::pq_records(m).is_some_and(|r| {
+                r.counts_group_removed("prod", &w.key("carol").recipient_fp().to_string())
+            })
+        };
+        // A save, and a current load of it.
+        let w = scene()?;
+        p.reached();
+        remove_carol(&w)?;
+        p.target(
+            counted(w.m("alice"), &w),
+            "alice's own group rm records the removal",
+        );
+        w.push("alice")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads alice's removal")?;
+        p.target(
+            counted(w.m("bob"), &w),
+            "bob's current load records the removal",
+        );
+        // A branch's next state.
+        let w = scene_branch()?;
+        bob_removes_on_b(&w)?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "B"])?;
+        w.git("alice", &["reset", "-q", "--hard", "origin/B"])?;
+        driver::load(w.m("alice")).need("alice loads B's next state")?;
+        p.target(
+            counted(w.m("alice"), &w),
+            "alice's next-state load records the removal",
+        );
+        // A keyed merge that takes the removal.
+        let w = scene()?;
+        let bob = w.m("bob");
+        w.git("bob", &["checkout", "-q", "-b", "R"])?;
+        driver::group_rm_member(bob, "prod", "carol").need("bob removes carol on R")?;
+        w.commit_push("bob", "R: carol leaves prod")?;
+        let alice = w.m("alice");
+        driver::add(alice, "MAIN", "m", None).need("alice saves on main")?;
+        w.commit("alice", "main moves on")?;
+        w.fetch("alice")?;
+        let merged = w.merge("alice", "origin/R");
+        p.note(format!("alice merges R: {}", merged.git.summary()));
+        p.target(merged.clean(), "alice's merge of R is clean");
+        p.target(
+            counted(alice, &w),
+            "alice's keyed merge records the removal",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Keyed merge, The sides (imported for 4.0 by "The rules of Merge
+/// apply"): "for a side that changed the vault, a `generation` above the
+/// ancestor's", "`MURK_EXPECTED_VAULT`, when it is set", and Removed keys in
+/// a merge: "a side's `generation` may be at most 1,000,000 above M", the
+/// higher of the overall mark and the ancestor's generation. bob's own code
+/// writes theirs three ways: changed but numbered at the ancestor's
+/// generation; numbered more than 1,000,000 above alice's mark; and, under a
+/// `MURK_EXPECTED_VAULT` that names another vault, an honest next revision.
+/// The control is that honest revision merged with no variable set. Each of
+/// the three is refused, leaves ours as it was and changes no trust file.
+///
+/// Mutant: drop the check that a side that changed the vault is numbered
+/// above the ancestor.
+#[test]
+fn row_pq_t_merge_side_checks() {
+    check("PQ-T-merge:side-checks", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let (a, b) = (w.key("alice"), w.key("bob"));
+        let alice = w.m("alice");
+        driver::add(alice, "BASE", "base", None).need("alice stores a value")?;
+        w.commit("alice", "base")?;
+        let base = w.vault("alice")?;
+        driver::add(alice, "OURS", "ours", None).need("alice saves on top")?;
+        let ours = w.vault("alice")?;
+        let theirs_at = |g: u64| -> Result<Vault4, String> {
+            let mut f = forge::Build::new(&[a.clone(), b.clone()])
+                .shared("BASE", "base")
+                .shared("THEIRS", "theirs");
+            f.vault_id = base.vault_id().ok_or("the vault has no id")?;
+            f.generation = g;
+            Ok(f.file(&b))
+        };
+        let honest = theirs_at(base.generation() + 1)?;
+        let (control, _) =
+            driver::merge_driver(alice, &base.bytes(), &ours.bytes(), &honest.bytes(), &[])?;
+        p.note(format!("control: {}", control.summary()));
+        p.require(
+            !control.says("is refused"),
+            "control: bob's next revision is no refused side",
+        )?;
+        let other = "0123456789abcdef0123456789abcdef:0";
+
+        p.reached();
+        for (what, theirs, env, says) in [
+            (
+                "a changed side numbered at the ancestor's generation",
+                theirs_at(base.generation())?,
+                vec![],
+                "not above the common ancestor",
+            ),
+            (
+                "a side more than 1,000,000 above the mark",
+                theirs_at(ours.generation() + 1_000_002)?,
+                vec![],
+                "jumps more than",
+            ),
+            (
+                "a side that MURK_EXPECTED_VAULT does not name",
+                honest.clone(),
+                vec![("MURK_EXPECTED_VAULT", other)],
+                "MURK_EXPECTED_VAULT",
+            ),
+        ] {
+            let before = driver::trust_files(alice);
+            let (ran, merged) =
+                driver::merge_driver(alice, &base.bytes(), &ours.bytes(), &theirs.bytes(), &env)?;
+            p.note(format!("{what}: {}", ran.summary()));
+            p.target(
+                ran.refused() && ran.says(says),
+                format!("{what} is refused, saying {says:?}"),
+            );
+            p.target(
+                merged == ours.bytes(),
+                format!("{what}: ours is left as it was"),
+            );
+            let moved = super::oracles::p9_unchanged(&before, &driver::trust_files(alice), what);
+            p.target(
+                moved.is_empty(),
+                format!("{what} changes no trust file: {moved:?}"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: "`murk trust --re-add K`, which
+/// lifts K's removal from the vault and its removal from each group the
+/// reviewed vault gives K the key of; a removal from a group that vault
+/// does not give K stays". `old` is cut while carol is in `prod` and before
+/// `ops` exists. On `main` alice makes `ops` with carol, then takes carol
+/// out of `prod` and out of `ops`. On `old`, whose vault gives carol `prod`
+/// and has no `ops`, `murk trust --re-add carol` lifts carol's removal from
+/// `prod` only: her removal from `ops` stays, so a vault that gives her
+/// `ops` is still refused.
+///
+/// Mutant: let `murk trust --re-add K` lift K's removal from every group.
+#[test]
+fn row_pq_t_group_removal_re_add_scoped() {
+    check("PQ-T-group-removal:re-add-scoped", |p| {
+        let w = scene()?;
+        let alice = w.m("alice");
+        let c = w.key("carol").recipient_fp().to_string();
+        driver::group_create(alice, "ops").need("alice creates ops")?;
+        driver::group_add(alice, "ops", "carol", &Confirm::Yes).need("alice adds carol to ops")?;
+        driver::add(alice, "O1", "o", Some("ops")).need("alice stores an ops value")?;
+        w.commit("alice", "ops with carol")?;
+        let with_ops = w.head("alice")?;
+        driver::group_rm_member(alice, "prod", "carol").need("alice removes carol from prod")?;
+        driver::group_rm_member(alice, "ops", "carol").need("alice removes carol from ops")?;
+        w.commit("alice", "carol leaves prod and ops")?;
+        p.require(
+            driver::pq_records(alice).is_some_and(|r| {
+                r.counts_group_removed("prod", &c) && r.counts_group_removed("ops", &c)
+            }),
+            "alice's machine records carol's removal from prod and from ops",
+        )?;
+        w.git("alice", &["checkout", "-q", "-f", "old"])?;
+
+        p.reached();
+        let readd = driver::trust_re_add(alice, &c);
+        p.note(format!(
+            "murk trust --re-add carol on old: {}",
+            readd.summary()
+        ));
+        p.target(readd.ok, "murk trust --re-add carol on old goes through");
+        let r = driver::pq_records(alice);
+        p.target(
+            r.as_ref()
+                .is_some_and(|r| !r.counts_group_removed("prod", &c)),
+            "it lifts carol's removal from prod, which old gives her",
+        );
+        p.target(
+            r.as_ref()
+                .is_some_and(|r| r.counts_group_removed("ops", &c)),
+            "carol's removal from ops, which old does not give her, stays",
+        );
+        w.git("alice", &["checkout", "-q", "-f", "--detach", &with_ops])?;
+        let load = driver::load(alice);
+        p.target(
+            !load.ok && load.says("ops"),
+            format!(
+                "a vault that gives carol ops is still refused: {}",
+                load.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// alice keeps `prod` = {alice, bob} on a branch `B` she saved on (so `B`
+/// has a mark), then adds carol to `prod` on `main`. bob saves on `B`, and
+/// alice pulls it: a load on `B` that is not current (main is newer), so it
+/// only raises `B`'s mark and records the removals since that mark. `B`
+/// never had carol in `prod`, so the load records no removal of carol from
+/// `prod`, and `main`, which gives her `prod`, still loads.
+fn mark_baseline(id: &str) {
+    check(id, |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (alice, bob) = (w.m("alice"), w.m("bob"));
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.branch("alice", "B")?;
+        driver::add(alice, "ON_B", "b", None).need("alice saves on B")?;
+        w.commit_push("alice", "B: a value")?;
+        w.checkout("alice", "main")?;
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes)
+            .need("alice adds carol to prod on main")?;
+        w.commit_push("alice", "main: carol joins prod")?;
+        w.fetch("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "B", "origin/B"])?;
+        driver::load(bob).need("bob loads B")?;
+        driver::add(bob, "BOB_B", "b2", None).need("bob saves on B")?;
+        w.commit_push("bob", "B: bob's value")?;
+        w.checkout("alice", "B")?;
+        w.pull("alice")?;
+        let c = carol_fp(&w);
+
+        p.reached();
+        let load = driver::load(alice);
+        p.note(format!("alice loads bob's B: {}", load.summary()));
+        p.target(load.ok, "alice loads bob's revision of B");
+        p.target(
+            driver::pq_records(alice).is_some_and(|r| !r.counts_group_removed("prod", &c)),
+            "the load records no removal of carol from prod, which B never gave her",
+        );
+        w.checkout("alice", "main")?;
+        let main = driver::load(alice);
+        p.target(
+            main.ok,
+            format!(
+                "main, which gives carol prod, still loads: {}",
+                main.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: a load on a marked branch measures
+/// its removals from a group from "the groups of the vault accepted at that
+/// branch's mark" (`groups_at_mark`), not from the records' groups.
+///
+/// Mutant: `load_baseline` ignores `groups_at_mark`.
+#[test]
+fn row_pq_t_group_removal_mark_baseline() {
+    mark_baseline("PQ-T-group-removal:mark-baseline");
+}
+
+/// The same scene: a branch's mark keeps the groups of the vault accepted at
+/// it, written when the mark moves.
+///
+/// Mutant: `advance_branch` never writes `groups_at_mark`.
+#[test]
+fn row_pq_t_group_removal_mark_written() {
+    mark_baseline("PQ-T-group-removal:mark-written");
+}
+
+/// SPEC.md rule 10, Removal from a group: "a keyed merge side whose G holds
+/// K is accepted only when the authority ancestor's G held K too (a branch
+/// made before the removal)", and the result's judgement: "A key this
+/// machine recorded as removed is carried, not judged". dave, a vault member outside `prod`, signs
+/// the ancestor (a shared value) while carol is still in `prod`; alice then
+/// takes carol out of `prod` on `main`. bob saves on a branch from dave's
+/// revision, and alice merges it: the ancestor still gives carol `prod`, but
+/// that is history, so the merge is clean and carol stays out of `prod`.
+///
+/// Mutant: a side's group-removal check ignores what the ancestor held.
+#[test]
+fn row_pq_t_group_join_ancestor_history() {
+    check("PQ-T-group-join:ancestor-history", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        for who in ["bob", "carol"] {
+            driver::group_add(alice, "prod", who, &Confirm::Yes)
+                .need(&format!("alice adds {who}"))?;
+        }
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod")?;
+        for who in ["bob", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
+        }
+        driver::add(w.m("dave"), "DV", "d", None).need("dave saves a shared value")?;
+        w.commit_push("dave", "dave's value")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads dave's revision")?;
+        w.git("alice", &["push", "-q", "origin", "main:old"])?;
+        driver::group_rm_member(alice, "prod", "carol").need("alice takes carol out of prod")?;
+        w.commit_push("alice", "carol leaves prod")?;
+        w.fetch("bob")?;
+        w.git("bob", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        driver::load(w.m("bob")).need("bob loads old")?;
+        driver::add(w.m("bob"), "X", "x", None).need("bob saves on old")?;
+        w.commit_push("bob", "old: a value")?;
+        w.fetch("alice")?;
+
+        p.reached();
+        let merged = w.merge("alice", "origin/old");
+        p.note(format!("alice merges old: {}", merged.git.summary()));
+        p.target(
+            merged.clean(),
+            "alice's merge of bob's branch from dave's revision is clean",
+        );
+        let v = Vault4::parse(&merged.file).ok();
+        p.target(
+            v.as_ref().is_some_and(|v| {
+                v.meta(&w.key("alice")).is_some_and(|m| {
+                    !v.audience_members(&Aud::Group("prod".into()), &m)
+                        .contains(&carol_fp(&w))
+                })
+            }),
+            "carol stays out of prod in the result",
+        );
+        Ok(())
+    });
+}
+
+fn carol_fp(w: &World) -> String {
+    w.key("carol").recipient_fp().to_string()
+}
+
+/// SPEC.md, Removed members in a 4.0 merge: "A merge whose result changes
+/// the members of a group the merging key is not in is refused even when a
+/// member of that group made the change … the refusal says to ask a member
+/// of the group to make the merge". dave, a vault member outside `prod`,
+/// merges a branch where alice put bob in `prod`: refused, naming that way
+/// out, and ours is left as it was. alice, a member of `prod`, makes the
+/// same merge (dave's `main` into `b`): clean.
+///
+/// Mutant: the refusal gives no way out but `murk trust`.
+#[test]
+fn row_pq_t_merge_groups_merger_outside() {
+    check("PQ-T-merge-groups:merger-outside", |p| {
+        let w = World::team(&["alice", "bob", "dave"])?;
+        let (alice, dave) = (w.m("alice"), w.m("dave"));
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::add(alice, "S1", "one", Some("prod")).need("alice stores S1")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("dave")?;
+        driver::load(dave).need("dave loads prod")?;
+        w.branch("alice", "b")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes)
+            .need("alice adds bob to prod on b")?;
+        w.commit_push("alice", "b: bob joins prod")?;
+        driver::add(dave, "D", "d", None).need("dave saves on main")?;
+        w.commit_push("dave", "main: dave's value")?;
+        w.fetch("dave")?;
+        let ours = w.vault("dave")?;
+
+        p.reached();
+        let merged = w.merge("dave", "origin/b");
+        p.note(format!("dave merges b: {}", merged.git.summary()));
+        p.target(
+            !merged.clean(),
+            "dave's merge of alice's member-add is refused",
+        );
+        p.target(
+            merged
+                .git
+                .says("Ask a member of the group to make this merge"),
+            "the refusal names asking a member of the group to merge as the way out",
+        );
+        p.target(
+            Vault4::parse(&merged.file).is_ok_and(|v| v.bytes() == ours.bytes()),
+            "the refused merge leaves ours as it was",
+        );
+        w.fetch("alice")?;
+        let merged = w.merge("alice", "origin/main");
+        p.target(
+            merged.clean(),
+            format!(
+                "alice, a member of prod, merges dave's main into b cleanly: {}",
+                merged.git.summary()
+            ),
+        );
+        Ok(())
+    });
+}

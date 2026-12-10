@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -859,6 +859,10 @@
+         match carry_from {
+             Some(s) => {
+                 let other = if std::ptr::eq(s, o) { t } else { o };
++                if !s.keys.contains_key(aud) {
++                    conflicts.push(format!("{label}: this key cannot open it"));
++                    continue;
++                }
+                 if s.audience(aud).as_ref() != Some(&want) {
+                     conflicts.push(format!(
+                         "{label}: the merged members of this audience differ from {}'s, and only one side rotated it",

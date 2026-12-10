@@ -32,6 +32,14 @@ pub(crate) fn cmd_merge_driver(
         );
     }
     let (shown, arg) = (&target.name, &target.arg);
+    // A post-quantum vault on any side is merged by its own driver, which
+    // judges kinds from the headers: a 4.0 file is never read as 3.x. A side
+    // whose header says 4.0 but that is no 4.0 vault is unreadable, as below.
+    if murk_cli::vault4::merge::involves_pq(&[&sides[0], &sides[1], &sides[2]])
+        && murk_cli::vault4::merge::pq_sides_parse(&[&sides[0], &sides[1], &sides[2]])
+    {
+        merge_pq(&sides, ours_path, vault_path, &target);
+    }
     // murk never merges a vault as text, and never exits 0 with a file it
     // cannot read. Three vaults it reads are merged as vaults. Inputs none of
     // which is or could be a vault (`.murk.bak` holding notes, matched by
@@ -207,6 +215,53 @@ pub(crate) fn cmd_merge_driver(
             "  to finish: take one side (git checkout --ours -- {arg} or --theirs) and redo the other side's changes with murk"
         );
         process::exit(1);
+    }
+}
+
+/// The merge driver for a post-quantum vault (SPEC.md, Merges in a 4.0
+/// vault): a clean merge writes the signed result over `%A` and exits 0;
+/// anything else exits 1, with `%A` left as ours unless the inputs mix
+/// kinds (then it holds conflict markers that name them).
+fn merge_pq(sides: &[Vec<u8>; 3], ours_path: &str, vault_path: Option<&str>, target: &Target) -> ! {
+    let vault_path =
+        vault_path.map_or_else(|| murk_cli::resolve_vault_path(".murk"), str::to_string);
+    let shown = &target.name;
+    let arg = &target.arg;
+    let unchanged = || {
+        if fs::read(ours_path).is_ok_and(|now| now == sides[1]) {
+            eprintln!(
+                "  nothing was written: the working file {shown} is still ours, unchanged, and theirs was NOT merged"
+            );
+            eprintln!("  committing it as it is drops their changes");
+        }
+        eprintln!(
+            "  to finish: keep ours (git checkout --ours -- {arg}) and redo their changes with murk, or take theirs (git checkout --theirs -- {arg})"
+        );
+    };
+    match murk_cli::vault4::merge::run(
+        &sides[0],
+        &sides[1],
+        &sides[2],
+        &vault_path,
+        Path::new(ours_path),
+    ) {
+        Ok(murk_cli::vault4::merge::Outcome::Merged) => {
+            eprintln!("{} merged {shown}", "◆".magenta());
+            process::exit(0);
+        }
+        Ok(murk_cli::vault4::merge::Outcome::Kept { clean: true, .. }) => process::exit(0),
+        Ok(murk_cli::vault4::merge::Outcome::Kept { lines, .. }) => {
+            for line in &lines {
+                eprintln!("{} {line}", "✕".red());
+            }
+            unchanged();
+            process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("{} {e}", "✕".red());
+            unchanged();
+            process::exit(1);
+        }
     }
 }
 

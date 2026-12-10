@@ -233,10 +233,11 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
     assert_refused(&out, "changes the members of group");
 
     // A current load whose signer another worktree records as removed
-    // meanwhile (rule 10), written straight into the records because no
-    // 4.0 command records a removal yet: only the judgement of the signer
-    // under the lock refuses it. The load prints no value and leaves the
-    // records as the sibling wrote them, and a load after it refuses too.
+    // meanwhile (rule 10), written straight into the records: only the
+    // judgement of the signer under the lock refuses it. The load prints no
+    // value and leaves the records as the sibling wrote them, and a load
+    // after it refuses too. A real revoke in a sibling worktree follows at
+    // the end.
     let (path, id, a, _) = ops_vault(dir.path(), "removed");
     let vault_path = path.to_string_lossy().into_owned();
     pqtrust::update(&vault_path, &id, "load", pqtrust::At::Unlisted, |t| {
@@ -483,6 +484,144 @@ fn records_another_worktree_changed_before_the_pin_lock_refuse_a_load_and_a_save
             "nothing was recorded"
         );
     }
+
+    sibling_revoke_refuses_a_load_and_a_save(dir.path(), &home, &hook);
+}
+
+/// `git <args>` in `dir`, which must succeed.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A real `murk circle revoke` in a sibling worktree of the repository,
+/// while alice's load, and then her save, of the vault in the main worktree
+/// wait before the pin lock (rule 10, and SPEC.md, Publication and locks).
+/// Both worktrees share the trust records, so the removal the sibling
+/// records refuses the vault that still lists bob, on another branch: the
+/// load prints nothing and the save writes nothing, so no save made after
+/// the revoke encrypts to bob.
+fn sibling_revoke_refuses_a_load_and_a_save(dir: &Path, home: &Path, hook: &Path) {
+    let repo = dir.join("repo");
+    let (path, id, _, b) = ops_vault(dir, "repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "pq.murk"]);
+    git(&repo, &["commit", "-q", "-m", "vault"]);
+    // The records of the vault made outside git apply in the repository
+    // too; alice's save on `main` writes them where every worktree reads
+    // them.
+    let alice = Member::new(MemberSeed::from_bytes(ALICE));
+    let o = vault4::open(&path, &alice).unwrap();
+    let mut c = Changes::of(&o);
+    c.values
+        .insert("DB".into(), Zeroizing::new("db-main".into()));
+    vault4::save(&path, &o, &alice, &c).unwrap();
+    git(&repo, &["commit", "-q", "-am", "a save on main"]);
+    let sibling = dir.join("sibling");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "sib",
+            &sibling.to_string_lossy(),
+        ],
+    );
+    let revoke = || {
+        let out = alice_runs(home, &sibling.join("pq.murk"), &["circle", "revoke", &b])
+            .env_remove("MURK_TEST_PAUSE_BEFORE_LOCK")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "the sibling's revoke: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let vault_path = path.to_string_lossy().into_owned();
+    let lists = |p: &Path, k: &str| {
+        vault4::read(p)
+            .unwrap()
+            .1
+            .recipients
+            .iter()
+            .any(|(_, f)| murk_cli::pq::Fingerprint::from_bytes(*f).to_string() == k)
+    };
+
+    // The load: alice's export read the records before the revoke.
+    let mut cmd = export(home, &path);
+    let out = with_sibling_before_lock(hook, move || cmd.output().unwrap(), revoke);
+    assert_refused(
+        &out,
+        "which this machine recorded as removed from this vault",
+    );
+    assert!(
+        pqtrust::read(&vault_path, &id)
+            .unwrap()
+            .unwrap()
+            .is_removed(&b),
+        "the sibling's revoke recorded bob's removal for both worktrees"
+    );
+    assert!(
+        !lists(&sibling.join("pq.murk"), &b),
+        "control: the sibling's vault drops bob"
+    );
+
+    // The save: a stale vault on `main` that alice opened before a second
+    // revoke, of the same member on a fresh sibling branch. The re-add lifts
+    // the first removal so that she can open it.
+    let out = alice_runs(home, &path, &["trust", "--re-add", &b, "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let o = vault4::open(&path, &alice).unwrap();
+    assert!(lists(&path, &b), "control: main's vault lists bob");
+    git(&sibling, &["checkout", "-q", "-f", "main", "--detach"]);
+    git(&sibling, &["checkout", "-q", "-b", "sib2"]);
+    let bytes = fs::read(&path).unwrap();
+    let saved = with_sibling_before_lock(
+        hook,
+        {
+            let path = path.clone();
+            move || {
+                let alice = Member::new(MemberSeed::from_bytes(ALICE));
+                let mut c = Changes::of(&o);
+                c.values
+                    .insert("NEW".into(), Zeroizing::new("for-bob?".into()));
+                vault4::save(&path, &o, &alice, &c)
+            }
+        },
+        revoke,
+    );
+    let err = saved.expect_err("the save is refused");
+    assert!(err.contains("recorded as removed"), "{err}");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        bytes,
+        "the vault file is unchanged"
+    );
+    assert!(
+        pqtrust::read(&vault_path, &id)
+            .unwrap()
+            .unwrap()
+            .is_removed(&b),
+        "the removal stands"
+    );
 }
 
 /// The generation of the vault file at `path`.

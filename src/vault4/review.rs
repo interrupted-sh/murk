@@ -71,6 +71,19 @@ pub enum Trusted {
     Recorded,
 }
 
+/// What `murk trust --re-add K` lifts for the reviewed vault: K's removal
+/// from the vault, and its removal from each group the vault gives it the
+/// key of (rule 10, Removal from a group). A removal from a group the
+/// vault does not give K stays.
+fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) {
+    r.lift_removal(key);
+    for (g, members) in groups {
+        if members.contains(key) {
+            r.lift_group_removal(g, key);
+        }
+    }
+}
+
 /// The removed key `name` names: a display name in the meta, a full
 /// recipient key the vault lists, or a full recipient fingerprint.
 fn re_add_key(
@@ -102,7 +115,11 @@ fn re_add_key(
                 show(name)
             )
         })?;
-    if !records.is_removed(&named) {
+    let in_removed_group = meta
+        .groups
+        .iter()
+        .any(|(g, m)| m.contains(&named) && records.is_group_removed(g, &named));
+    if !records.is_removed(&named) && !in_removed_group {
         return Err(format!(
             "--re-add {}: {named} is not recorded as removed from this vault on this machine",
             show(name)
@@ -215,7 +232,8 @@ pub fn trust(
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
-    let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups);
+    let commits = super::key_commits(&v, me);
+    let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups, &commits);
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
 
     let mut readd = BTreeSet::new();
@@ -238,10 +256,15 @@ pub fn trust(
             .iter()
             .find(|k| r.is_removed(k) && !readd.contains(*k))
         {
-            return Err(format!(
-                "{} lists {removed}, which this machine recorded as removed from this vault. Merge the branch that removed it, or re-add it on purpose with `murk trust --re-add {removed}`",
-                path.display()
-            ));
+            return Err(super::removed_listed(path, removed, r));
+        }
+        for (g, members) in &meta.groups {
+            if let Some(k) = members
+                .iter()
+                .find(|k| r.is_group_removed(g, k) && !readd.contains(*k))
+            {
+                return Err(super::group_removed_listed(path, g, k));
+            }
         }
         if let Some(p) = r.pair_of(&signer)
             && p.signer != signer_fp
@@ -299,12 +322,18 @@ pub fn trust(
     }
 
     let place = place_of(path);
-    // A vault that already loads here is left as it is; with --re-add of
-    // keys it does not list, only their removal records are cleared.
+    // A vault that already loads here, once the keys --re-add names are no
+    // longer removed, is left as it is: only their removal records (committed
+    // or pending) are cleared, whether or not the vault lists them.
     let already = !lost
         && records.as_ref().is_some_and(|r| {
-            judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
-                && check_groups(r, &meta.groups, &h, path).is_ok()
+            let mut r = r.clone();
+            for k in &readd {
+                lift_readd(&mut r, k, &meta.groups);
+            }
+            judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
+                && check_groups(&r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
+                    .is_ok()
         });
     // At a new place, a `murk trust` that would change the records needs the
     // place decision before its review: a trust decision or a `--re-add`.
@@ -385,8 +414,9 @@ pub fn trust(
                 .as_ref()
                 .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
             pqtrust::update(&path_str, &id, point, at, |txn| {
-                txn.removed.retain(|x| !readd.contains(&x.key));
-                txn.pending_removals.retain(|x| !readd.contains(&x.key));
+                for k in &readd {
+                    lift_readd(txn, k, &meta.groups);
+                }
                 if flag {
                     registry::set_verified(txn, &signer, &signer_fp, true);
                 }
@@ -399,10 +429,30 @@ pub fn trust(
     let fork = v.fork_fingerprint();
     let generation = v.body.generation;
     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
-        txn.removed.retain(|x| !readd.contains(&x.key));
-        txn.pending_removals.retain(|x| !readd.contains(&x.key));
-        record_vault(txn, me, &h, &v.body.bindings, &meta.groups, true)?;
-        accept(txn, me, &h.shared, &epochs, generation, &place, &fork, true)?;
+        for k in &readd {
+            lift_readd(txn, k, &meta.groups);
+        }
+        record_vault(
+            txn,
+            me,
+            &h,
+            &v.body.bindings,
+            &meta,
+            generation,
+            &place,
+            true,
+        )?;
+        accept(
+            txn,
+            me,
+            &h.shared,
+            &meta.groups,
+            &epochs,
+            generation,
+            &place,
+            &fork,
+            true,
+        )?;
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }

@@ -358,6 +358,23 @@ impl AudienceKey {
         }))
     }
 
+    /// The commitment to this key that the trust file records with its
+    /// epoch (rule 5): SHA-256 of `murk.epoch.key.v1`, a zero byte, the vault
+    /// id, the audience (as in the binding), the epoch and the key, in hex.
+    /// Every member that opens the envelope computes the same value.
+    pub fn commitment(&self, vault_id: &[u8; 16]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"murk.epoch.key.v1\0");
+        h.update(vault_id);
+        let mut aud = Vec::new();
+        self.aud.encode(&mut aud);
+        h.update(&aud);
+        h.update(self.epoch);
+        h.update(self.key.as_slice());
+        hex(&h.finalize())
+    }
+
     pub fn epoch(&self) -> &[u8; 16] {
         &self.epoch
     }

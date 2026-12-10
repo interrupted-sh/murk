@@ -1,19 +1,22 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -664,8 +664,7 @@
-     // machine accepted with another member set is tampering. The load
-     // refuses; recording the load afterwards decides nothing.
+@@ -918,11 +918,7 @@
+     // or an epoch the audience had before) is judged. The load refuses;
+     // recording the load afterwards decides nothing.
      if let Some(r) = &records
--        && let Err(refusal) = check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))
--            .and_then(|()| check_groups(r, &meta.groups, &h, path))
-+        && let Err(refusal) = check_groups(r, &meta.groups, &h, path)
+-        && let Err(refusal) = check_epochs(
+-            r,
+-            &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
+-        )
+-        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
++        && let Err(refusal) = check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
      {
          return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
      }
-@@ -1003,7 +1002,6 @@
-                     path,
-                 )
-                 .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+@@ -1628,7 +1624,6 @@
+                         path,
+                     )
+                 })
 -                .and_then(|()| check_epochs(txn, &epochs))
              };
              verdict = Some(judged.clone());

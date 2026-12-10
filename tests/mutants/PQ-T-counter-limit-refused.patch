@@ -1,0 +1,42 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2750,7 +2750,8 @@
+                 .body
+                 .generation
+                 .max(records.map_or(0, |r| r.generation))
+-                + 1;
++                .saturating_add(1)
++                .min(json::MAX_UINT);
+             if generation > json::MAX_UINT {
+                 return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
+             }
+@@ -2843,7 +2844,7 @@
+                     }
+                     check_epochs(txn, &old_epochs)?;
+                     check_epochs(txn, &epochs)?;
+-                    if generation <= txn.generation {
++                    if generation < txn.generation {
+                         return Err(RETRY.into());
+                     }
+                     // What the save records is worked out before the pending
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -827,7 +827,8 @@
+                 .generation
+                 .max(t.v.body.generation)
+                 .max(records.map_or(0, |r| r.generation))
+-                + 1;
++                .saturating_add(1)
++                .min(json::MAX_UINT);
+         if generation > json::MAX_UINT {
+             return Err("this vault's counter is at its limit; it can no longer be saved or merged on this machine. Make a new vault with `murk init --pq`".into());
+         }
+@@ -916,7 +917,7 @@
+                 judge_inputs(sides, me, records, env)?;
+                 judge_side_groups(sides, records, base_groups.as_ref(), &side_groups, &commits)?;
+                 judge_result(records)?;
+-                if generation <= txn.generation {
++                if generation < txn.generation {
+                     return Err(super::RETRY.into());
+                 }
+                 // A merge writes no pin (SPEC.md, Merge, What must hold):

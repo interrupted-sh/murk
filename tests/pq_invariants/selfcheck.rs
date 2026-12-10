@@ -269,9 +269,11 @@ fn pq_file() -> String {
 "trusted":["{r}"],"ever_trusted":["{r}"],"grants":["{g}"],"groups":{{"prod":["{r}"]}},
 "pairs":[{{"recipient":"{r}","signer":"{s}","added_by":null,"verified":true}}],
 "removed":[{{"key":"{g}","at":12}}],"pending_removals":[{{"key":"{g}","generation":13,"path":"/abs/.murk"}}],
+"group_removals":[{{"group":"prod","key":"{g}","at":11}}],
+"pending_group_removals":[{{"group":"ops","key":"{g}","generation":13,"path":"/abs/.murk"}}],
 "generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
-"members_at_mark":{{"main":["{r}"]}},
-"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}"}}],
+"members_at_mark":{{"main":["{r}"]}},"groups_at_mark":{{"main":{{"prod":["{r}"]}}}},"epochs_at_mark":{{"main":{{"shared":{{"epoch":"{hex32}","key_sha256":"{h}"}}}}}},
+"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true}}],
 "deleted_groups":{{"ops":["{r}"]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
 "readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
         h = "ab".repeat(32)

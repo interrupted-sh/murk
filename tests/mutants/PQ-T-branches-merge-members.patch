@@ -1,0 +1,10 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -671,6 +671,7 @@
+     let (mo, mt) = (o.members(), t.members());
+     let members = match pick(&b_members, &mo, &mt) {
+         Some(m) => m,
++        None if true => mo.clone(),
+         None => {
+             conflicts.push(
+                 "recipients: both sides changed who is a member of this vault, so the merge cannot take either; keep the branch that holds a revoke and redo the other side's changes on it".into(),

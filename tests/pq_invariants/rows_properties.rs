@@ -40,6 +40,8 @@ use super::rows_branches::rule10_missing;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
+#[cfg(not(unix))]
+use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── What the rows share ──
@@ -1798,6 +1800,15 @@ fn row_pq_p4_pairs() {
 /// Mutant: the registry written by a save or a keyed merge carries every
 /// entry the loaded vault held (as 3.0 does) instead of the entries this
 /// machine confirmed independently plus its own.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_p5_vouching() {
+    not_applicable("PQ-P5-vouching", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_p5_vouching() {
     check("PQ-P5-vouching", |p| {
@@ -1809,7 +1820,8 @@ fn row_pq_p5_vouching() {
         driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
             .need("alice adds carol to prod")?;
         driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
-        driver::add(w.m("alice"), "TMP", "tmp", None).need("alice stores a throwaway value")?;
+        driver::add(w.m("alice"), "SCRATCH", "scratch", None)
+            .need("alice stores a throwaway value")?;
         w.commit_push("alice", "prod with carol")?;
         for m in ["bob", "carol", "dave"] {
             w.pull(m)?;
@@ -1851,7 +1863,15 @@ fn row_pq_p5_vouching() {
             );
         }
         p.note(format!("group add --yes: {}", yes.summary()));
-        let ask = driver::group_add(w.m("carol"), "prod", "dave", &Confirm::Interactive);
+        // carol's own save above published only the pairs she confirmed, so
+        // dave's key bytes left the vault: his bundle is their source (SPEC.md,
+        // Key bytes for a confirmation), compared at the terminal.
+        let ask = driver::group_add(
+            w.m("carol"),
+            "prod",
+            "dave",
+            &Confirm::Bundle(dave.bundle()),
+        );
         ask.need("carol checks dave's pair out of band")?;
         let r = driver::pq_records(w.m("carol"));
         p.target(
@@ -1986,7 +2006,7 @@ fn row_pq_p5_vouching() {
         let entry = signer_of(&head, &people)?.pair_entry();
         let ran = driver::murk_env(
             w.m("ci"),
-            &["rm", "TMP"],
+            &["rm", "SCRATCH"],
             &[("MURK_TRUSTED_SIGNERS", &entry)],
         );
         ran.need("the CI runner deletes a value under MURK_TRUSTED_SIGNERS")?;
@@ -2340,7 +2360,9 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// a shared one (an add-only rotation: clean, re-sealed under alice's epoch,
 /// carol reads bob's value); (b') the same, with a prod value edited on both
 /// sides (a conflict, not a silent re-seal); (b'') alice removes bob from
-/// `prod` while bob adds a prod value (the value is dropped and named); (b''')
+/// `prod` while bob adds a prod value (alice's merge re-seals it under her
+/// epoch with `revoked_at`; bob's, which cannot open that epoch, is a
+/// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
 /// bob could read); (c) alice and bob each add a different member to `prod`
 /// (a fresh key and epoch that is neither side's).
@@ -2463,14 +2485,27 @@ fn row_pq_p7_merge() {
         driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
         driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
         publish_forks(&w)?;
+        // SPEC.md case (b): a value changed only on the old-epoch side is
+        // re-sealed under the new epoch when the merging key opens both
+        // epochs, with `revoked_at` when the rotation removed a member; a
+        // merging key that cannot (bob, out of `prod` on alice's side) gets a
+        // conflict.
         for o in merges(p, &w, "d", &["STRIPE"], Some("alice"))?
             .iter()
             .filter(|o| !o.keyless)
         {
-            p.target(
-                !o.trial.merged.clean(),
-                format!("case d, {} merges: a value under the old epoch of a rotation that removed a member is a conflict", o.ours),
-            );
+            if o.ours == "alice" {
+                p.target(
+                    o.trial.merged.clean()
+                        && o.result.as_ref().is_some_and(|v| v.revoked_at("Q3").is_some()),
+                    "case d, alice merges: a value under the old epoch of a rotation that removed a member is re-sealed under the new epoch with revoked_at",
+                );
+            } else {
+                p.target(
+                    !o.trial.merged.clean(),
+                    format!("case d, {} merges: a merging key that cannot open the rotated epoch gets a conflict", o.ours),
+                );
+            }
         }
 
         // (b''') the same removal, the other side adds only a private value

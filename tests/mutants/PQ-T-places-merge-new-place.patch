@@ -1,0 +1,19 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -788,14 +788,8 @@
+     // place that failed the lineage check, the place decision first.
+     let records = pqtrust::read(vault_path, &id)?;
+     let info = super::places::assess(path, ours_bytes, &sides[1].0, records.as_ref());
+-    let cleared = place_for_write_at(
+-        path,
+-        &info,
+-        &id,
+-        "merge the vault",
+-        "the members and group members the merge removes, and the revoked agent grants it writes",
+-    )?;
+-    let at = pqtrust::At::Listing(&cleared);
++    let _ = (&info, place_for_write_at);
++    let at = pqtrust::At::Unlisted;
+     let result = publish_locked(path, target, &id, "merge", at, false, |token| {
+         if token.file.as_deref() != Some(ours_bytes) {
+             return Err(format!(

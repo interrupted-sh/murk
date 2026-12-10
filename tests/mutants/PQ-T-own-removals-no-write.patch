@@ -1,0 +1,15 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -499,6 +499,12 @@
+     let file = format::parse(&bytes)?;
+     env_pairs()?;
+     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
++    let records = records.map(|mut r| {
++        if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
++            r.pending_removals.clear();
++        }
++        r
++    });
+     // Rule 10: a vault signed by a key this machine recorded as removed is
+     // refused everywhere, before its other checks (a removed key that signs
+     // a vault no longer listing it fails them too, as tampering).

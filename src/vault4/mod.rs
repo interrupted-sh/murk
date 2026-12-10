@@ -17,6 +17,7 @@ pub mod copy;
 pub mod format;
 pub mod json;
 pub mod members;
+pub mod merge;
 pub mod places;
 pub mod registry;
 mod review;
@@ -200,6 +201,13 @@ pub struct Opened {
     pub private: BTreeMap<String, Zeroizing<String>>,
     /// Warnings to show.
     pub warnings: Vec<String>,
+    /// The commitments of the audience keys this member opened
+    /// ([`key_commits`]), by audience label.
+    pub commits: BTreeMap<String, String>,
+    /// This machine's trust records as the load read them, and where the
+    /// vault is checked out, for [`record_open`].
+    records: Option<PqTrust>,
+    git_place: Place,
     /// Where the vault stands among this machine's places for its id.
     pub place: places::PlaceInfo,
 }
@@ -231,24 +239,70 @@ impl Opened {
     }
 }
 
-/// The audiences of a vault with their members and epochs, as the trust
-/// file records them (rule 5).
+/// The audiences of a vault with their members, epochs and key
+/// commitments, as the trust file records them (rule 5). `commits` holds
+/// the commitment of each audience the recording member opens, by label
+/// ([`key_commits`]); an audience it does not open gets none.
 fn epoch_records(
     envelopes: &format::Envelopes,
     shared: &BTreeSet<[u8; 32]>,
     groups: &check::Groups,
+    commits: &BTreeMap<String, String>,
 ) -> Vec<EpochRecord> {
-    let mut out = vec![EpochRecord {
-        audience: Aud::Shared.label(),
-        epoch: envelopes.shared.epoch.clone(),
-        members_sha256: seal::members_hash(shared),
-    }];
+    let record = |aud: Aud, epoch: &str, members: String| {
+        let label = aud.label();
+        EpochRecord {
+            key_sha256: commits.get(&label).cloned().unwrap_or_default(),
+            audience: label,
+            epoch: epoch.to_string(),
+            members_sha256: members,
+            current: true,
+        }
+    };
+    let mut out = vec![record(
+        Aud::Shared,
+        &envelopes.shared.epoch,
+        seal::members_hash(shared),
+    )];
     for (g, env) in &envelopes.groups {
-        out.push(EpochRecord {
-            audience: Aud::Group(g.clone()).label(),
-            epoch: env.epoch.clone(),
-            members_sha256: seal::members_hash(groups.get(g).into_iter().flatten()),
-        });
+        out.push(record(
+            Aud::Group(g.clone()),
+            &env.epoch,
+            seal::members_hash(groups.get(g).into_iter().flatten()),
+        ));
+    }
+    out
+}
+
+/// The key commitment ([`AudienceKey::commitment`]) of each audience of `v`
+/// that `me` opens, by audience label. An envelope `me` has no stanza in, or
+/// one that does not open, gives none: the checks that refuse such a vault
+/// run elsewhere.
+pub(crate) fn key_commits(v: &Vault4, me: &Member) -> BTreeMap<String, String> {
+    let id = v.vault_id();
+    let ident = me.seed.identity();
+    let auds = std::iter::once((Aud::Shared, &v.body.envelopes.shared)).chain(
+        v.body
+            .envelopes
+            .groups
+            .iter()
+            .map(|(g, e)| (Aud::Group(g.clone()), e)),
+    );
+    let mut out = BTreeMap::new();
+    for (aud, env) in auds {
+        let Some(epoch) = seal::unhex16(&env.epoch) else {
+            continue;
+        };
+        if let Ok(Some(key)) = AudienceKey::unwrap(
+            &ident,
+            &id,
+            aud.clone(),
+            epoch,
+            &b64d(&env.wrap),
+            BTreeSet::new(),
+        ) {
+            out.insert(aud.label(), key.commitment(&id));
+        }
     }
     out
 }
@@ -279,6 +333,14 @@ enum Place {
     Branch(String),
     /// A detached HEAD: no mark, and a load there is history.
     Detached,
+}
+
+/// The branch the vault at `path` is checked out on, if any.
+pub(crate) fn branch_of(path: &Path) -> Option<String> {
+    match place_of(path) {
+        Place::Branch(b) => Some(b),
+        _ => None,
+    }
 }
 
 fn place_of(path: &Path) -> Place {
@@ -326,6 +388,15 @@ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
     Ok((!out.is_empty()).then_some(out))
 }
 
+/// Rule 10's refusal of a vault signed by `key`, a key this machine
+/// recorded as removed (committed or pending).
+pub fn signed_by_removed(path: &Path, key: &str) -> String {
+    format!(
+        "{} is signed by {key}, which this machine recorded as removed from this vault. A vault its key signed after the removal is never loaded here; re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        path.display()
+    )
+}
+
 /// Judge the vault's signer (rules 2 to 4 under Trust in a 4.0 vault): a
 /// signer this machine recorded as removed is refused, and so is a vault
 /// whose entries contradict the pairs this machine pins (rule 3). Under
@@ -346,10 +417,7 @@ fn judge_signer(
     let signer_fp = h.signer_key.fingerprint().to_string();
     if let Some(r) = records {
         if r.is_removed(&signer) {
-            return Err(format!(
-                "{} is signed by {signer}, which this machine recorded as removed from this vault",
-                path.display()
-            ));
+            return Err(signed_by_removed(path, &signer));
         }
         if let Some(other) = r.pair_with_signer(&signer_fp)
             && other.recipient != signer
@@ -493,6 +561,14 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
     let file = format::parse(&bytes)?;
     env_pairs()?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
+    // Rule 10: a vault signed by a key this machine recorded as removed is
+    // refused everywhere, before its other checks (a removed key that signs
+    // a vault no longer listing it fails them too, as tampering).
+    if let (Some(r), Some(sig)) = (&records, &file.sig)
+        && r.is_removed(&sig.signer)
+    {
+        return Err(signed_by_removed(path, &sig.signer));
+    }
     let header = check::header(&file)?;
     let place = places::assess(path, &bytes, &file, records.as_ref());
     Ok(Preflight {
@@ -507,6 +583,151 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
 /// [`open_checked`].
 pub fn open(path: &Path, me: &Member) -> Result<Opened, String> {
     open_checked(path, preflight(path)?, me)
+}
+
+/// The keys `murk salvage` counts as removed when it reads a revision whose
+/// recipients are `rev` against the vault at the path, whose recipients are
+/// `current` at generation `current_generation` (SPEC.md, Salvaging a
+/// revision from before a revoke, Removed members): the removals this
+/// machine recorded, committed or pending; the removals the read-only load
+/// of the current vault computes and does not commit (a trusted member that
+/// a vault newer than every one this machine accepted no longer lists); and
+/// every recipient of the revision that the current vault no longer lists.
+/// So a salvage straight after pulling a revoke counts the revoked member
+/// before any load has recorded the removal.
+pub fn salvage_removed(
+    records: &PqTrust,
+    current: &BTreeSet<String>,
+    current_generation: u64,
+    rev: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = records
+        .removed
+        .iter()
+        .map(|r| r.key.clone())
+        .chain(records.pending_removals.iter().map(|r| r.key.clone()))
+        .collect();
+    if current_generation > records.generation {
+        out.extend(records.trusted.difference(current).cloned());
+    }
+    out.extend(rev.difference(current).cloned());
+    out
+}
+
+/// Rule 10's refusal of a vault that gives `key` the key of `group`, from
+/// which this machine recorded its removal (committed or pending).
+pub fn group_removed_listed(path: &Path, group: &str, key: &str) -> String {
+    format!(
+        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        path.display(),
+        show(group),
+        show(group),
+        show(group),
+        show(group),
+        show(group)
+    )
+}
+
+/// The keys a change takes out of a group while they stay members of the
+/// vault (`members`): for each group held before and after, each key in it
+/// before and not after. These are the removals from a group that rule 10
+/// records (Removal from a group); a key that leaves the vault is a removal
+/// from the vault instead, and a deleted group is judged as `deleted_groups`.
+fn group_drops(
+    before: &registry::GroupMap,
+    after: &registry::GroupMap,
+    members: &BTreeSet<String>,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for (g, was) in before {
+        if let Some(now) = after.get(g) {
+            for k in was.difference(now) {
+                if members.contains(k) {
+                    out.insert((g.clone(), k.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The removals a transition carries: the keys it takes out of the vault,
+/// and the (group, key) pairs it takes out of a group while the key stays in
+/// the vault (rule 10, and Removal from a group).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Removals {
+    pub vault: BTreeSet<String>,
+    pub groups: BTreeSet<(String, String)>,
+}
+
+impl Removals {
+    /// The removals of a transition from `before` (members and groups) to
+    /// `after`. Every entry point that accepts or writes a revision computes
+    /// what it records with this one function: a load (current or the
+    /// branch's next state), an own save and a keyed merge.
+    pub(crate) fn between(
+        before_members: &BTreeSet<String>,
+        before_groups: &registry::GroupMap,
+        after_members: &BTreeSet<String>,
+        after_groups: &registry::GroupMap,
+    ) -> Self {
+        Self {
+            vault: before_members.difference(after_members).cloned().collect(),
+            groups: group_drops(before_groups, after_groups, after_members),
+        }
+    }
+
+    /// Record them as committed in `r` at `generation`: the one place every
+    /// entry point writes vault and group removals.
+    pub(crate) fn record(&self, r: &mut PqTrust, generation: u64) {
+        for k in &self.vault {
+            r.record_removal(k, generation);
+        }
+        for (g, k) in &self.groups {
+            r.record_group_removal(g, k, generation);
+        }
+    }
+}
+
+/// The members and groups a load on `place` measures the removals it
+/// records from: on a branch this machine accepted, the vault accepted at
+/// that branch's mark (`members_at_mark` and `groups_at_mark`); elsewhere,
+/// and for the members of a current load (rule 10: "Keys that a current load
+/// drops from `trusted`"), the trusted set and the recorded groups. Only
+/// trusted keys count as removed by a load.
+fn load_baseline(
+    r: &PqTrust,
+    place: &Place,
+    current: bool,
+) -> (BTreeSet<String>, registry::GroupMap) {
+    let branch = match place {
+        Place::Branch(b) => Some(b),
+        _ => None,
+    };
+    let members = match branch.and_then(|b| r.members_at_mark.get(b)) {
+        Some(m) if !current => m.intersection(&r.trusted).cloned().collect(),
+        _ => r.trusted.clone(),
+    };
+    let groups = branch
+        .and_then(|b| r.groups_at_mark.get(b))
+        .cloned()
+        .unwrap_or_else(|| r.groups.clone());
+    (members, groups)
+}
+
+/// Rule 10's refusal of a vault that lists `key`, a key this machine
+/// recorded as removed (committed or pending).
+pub fn removed_listed(path: &Path, key: &str, r: &PqTrust) -> String {
+    let all = places::all(r);
+    format!(
+        "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        path.display(),
+        if all.is_empty() {
+            path.display().to_string()
+        } else {
+            all.join(", ")
+        }
+    )
 }
 
 /// Judge a checked vault for `me` against `records`, this machine's trust
@@ -557,18 +778,7 @@ fn judge_in(
             .map(|(_, f)| fp_text(f))
             .find(|k| r.is_removed(k))
         {
-            return Err(format!(
-                "{} lists {removed}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {removed} (the merge driver removes {removed} and re-encrypts), or re-add {removed} on purpose with `murk circle authorize` or `murk trust --re-add {removed}`. To read this revision's values, use `murk salvage`",
-                path.display(),
-                {
-                    let all = places::all(r);
-                    if all.is_empty() {
-                        path.display().to_string()
-                    } else {
-                        all.join(", ")
-                    }
-                }
-            ));
+            return Err(removed_listed(path, &removed, r));
         }
         // Rollback: the branch's mark, or outside git the single highest
         // mark. A detached HEAD has none.
@@ -621,8 +831,28 @@ fn judge_in(
 /// this machine's trust records, decrypt what `me` reads, and record what
 /// the load accepted (when the records can be written; a read never refuses
 /// because it cannot write them).
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
+    let opened = open_unrecorded(path, pre, me)?;
+    record_open(path, &opened, me)?;
+    Ok(opened)
+}
+
+/// Record what the load of `o` accepted ([`record_load`]), for a command
+/// that opened it with [`open_unrecorded`] and made its own refusals first,
+/// so that a refused command writes nothing.
+pub fn record_open(path: &Path, o: &Opened, me: &Member) -> Result<(), String> {
+    // A new place that failed the lineage check is read-only: every record
+    // applies, nothing is recorded (rule 7).
+    if o.place.read_only() {
+        return Ok(());
+    }
+    record_load(path, o, me, o.records.as_ref(), &o.git_place)
+}
+
+/// [`open_checked`] without recording the load: judge and decrypt only.
+/// The caller records it with [`record_open`] once its own checks pass.
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
     let Preflight {
         file: v,
         header: h,
@@ -660,16 +890,6 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
-    // Rule 5, before any value is opened: an audience whose epoch this
-    // machine accepted with another member set is tampering. The load
-    // refuses; recording the load afterwards decides nothing.
-    if let Some(r) = &records
-        && let Err(refusal) = check_epochs(r, &epoch_records(&v.body.envelopes, &h.shared, &groups))
-            .and_then(|()| check_groups(r, &meta.groups, &h, path))
-    {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
-    }
-
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
         if !members.contains(&me.fp) {
@@ -696,6 +916,24 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         keys.insert(aud, key);
     }
     keys.insert(Aud::Shared, shared_key);
+    let commits: BTreeMap<String, String> = keys
+        .iter()
+        .map(|(aud, k)| (aud.label(), k.commitment(&id)))
+        .collect();
+    // Rules 5 and 9, before any value is opened: an audience whose epoch
+    // this machine accepted with another member set is tampering, and a
+    // group change (a new key included: another key under a known epoch,
+    // or an epoch the audience had before) is judged. The load refuses;
+    // recording the load afterwards decides nothing.
+    if let Some(r) = &records
+        && let Err(refusal) = check_epochs(
+            r,
+            &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
+        )
+        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
+    {
+        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+    }
 
     let me_text = fp_text(&me.fp);
     let mut values = BTreeMap::new();
@@ -755,7 +993,7 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         ));
     }
 
-    let opened = Opened {
+    Ok(Opened {
         file: v,
         header: h,
         meta,
@@ -765,14 +1003,11 @@ pub fn open_checked(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, 
         grouped,
         private,
         warnings,
+        commits,
+        records,
+        git_place: place,
         place: info,
-    };
-    // A new place that failed the lineage check is read-only: every record
-    // applies, nothing is recorded (rule 7).
-    if !opened.place.read_only() {
-        record_load(path, &opened, me, records.as_ref(), &place)?;
-    }
-    Ok(opened)
+    })
 }
 
 /// The refusals of a load that read no record of this machine: `me` not a
@@ -837,15 +1072,32 @@ fn at_new_place(
             r.vault_id
         )],
     )?;
-    open(path, me)
+    open_unrecorded(path, preflight(path)?, me)
 }
 
 /// The place decision a write at a new place needs when the lineage check
 /// failed there (rule 7): asked before anything is staged. On "same vault"
 /// the place is listed, and the write goes on as at a known place.
 pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cleared, String> {
-    let id = &o.file.body.vault_id;
-    if let Some(cleared) = o.place.cleared(id) {
+    place_for_write_at(
+        path,
+        &o.place,
+        &o.file.body.vault_id,
+        what,
+        "the new counter and this branch's mark, the vault's members and pairs, and any removal it makes",
+    )
+}
+
+/// [`place_for_write`] for a write that holds no [`Opened`] (a keyed merge):
+/// `info` is where the vault `id` at `path` stands ([`places::assess`]).
+pub(crate) fn place_for_write_at(
+    path: &Path,
+    info: &places::PlaceInfo,
+    id: &str,
+    what: &str,
+    records: &str,
+) -> Result<places::Cleared, String> {
+    if let Some(cleared) = info.cleared(id) {
         return Ok(cleared);
     }
     let Some(r) = pqtrust::read(&path.to_string_lossy(), id)? else {
@@ -853,14 +1105,12 @@ pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cl
     };
     places::decide(
         path,
-        &o.place,
+        info,
         &r,
         places::NO_LINEAGE,
         vec![
             format!("list {} as a place of vault {}", path.display(), r.vault_id),
-            format!(
-                "{what}, recording at every place of the vault: the new counter and this branch's mark, the vault's members and pairs, and any removal it makes"
-            ),
+            format!("{what}, recording at every place of the vault: {records}"),
         ],
     )
 }
@@ -871,44 +1121,426 @@ pub fn place_for_write(path: &Path, o: &Opened, what: &str) -> Result<places::Cl
 /// deleted is judged, when a vault holds it again, as a change from its
 /// members at deletion, unless none of them is still a recipient. Removing
 /// members who left the vault entirely is exempt, and so is deleting a group
-/// with no member left who is a recipient.
+/// with no member left who is a recipient. A new key for a group (an epoch
+/// this machine did not accept for it, nor holds in `also`) is a group
+/// change made only by a member of the group as recorded here.
+#[allow(clippy::too_many_arguments)] // the records, the judged vault, and where it is
 fn check_groups(
     r: &PqTrust,
     groups: &registry::GroupMap,
+    envelopes: &format::Envelopes,
+    commits: &BTreeMap<String, String>,
+    also: &[(&format::Envelopes, &BTreeMap<String, String>)],
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
-    let signer = fp_text(&h.signer);
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
-    let names: BTreeSet<&String> = r.groups.keys().chain(groups.keys()).collect();
-    for g in names {
-        let now = groups.get(g);
-        let (before, deleted) = match r.groups.get(g) {
-            Some(m) => (Some(m), false),
-            None => (r.deleted_groups.get(g), true),
-        };
-        let allowed = match (before, now) {
-            (_, None) if deleted => true,
-            (Some(b), Some(n)) if b == n => true,
-            (None, None) => true,
-            (None, Some(n)) => n.contains(&signer),
-            (Some(b), None) => b.contains(&signer) || b.iter().all(|k| !listed.contains(k)),
-            (Some(b), Some(n)) if deleted => {
-                n.contains(&signer)
-                    && (b.contains(&signer) || b.iter().all(|k| !listed.contains(k)))
+    check_group_changes(
+        &r.groups,
+        &r.deleted_groups,
+        Some((r, None)),
+        groups,
+        envelopes,
+        commits,
+        &KnownKeys::of(Some(r), also, branch_of(path).as_deref()),
+        &[Input::of("the vault", h, groups, envelopes, commits)],
+        None,
+        &listed,
+        path,
+        "on this machine",
+    )
+}
+
+/// The audience keys a judge holds already (rules 5 and 9): each audience's
+/// current epoch this machine accepted and, on a branch, its epoch at the
+/// branch's mark, each with its key commitment, and the epochs of the vaults
+/// in `also` (a keyed merge's ancestor and sides, each judged on its own)
+/// with the commitments the judge computed for them. A key is known only
+/// under its epoch and, when the judge opens it, with the same commitment:
+/// the same epoch with another key, an older epoch the audience had before,
+/// or a record with no commitment, is a new key.
+pub(crate) struct KnownKeys(BTreeMap<String, Vec<(String, Option<String>)>>);
+
+impl KnownKeys {
+    /// The keys known for a judgement of a vault checked out on `branch`.
+    pub(crate) fn of(
+        r: Option<&PqTrust>,
+        also: &[(&format::Envelopes, &BTreeMap<String, String>)],
+        branch: Option<&str>,
+    ) -> Self {
+        let mut known: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+        let filled = |k: &str| (!k.is_empty()).then(|| k.to_string());
+        for e in r.into_iter().flat_map(|r| &r.epochs).filter(|e| e.current) {
+            known
+                .entry(e.audience.clone())
+                .or_default()
+                .push((e.epoch.clone(), filled(&e.key_sha256)));
+        }
+        let at_mark = r.zip(branch).and_then(|(r, b)| r.epochs_at_mark.get(b));
+        for (label, m) in at_mark.into_iter().flatten() {
+            known
+                .entry(label.clone())
+                .or_default()
+                .push((m.epoch.clone(), filled(&m.key_sha256)));
+        }
+        for (env, commits) in also {
+            let shared = (Aud::Shared.label(), &env.shared);
+            let groups = env
+                .groups
+                .iter()
+                .map(|(g, e)| (Aud::Group(g.clone()).label(), e));
+            for (label, e) in std::iter::once(shared).chain(groups) {
+                let commit = commits.get(&label).cloned();
+                known
+                    .entry(label)
+                    .or_default()
+                    .push((e.epoch.clone(), commit));
             }
-            (Some(b), Some(n)) => {
-                b.contains(&signer)
-                    || (n.is_subset(b) && b.difference(n).all(|k| !listed.contains(k)))
-            }
+        }
+        Self(known)
+    }
+
+    /// Whether the key of audience `label` at `epoch`, with commitment
+    /// `commit` when the judge opens it, is known. A judge that opens the
+    /// key knows it only through a record that holds the same commitment:
+    /// a record with none (made where the key could not be opened) never
+    /// vouches for a key a member opens. A judge that cannot open the key
+    /// compares epoch ids only.
+    fn holds(&self, label: &str, epoch: &str, commit: Option<&String>) -> bool {
+        self.0.get(label).is_some_and(|k| {
+            k.iter().any(|(e, c)| {
+                e == epoch
+                    && match commit {
+                        Some(mine) => c.as_ref() == Some(mine),
+                        None => true,
+                    }
+            })
+        })
+    }
+}
+
+/// One revision whose group changes a judgement attributes: a vault a load
+/// or a save judges, or a keyed merge's ancestor, ours or theirs.
+pub(crate) struct Input<'a> {
+    /// How the refusal names it.
+    pub name: &'static str,
+    /// Its signer's recipient fingerprint.
+    pub signer: String,
+    /// Its groups; `None` for an ancestor the merging key cannot read.
+    pub groups: Option<&'a registry::GroupMap>,
+    pub envelopes: &'a format::Envelopes,
+    /// The commitments of the keys of its audiences the judge opens
+    /// ([`key_commits`]).
+    pub commits: &'a BTreeMap<String, String>,
+}
+
+impl<'a> Input<'a> {
+    /// The vault `h` heads, with `groups`, `envelopes` and `commits`.
+    pub(crate) fn of(
+        name: &'static str,
+        h: &check::Header,
+        groups: &'a registry::GroupMap,
+        envelopes: &'a format::Envelopes,
+        commits: &'a BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            name,
+            signer: fp_text(&h.signer),
+            groups: Some(groups),
+            envelopes,
+            commits,
+        }
+    }
+
+    /// Whether it holds the key of audience `aud` at `epoch` with commitment
+    /// `commit` (an unknown commitment on either side matches the epoch).
+    fn has_key(&self, aud: &Aud, epoch: &str, commit: Option<&String>) -> bool {
+        let env = match aud {
+            Aud::Shared => Some(&self.envelopes.shared),
+            Aud::Group(g) => self.envelopes.groups.get(g),
+            Aud::Private(_) => None,
         };
-        if !allowed {
-            return Err(format!(
-                "{} changes the members of group {}, but its signer {signer} is not a member of {} on this machine. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
+        let mine = self.commits.get(&aud.label());
+        env.is_some_and(|e| e.epoch == epoch)
+            && (mine.is_none() || commit.is_none() || mine == commit)
+    }
+
+    fn holds(&self, g: &str, k: &str) -> bool {
+        self.groups
+            .and_then(|gs| gs.get(g))
+            .is_some_and(|m| m.contains(k))
+    }
+}
+
+/// Rules 5 and 9: a key under an epoch this machine accepted with another
+/// key (the trust file's key commitment), in any of `inputs`, is a new key
+/// made by that input's signer, who must be a member of the audience as
+/// recorded here and not recorded as removed from it (a group), or a member
+/// of the vault (`shared`). An input whose key the judge cannot open is not
+/// judged here: a member of the audience judges it when it opens it.
+pub(crate) fn check_replaced_keys(
+    r: &PqTrust,
+    inputs: &[Input<'_>],
+    listed: &BTreeSet<String>,
+    path: &Path,
+    against: &str,
+) -> Result<(), String> {
+    for x in inputs {
+        for (label, commit) in x.commits {
+            let (aud, epoch) = match label.strip_prefix("group:") {
+                Some(g) => (
+                    Aud::Group(g.to_string()),
+                    x.envelopes.groups.get(g).map(|e| &e.epoch),
+                ),
+                None => (Aud::Shared, Some(&x.envelopes.shared.epoch)),
+            };
+            let Some(epoch) = epoch else { continue };
+            let replaced = r.epochs.iter().any(|e| {
+                e.audience == *label
+                    && e.epoch == *epoch
+                    && !e.key_sha256.is_empty()
+                    && e.key_sha256 != *commit
+            });
+            if !replaced {
+                continue;
+            }
+            let s = &x.signer;
+            let maker = !r.is_removed(s)
+                && match &aud {
+                    Aud::Group(g) => {
+                        let own = x
+                            .groups
+                            .and_then(|gs| gs.get(g.as_str()))
+                            .is_none_or(|m| m.contains(s));
+                        own && !r.is_group_removed(g, s)
+                            && match r.groups.get(g) {
+                                Some(m) => m.contains(s),
+                                None => r.deleted_groups.get(g).is_none_or(|d| {
+                                    d.contains(s) || d.iter().all(|k| !listed.contains(k))
+                                }),
+                            }
+                    }
+                    _ => r.trusted.contains(s),
+                };
+            if !maker {
+                return Err(format!(
+                    "{} carries another key for {} under epoch {epoch}, which this machine accepted with a different key: a new key, made by {} (signed by {s}), who is not a member of {} {against}. Only a member of an audience makes its key: whoever makes it can read every value stored under it after it. Review the vault and run `murk trust`",
+                    path.display(),
+                    aud.show(),
+                    x.name,
+                    aud.show()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The one group judgement every entry point runs (rules 7 and 9, and rule
+/// 10 at group level). `groups` and `envelopes` are what is judged: a
+/// loaded or saved vault, or a keyed merge's result. Every way they differ
+/// from `before_groups` (a group's members as the judge holds them: this
+/// machine's records, or with no records a merge's ancestor) and `deleted`
+/// (the members of each group an accepted vault deleted, at deletion) — a
+/// member put in or taken out, a group created or deleted, a key `known`
+/// does not hold — traces to an input of `inputs` that made it, whose
+/// signer is a member of the group in `before_groups` and, with `removals`,
+/// not recorded as removed from it (a new group: a member of the group it
+/// made). With more than one input, the first is a keyed merge's ancestor:
+/// it made a change when it has it (the sides carry it from there), else
+/// the sides that have it made it; a new key no input holds is
+/// `fallback`'s (the merging key). A member recorded as removed is carried,
+/// and so are a member who is not in `listed` (left the vault) and a group
+/// with no member left in `listed`, as rule 7 says. First, with `removals`,
+/// a group that gives a key recorded as removed from it the group's key is
+/// refused unless `held` (a merge's ancestor) gave it too. `path` and
+/// `against` name the judged vault and the judge in the refusal.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the judge's view, the judged groups, their makers; one step per kind of change
+pub(crate) fn check_group_changes(
+    before_groups: &registry::GroupMap,
+    deleted: &registry::GroupMap,
+    removals: Option<(&PqTrust, Option<&registry::GroupMap>)>,
+    groups: &registry::GroupMap,
+    envelopes: &format::Envelopes,
+    commits: &BTreeMap<String, String>,
+    known: &KnownKeys,
+    inputs: &[Input<'_>],
+    fallback: Option<&Input<'_>>,
+    listed: &BTreeSet<String>,
+    path: &Path,
+    against: &str,
+) -> Result<(), String> {
+    if let Some((r, held)) = removals {
+        for (g, members) in groups {
+            if let Some(k) = members.iter().find(|k| {
+                r.is_group_removed(g, k)
+                    && !held.is_some_and(|b| b.get(g).is_some_and(|m| m.contains(*k)))
+            }) {
+                return Err(group_removed_listed(path, g, k));
+            }
+        }
+    }
+    let recorded_out = |g: &str, k: &str| {
+        removals.is_some_and(|(r, _)| r.is_removed(k) || r.is_group_removed(g, k))
+    };
+    // Whether `x`'s signer may change group `g`.
+    let may = |x: &Input<'_>, g: &str| {
+        let s = &x.signer;
+        if recorded_out(g, s) {
+            return false;
+        }
+        match before_groups.get(g) {
+            Some(m) => m.contains(s),
+            None => {
+                x.holds(g, s)
+                    && deleted
+                        .get(g)
+                        .is_none_or(|d| d.contains(s) || d.iter().all(|k| !listed.contains(k)))
+            }
+        }
+    };
+    // The inputs that made a change `has` describes.
+    let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
+        match inputs {
+            [ancestor, sides @ ..] if !sides.is_empty() && has(ancestor) => vec![ancestor],
+            [_, sides @ ..] if !sides.is_empty() => sides.iter().filter(|x| has(x)).collect(),
+            all => all.iter().filter(|x| has(x)).collect(),
+        }
+    };
+    let single = inputs.len() == 1;
+    let names = |by: &[&Input<'_>]| {
+        if by.is_empty() {
+            "no input of the merge".to_string()
+        } else {
+            by.iter()
+                .map(|x| format!("{} (signed by {})", x.name, x.signer))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        }
+    };
+    let members_refused = |g: &str, what: String, by: &[&Input<'_>]| {
+        if single {
+            format!(
+                "{} changes the members of group {}, but its signer {} is not a member of {} {against}. A group's members are changed only by one of its members. Review the vault and run `murk trust`",
                 path.display(),
                 show(g),
+                inputs[0].signer,
                 show(g)
-            ));
+            )
+        } else {
+            format!(
+                "{} would {what}, a change {} made, and no signer of it is a member of group {} {against}. A group's members and key are changed only by one of its members. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+                path.display(),
+                names(by),
+                show(g)
+            )
+        }
+    };
+    if let Some((r, _)) = removals {
+        check_replaced_keys(r, inputs, listed, path, against)?;
+    }
+    let all_names: BTreeSet<&String> = before_groups.keys().chain(groups.keys()).collect();
+    for g in all_names {
+        let (before, after) = (before_groups.get(g), groups.get(g));
+        match (before, after) {
+            (Some(b), None) => {
+                if b.iter().any(|k| listed.contains(k)) {
+                    let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(g, format!("delete group {}", show(g)), &by));
+                    }
+                }
+            }
+            (b, Some(a)) => {
+                let empty = BTreeSet::new();
+                let b = b.unwrap_or(&empty);
+                for k in a.difference(b) {
+                    let by = makers(&|x| x.holds(g, k));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(
+                            g,
+                            format!("give {k} the key of group {}", show(g)),
+                            &by,
+                        ));
+                    }
+                }
+                for k in b.difference(a) {
+                    if recorded_out(g, k) || !listed.contains(k) {
+                        continue;
+                    }
+                    let by = makers(&|x| x.groups.is_some() && !x.holds(g, k));
+                    if !by.iter().any(|x| may(x, g)) {
+                        return Err(members_refused(
+                            g,
+                            format!("take {k} out of group {}", show(g)),
+                            &by,
+                        ));
+                    }
+                }
+                // A new key: only a member of the group makes one, and is in
+                // the group it makes the key for, as murk's own saves and
+                // merges are.
+                let aud = Aud::Group(g.clone());
+                let label = aud.label();
+                if let Some(env) = envelopes.groups.get(g.as_str())
+                    && !known.holds(&label, &env.epoch, commits.get(&label))
+                {
+                    let mut by = makers(&|x| x.has_key(&aud, &env.epoch, commits.get(&label)));
+                    if by.is_empty()
+                        && let Some(f) = fallback
+                    {
+                        by.push(f);
+                    }
+                    let in_own = |x: &Input<'_>| {
+                        x.groups
+                            .and_then(|gs| gs.get(g.as_str()))
+                            .is_none_or(|m| m.contains(&x.signer))
+                    };
+                    if !by.iter().any(|x| may(x, g) && in_own(x)) {
+                        return Err(if single {
+                            format!(
+                                "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
+                                path.display(),
+                                show(g),
+                                inputs[0].signer,
+                                show(g)
+                            )
+                        } else {
+                            format!(
+                                "{} would give group {g} a new key, made by {}, and no maker of it is a member of group {g} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Load the branch that made that change first, so this machine judges it, or keep one side and make the other side's changes again",
+                                path.display(),
+                                names(&by),
+                                g = show(g)
+                            )
+                        });
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    // The shared key: only a member of the vault as recorded here, not
+    // recorded as removed, makes a new one.
+    if let Some((r, _)) = removals {
+        let label = Aud::Shared.label();
+        let env = &envelopes.shared;
+        if !known.holds(&label, &env.epoch, commits.get(&label)) {
+            let mut by = makers(&|x| x.has_key(&Aud::Shared, &env.epoch, commits.get(&label)));
+            if by.is_empty()
+                && let Some(f) = fallback
+            {
+                by.push(f);
+            }
+            if !by
+                .iter()
+                .any(|x| r.trusted.contains(&x.signer) && !r.is_removed(&x.signer))
+            {
+                return Err(format!(
+                    "{} gives the shared audience a new key, made by {}, and no maker of it is a member of the vault {against}. Only a member of an audience makes its key. Review the vault and run `murk trust`",
+                    path.display(),
+                    names(&by)
+                ));
+            }
         }
     }
     Ok(())
@@ -919,13 +1551,15 @@ fn check_groups(
 /// the vouching rule ([`record_vault`]), this member's own pair, the epochs
 /// and the marks. A load is current when it is newer than every vault this
 /// machine accepted, outside git or on a branch accepted here before. A load
-/// on such a branch that is not current only raises the branch's mark. A
-/// load never gives a branch its first mark, and a load on a detached HEAD,
-/// on a branch never accepted here, on a machine with no trust records, or
-/// under `MURK_TRUSTED_SIGNERS` records nothing, nor does one that would
-/// change nothing. Each of those still takes the pin lock and is judged
-/// again on the records the lock holder reads, as a save's publish step
-/// does: another process may have recorded a vault since this load read
+/// on such a branch that is not current only raises the branch's mark (and
+/// records the removals of the members its previous mark listed). A load
+/// never gives a branch its first mark, and a load on a detached HEAD, on a
+/// branch never accepted here, on a machine with no trust records, under
+/// `MURK_TRUSTED_SIGNERS`, or while the trust file holds a pending removal
+/// (rule 12: only the next write completes it) records nothing, nor does one
+/// that would change nothing. Each of those still takes the pin lock and is
+/// judged again on the records the lock holder reads, as a save's publish
+/// step does: another process may have recorded a vault since this load read
 /// them, and a transition those records refuse (its signer, a removal, the
 /// rollback mark, a group change, an epoch, a lost trust file) fails the
 /// load with that refusal, as in 3.0, and nothing is recorded. A load whose
@@ -935,6 +1569,7 @@ fn check_groups(
 /// cannot be written, takes no lock (a read never refuses because it cannot
 /// write); a failure to write the trust file or the pin after the judgement
 /// is a warning.
+#[allow(clippy::too_many_lines)] // one step per rule a load applies, in order
 fn record_load(
     path: &Path,
     o: &Opened,
@@ -967,15 +1602,30 @@ fn record_load(
         Place::Branch(b) => r.branches.contains_key(b),
         Place::Detached => false,
     };
-    let epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
+    let epochs = epoch_records(
+        &o.file.body.envelopes,
+        &o.header.shared,
+        &o.groups,
+        &o.commits,
+    );
     let fork = o.file.fork_fingerprint();
     let generation = o.file.body.generation;
     let mark = match place {
         Place::Branch(b) => r.branches.get(b).copied().unwrap_or(0),
         _ => r.generation,
     };
-    let records_something =
-        env.is_none() && known && !(generation <= r.generation && mark >= generation);
+    // A pending removal is completed only by the next write (rule 12), and a
+    // read never writes the trust file around one: while one is pending, a
+    // load is judged under the lock and records nothing.
+    let records_something = env.is_none()
+        && known
+        && r.pending_removals.is_empty()
+        && r.pending_group_removals.is_empty()
+        && !(generation <= r.generation && mark >= generation);
+    // A key this machine recorded with no commitment (a load by a key
+    // outside the audience), judged now by a member's load: the load
+    // records its commitment even when it records nothing else.
+    let fills = env.is_none() && epochs.iter().any(|e| fills_commitment(r, e));
     let mut verdict = None;
     let cleared = o.place.cleared(&o.file.body.vault_id);
     let at = cleared
@@ -1002,12 +1652,33 @@ fn record_load(
                     place,
                     path,
                 )
-                .and_then(|()| check_groups(txn, &o.meta.groups, &o.header, path))
+                .and_then(|()| {
+                    check_groups(
+                        txn,
+                        &o.meta.groups,
+                        &o.file.body.envelopes,
+                        &o.commits,
+                        &[],
+                        &o.header,
+                        path,
+                    )
+                })
                 .and_then(|()| check_epochs(txn, &epochs))
             };
             verdict = Some(judged.clone());
             judged?;
-            if !records_something {
+            if !records_something
+                || !txn.pending_removals.is_empty()
+                || !txn.pending_group_removals.is_empty()
+            {
+                if fills
+                    && txn.pending_removals.is_empty()
+                    && txn.pending_group_removals.is_empty()
+                    && epochs.iter().any(|e| fills_commitment(txn, e))
+                {
+                    fill_commitments(txn, &epochs);
+                    return Ok(());
+                }
                 return Err(NOTHING_TO_RECORD.into());
             }
             if generation > txn.generation {
@@ -1016,13 +1687,16 @@ fn record_load(
                     me,
                     &o.header,
                     &o.file.body.bindings,
-                    &o.meta.groups,
+                    &o.meta,
+                    generation,
+                    place,
                     false,
                 )?;
                 accept(
                     txn,
                     me,
                     &o.header.shared,
+                    &o.meta.groups,
                     &epochs,
                     generation,
                     place,
@@ -1030,7 +1704,35 @@ fn record_load(
                     false,
                 )
             } else {
-                advance_branch(txn, &o.header.shared, generation, place, &fork, false);
+                // The branch's next state, though not current: it still
+                // records the removals it carries from the vault accepted at
+                // the branch's previous mark: the members that vault listed
+                // and this one does not, and the keys it took out of a group
+                // while they stay in the vault.
+                if let Place::Branch(b) = place
+                    && generation > txn.branches.get(b).copied().unwrap_or(0)
+                    && txn.members_at_mark.contains_key(b)
+                {
+                    let listed: BTreeSet<String> = o
+                        .header
+                        .recipients
+                        .iter()
+                        .map(|(_, f)| fp_text(f))
+                        .collect();
+                    let (before_members, before_groups) = load_baseline(txn, place, false);
+                    Removals::between(&before_members, &before_groups, &listed, &o.meta.groups)
+                        .record(txn, generation);
+                }
+                advance_branch(
+                    txn,
+                    &o.header.shared,
+                    &o.meta.groups,
+                    &epochs,
+                    generation,
+                    place,
+                    &fork,
+                    false,
+                );
                 Ok(())
             }
         },
@@ -1072,25 +1774,42 @@ const NOTHING_TO_RECORD: &str = "nothing to record";
 /// What recording an accepted vault (a current load, `murk trust`) does to
 /// the trusted set, the groups and the registry, in the order of rule 4
 /// under Trust in a 4.0 vault. The signature and the signer were judged
-/// before. Then come the removals the vault carries; recording them is not
-/// part of this release yet, and it belongs here, before any entry is
-/// judged, so that the removal of a voucher drops what they vouched for.
-/// Then the trusted set becomes the vault's members, the signer's own pair
-/// is confirmed when `confirms_signer` (`murk trust`), every pair held on a
-/// word that no longer counts is dropped (judged with the groups as recorded
-/// before and the vault's groups), the vault's entries are pinned on the
-/// signer's word where the signer may vouch for them, and the vault's groups
-/// replace the recorded ones, a deleted group's members kept.
+/// before. Then come the removals the vault carries: a vault newer than
+/// every one this machine accepted records each trusted member it no longer
+/// lists as removed (rule 10), before any entry is judged, so that the
+/// removal of a voucher drops what they vouched for; its revoked grants'
+/// ids are recorded as seen. Then the trusted set becomes the vault's
+/// members, the signer's own pair is confirmed when `confirms_signer`
+/// (`murk trust`), every pair held on a word that no longer counts is
+/// dropped (judged with the groups as recorded before and the vault's
+/// groups), the vault's entries are pinned on the signer's word where the
+/// signer may vouch for them, and the vault's groups replace the recorded
+/// ones, a deleted group's members kept.
+#[allow(clippy::too_many_arguments)]
 fn record_vault(
     r: &mut PqTrust,
     me: &Member,
     h: &check::Header,
     bindings: &BTreeMap<String, String>,
-    groups: &registry::GroupMap,
+    meta: &Meta4,
+    generation: u64,
+    place: &Place,
     confirms_signer: bool,
 ) -> Result<(), String> {
+    let groups = &meta.groups;
     let signer = fp_text(&h.signer);
-    r.trusted = h.shared.iter().map(fp_text).collect();
+    let members: BTreeSet<String> = h.shared.iter().map(fp_text).collect();
+    if generation > r.generation {
+        let (before_members, before_groups) = load_baseline(r, place, true);
+        Removals::between(&before_members, &before_groups, &members, groups).record(r, generation);
+    }
+    for (k, ids) in &meta.revoked_grants {
+        r.revoked_grants_seen
+            .entry(k.clone())
+            .or_default()
+            .extend(ids.iter().cloned());
+    }
+    r.trusted = members;
     let trusted = r.trusted.clone();
     r.ever_trusted.extend(trusted);
     r.grants.extend(h.grants.iter().map(fp_text));
@@ -1135,6 +1854,7 @@ fn accept(
     r: &mut PqTrust,
     me: &Member,
     members: &BTreeSet<[u8; 32]>,
+    groups: &registry::GroupMap,
     epochs: &[EpochRecord],
     generation: u64,
     place: &Place,
@@ -1145,24 +1865,86 @@ fn accept(
     r.record_pair(&mine, &me.signer_fp().to_string(), None)?;
     r.trusted.insert(mine.clone());
     r.ever_trusted.insert(mine);
-    for e in epochs {
-        if !r.epochs.contains(e) {
-            r.epochs.push(e.clone());
-        }
-    }
+    record_epochs(r, epochs);
     if generation >= r.generation {
         r.generation = generation;
         r.head = fork.to_string();
     }
-    advance_branch(r, members, generation, place, fork, own);
+    advance_branch(r, members, groups, epochs, generation, place, fork, own);
     Ok(())
+}
+
+/// Record the epochs of an accepted vault (rule 5): each becomes its
+/// audience's current epoch; an epoch recorded before keeps its record and
+/// takes the key commitment of the accepted vault when this machine opens
+/// that key (a key judged new under a known epoch replaces the old one).
+fn record_epochs(r: &mut PqTrust, epochs: &[EpochRecord]) {
+    for e in epochs {
+        for x in r.epochs.iter_mut().filter(|x| x.audience == e.audience) {
+            x.current = x.epoch == e.epoch;
+        }
+        match r
+            .epochs
+            .iter_mut()
+            .find(|x| x.audience == e.audience && x.epoch == e.epoch)
+        {
+            Some(x) => {
+                if !e.key_sha256.is_empty() {
+                    x.key_sha256.clone_from(&e.key_sha256);
+                }
+            }
+            None => r.epochs.push(EpochRecord {
+                current: true,
+                ..e.clone()
+            }),
+        }
+    }
+}
+
+/// Whether `e`, an epoch a member's accepted load opened, fills a record
+/// this machine holds for it with no key commitment.
+fn fills_commitment(r: &PqTrust, e: &EpochRecord) -> bool {
+    !e.key_sha256.is_empty()
+        && (r
+            .epochs
+            .iter()
+            .any(|x| x.audience == e.audience && x.epoch == e.epoch && x.key_sha256.is_empty())
+            || r.epochs_at_mark.values().any(|m| {
+                m.get(&e.audience)
+                    .is_some_and(|x| x.epoch == e.epoch && x.key_sha256.is_empty())
+            }))
+}
+
+/// Give each record of `epochs` this machine holds with no key commitment
+/// the commitment the accepted load computed (rule 5).
+fn fill_commitments(r: &mut PqTrust, epochs: &[EpochRecord]) {
+    for e in epochs.iter().filter(|e| !e.key_sha256.is_empty()) {
+        for x in r
+            .epochs
+            .iter_mut()
+            .filter(|x| x.audience == e.audience && x.epoch == e.epoch && x.key_sha256.is_empty())
+        {
+            x.key_sha256.clone_from(&e.key_sha256);
+        }
+        for m in r.epochs_at_mark.values_mut() {
+            if let Some(x) = m.get_mut(&e.audience)
+                && x.epoch == e.epoch
+                && x.key_sha256.is_empty()
+            {
+                x.key_sha256.clone_from(&e.key_sha256);
+            }
+        }
+    }
 }
 
 /// Raise the mark of the branch checked out to `generation` (a branch with
 /// no mark only when `own`), with its fork fingerprint and members.
+#[allow(clippy::too_many_arguments)]
 fn advance_branch(
     r: &mut PqTrust,
     members: &BTreeSet<[u8; 32]>,
+    groups: &registry::GroupMap,
+    epochs: &[EpochRecord],
     generation: u64,
     place: &Place,
     fork: &str,
@@ -1177,6 +1959,22 @@ fn advance_branch(
             r.branch_heads.insert(b.clone(), fork.to_string());
             r.members_at_mark
                 .insert(b.clone(), members.iter().map(fp_text).collect());
+            r.groups_at_mark.insert(b.clone(), groups.clone());
+            r.epochs_at_mark.insert(
+                b.clone(),
+                epochs
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.audience.clone(),
+                            pqtrust::MarkEpoch {
+                                epoch: e.epoch.clone(),
+                                key_sha256: e.key_sha256.clone(),
+                            },
+                        )
+                    })
+                    .collect(),
+            );
         }
     }
 }
@@ -1207,6 +2005,13 @@ pub struct Changes {
     /// Keys this save adds back after this machine recorded their removal
     /// (rule 10: this machine's own `circle authorize` of the key).
     pub readd: BTreeSet<String>,
+    /// Members this save removes from the vault (`circle revoke`), by
+    /// recipient fingerprint: every audience that held them rotates, their
+    /// private values go, and this machine records their removal (rule 12).
+    pub revoked: BTreeSet<String>,
+    /// Grants this save revokes, by grant name: their records, copies and
+    /// recipients go, and each gets a revocation id.
+    pub revoke_grants: BTreeSet<String>,
 }
 
 /// A pair a save confirms independently (SPEC.md, Independent confirmation).
@@ -1233,6 +2038,8 @@ impl Changes {
             keys: BTreeMap::new(),
             confirm: Vec::new(),
             readd: BTreeSet::new(),
+            revoked: BTreeSet::new(),
+            revoke_grants: BTreeSet::new(),
         }
     }
 
@@ -1269,8 +2076,16 @@ fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
         recipients: o.file.body.recipients.clone(),
         owed: Vec::new(),
     };
+    for k in &changes.revoked {
+        p.meta.recipients.remove(k);
+        if let Some(r) = o.header.recipient(&fp_of(k)) {
+            let r = r.to_string();
+            p.recipients.retain(|x| *x != r);
+        }
+    }
     for (name, g) in &o.meta.grants {
         let expired = crate::time::UtcTime::parse(&g.expires_at).is_none_or(|e| e <= now);
+        let revoked = changes.revoke_grants.contains(name);
         let kept: Vec<String> = g
             .scope
             .iter()
@@ -1278,7 +2093,7 @@ fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
             .cloned()
             .collect();
         let gfp = fp_of(&g.pubkey);
-        if expired || kept.is_empty() {
+        if expired || revoked || kept.is_empty() {
             p.meta.grants.remove(name);
             p.meta.recipients.remove(&g.pubkey);
             p.agents.remove(&g.pubkey);
@@ -1290,7 +2105,7 @@ fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
                 .revoked_grants
                 .entry(g.pubkey.clone())
                 .or_insert_with(|| BTreeSet::from([seal::hex(&seal::os_random::<16>())]));
-            if expired {
+            if expired || revoked {
                 p.owed.extend(
                     kept.into_iter()
                         .filter(|k| o.values.get(k) == changes.values.get(k)),
@@ -1509,7 +2324,10 @@ fn next_revision(
         // Other recipients' private values are carried byte for byte.
         if let Some(b) = before {
             for (k, blob) in &b.private {
-                if *k != me_text && !o.header.grants.contains(&fp_of(k)) {
+                if *k != me_text
+                    && !o.header.grants.contains(&fp_of(k))
+                    && !changes.revoked.contains(k)
+                {
                     entry.private.insert(k.clone(), blob.clone());
                 }
             }
@@ -1683,9 +2501,9 @@ fn read_target(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn snapshot(path: &Path, vault_id: &str) -> Result<Token, String> {
+fn snapshot(path: &Path, target: &Path, vault_id: &str) -> Result<Token, String> {
     let records = pqtrust::read(&path.to_string_lossy(), vault_id)?;
-    let file = read_target(path)?;
+    let file = read_target(target)?;
     Ok(Token {
         records,
         file,
@@ -1717,11 +2535,15 @@ const ATTEMPTS: u32 = 16;
 /// nothing is written), and the records and the branch must still be the
 /// token's (else start again, at most [`ATTEMPTS`] times). Then
 /// `under_lock` judges again and records the acceptance on the records held
-/// there, and only then is the staged file renamed into place; the
-/// trust-file replace and the marker follow. Every refusal comes before the
-/// rename, and the staged file is deleted with it.
+/// there, and renames the staged file into place with the function it is
+/// given (a save that removes a key first writes its pending removal, rule
+/// 12); the trust-file replace and the marker follow. Every refusal comes
+/// before the rename, and the staged file is deleted with it. The trust
+/// records, the branch and the commit are those of the vault at `path`; the
+/// file written is `target` (the vault itself, or git's `%A` for a merge).
 fn publish_locked<F, G>(
     path: &Path,
+    target: &Path,
     vault_id: &str,
     point: &str,
     at: pqtrust::At<'_>,
@@ -1730,7 +2552,7 @@ fn publish_locked<F, G>(
 ) -> Result<(), String>
 where
     F: FnMut(&Token) -> Result<(Vec<u8>, G), String>,
-    G: FnOnce(&mut pqtrust::Txn) -> Result<(), String>,
+    G: FnOnce(&mut pqtrust::Txn, &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
 {
     let path_str = path.to_string_lossy();
     for attempt in 1..=ATTEMPTS {
@@ -1740,12 +2562,12 @@ where
                 0..=cap,
             )));
         }
-        let token = snapshot(path, vault_id)?;
+        let token = snapshot(path, target, vault_id)?;
         let (bytes, under_lock) = prepare(&token)?;
-        let staged = stage(path, &bytes)?;
+        let mut staged = Some(stage(target, &bytes)?);
         let result = pqtrust::update(&path_str, vault_id, point, at, |txn| {
-            if read_target(path)? != token.file {
-                return Err(changed_on_disk(path));
+            if read_target(target)? != token.file {
+                return Err(changed_on_disk(target));
             }
             let same_records = match &token.records {
                 None => txn.is_fresh(),
@@ -1764,8 +2586,11 @@ where
             if !same_records || !same_commit || place_of(path) != token.place {
                 return Err(RETRY.into());
             }
-            under_lock(txn)?;
-            staged.rename_into_place(path, create_new)
+            let mut rename = || match staged.take() {
+                Some(s) => s.rename_into_place(target, create_new),
+                None => Err("internal error: the staged vault was renamed twice".into()),
+            };
+            under_lock(txn, &mut rename)
         });
         match result {
             Err(pqtrust::UpdateError::Refused(e)) if e == RETRY => {}
@@ -1827,10 +2652,12 @@ fn published_bindings(
 
 /// What an own save records under the pin lock, once its checks passed and
 /// before its rename (the trust file is written only after the rename): the
-/// acceptance of the vault it writes ([`accept`]), the members it added as
+/// acceptance of the vault it writes ([`accept`]), the members it removed
+/// (rule 12: whether or not they were trusted here, so a key this machine
+/// consented to with `--re-add` is recorded too), the members it added as
 /// trusted (and the removal records of keys it adds back, rule 10), the
-/// pairs it confirms, the pairs a change of groups no longer lets count, and
-/// its groups.
+/// revocation ids of the grants it revoked, the pairs it confirms, the pairs
+/// a change of groups or a removal no longer lets count, and its groups.
 #[allow(clippy::too_many_arguments)]
 fn record_own_save(
     r: &mut PqTrust,
@@ -1841,8 +2668,30 @@ fn record_own_save(
     generation: u64,
     place: &Place,
     fork: &str,
+    tombstones: &BTreeMap<String, BTreeSet<String>>,
+    removals: &Removals,
 ) -> Result<(), String> {
-    accept(r, me, shared, epochs, generation, place, fork, true)?;
+    accept(
+        r,
+        me,
+        shared,
+        &changes.groups,
+        epochs,
+        generation,
+        place,
+        fork,
+        true,
+    )?;
+    // A key this save puts in a group from which this machine recorded its
+    // removal is a deliberate re-add to that group (`group add --member`):
+    // a save of a vault that already gave it the group's key was refused
+    // before it got here.
+    for (g, members) in &changes.groups {
+        for k in members {
+            r.lift_group_removal(g, k);
+        }
+    }
+    removals.record(r, generation);
     for (added, _) in &changes.added {
         let k = fp_text(crate::pq::recipient_fingerprint(added).as_bytes());
         if r.is_removed(&k) && !changes.readd.contains(&k) {
@@ -1853,14 +2702,92 @@ fn record_own_save(
         r.trusted.insert(k.clone());
         r.ever_trusted.insert(k);
     }
-    r.removed.retain(|x| !changes.readd.contains(&x.key));
-    r.pending_removals
-        .retain(|x| !changes.readd.contains(&x.key));
+    for k in &changes.readd {
+        r.lift_removal(k);
+    }
+    for (k, ids) in tombstones {
+        r.revoked_grants_seen
+            .entry(k.clone())
+            .or_default()
+            .extend(ids.iter().cloned());
+    }
     for c in &changes.confirm {
         registry::confirm(r, &c.recipient, &c.signer, c.verified)?;
     }
     registry::drop_unbelieved(r, &changes.groups);
     replace_groups(r, &changes.groups);
+    Ok(())
+}
+
+/// Rule 12, under the pin lock: write the pending removal of each key
+/// `changes` removes that is not recorded as removed yet (step 1), rename
+/// the staged vault (step 2), and only when this running save sees its own
+/// rename fail, withdraw the pending records it wrote. A save that removes
+/// no key goes straight to the rename.
+fn rename_with_pending(
+    txn: &mut pqtrust::Txn,
+    removals: &Removals,
+    generation: u64,
+    path: &Path,
+    rename: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let pending: Vec<&String> = removals
+        .vault
+        .iter()
+        .filter(|k| !txn.removed.iter().any(|r| r.key == **k))
+        .collect();
+    let pending_groups: Vec<&(String, String)> = removals
+        .groups
+        .iter()
+        .filter(|(g, k)| {
+            !txn.group_removals
+                .iter()
+                .any(|r| r.group == *g && r.key == *k)
+        })
+        .collect();
+    if pending.is_empty() && pending_groups.is_empty() {
+        return rename();
+    }
+    let at = std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    for k in &pending {
+        txn.pending_removals.retain(|p| p.key != **k);
+        txn.pending_removals.push(pqtrust::PendingRemoval {
+            key: (*k).clone(),
+            generation,
+            path: at.clone(),
+        });
+    }
+    for (g, k) in &pending_groups {
+        txn.pending_group_removals
+            .retain(|p| !(p.group == *g && p.key == *k));
+        txn.pending_group_removals
+            .push(pqtrust::PendingGroupRemoval {
+                group: g.clone(),
+                key: k.clone(),
+                generation,
+                path: at.clone(),
+            });
+    }
+    txn.write("pending-removal")?;
+    if let Err(e) = rename() {
+        txn.pending_removals
+            .retain(|p| !(pending.contains(&&p.key) && p.generation == generation));
+        txn.pending_group_removals.retain(|p| {
+            !(p.generation == generation
+                && pending_groups
+                    .iter()
+                    .any(|(g, k)| *g == p.group && *k == p.key))
+        });
+        return match txn.write("pending-removal") {
+            Ok(()) => Err(e),
+            Err(w) => Err(format!(
+                "{e}\nthe pending removal this save wrote could not be withdrawn ({w}): it counts as a removal until `murk trust --re-add`"
+            )),
+        };
+    }
     Ok(())
 }
 
@@ -1879,6 +2806,7 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
 /// [`save`], running `before_lock` after each attempt has signed and before
 /// it stages and takes the pin lock. For tests of what lands in between.
 #[doc(hidden)]
+#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
 pub fn save_with(
     path: &Path,
     o: &Opened,
@@ -1887,76 +2815,146 @@ pub fn save_with(
     mut before_lock: impl FnMut(),
 ) -> Result<(), String> {
     let cleared = place_for_write(path, o, "save the vault")?;
-    let old_epochs = epoch_records(&o.file.body.envelopes, &o.header.shared, &o.groups);
+    let old_epochs = epoch_records(
+        &o.file.body.envelopes,
+        &o.header.shared,
+        &o.groups,
+        &o.commits,
+    );
     let at = pqtrust::At::Listing(&cleared);
-    publish_locked(path, &o.file.body.vault_id, "pq-json", at, false, |token| {
-        let on_disk = token
-            .file
-            .as_deref()
-            .map(format::parse)
-            .transpose()?
-            .ok_or_else(|| changed_on_disk(path))?;
-        if on_disk.signed_message() != o.file.signed_message() || on_disk.sig != o.file.sig {
-            return Err(changed_on_disk(path));
-        }
-        let records = token.records.as_ref();
-        let place = token.place.clone();
-        judge(&o.file, &o.header, me, records, &place, path)?;
-        let generation = o
-            .file
-            .body
-            .generation
-            .max(records.map_or(0, |r| r.generation))
-            + 1;
-        if generation > json::MAX_UINT {
-            return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
-        }
-        let next = next_members(o, changes)?;
-        let shared = next.shared.clone();
-        let groups = next.groups.clone();
-        let bindings = published_bindings(o, me, records, &next, changes);
-        let (file, meta) = next_revision(o, me, changes, next, bindings, generation)?;
-        let bytes = check_publish(&file, &meta)?;
-        let epochs = epoch_records(&file.body.envelopes, &shared, &groups);
-        let fork = file.fork_fingerprint();
-        let record = {
-            let (epochs, place) = (epochs.clone(), place.clone());
-            move |r: &mut PqTrust| {
-                record_own_save(r, me, changes, &shared, &epochs, generation, &place, &fork)
+    publish_locked(
+        path,
+        path,
+        &o.file.body.vault_id,
+        "pq-json",
+        at,
+        false,
+        |token| {
+            let on_disk = token
+                .file
+                .as_deref()
+                .map(format::parse)
+                .transpose()?
+                .ok_or_else(|| changed_on_disk(path))?;
+            if on_disk.signed_message() != o.file.signed_message() || on_disk.sig != o.file.sig {
+                return Err(changed_on_disk(path));
             }
-        };
-        if let Some(r) = records {
-            check_epochs(r, &old_epochs)?;
-            check_epochs(r, &epochs)?;
-            check_groups(r, &o.meta.groups, &o.header, path)?;
-        }
-        // What the save records must hold against the snapshot too, so a
-        // refusal (a pair pinned otherwise, say) comes before anything is
-        // staged.
-        let mut trial = records.map_or_else(|| PqTrust::fresh(&o.file.body.vault_id), Clone::clone);
-        record(&mut trial)?;
-        let old_epochs = old_epochs.clone();
-        before_lock();
-        Ok((bytes, move |txn: &mut pqtrust::Txn| {
-            judge(
-                &o.file,
-                &o.header,
-                me,
-                (!txn.is_fresh()).then_some(&**txn),
-                &place,
-                path,
-            )?;
-            if !txn.is_fresh() {
-                check_groups(txn, &o.meta.groups, &o.header, path)?;
+            let records = token.records.as_ref();
+            let place = token.place.clone();
+            judge(&o.file, &o.header, me, records, &place, path)?;
+            let generation = o
+                .file
+                .body
+                .generation
+                .max(records.map_or(0, |r| r.generation))
+                + 1;
+            if generation > json::MAX_UINT {
+                return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
             }
-            check_epochs(txn, &old_epochs)?;
-            check_epochs(txn, &epochs)?;
-            if generation <= txn.generation {
-                return Err(RETRY.into());
+            let next = next_members(o, changes)?;
+            let shared = next.shared.clone();
+            let groups = next.groups.clone();
+            let bindings = published_bindings(o, me, records, &next, changes);
+            let (file, meta) = next_revision(o, me, changes, next, bindings, generation)?;
+            let bytes = check_publish(&file, &meta)?;
+            let epochs = epoch_records(
+                &file.body.envelopes,
+                &shared,
+                &groups,
+                &key_commits(&file, me),
+            );
+            let fork = file.fork_fingerprint();
+            let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
+            let members_before: BTreeSet<String> = o.header.shared.iter().map(fp_text).collect();
+            let removals = Removals::between(
+                &members_before,
+                &o.meta.groups,
+                &members_after,
+                &changes.groups,
+            );
+            let tombstones: BTreeMap<String, BTreeSet<String>> = meta
+                .revoked_grants
+                .iter()
+                .filter(|(k, ids)| o.meta.revoked_grants.get(*k) != Some(*ids))
+                .map(|(k, ids)| (k.clone(), ids.clone()))
+                .collect();
+            let record = {
+                let (epochs, place, removals) = (epochs.clone(), place.clone(), removals.clone());
+                move |r: &mut PqTrust| {
+                    record_own_save(
+                        r,
+                        me,
+                        changes,
+                        &shared,
+                        &epochs,
+                        generation,
+                        &place,
+                        &fork,
+                        &tombstones,
+                        &removals,
+                    )
+                }
+            };
+            if let Some(r) = records {
+                check_epochs(r, &old_epochs)?;
+                check_epochs(r, &epochs)?;
+                check_groups(
+                    r,
+                    &o.meta.groups,
+                    &o.file.body.envelopes,
+                    &o.commits,
+                    &[],
+                    &o.header,
+                    path,
+                )?;
             }
-            record(txn)
-        }))
-    })
+            // What the save records must hold against the snapshot too, so a
+            // refusal (a pair pinned otherwise, say) comes before anything is
+            // staged.
+            let mut trial =
+                records.map_or_else(|| PqTrust::fresh(&o.file.body.vault_id), Clone::clone);
+            record(&mut trial)?;
+            let old_epochs = old_epochs.clone();
+            before_lock();
+            Ok((
+                bytes,
+                move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
+                    judge(
+                        &o.file,
+                        &o.header,
+                        me,
+                        (!txn.is_fresh()).then_some(&**txn),
+                        &place,
+                        path,
+                    )?;
+                    if !txn.is_fresh() {
+                        check_groups(
+                            txn,
+                            &o.meta.groups,
+                            &o.file.body.envelopes,
+                            &o.commits,
+                            &[],
+                            &o.header,
+                            path,
+                        )?;
+                    }
+                    check_epochs(txn, &old_epochs)?;
+                    check_epochs(txn, &epochs)?;
+                    if generation <= txn.generation {
+                        return Err(RETRY.into());
+                    }
+                    // What the save records is worked out before the pending
+                    // removal is written, and replaces the records only after the
+                    // rename: step 1 writes the pending removal alone.
+                    let mut next = (**txn).clone();
+                    record(&mut next)?;
+                    rename_with_pending(txn, &removals, generation, path, rename)?;
+                    **txn = next;
+                    Ok(())
+                },
+            ))
+        },
+    )
 }
 
 /// The git remote URL for the header, without credentials.
@@ -1983,11 +2981,16 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
     let (v, meta) = new_vault(me, name, vault_name, repo_url())?;
     let bytes = check_publish(&v, &meta)?;
     let h = check::header(&v)?;
-    let epochs = epoch_records(&v.body.envelopes, &h.shared, &check::Groups::new());
+    let epochs = epoch_records(
+        &v.body.envelopes,
+        &h.shared,
+        &check::Groups::new(),
+        &key_commits(&v, me),
+    );
     let fork = v.fork_fingerprint();
     let cleared = places::Cleared::first_records(path, &v.body.vault_id);
     let at = pqtrust::At::Listing(&cleared);
-    publish_locked(path, &v.body.vault_id, "trust", at, true, |token| {
+    publish_locked(path, path, &v.body.vault_id, "trust", at, true, |token| {
         if token.file.is_some() {
             return Err(format!(
                 "{} appeared while murk init was running; it was left unchanged",
@@ -1996,9 +2999,23 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
         }
         let place = token.place.clone();
         let (h, epochs, fork) = (&h, &epochs, &fork);
-        Ok((bytes.clone(), move |txn: &mut pqtrust::Txn| {
-            accept(txn, me, &h.shared, epochs, 1, &place, fork, true)
-        }))
+        Ok((
+            bytes.clone(),
+            move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
+                accept(
+                    txn,
+                    me,
+                    &h.shared,
+                    &registry::GroupMap::new(),
+                    epochs,
+                    1,
+                    &place,
+                    fork,
+                    true,
+                )?;
+                rename()
+            },
+        ))
     })?;
     Ok(v)
 }
@@ -2303,6 +3320,9 @@ mod tests {
             meta: meta.clone(),
             groups,
             warnings: Vec::new(),
+            commits: BTreeMap::new(),
+            records: None,
+            git_place: Place::NotARepo,
             place: places::PlaceInfo {
                 place: pqtrust::Place {
                     repo: None,
@@ -2334,5 +3354,33 @@ mod tests {
         let (next, _) = next_revision(&o, &me, &c, next_m, bindings, 3).unwrap();
         assert!(!next.body.secrets.contains_key("DB"));
         check_publish(&next, &meta).unwrap();
+    }
+
+    /// Salvage counts as removed a removal the read-only load of a just
+    /// pulled revoke computes, and a revision's recipient the current vault
+    /// no longer lists, besides the recorded and pending removals; a member
+    /// still listed, or one dropped only by a vault this machine already
+    /// accepted past, is not counted.
+    #[test]
+    fn salvage_counts_just_pulled_removals() {
+        let k = |c: char| format!("SHA256:{}", c.to_string().repeat(43));
+        let mut r = PqTrust::fresh("0123456789abcdef0123456789abcdef");
+        r.generation = 5;
+        r.trusted = [k('A'), k('B'), k('C')].into();
+        r.removed.push(pqtrust::Removal { key: k('E'), at: 3 });
+        r.pending_removals.push(pqtrust::PendingRemoval {
+            key: k('F'),
+            generation: 4,
+            path: "/v/.murk".into(),
+        });
+        let current: BTreeSet<String> = [k('A'), k('B')].into();
+        let rev: BTreeSet<String> = [k('A'), k('B'), k('C'), k('D')].into();
+        let pulled = salvage_removed(&r, &current, 6, &rev);
+        assert_eq!(pulled, [k('C'), k('D'), k('E'), k('F')].into());
+        // Not newer than what this machine accepted: only the revision's
+        // recipients the current vault lacks, and the recorded removals.
+        let rev: BTreeSet<String> = [k('A'), k('B')].into();
+        let seen = salvage_removed(&r, &current, 5, &rev);
+        assert_eq!(seen, [k('E'), k('F')].into());
     }
 }

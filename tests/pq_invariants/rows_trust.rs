@@ -111,12 +111,21 @@ fn bump_generation(v: &mut Vault4) {
 fn prod_world() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol", "dave"])?;
     driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
+    // `--yes`, with no terminal: these rows are about group changes, not
+    // about how alice checked carol's pair, and so run on every platform.
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
         .need("alice adds carol to prod")?;
     driver::add(w.m("alice"), "STRIPE", "sk-prod", Some("prod"))
         .need("alice stores a prod value")?;
     w.commit_push("alice", "prod with carol")?;
-    w.pull("bob")?;
+    // Every machine accepts the group's creation from alice, a member,
+    // before bob, outside it, saves: a machine that first saw `prod` in a
+    // vault bob signed would refuse it as a group created by a non-member
+    // (rule 7), which is not what these rows are about.
+    for who in ["bob", "carol", "dave"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads alice's prod"))?;
+    }
     driver::add(w.m("bob"), "PLAIN", "plain", None).need("bob, outside prod, saves a vault")?;
     w.commit_push("bob", "a plain value")?;
     for who in ["alice", "carol", "dave"] {
@@ -489,7 +498,8 @@ fn row_pq_t_group_deleted_no_history() {
 
 /// SPEC.md line 1294, "… and in a keyed merge (ours and theirs swapped), with
 /// … the `revoked_at` markers present and missing", and rule 9 (line 1181):
-/// "so is a keyed merge side that does so against the authority ancestor."
+/// "and so is a keyed merge whose result deletes it, unless a member of the
+/// group as recorded here made the deletion".
 ///
 /// alice made `prod` with carol, so the common ancestor X (bob's later plain
 /// vault) holds `prod`. On branches from X, bob's own code deletes
@@ -500,8 +510,8 @@ fn row_pq_t_group_deleted_no_history() {
 /// theirs, and checks it out as ours and merges `main` into it. Each merge
 /// is refused with the working file left as ours.
 ///
-/// Mutant: judge a keyed merge side's group deletions only against the
-/// merging key's own groups, not against the authority ancestor's.
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
 #[test]
 fn row_pq_t_group_deleted_merge() {
     check("PQ-T-group-deleted:merge", |p| {
@@ -592,6 +602,238 @@ fn row_pq_t_group_deleted_merge() {
             w.reset_to("alice", &theirs)?;
             w.checkout("alice", "main")?;
         }
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault: "a vault in which a non-member
+/// of a group deletes it, while a member of the group is still a recipient,
+/// is refused, and so is a keyed merge whose result deletes it, unless a
+/// member of the group as recorded here made the deletion", with the
+/// deletion made by murk itself:
+/// `circle revoke carol --delete-groups prod` run by bob, who is trusted
+/// and outside `prod`, on a branch `emerg`. alice, a member of `prod`, saves
+/// a plain value on `main`. The control is a merge of bob's plain branch,
+/// clean in both directions. Then alice merges `emerg` as theirs, and checks
+/// `emerg` out and merges `main` into it: each merge is refused, the working
+/// file stays ours and no trust file changes.
+///
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
+#[test]
+fn row_pq_t_group_deleted_merge_revoke() {
+    check("PQ-T-group-deleted:merge-revoke", |p| {
+        let w = prod_world()?;
+        w.branch("bob", "ctl")?;
+        driver::add(w.m("bob"), "CTL", "ctl", None).need("bob adds a plain value on ctl")?;
+        w.commit_push("bob", "ctl: a plain value")?;
+        w.checkout("bob", "main")?;
+        w.branch("bob", "emerg")?;
+        outsider_deletes(&w)?;
+        w.commit_push("bob", "emerg: bob revokes carol and deletes prod")?;
+        let alice = w.m("alice");
+        driver::add(alice, "MAIN", "main", None).need("alice saves a plain value on main")?;
+        w.commit("alice", "alice's plain value")?;
+        w.fetch("alice")?;
+        let ours = w.head("alice")?;
+        let control = w.merge("alice", "origin/ctl");
+        p.require(
+            control.clean(),
+            format!(
+                "control: a plain change by bob merges clean: {}",
+                control.git.summary()
+            ),
+        )?;
+        w.reset_to("alice", &ours)?;
+        w.git(
+            "alice",
+            &["checkout", "-q", "-B", "alice-ctl", "origin/ctl"],
+        )?;
+        let swapped = w.merge("alice", "main");
+        p.require(
+            swapped.clean(),
+            format!(
+                "control: the same merge with ours and theirs swapped is clean: {}",
+                swapped.git.summary()
+            ),
+        )?;
+        w.reset_to("alice", "origin/ctl")?;
+        w.checkout("alice", "main")?;
+        p.require(
+            driver::load(alice).ok,
+            "control: alice's own vault on main loads after the merges were undone",
+        )?;
+
+        p.reached();
+        let before = snapshot(alice);
+        let merged = w.merge("alice", "origin/emerg");
+        merge_refused(
+            p,
+            "alice's merge of bob's revoke as theirs",
+            &merged,
+            alice,
+            &before,
+        );
+        p.target(
+            merged.git.says("prod"),
+            "the refusal of the deletion as theirs names prod",
+        );
+        w.reset_to("alice", &ours)?;
+        w.git(
+            "alice",
+            &["checkout", "-q", "-B", "alice-emerg", "origin/emerg"],
+        )?;
+        let before = snapshot(alice);
+        let merged = w.merge("alice", "main");
+        merge_refused(
+            p,
+            "alice's merge with bob's revoke as ours",
+            &merged,
+            alice,
+            &before,
+        );
+        p.target(
+            merged.git.says("prod"),
+            "the refusal of the deletion as ours names prod",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10 at group level: "a keyed merge judges its result's
+/// groups against this machine's records", and rule 7 under Trust: "A change to a group's membership must be signed
+/// by a member of that group". alice made `prod` and stores a new `prod`
+/// value on `main`. xavier, a trusted member of the vault outside `prod`,
+/// publishes a revision that adds him to `prod` under a fresh key. The
+/// control is the same revision signed by alice, a member of `prod`: it
+/// merges clean. Then alice merges xavier's revision, as theirs and as ours:
+/// each merge is refused with ours written back as it was, so xavier never
+/// gets the key to `prod`'s values, and no trust file changes.
+///
+/// Mutant: the keyed merge judges no group change (neither the sides nor
+/// the result against the records).
+#[test]
+fn row_pq_t_group_join_merge_authority() {
+    check("PQ-T-group-join:merge-authority", |p| {
+        let w = World::team(&["alice", "xavier"])?;
+        let (a, x) = (w.key("alice"), w.key("xavier"));
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::add(alice, "STRIPE", "sk-1", Some("prod")).need("alice stores a prod value")?;
+        w.commit_push("alice", "prod")?;
+        let base = w.vault("alice")?;
+        driver::add(alice, "NEW", "n-1", Some("prod")).need("alice stores a second prod value")?;
+        let ours = w.vault("alice")?;
+        let joined = |signer: &Member| -> Result<Vault4, String> {
+            let mut b = Build::new(&[a.clone(), x.clone()]).group("prod", &[a.clone(), x.clone()]);
+            b.vault_id = base.vault_id().ok_or("the vault has no id")?;
+            b.generation = base.generation() + 1;
+            Ok(b.file(signer))
+        };
+        let (control, _) = driver::merge_driver(
+            alice,
+            &base.bytes(),
+            &ours.bytes(),
+            &joined(&a)?.bytes(),
+            &[],
+        )?;
+        p.require(
+            control.ok,
+            format!(
+                "control: the same join signed by alice, a member of prod, merges clean: {}",
+                control.summary()
+            ),
+        )?;
+        let theirs = joined(&x)?;
+
+        p.reached();
+        for (label, o, t) in [("as theirs", &ours, &theirs), ("as ours", &theirs, &ours)] {
+            let before = driver::trust_files(alice);
+            let (ran, merged) =
+                driver::merge_driver(alice, &base.bytes(), &o.bytes(), &t.bytes(), &[])?;
+            p.note(format!("xavier's join {label}: {}", ran.summary()));
+            p.target(
+                ran.refused(),
+                format!("alice's merge of xavier's join {label} is refused"),
+            );
+            p.target(
+                ran.says("prod"),
+                format!("the refusal of xavier's join {label} names prod"),
+            );
+            p.target(
+                merged == o.bytes(),
+                format!("the merge of xavier's join {label} leaves ours as it was"),
+            );
+            let moved = oracles::p9_unchanged(&before, &driver::trust_files(alice), "the merge");
+            p.target(
+                moved.is_empty(),
+                format!("the merge of xavier's join {label} changes no trust file: {moved:?}"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md, Merge, What must hold: "A merge writes no pin", and Keyed
+/// merge, Publication: "The next load records the result as any load does."
+/// alice and bob each save a plain value, bob on a branch `side`. alice runs
+/// `git merge --no-commit side`: the keyed merge driver writes a merged vault
+/// that removes nobody, and changes no trust file. Then `git merge --abort`
+/// puts her own vault back, and it still loads: the merge recorded no mark it
+/// would read as rolled back. The control: the same merge committed loads,
+/// and that load records the merged vault.
+///
+/// Mutant: let the keyed merge record its result's marks.
+#[test]
+fn row_pq_t_merge_records_no_marks() {
+    check("PQ-T-merge:records-no-marks", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        w.branch("bob", "side")?;
+        driver::add(w.m("bob"), "SIDE", "side", None).need("bob saves on side")?;
+        w.commit_push("bob", "side: a plain value")?;
+        let alice = w.m("alice");
+        driver::add(alice, "MAIN", "main", None).need("alice saves on main")?;
+        w.commit("alice", "main: a plain value")?;
+        w.fetch("alice")?;
+        let ours = alice.vault();
+        p.require(driver::load(alice).ok, "control: alice's own vault loads")?;
+        let before = driver::trust_files(alice);
+
+        p.reached();
+        let out = alice.git(&["merge", "--no-commit", "--no-ff", "origin/side"]);
+        p.note(format!(
+            "git merge --no-commit: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+        p.target(
+            out.status.success() && alice.vault() != ours,
+            "the keyed merge of side writes a merged vault",
+        );
+        let moved = oracles::p9_unchanged(&before, &driver::trust_files(alice), "the merge");
+        p.target(
+            moved.is_empty(),
+            format!("the merge, which removes nobody, changes no trust file: {moved:?}"),
+        );
+        w.git("alice", &["merge", "--abort"])?;
+        p.require(alice.vault() == ours, "git merge --abort puts ours back")?;
+        let load = driver::load(alice);
+        p.note(format!("the load after the abort: {}", load.summary()));
+        p.target(
+            load.ok,
+            "after `git merge --abort`, alice's own vault loads",
+        );
+
+        let merged = w.merge("alice", "origin/side");
+        p.require(
+            merged.clean(),
+            "control: the same merge, committed, is clean",
+        )?;
+        let before = driver::trust_files(alice);
+        p.target(driver::load(alice).ok, "the committed merge loads");
+        p.target(
+            driver::trust_files(alice) != before,
+            "the load of the committed merge records it",
+        );
         Ok(())
     });
 }

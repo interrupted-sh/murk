@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1446,7 +1446,7 @@
+     for (g, members) in &groups {
+         let aud = Aud::Group(g.clone());
+         let env = match (o.groups.get(g), old.envelopes.groups.get(g)) {
+-            (Some(before), Some(env)) if before == members => env.clone(),
++            (Some(before), Some(env)) if before.is_superset(members) => env.clone(),
+             (Some(_), _) if !o.keys.contains_key(&aud) => {
+                 return Err(format!(
+                     "you are not a member of group {}, so you cannot change its members",

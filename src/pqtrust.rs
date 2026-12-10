@@ -90,6 +90,28 @@ pub struct PendingRemoval {
     pub path: String,
 }
 
+/// One removal of a key from a group (rule 10, Removal from a group): the
+/// group, the key and the generation it was removed at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupRemoval {
+    pub group: String,
+    pub key: String,
+    pub at: u64,
+}
+
+/// A removal from a group written before a save's or merge's rename (rule
+/// 12, step 1). Every read counts it as committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingGroupRemoval {
+    pub group: String,
+    pub key: String,
+    pub generation: u64,
+    /// The absolute path of the vault the write renamed.
+    pub path: String,
+}
+
 /// One accepted epoch of an audience, with its members hash (rule 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +122,22 @@ pub struct EpochRecord {
     pub epoch: String,
     /// 64 lowercase hex characters.
     pub members_sha256: String,
+    /// The commitment to the epoch's key (rule 5): 64 lowercase hex
+    /// characters, or empty when this machine could not open the key (it is
+    /// not in the audience).
+    pub key_sha256: String,
+    /// Whether this is the audience's current epoch: the one of the vault
+    /// this machine accepted last that holds the audience.
+    pub current: bool,
+}
+
+/// An audience's epoch at a branch's mark, with its key commitment (empty
+/// when this machine did not open the key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkEpoch {
+    pub epoch: String,
+    pub key_sha256: String,
 }
 
 /// One place where this machine used the vault (rule 7, First use at a
@@ -201,11 +239,20 @@ pub struct PqTrust {
     pub pairs: Vec<PairRecord>,
     pub removed: Vec<Removal>,
     pub pending_removals: Vec<PendingRemoval>,
+    pub group_removals: Vec<GroupRemoval>,
+    pub pending_group_removals: Vec<PendingGroupRemoval>,
     pub generation: u64,
     pub branches: BTreeMap<String, u64>,
     pub head: String,
     pub branch_heads: BTreeMap<String, String>,
     pub members_at_mark: BTreeMap<String, BTreeSet<String>>,
+    /// Branch → the groups of the vault accepted at that branch's mark: the
+    /// baseline a load on the branch measures removals from a group against.
+    pub groups_at_mark: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// Branch → each audience's epoch, with its key commitment, in the vault
+    /// accepted at that branch's mark: with the audience's current epoch,
+    /// the keys a load on that branch knows (rule 9).
+    pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
@@ -230,11 +277,15 @@ impl PqTrust {
             pairs: Vec::new(),
             removed: Vec::new(),
             pending_removals: Vec::new(),
+            group_removals: Vec::new(),
+            pending_group_removals: Vec::new(),
             generation: 0,
             branches: BTreeMap::new(),
             head: NO_HEAD.to_string(),
             branch_heads: BTreeMap::new(),
             members_at_mark: BTreeMap::new(),
+            groups_at_mark: BTreeMap::new(),
+            epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
             deleted_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -317,6 +368,53 @@ impl PqTrust {
             || self.pending_removals.iter().any(|r| r.key == key)
     }
 
+    /// Whether `key` counts as removed from group `group` (rule 10, Removal
+    /// from a group): a record or a pending one, which every read counts as
+    /// committed (rule 12).
+    pub fn is_group_removed(&self, group: &str, key: &str) -> bool {
+        self.group_removals
+            .iter()
+            .any(|r| r.group == group && r.key == key)
+            || self
+                .pending_group_removals
+                .iter()
+                .any(|r| r.group == group && r.key == key)
+    }
+
+    /// Record `key` as removed from `group` at generation `at`, and drop any
+    /// pending record of it. An existing record stays as it was.
+    pub fn record_group_removal(&mut self, group: &str, key: &str, at: u64) {
+        if !self
+            .group_removals
+            .iter()
+            .any(|r| r.group == group && r.key == key)
+        {
+            self.group_removals.push(GroupRemoval {
+                group: group.to_string(),
+                key: key.to_string(),
+                at,
+            });
+        }
+        self.pending_group_removals
+            .retain(|r| !(r.group == group && r.key == key));
+    }
+
+    /// Lift the removal of `key` from the vault, committed and pending: a
+    /// deliberate re-add (`murk circle authorize` or `murk trust --re-add`).
+    pub fn lift_removal(&mut self, key: &str) {
+        self.removed.retain(|r| r.key != key);
+        self.pending_removals.retain(|r| r.key != key);
+    }
+
+    /// Lift the removal of `key` from `group`, committed and pending: a
+    /// deliberate re-add to the group (`murk group add G --member K`).
+    pub fn lift_group_removal(&mut self, group: &str, key: &str) {
+        self.group_removals
+            .retain(|r| !(r.group == group && r.key == key));
+        self.pending_group_removals
+            .retain(|r| !(r.group == group && r.key == key));
+    }
+
     /// The pair recorded for `recipient`.
     pub fn pair_of(&self, recipient: &str) -> Option<&PairRecord> {
         self.pairs.iter().find(|p| p.recipient == recipient)
@@ -371,15 +469,15 @@ impl PqTrust {
     }
 
     /// Record `key` as removed at generation `at`, and drop any pending
-    /// removal of it. One record per key: an existing record keeps the
-    /// larger generation. The key leaves `trusted`.
+    /// removal of it. One record per key: an existing record stays as it was
+    /// (a pending removal of a key already removed changes nothing, rule
+    /// 10). The key leaves `trusted`.
     pub fn record_removal(&mut self, key: &str, at: u64) {
-        match self.removed.iter_mut().find(|r| r.key == key) {
-            Some(r) => r.at = r.at.max(at),
-            None => self.removed.push(Removal {
+        if !self.removed.iter().any(|r| r.key == key) {
+            self.removed.push(Removal {
                 key: key.to_string(),
                 at,
-            }),
+            });
         }
         self.pending_removals.retain(|r| r.key != key);
         self.trusted.remove(key);
@@ -390,6 +488,9 @@ impl PqTrust {
     pub fn commit_pending(&mut self) {
         for r in std::mem::take(&mut self.pending_removals) {
             self.record_removal(&r.key, r.generation);
+        }
+        for r in std::mem::take(&mut self.pending_group_removals) {
+            self.record_group_removal(&r.group, &r.key, r.generation);
         }
     }
 
@@ -403,6 +504,8 @@ impl PqTrust {
         sort_canonical(&mut sorted.pairs)?;
         sort_canonical(&mut sorted.removed)?;
         sort_canonical(&mut sorted.pending_removals)?;
+        sort_canonical(&mut sorted.group_removals)?;
+        sort_canonical(&mut sorted.pending_group_removals)?;
         sort_canonical(&mut sorted.epochs)?;
         let mut bytes = serde_json::to_vec_pretty(&sorted)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
@@ -507,11 +610,15 @@ struct Wire {
     pairs: Vec<PairRecord>,
     removed: Vec<Removal>,
     pending_removals: Vec<PendingRemoval>,
+    group_removals: Vec<GroupRemoval>,
+    pending_group_removals: Vec<PendingGroupRemoval>,
     generation: u64,
     branches: StrictMap<u64>,
     head: String,
     branch_heads: StrictMap<String>,
     members_at_mark: StrictMap<Vec<String>>,
+    groups_at_mark: StrictMap<StrictMap<Vec<String>>>,
+    epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
     deleted_groups: StrictMap<Vec<String>>,
     revoked_grants_seen: StrictMap<Vec<String>>,
@@ -533,6 +640,13 @@ fn hex(s: &str, len: usize, field: &str) -> R {
     } else {
         Err(format!("{field}: not {len} lowercase hex characters"))
     }
+}
+
+fn group_name(s: &str, field: &str) -> R {
+    if s.is_empty() || s.contains(':') {
+        return Err(format!("{field}: {s:?} is not a group name"));
+    }
+    text(s, field)
 }
 
 fn number(n: u64, field: &str) -> R {
@@ -669,6 +783,27 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         text(&r.path, "pending_removals.path")?;
     }
     sorted_unique(&w.pending_removals, |r| r.key.clone(), "pending_removals")?;
+    for r in &w.group_removals {
+        group_name(&r.group, "group_removals.group")?;
+        fingerprint(&r.key, "group_removals.key")?;
+        number(r.at, "group_removals.at")?;
+    }
+    sorted_unique(
+        &w.group_removals,
+        |r| (r.group.clone(), r.key.clone()),
+        "group_removals",
+    )?;
+    for r in &w.pending_group_removals {
+        group_name(&r.group, "pending_group_removals.group")?;
+        fingerprint(&r.key, "pending_group_removals.key")?;
+        number(r.generation, "pending_group_removals.generation")?;
+        text(&r.path, "pending_group_removals.path")?;
+    }
+    sorted_unique(
+        &w.pending_group_removals,
+        |r| (r.group.clone(), r.key.clone()),
+        "pending_group_removals",
+    )?;
     number(w.generation, "generation")?;
     for (b, n) in &w.branches.0 {
         text(b, "branches")?;
@@ -680,6 +815,34 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         hex(h, 32, &format!("branch_heads.{b}"))?;
     }
     let members_at_mark = fp_lists(w.members_at_mark, "members_at_mark")?;
+    let mut groups_at_mark = BTreeMap::new();
+    for (b, groups) in w.groups_at_mark.0 {
+        text(&b, "groups_at_mark")?;
+        let field = format!("groups_at_mark.{b}");
+        for g in groups.0.keys() {
+            group_name(g, &field)?;
+        }
+        groups_at_mark.insert(b, fp_lists(groups, &field)?);
+    }
+    let mut epochs_at_mark = BTreeMap::new();
+    for (b, auds) in w.epochs_at_mark.0 {
+        text(&b, "epochs_at_mark")?;
+        for (label, m) in &auds.0 {
+            let field = format!("epochs_at_mark.{b}.{label}");
+            let ok = label == "shared"
+                || label
+                    .strip_prefix("group:")
+                    .is_some_and(|g| !g.is_empty() && !g.contains(':'));
+            if !ok {
+                return Err(format!("{field}: neither shared nor group:<name>"));
+            }
+            hex(&m.epoch, 32, &field)?;
+            if !m.key_sha256.is_empty() {
+                hex(&m.key_sha256, 64, &field)?;
+            }
+        }
+        epochs_at_mark.insert(b, auds.0);
+    }
     for e in &w.epochs {
         let ok = e.audience == "shared"
             || e.audience
@@ -694,6 +857,18 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         text(&e.audience, "epochs.audience")?;
         hex(&e.epoch, 32, "epochs.epoch")?;
         hex(&e.members_sha256, 64, "epochs.members_sha256")?;
+        if !e.key_sha256.is_empty() {
+            hex(&e.key_sha256, 64, "epochs.key_sha256")?;
+        }
+    }
+    for (i, e) in w.epochs.iter().enumerate() {
+        if e.current
+            && w.epochs[..i]
+                .iter()
+                .any(|x| x.current && x.audience == e.audience)
+        {
+            return Err(format!("epochs: two current epochs for {:?}", e.audience));
+        }
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
@@ -722,11 +897,15 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         pairs: w.pairs,
         removed: w.removed,
         pending_removals: w.pending_removals,
+        group_removals: w.group_removals,
+        pending_group_removals: w.pending_group_removals,
         generation: w.generation,
         branches: w.branches.0,
         head: w.head,
         branch_heads: w.branch_heads.0,
         members_at_mark,
+        groups_at_mark,
+        epochs_at_mark,
         epochs: w.epochs,
         deleted_groups,
         revoked_grants_seen,
@@ -1647,9 +1826,10 @@ fn new_heads(before: &PqTrust, after: &PqTrust) -> Vec<String> {
 /// pin directory or `MURK_NO_SIGNER_PIN` ([`write_guard`]). Takes the 4.0
 /// lock set, reads the files again under it (the refusals of [`read`]
 /// apply, so a lost file stays refused: its way out is [`recover`]),
-/// commits any pending removal left by an earlier save, and hands `f` the
-/// records (or fresh ones, [`Txn::is_fresh`]). When `f` succeeds, the place
-/// of `vault_path` and every mark `f` set are touched ([`PqTrust::touch`]),
+/// commits any pending removal left by an earlier save (except for a load,
+/// `point` `load`: a read never completes one), and hands `f` the records
+/// (or fresh ones, [`Txn::is_fresh`]). When `f` succeeds, the place of
+/// `vault_path` and every mark `f` set are touched ([`PqTrust::touch`]),
 /// the trust file is replaced at `point` (see [`Txn::write`]; the witness
 /// first when it is missing), and then the pin marker is written when it
 /// changed; a save (`point` `pq-json`) stops at `pin` after it. When `f`
@@ -1725,7 +1905,11 @@ fn update_locked<T>(
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
     let mut records = current.unwrap_or_else(|| PqTrust::fresh(vault_id));
-    records.commit_pending();
+    // A read never completes a pending removal (rule 12): only a write that
+    // holds the lock does. A load records only what it accepted.
+    if point != "load" {
+        records.commit_pending();
+    }
     let target = held.write_files();
     let before = records.clone();
     let listed = place.and_then(|(p, fresh_only)| (!fresh_only || fresh).then_some(p));
@@ -1744,8 +1928,22 @@ fn update_locked<T>(
         listing: listed.cloned(),
     };
     let out = f(&mut txn).map_err(Refused)?;
-    let heads = new_heads(&before, &txn.records);
-    txn.records.touch(listed, &heads);
+    // A write that lists no place adds no accepted head either (rule 7):
+    // a head is accepted only through a place that passed the lineage
+    // check or the place decision, so an unlisted write (`--unverify`, a
+    // write at a place this machine has not cleared) cannot widen the
+    // lineage check. Fresh records list nothing yet and keep their heads.
+    let heads = if listed.is_none() && !fresh {
+        Vec::new()
+    } else {
+        new_heads(&before, &txn.records)
+    };
+    // A write touches its place when it records anything or lists the
+    // place for the first time (Encodings, `seq`): a keyed merge at a listed
+    // place that removes nobody leaves the file as it was.
+    if txn.records != before || listed.is_some_and(|p| !before.lists(p)) {
+        txn.records.touch(listed, &heads);
+    }
     txn.write(point).map_err(Unwritten)?;
     finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
     Ok(out)
@@ -2273,6 +2471,39 @@ mod tests {
         });
     }
 
+    /// An unlisted write that moves a head accepts no new fork head: only a
+    /// write that lists its place (a place that passed the lineage check or
+    /// the place decision) widens the lineage check.
+    #[test]
+    fn an_unlisted_write_accepts_no_head() {
+        with_home(|_, vault| {
+            update(vault, ID, "trust", |t| {
+                t.trusted.insert(fp(1));
+                t.ever_trusted.insert(fp(1));
+                Ok(())
+            })
+            .unwrap();
+            let before = read(vault, ID).unwrap().unwrap().accepted_heads;
+            let dir = tempfile::tempdir().unwrap();
+            let other = dir.path().join(".murk");
+            let other = other.to_str().unwrap();
+            let fork = "ab".repeat(16);
+            super::update(other, ID, "unverify", At::Unlisted, |t| {
+                t.head.clone_from(&fork);
+                t.branch_heads.insert("main".into(), fork.clone());
+                Ok(())
+            })
+            .unwrap();
+            let r = read(vault, ID).unwrap().unwrap();
+            assert_eq!(r.head, fork, "the write itself is kept");
+            assert_eq!(
+                r.accepted_heads, before,
+                "an unlisted write accepts no head"
+            );
+            assert!(!r.accepted(&fork));
+        });
+    }
+
     /// Sandbox HOME, serialized with every other test that changes the
     /// environment. `f` gets the path of a vault outside git.
     fn with_home<T>(f: impl FnOnce(&Path, &str) -> T) -> T {
@@ -2362,7 +2593,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 23);
+            assert_eq!(v.as_object().unwrap().len(), 27);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
@@ -2764,6 +2995,8 @@ mod tests {
                         audience: "shared".into(),
                         epoch: "ab".repeat(16),
                         members_sha256: "cd".repeat(32),
+                        key_sha256: "ef".repeat(32),
+                        current: true,
                     });
                     t.record_removal(&fp(7), 3);
                     *keep.lock().unwrap() = Some((**t).clone());
@@ -2998,11 +3231,16 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+            update(vault, ID, "load", |t| {
+                assert!(!t.pending_removals.is_empty(), "a load never completes it");
+                Ok(())
+            })
+            .unwrap();
             std::fs::remove_file(&pin).unwrap();
             let records = read(vault, ID).unwrap().unwrap();
             assert!(records.is_removed(&fp(7)), "a pending removal counts");
             assert!(!pin.exists(), "a read writes nothing");
-            update(vault, ID, "load", |t| {
+            update(vault, ID, "trust", |t| {
                 assert!(!t.is_fresh());
                 assert!(t.removed.iter().any(|r| r.key == fp(7) && r.at == 4));
                 assert!(t.pending_removals.is_empty(), "a write completes it");

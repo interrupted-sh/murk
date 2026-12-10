@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2038,6 +2038,10 @@
+             r.lift_group_removal(g, k);
+         }
+     }
++    let removals = &Removals {
++        vault: removals.vault.iter().filter(|k| r.trusted.contains(*k)).cloned().collect(),
++        groups: removals.groups.clone(),
++    };
+     removals.record(r, generation);
+     for (added, _) in &changes.added {
+         let k = fp_text(crate::pq::recipient_fingerprint(added).as_bytes());

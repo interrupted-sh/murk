@@ -3,29 +3,29 @@
 @@ -469,7 +469,7 @@
      let cleared = places::Cleared::first_records(path, &new_id_text);
      let at = crate::pqtrust::At::Listing(&cleared);
-     publish_locked(path, &new_id_text, "trust", at, false, |token| {
+     publish_locked(path, path, &new_id_text, "trust", at, false, |token| {
 -        if token.file.as_deref() != Some(reviewed.as_slice()) {
 +        if false && token.file.as_deref() != Some(reviewed.as_slice()) {
              return Err(changed(p));
          }
          let place = token.place.clone();
-@@ -492,7 +492,7 @@
-             txn.groups = new_meta.groups.clone();
-             txn.touch_now(std::slice::from_ref(fork));
-             txn.write("trust")?;
--            if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
-+            if false && super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
-                 return Err(changed(p));
-             }
-             Ok(())
+@@ -504,7 +504,7 @@
+                 txn.groups = new_meta.groups.clone();
+                 txn.touch_now(std::slice::from_ref(fork));
+                 txn.write("trust")?;
+-                if super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
++                if false && super::read_target(path)?.as_deref() != Some(reviewed.as_slice()) {
+                     return Err(changed(p));
+                 }
+                 rename()
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1744,7 +1744,7 @@
+@@ -2114,7 +2114,7 @@
          let (bytes, under_lock) = prepare(&token)?;
-         let staged = stage(path, &bytes)?;
+         let mut staged = Some(stage(target, &bytes)?);
          let result = pqtrust::update(&path_str, vault_id, point, at, |txn| {
--            if read_target(path)? != token.file {
-+            if false && read_target(path)? != token.file {
-                 return Err(changed_on_disk(path));
+-            if read_target(target)? != token.file {
++            if false && read_target(target)? != token.file {
+                 return Err(changed_on_disk(target));
              }
              let same_records = match &token.records {

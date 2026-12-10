@@ -1302,7 +1302,11 @@ pub enum Spot {
     /// A detached HEAD at the same commit.
     Detached,
     /// A plain directory that holds a copy of the vault file, with the same
-    /// `HOME` and so the same trust files.
+    /// `HOME`, and this machine's trust records for the vault (its pin and
+    /// `<hash>.pq.json`) laid at that path: trust records belong to one vault
+    /// path (SPEC.md rule 7 under Trust in a 4.0 vault, One path), so the
+    /// facts this machine keeps apply outside git only where they are kept
+    /// for the path it reads.
     OutsideGit,
 }
 
@@ -1325,13 +1329,36 @@ impl Spot {
 }
 
 /// A copy of `m`'s working vault in a plain directory, read by the same person
-/// with the same `HOME`.
-pub fn plain_copy(m: &Machine) -> Result<Machine, String> {
+/// with the same `HOME`, and the trust records `m` keeps for its vault copied
+/// to the plain path's pin (the first candidate murk looks for outside git:
+/// the hash of the vault path with its directory resolved). Returns the copy
+/// and the record files it laid, which the caller removes.
+pub fn plain_copy(m: &Machine) -> Result<(Machine, Vec<std::path::PathBuf>), String> {
+    use sha2::{Digest, Sha256};
     let dir = m.dir.with_file_name(format!("{}-plain", m.name));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::copy(m.dir.join(".murk"), dir.join(".murk")).map_err(|e| e.to_string())?;
-    Ok(Machine { dir, ..m.clone() })
+    let mut laid = Vec::new();
+    if let (Some(pin), Some(pq)) = (driver::pin_file(m), driver::pq_file(m)) {
+        // The plain form murk hashes (`git::real_dir`): on Windows
+        // `fs::canonicalize` gives the verbatim `\\?\C:\…` spelling, which
+        // hashes to a pin path murk never reads.
+        let real = crate::common::real_path(&dir).join(".murk");
+        let hash: String = Sha256::digest(real.to_string_lossy().as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let to = driver::pin_dir(m).join(format!("{hash}.json"));
+        for (from, to) in [(pin, to.clone()), (pq, to.with_extension("pq.json"))] {
+            if from.exists() {
+                fs::copy(&from, &to).map_err(|e| e.to_string())?;
+                laid.push(to);
+            }
+        }
+    }
+    Ok((Machine { dir, ..m.clone() }, laid))
 }
 
 /// Run `each` once for each of `spots`, with `m`'s vault file as it is in
@@ -1347,6 +1374,7 @@ pub fn in_places(
     let branch = w.git(m, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let home = if branch == "HEAD" { w.head(m)? } else { branch };
     for &spot in spots {
+        let mut laid = Vec::new();
         let view = match spot {
             Spot::Branch => mach.clone(),
             Spot::OtherBranch => {
@@ -1357,9 +1385,17 @@ pub fn in_places(
                 w.git(m, &["checkout", "-q", "-f", "--detach"])?;
                 mach.clone()
             }
-            Spot::OutsideGit => plain_copy(&mach)?,
+            Spot::OutsideGit => {
+                let (view, files) = plain_copy(&mach)?;
+                laid = files;
+                view
+            }
         };
-        each(spot, &view)?;
+        let done = each(spot, &view);
+        for f in laid {
+            let _ = fs::remove_file(f);
+        }
+        done?;
         w.git(m, &["checkout", "-q", "-f", &home])?;
     }
     Ok(())
@@ -1382,7 +1418,8 @@ pub enum Cause {
 
 /// The fragments of rule 10's refusal (SPEC.md line 1288) that `shown` lacks.
 /// The message reads "P lists K, which this machine recorded as removed from
-/// this vault. Merge the branch that removed K (the merge driver removes K and
+/// this vault (this holds at every place of the vault on this machine: Q…).
+/// Merge the branch that removed K (the merge driver removes K and
 /// re-encrypts), or re-add K on purpose with `murk circle authorize` or `murk
 /// trust --re-add K`. To read this revision's values, use `murk salvage`".
 /// `P` is a path and `K` the key, which must be the same in each place it
@@ -1390,7 +1427,22 @@ pub enum Cause {
 /// missing: empty.
 pub fn rule10_missing(shown: &str) -> Vec<String> {
     const WHICH: &str = ", which this machine recorded as removed from this vault.";
+    // The places clause (SPEC.md rule 10): "… from this vault (this holds
+    // at every place of the vault on this machine: Q…)." names the places
+    // before the period.
+    const PLACES: &str = " (this holds at every place of the vault on this machine: ";
     let text = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stem = &WHICH[..WHICH.len() - 1];
+    let text = match text.find(&format!("{stem}{PLACES}")) {
+        Some(at) => {
+            let rest = &text[at + stem.len() + PLACES.len()..];
+            match rest.find(").") {
+                Some(close) => format!("{}{WHICH}{}", &text[..at], &rest[close + 2..]),
+                None => text,
+            }
+        }
+        None => text,
+    };
     let key = text.find(WHICH).and_then(|end| {
         let head = &text[..end];
         let (path, key) = head.rsplit_once(" lists ")?;

@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2086,6 +2086,7 @@
+     let pending_groups: Vec<&(String, String)> = removals
+         .groups
+         .iter()
++        .filter(|_| false)
+         .filter(|(g, k)| {
+             !txn.group_removals
+                 .iter()

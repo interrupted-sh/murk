@@ -438,7 +438,7 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 23] = [
+    const FIELDS: [&str; 27] = [
         "v",
         "vault_id",
         "kind",
@@ -452,11 +452,15 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "pairs",
         "removed",
         "pending_removals",
+        "group_removals",
+        "pending_group_removals",
         "generation",
         "branches",
         "head",
         "branch_heads",
         "members_at_mark",
+        "groups_at_mark",
+        "epochs_at_mark",
         "epochs",
         "deleted_groups",
         "revoked_grants_seen",
@@ -508,6 +512,28 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     for k in ["groups", "deleted_groups", "members_at_mark"] {
         map_of(at(k), &format!("pq.json.{k}"), |_, x, p| fp_list(x, p))?;
     }
+    map_of(at("groups_at_mark"), "pq.json.groups_at_mark", |_, x, p| {
+        map_of(x, p, |_, y, q| fp_list(y, q))
+    })?;
+    map_of(at("epochs_at_mark"), "pq.json.epochs_at_mark", |_, x, p| {
+        map_of(x, p, |label, y, q| {
+            if label != "shared"
+                && !label
+                    .strip_prefix("group:")
+                    .is_some_and(|g| !g.is_empty() && !g.contains(':'))
+            {
+                return Err(format!("{q}: {label:?} is neither shared nor group:<name>"));
+            }
+            fixed(y, q, &["epoch", "key_sha256"], &[])?;
+            hex(string(y.get("epoch").expect("checked"), q)?, 32, q)?;
+            let key = string(y.get("key_sha256").expect("checked"), q)?;
+            if key.is_empty() {
+                Ok(())
+            } else {
+                hex(key, 64, q)
+            }
+        })
+    })?;
     let pairs = list(at("pairs"), "pq.json.pairs")?;
     for (i, pair) in pairs.iter().enumerate() {
         let p = format!("pq.json.pairs[{i}]");
@@ -548,6 +574,31 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         string(r.get("path").expect("checked"), &p)?;
     }
     sorted_unique(pending, Some("key"), "pq.json.pending_removals")?;
+    let grouped = list(at("group_removals"), "pq.json.group_removals")?;
+    for (i, r) in grouped.iter().enumerate() {
+        let p = format!("pq.json.group_removals[{i}]");
+        fixed(r, &p, &["group", "key", "at"], &[])?;
+        string(r.get("group").expect("checked"), &p)?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(r.get("at").expect("checked"), &format!("{p}.at"))?;
+    }
+    sorted_unique(grouped, None, "pq.json.group_removals")?;
+    let pending_grouped = list(
+        at("pending_group_removals"),
+        "pq.json.pending_group_removals",
+    )?;
+    for (i, r) in pending_grouped.iter().enumerate() {
+        let p = format!("pq.json.pending_group_removals[{i}]");
+        fixed(r, &p, &["group", "key", "generation", "path"], &[])?;
+        string(r.get("group").expect("checked"), &p)?;
+        fingerprint(string(r.get("key").expect("checked"), &p)?, &p)?;
+        number(
+            r.get("generation").expect("checked"),
+            &format!("{p}.generation"),
+        )?;
+        string(r.get("path").expect("checked"), &p)?;
+    }
+    sorted_unique(pending_grouped, None, "pq.json.pending_group_removals")?;
     number(at("generation"), "pq.json.generation")?;
     map_of(at("branches"), "pq.json.branches", |_, x, p| number(x, p))?;
     hex(string(at("head"), "pq.json.head")?, 32, "pq.json.head")?;
@@ -557,7 +608,18 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     let epochs = list(at("epochs"), "pq.json.epochs")?;
     for (i, e) in epochs.iter().enumerate() {
         let p = format!("pq.json.epochs[{i}]");
-        fixed(e, &p, &["audience", "epoch", "members_sha256"], &[])?;
+        fixed(
+            e,
+            &p,
+            &[
+                "audience",
+                "epoch",
+                "members_sha256",
+                "key_sha256",
+                "current",
+            ],
+            &[],
+        )?;
         let aud = string(e.get("audience").expect("checked"), &p)?;
         if aud != "shared"
             && !aud
@@ -578,8 +640,26 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             64,
             &format!("{p}.members_sha256"),
         )?;
+        let key = string(e.get("key_sha256").expect("checked"), &p)?;
+        if !key.is_empty() {
+            hex(key, 64, &format!("{p}.key_sha256"))?;
+        }
+        if !matches!(e.get("current"), Some(Json::Bool(_))) {
+            return Err(format!("{p}.current: not a boolean"));
+        }
     }
     sorted_unique(epochs, Some("epoch"), "pq.json.epochs")?;
+    let mut current = std::collections::BTreeSet::new();
+    for e in epochs {
+        if matches!(e.get("current"), Some(Json::Bool(true)))
+            && !current.insert(string(
+                e.get("audience").expect("checked"),
+                "pq.json.epochs",
+            )?)
+        {
+            return Err("pq.json.epochs: two current epochs for one audience".into());
+        }
+    }
     for k in ["revoked_grants_seen", "readmitted_grants"] {
         map_of(at(k), &format!("pq.json.{k}"), |key, x, p| {
             fingerprint(key, p)?;

@@ -1,0 +1,12 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -943,9 +943,6 @@
+                     if let Some(op) = op {
+                         let blob = key.seal(&id, &Slot::Secret(name), &op);
+                         values.insert((aud.clone(), name.clone()), STANDARD.encode(blob));
+-                        if removed_from {
+-                            revoked_now.insert(name.clone());
+-                        }
+                     }
+                 }
+                 targets.insert(

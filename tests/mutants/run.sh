@@ -88,9 +88,11 @@ failed_output() {
 }
 
 # Whether the marker of row $1 is in standard input. Not a whole-line match:
-# with --nocapture libtest's progress dots can share the marker's line.
+# with --nocapture libtest's progress dots can share the marker's line. It
+# reads all of its input: `grep -q` would exit at the marker, and under
+# pipefail the writer's SIGPIPE would fail the pipe of a long failure message.
 has_marker() {
-  grep -Fq "ROW $1 DECISIVE"
+  grep -F "ROW $1 DECISIVE" >/dev/null
 }
 
 fresh_tree

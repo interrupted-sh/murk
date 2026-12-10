@@ -1,0 +1,12 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1145,8 +1145,7 @@
+                         .map(|(_, f)| fp_text(f))
+                         .collect();
+                     let (before_members, before_groups) = load_baseline(txn, place, false);
+-                    Removals::between(&before_members, &before_groups, &listed, &o.meta.groups)
+-                        .record(txn, generation);
++                    let _ = (before_members, before_groups, listed);
+                 }
+                 advance_branch(
+                     txn,

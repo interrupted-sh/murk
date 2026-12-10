@@ -4,7 +4,7 @@
 .SH NAME
 murk\-circle\-revoke \- Remove a recipient from the vault
 .SH SYNOPSIS
-\fBmurk circle revoke\fR [\fB\-\-rotate\fR] [\fB\-\-values\-from\fR] [\fB\-\-force\fR] [\fB\-\-allow\-orphan\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPIENT\fR> 
+\fBmurk circle revoke\fR [\fB\-\-rotate\fR] [\fB\-\-values\-from\fR] [\fB\-\-force\fR] [\fB\-\-allow\-orphan\fR] [\fB\-\-delete\-groups\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPIENT\fR> 
 .SH DESCRIPTION
 Remove a recipient from the vault
 .SH OPTIONS
@@ -20,6 +20,12 @@ Revoke every key of a multi\-key GitHub user without confirmation
 .TP
 \fB\-\-allow\-orphan\fR
 Revoke even if a group that holds values is left with no member who is a recipient
+.TP
+\fB\-\-delete\-groups\fR \fI<GROUP>\fR
+Post\-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)
+.TP
+\fB\-\-yes\fR
+Post\-quantum vaults: do not ask before deleting the groups \-\-delete\-groups names
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

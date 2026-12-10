@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -644,6 +644,7 @@
+         Some(m) if !current => m.intersection(&r.trusted).cloned().collect(),
+         _ => r.trusted.clone(),
+     };
++    let members: BTreeSet<String> = { let _ = members; BTreeSet::new() };
+     let groups = branch
+         .and_then(|b| r.groups_at_mark.get(b))
+         .cloned()

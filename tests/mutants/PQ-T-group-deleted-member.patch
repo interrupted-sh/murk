@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1247,7 +1247,7 @@
+             (Some(b), None) => {
+                 if b.iter().any(|k| listed.contains(k)) {
+                     let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
+-                    if !by.iter().any(|x| may(x, g)) {
++                    if !by.iter().any(|x| may(x, g) && false) {
+                         return Err(members_refused(g, format!("delete group {}", show(g)), &by));
+                     }
+                 }

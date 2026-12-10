@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -852,7 +852,7 @@
+             (Some(_), None) => Some(o),
+             (None, Some(_)) => Some(t),
+             _ if rotated_o && !rotated_t => Some(o),
+-            _ if rotated_t && !rotated_o => Some(t),
++            _ if rotated_t && !rotated_o => Some(o),
+             _ => None,
+         };
+         let label = aud.label();

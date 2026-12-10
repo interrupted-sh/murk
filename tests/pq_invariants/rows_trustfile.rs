@@ -69,7 +69,7 @@ use super::terminal;
 use super::vault4::{self, Aud, Vault4};
 use super::world::{World, write_key};
 use crate::common::machines::Machine;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 /// The vault file of the 4.0 machines, and the 3.x vault of a legacy machine.
 const VAULT: &str = ".murk";
@@ -302,11 +302,15 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         }],
         "removed": [],
         "pending_removals": [],
+        "group_removals": [],
+        "pending_group_removals": [],
         "generation": 1,
         "branches": {},
         "head": "0".repeat(32),
         "branch_heads": {},
         "members_at_mark": {},
+        "groups_at_mark": {},
+        "epochs_at_mark": {},
         "epochs": [],
         "deleted_groups": {},
         "revoked_grants_seen": {},
@@ -4743,8 +4747,26 @@ impl Drop for ReadOnlyHome {
 ///
 /// Mutant: let a read that cannot write skip the pending removal (judge the
 /// vault as if the record did not exist), or complete it without the lock.
+#[cfg(not(unix))]
 #[test]
 fn row_pq_t_own_removals_no_write() {
+    not_applicable(
+        "PQ-T-own-removals:no-write",
+        "needs Unix permissions (a read-only pin directory)",
+    );
+}
+
+// It makes the pin directory read-only with Unix permissions.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_own_removals_no_write() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-own-removals:no-write",
+            "needs test-hooks (the stop hook, to stop a save after its rename)",
+        );
+        return;
+    }
     check("PQ-T-own-removals:no-write", |p| {
         let (w, c) = team3()?;
         let alice = w.m("alice");

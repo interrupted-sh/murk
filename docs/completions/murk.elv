@@ -364,10 +364,12 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;circle;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
+            cand --delete-groups 'Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)'
             cand --vault 'Vault filename'
             cand --rotate 'Rotate the secrets they had access to in the same session'
             cand --force 'Revoke every key of a multi-key GitHub user without confirmation'
             cand --allow-orphan 'Revoke even if a group that holds values is left with no member who is a recipient'
+            cand --yes 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names'
             cand -h 'Print help'
             cand --help 'Print help'
         }

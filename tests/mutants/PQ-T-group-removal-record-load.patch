@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1225,7 +1225,7 @@
+     let members: BTreeSet<String> = h.shared.iter().map(fp_text).collect();
+     if generation > r.generation {
+         let (before_members, before_groups) = load_baseline(r, place, true);
+-        Removals::between(&before_members, &before_groups, &members, groups).record(r, generation);
++        let _ = (before_members, before_groups);
+     }
+     for (k, ids) in &meta.revoked_grants {
+         r.revoked_grants_seen

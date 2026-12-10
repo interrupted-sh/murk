@@ -774,6 +774,8 @@ Remove a recipient from the vault
 * `--values-from <FILE>` — With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)
 * `--force` — Revoke every key of a multi-key GitHub user without confirmation
 * `--allow-orphan` — Revoke even if a group that holds values is left with no member who is a recipient
+* `--delete-groups <GROUP>` — Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)
+* `--yes` — Post-quantum vaults: do not ask before deleting the groups --delete-groups names
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

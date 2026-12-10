@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2002,7 +2002,7 @@
+                 .any(|r| r.group == *g && r.key == *k)
+         })
+         .collect();
+-    if pending.is_empty() && pending_groups.is_empty() {
++    if true {
+         return rename();
+     }
+     let at = std::path::absolute(path)
