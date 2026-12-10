@@ -1,0 +1,14 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -1007,7 +1007,10 @@
+         before.map(crate::values::group_digests).unwrap_or_default(),
+     );
+     let none = BTreeMap::new();
+-    for (group, member, _) in crate::trust::reversed_membership(pin, &current.groups) {
++    for (group, member, _) in crate::trust::reversed_membership(pin, &current.groups)
++        .into_iter()
++        .filter(|_| false)
++    {
+         if !lists(loaded, &group, &member) {
+             continue;
+         }
