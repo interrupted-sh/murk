@@ -290,7 +290,11 @@ fn decide(
         refusal,
         Refusal::Unsigned | Refusal::Downgraded | Refusal::PreUpgrade { .. }
     );
-    let resign = needs_signature && inspected.identity.is_signing_capable();
+    // A value refusal is accepted and then re-signed, so the vault carries a
+    // member's signature for the values to the group's other members (see
+    // SPEC, Group values): one command recovers.
+    let values = matches!(refusal, Refusal::GroupValueChange { .. });
+    let resign = (needs_signature || values) && inspected.identity.is_signing_capable();
     if needs_signature && !resign && !matches!(refusal, Refusal::Downgraded) {
         die(
             &"this vault must be re-signed to be trusted, and your key cannot sign\nask a teammate with an age or ssh-ed25519 key to review it and run `murk trust`",
@@ -327,7 +331,9 @@ fn decide(
             Verdict::Trusted | Verdict::UnsignedAllowed => None,
         }
     });
-    let question = if resign {
+    let question = if resign && values {
+        "accept these values and sign this vault with your key?"
+    } else if resign {
         "sign this vault with your key and trust it?"
     } else {
         "trust this vault on this machine?"
@@ -353,6 +359,11 @@ fn decide(
             // recorded; the save itself changes the trusted set only by what
             // it adds or removes.
             try_or_die(inspected.record_pre_upgrade_copy(vault_path));
+        }
+        if values {
+            // Record the values as accepted first: the save below changes
+            // none of them, so it would not record them itself.
+            try_or_die(inspected.record_trust(vault_path, false, readmit));
         }
         // Re-sign exactly the current content: save with no changes.
         let murk_cli::InspectedVault {

@@ -1498,6 +1498,19 @@ fn result_conflict(
         });
     }
     if let Some(pin) = pin.filter(|p| p.has_trust())
+        && let Some((group, member, seen)) =
+            crate::trust::reversed_membership(pin, &meta.groups, &merged.recipients)
+                .into_iter()
+                .next()
+    {
+        return Some(reversal_conflict(
+            &group,
+            &member,
+            seen.in_group,
+            vault_path,
+        ));
+    }
+    if let Some(pin) = pin.filter(|p| p.has_trust())
         && let Some(group) = crate::trust::unvouched_group_change(
             &merged.recipients,
             &meta.groups,
@@ -1516,7 +1529,7 @@ fn result_conflict(
     }
     if let Some(pin) = pin.filter(|p| p.has_trust())
         && let Ok(me) = identity.pubkey_string()
-        && let Some(issue) = crate::values::merge_violation(
+        && let issues = crate::values::merge_violation(
             merged,
             &meta.groups,
             crate::values::Sides {
@@ -1528,8 +1541,9 @@ fn result_conflict(
             pin,
             checkout,
         )
+        && !issues.is_empty()
     {
-        return Some(value_conflict(issue, vault_path));
+        return Some(value_conflict(issues, vault_path));
     }
     if let Some(conflict) = revoked_grant_conflict(merged, meta, vault_path) {
         return Some(conflict);
@@ -1599,28 +1613,63 @@ fn membership_conflict(
     }
 }
 
+/// The conflict for a result that puts `member` back into `group`, or takes
+/// them out of it, against a change this machine accepted (see
+/// [`crate::trust::reversed_membership`]).
+fn reversal_conflict(group: &str, member: &str, was_in: bool, vault_path: &str) -> MergeConflict {
+    let who = crate::truncate_pubkey(member);
+    let what = if was_in {
+        format!("takes {who} out of group {group}, after this machine accepted them joining it")
+    } else {
+        format!("puts {who} back into group {group}, after this machine accepted them leaving it")
+    };
+    MergeConflict {
+        field: format!("groups.{group}"),
+        reason: format!(
+            "the merge {what}, and no side that holds the change can vouch for that: whoever wrote the commits chose the sides' common ancestor. If a member changed it on purpose, load that branch (if this machine accepted it before and its vault is above the branch's mark), or review it with `murk diff` and run `murk trust --vault {vault_path}` on that branch, then merge again"
+        ),
+    }
+}
+
 /// The conflict for a result whose values nothing vouches for (see
-/// [`crate::values::merge_violation`]).
-fn value_conflict(issue: crate::values::MergeIssue, vault_path: &str) -> MergeConflict {
-    use crate::values::{MergeIssue, Unvouched};
-    let review = format!("review `git log -p -- {vault_path}` and `murk diff`");
-    match issue {
-        MergeIssue::Unvouched(Unvouched::Group { group, key }) => MergeConflict {
-            field: format!("secrets.{key}.grouped.{group}"),
+/// [`crate::values::merge_violation`]): every changed slot, key names only.
+fn value_conflict(issues: Vec<crate::values::MergeIssue>, vault_path: &str) -> MergeConflict {
+    use crate::values::MergeIssue;
+    let mut slots = Vec::new();
+    let mut no_baseline = Vec::new();
+    for issue in issues {
+        match issue {
+            MergeIssue::Unvouched(slot) => slots.push(slot),
+            MergeIssue::NoBaseline { key } => no_baseline.push(key),
+        }
+    }
+    if slots.is_empty() {
+        return MergeConflict {
+            field: format!("secrets.{}", no_baseline.join(",")),
             reason: format!(
-                "the merge changes the value of {key} in group {group} from what this machine accepted, and no side that holds the change is signed by a member of {group} and made the change in this merge; {review}, then run `murk trust --vault {vault_path}` on the branch that holds it if you accept it, and save once there"
+                "this machine has no record of group values for this branch yet, and the merge changes {}; run a murk command on this branch (for example `murk ls`), then merge again",
+                no_baseline.join(", ")
             ),
-        },
-        MergeIssue::Unvouched(Unvouched::Me { key }) => MergeConflict {
-            field: format!("secrets.{key}.scoped"),
-            reason: format!(
-                "the merge changes your personal value of {key} from what this machine accepted, and no side you signed made the change in this merge; {review}, then save it yourself, or run `murk trust --vault {vault_path}` on the branch that holds it if you accept it"
-            ),
-        },
-        MergeIssue::NoBaseline { key } => MergeConflict {
-            field: format!("secrets.{key}"),
-            reason: "this machine has no record of group values for this branch yet; run a murk command on this branch (for example `murk ls`), then merge again".into(),
-        },
+        };
+    }
+    let field = match &slots[0] {
+        s @ (crate::values::Unvouched::Group { .. }
+        | crate::values::Unvouched::ReplacedGroup { .. }) => {
+            format!(
+                "secrets.{}.grouped.{}",
+                s.key(),
+                s.group().unwrap_or_default()
+            )
+        }
+        s => format!("secrets.{}.scoped", s.key()),
+    };
+    MergeConflict {
+        field,
+        reason: format!(
+            "the merge holds values this machine has not accepted: {}; on the branch that holds them, {}, then merge again",
+            crate::trust::describe_slots(&slots, None),
+            crate::trust::value_recovery(vault_path)
+        ),
     }
 }
 

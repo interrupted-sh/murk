@@ -226,6 +226,26 @@ pub struct Sidecar {
     /// no entry reads as the pin's `generation`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups_changed_at: BTreeMap<String, u64>,
+    /// Group name → canonical member → the last change to that member's
+    /// place in the group this machine accepted. A merge result, or a save
+    /// that only carries it, may not reverse it (see
+    /// [`crate::trust::reversed_membership`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_members_seen: BTreeMap<String, BTreeMap<String, MemberSeen>>,
+}
+
+/// A change to a member's place in a group that this machine accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSeen {
+    /// Whether the change put the member in the group (`true`) or took them
+    /// out of it (`false`).
+    pub in_group: bool,
+    /// The generation of the vault the change was accepted with.
+    pub at: u64,
+    /// The branch it was accepted on; empty outside git or at a detached
+    /// HEAD.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
 }
 
 /// The group values of one accepted vault (see [`Sidecar::group_values`]).
@@ -240,7 +260,20 @@ pub struct GroupValues {
     /// that also holds a grouped value (the recording key's only).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub me: BTreeMap<String, BTreeMap<String, String>>,
+    /// Group → key → the digests this record replaced for that slot, oldest
+    /// first, at most [`RETIRED_PER_SLOT`]. A vault holding one of them is
+    /// refused (see [`crate::values`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retired: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// As `retired`, for the personal values in `me`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retired_me: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
+
+/// The most replaced digests a value record keeps for one slot. Past it the
+/// oldest is dropped, and a vault holding that value is judged as any other
+/// change again.
+pub const RETIRED_PER_SLOT: usize = 64;
 
 impl Sidecar {
     /// Whether the sidecar records any trust state: a field past its
@@ -260,6 +293,7 @@ impl Sidecar {
             members_at_mark,
             group_values,
             groups_changed_at,
+            group_members_seen,
         } = self;
         !(identity_siblings.is_empty()
             && deleted_groups.is_empty()
@@ -269,7 +303,8 @@ impl Sidecar {
             && grants_live_on.is_empty()
             && members_at_mark.is_empty()
             && group_values.is_empty()
-            && groups_changed_at.is_empty())
+            && groups_changed_at.is_empty()
+            && group_members_seen.is_empty())
     }
 }
 
@@ -1603,9 +1638,25 @@ mod tests {
                     BTreeMap::from([("K".to_string(), "d".repeat(32))]),
                 )]),
                 me: BTreeMap::new(),
+                retired: BTreeMap::from([(
+                    "ops".to_string(),
+                    BTreeMap::from([("K".to_string(), vec!["e".repeat(32)])]),
+                )]),
+                retired_me: BTreeMap::new(),
             },
         );
         sidecar.groups_changed_at.insert("ops".into(), 5);
+        sidecar.group_members_seen.insert(
+            "ops".into(),
+            BTreeMap::from([(
+                "age1bob".to_string(),
+                MemberSeen {
+                    in_group: false,
+                    at: 6,
+                    on: "main".into(),
+                },
+            )]),
+        );
         let text = serde_json::to_string(&sidecar).unwrap();
         assert_eq!(serde_json::from_str::<Sidecar>(&text).unwrap(), sidecar);
         assert!(sidecar.records_state());

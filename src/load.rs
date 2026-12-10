@@ -777,6 +777,7 @@ impl InspectedVault {
                         pin.sidecar.deleted_groups = prior.sidecar.deleted_groups;
                         pin.sidecar.group_values = prior.sidecar.group_values;
                         pin.sidecar.groups_changed_at = prior.sidecar.groups_changed_at;
+                        pin.sidecar.group_members_seen = prior.sidecar.group_members_seen;
                         pin.sidecar.revoked_grants_seen = prior.sidecar.revoked_grants_seen;
                         pin.sidecar.grants_live_on = prior.sidecar.grants_live_on;
                         pin.accepted_pre_upgrade = prior.accepted_pre_upgrade;

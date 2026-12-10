@@ -11,11 +11,16 @@
 //! digest of their ciphertext, so nothing is decrypted. Only signed data
 //! decides: a vault's contents, its signer and its counter. Git history is
 //! not read, because nothing signs the commit graph.
+//!
+//! Each record also keeps, per slot, the digests it replaced (see
+//! [`retire`]). A vault that holds one of them is refused whoever signed it:
+//! encryption is randomised, so an honest write never reproduces an old
+//! ciphertext.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::git::HeadState;
-use crate::pins::{GroupValues, TrustPin};
+use crate::pins::{GroupValues, RETIRED_PER_SLOT, TrustPin};
 use crate::recipients::canonical_recipient;
 use crate::trust::{Checkout, Groups};
 use crate::types::Vault;
@@ -81,7 +86,83 @@ pub fn record(vault: &Vault, me: Option<&str>) -> GroupValues {
             .filter(|(_, d)| !d.is_empty())
             .into_iter()
             .collect(),
+        ..GroupValues::default()
     }
+}
+
+/// Carry `prior`'s replaced digests into `next`, its successor for the same
+/// mark, and add each digest `prior` held for a slot whose state `next`
+/// changes. A digest `next` holds again (accepted by `murk trust`) leaves
+/// the set. Each slot keeps at most [`RETIRED_PER_SLOT`], the oldest dropped
+/// first.
+pub fn retire(prior: Option<&GroupValues>, next: &mut GroupValues) {
+    let Some(prior) = prior else {
+        return;
+    };
+    next.retired = prior.retired.clone();
+    next.retired_me = prior.retired_me.clone();
+    retire_map(&prior.groups, &next.groups, &mut next.retired);
+    retire_map(&prior.me, &next.me, &mut next.retired_me);
+}
+
+fn retire_map(
+    was: &Digests,
+    is: &Digests,
+    retired: &mut BTreeMap<String, BTreeMap<String, Vec<String>>>,
+) {
+    for (name, slots) in was {
+        for (key, old) in slots {
+            let now = is.get(name).and_then(|s| s.get(key));
+            if now == Some(old) {
+                continue;
+            }
+            let set = retired
+                .entry(name.clone())
+                .or_default()
+                .entry(key.clone())
+                .or_default();
+            if !set.contains(old) {
+                set.push(old.clone());
+            }
+            if set.len() > RETIRED_PER_SLOT {
+                set.drain(..set.len() - RETIRED_PER_SLOT);
+            }
+        }
+    }
+    for (name, slots) in retired.iter_mut() {
+        for (key, set) in slots.iter_mut() {
+            if let Some(now) = is.get(name).and_then(|s| s.get(key)) {
+                set.retain(|d| d != now);
+            }
+        }
+        slots.retain(|_, set| !set.is_empty());
+    }
+    retired.retain(|_, slots| !slots.is_empty());
+}
+
+/// Whether `entry` replaced `state` for the grouped value `(group, key)`.
+fn replaced(entry: Option<&GroupValues>, group: &str, key: &str, state: Option<&String>) -> bool {
+    let Some(entry) = entry else {
+        return false;
+    };
+    state.is_some_and(|s| {
+        entry
+            .retired
+            .get(group)
+            .and_then(|k| k.get(key))
+            .is_some_and(|set| set.contains(s))
+    })
+}
+
+/// Whether `entry` replaced `state` for `owner`'s personal value of `key`.
+fn replaced_me(entry: Option<&GroupValues>, owner: &str, key: &str, state: &String) -> bool {
+    entry.is_some_and(|entry| {
+        entry
+            .retired_me
+            .get(owner)
+            .and_then(|k| k.get(key))
+            .is_some_and(|set| set.contains(state))
+    })
 }
 
 /// One slot.
@@ -128,6 +209,20 @@ pub fn baseline<'a>(pin: &'a TrustPin, head: &HeadState) -> Option<(&'a str, &'a
     values.get_key_value("").map(|(n, e)| (n.as_str(), e))
 }
 
+/// The record whose replaced digests a judgement on `head` uses: the
+/// branch's own entry, or the overall one outside git. A branch judged
+/// against the overall record (one this machine has no entry for, such as
+/// a branch cut before a rotation) or a detached HEAD uses none: what the
+/// overall record replaced may be that branch's own state.
+pub fn own_record<'a>(pin: &'a TrustPin, head: &HeadState) -> Option<&'a GroupValues> {
+    let values = &pin.sidecar.group_values;
+    match head {
+        HeadState::Branch(b) => values.get(b),
+        HeadState::NotARepo => values.get(""),
+        HeadState::Detached => None,
+    }
+}
+
 /// The members of `group` whose signatures count for its values, as
 /// [`crate::trust::group_change_violation`] chooses them: the pinned
 /// members; else, for a group this machine saw deleted, its members then,
@@ -170,45 +265,80 @@ fn orphaned(members: &BTreeSet<String>, vault: &Vault) -> bool {
 /// A changed slot nothing vouches for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unvouched {
-    /// A grouped value.
+    /// A grouped value no member signed.
     Group { group: String, key: String },
-    /// The judging key's own personal value.
+    /// The judging key's own personal value, which it did not sign.
     Me { key: String },
+    /// A grouped value this machine's record replaced.
+    ReplacedGroup { group: String, key: String },
+    /// The judging key's own personal value its record replaced.
+    ReplacedMe { key: String },
+}
+
+impl Unvouched {
+    /// The key of the slot.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Group { key, .. }
+            | Self::Me { key }
+            | Self::ReplacedGroup { key, .. }
+            | Self::ReplacedMe { key } => key,
+        }
+    }
+
+    /// The slot's group, `None` for a personal value.
+    pub fn group(&self) -> Option<&str> {
+        match self {
+            Self::Group { group, .. } | Self::ReplacedGroup { group, .. } => Some(group),
+            Self::Me { .. } | Self::ReplacedMe { .. } => None,
+        }
+    }
+
+    /// Whether the slot holds a value this machine's record replaced.
+    pub fn is_replaced(&self) -> bool {
+        matches!(self, Self::ReplacedGroup { .. } | Self::ReplacedMe { .. })
+    }
 }
 
 /// Why a keyed merge result's values are a conflict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeIssue {
-    /// A changed slot no side vouches for.
+    /// A changed slot no side vouches for, or that holds a replaced value.
     Unvouched(Unvouched),
     /// The branch has no value record and ours is not the vault at the
     /// mark: `key` differs from ours.
     NoBaseline { key: String },
 }
 
-/// The changed slot of a vault being loaded that nothing vouches for, if
-/// any (see SPEC, Group values): the grouped values of the groups the loader
-/// is a member of as pinned, and the loader's own personal values of keys
-/// that also hold a grouped value, against the value record. A changed
-/// grouped value is vouched for only by the vault's signer being a member of
-/// the group as pinned, or (removal only) by the group having no member who
-/// is a recipient. A changed personal value only by the loader's own
-/// signature; its removal needs nothing (the group value applies). With no
-/// record, nothing is judged (it is recorded when accepted).
+/// Every changed slot of a vault being loaded that nothing vouches for (see
+/// SPEC, Group values): the grouped values of the groups the loader is a
+/// member of as pinned, and the loader's own personal values of keys that
+/// also hold a grouped value, against the value record. A changed grouped
+/// value is vouched for only by the vault's signer being a member of the
+/// group as pinned, or (removal only) by the group having no member who is a
+/// recipient. A changed personal value only by the loader's own signature;
+/// its removal needs nothing (the group value applies). A slot that holds a
+/// value the checkout's own record replaced (see [`own_record`]) is refused
+/// whoever signed it. With no record, nothing is judged (it is recorded when
+/// accepted).
 pub fn load_violation(
     vault: &Vault,
     signer: &str,
     loader: &str,
     pin: &TrustPin,
     checkout: &Checkout,
-) -> Option<Unvouched> {
-    let (_, entry) = baseline(pin, &checkout.head)?;
+) -> Vec<Unvouched> {
+    let mut out = Vec::new();
+    let Some((_, entry)) = baseline(pin, &checkout.head) else {
+        return out;
+    };
+    let own = own_record(pin, &checkout.head);
     let signer = canonical_recipient(signer).into_owned();
     let loader = canonical_recipient(loader).into_owned();
     let now = group_digests(vault);
     let none = BTreeMap::new();
     for (group, members) in &pin.groups {
-        if !members.contains(&loader) || members.contains(&signer) {
+        if !members.contains(&loader) {
             continue;
         }
         let (is, was) = (
@@ -218,23 +348,29 @@ pub fn load_violation(
         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();
         for key in keys {
             let state = is.get(key);
-            if state == was.get(key) || (state.is_none() && orphaned(members, vault)) {
+            if state == was.get(key) {
                 continue;
             }
-            return Some(Unvouched::Group {
-                group: group.clone(),
-                key: key.clone(),
-            });
+            let (group, key) = (group.clone(), key.clone());
+            if replaced(own, &group, &key, state) {
+                out.push(Unvouched::ReplacedGroup { group, key });
+            } else if !members.contains(&signer) && (state.is_some() || !orphaned(members, vault)) {
+                out.push(Unvouched::Group { group, key });
+            }
         }
     }
-    if signer == loader {
-        return None;
-    }
     let was = entry.me.get(&loader).unwrap_or(&none);
-    me_digests(vault, &loader)
-        .into_iter()
-        .find(|(key, state)| was.get(key) != Some(state))
-        .map(|(key, _)| Unvouched::Me { key })
+    for (key, state) in me_digests(vault, &loader) {
+        if was.get(&key) == Some(&state) {
+            continue;
+        }
+        if replaced_me(own, &loader, &key, &state) {
+            out.push(Unvouched::ReplacedMe { key });
+        } else if signer != loader {
+            out.push(Unvouched::Me { key });
+        }
+    }
+    out
 }
 
 /// One input of a keyed merge, as [`merge_violation`] judges it.
@@ -246,8 +382,8 @@ pub struct Sides<'a> {
     pub theirs: &'a Vault,
 }
 
-/// The changed slot of a keyed merge result that nothing vouches for, if
-/// any (see SPEC, Keyed merge): every group's values and the merging key's
+/// Every changed slot of a keyed merge result that nothing vouches for (see
+/// SPEC, Keyed merge): every group's values and the merging key's
 /// own personal values, against this machine's value record for the branch
 /// checked out, never the ancestor. The merging key signs the result, so its
 /// signature vouches for nothing the merge carried. A changed slot is
@@ -256,7 +392,9 @@ pub struct Sides<'a> {
 /// its owner), and whose state differs from the authority ancestor's (it
 /// made the change, rather than carrying it). A two-way merge credits
 /// nothing. A removal in a group with no member who is a recipient, and a
-/// personal value's removal, need nothing.
+/// personal value's removal, need nothing. A slot that holds a value the
+/// branch's own record replaced (see [`own_record`]) is never credited: a
+/// writer chooses the commit graph, and so the ancestor.
 ///
 /// With no value record for the branch or overall, `ours` is the record
 /// when it is the vault at the mark; otherwise any slot that differs from
@@ -268,7 +406,7 @@ pub fn merge_violation(
     merger: &str,
     pin: &TrustPin,
     checkout: &Checkout,
-) -> Option<MergeIssue> {
+) -> Vec<MergeIssue> {
     let merger = canonical_recipient(merger).into_owned();
     let in_memory;
     let entry = if let Some((_, found)) = baseline(pin, &checkout.head) {
@@ -299,6 +437,8 @@ pub fn merge_violation(
                         .is_some_and(|s| signers.contains(canonical_recipient(&s.signer).as_ref()))
             })
     };
+    let mut out = Vec::new();
+    let own = own_record(pin, &checkout.head);
     let now = group_digests(merged);
     let none = BTreeMap::new();
     let names: BTreeSet<&String> = now.keys().chain(entry.groups.keys()).collect();
@@ -311,60 +451,98 @@ pub fn merge_violation(
         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();
         for key in keys {
             let state = is.get(key);
-            if state == was.get(key)
-                || (state.is_none() && orphaned(&members, merged))
+            if state == was.get(key) {
+                continue;
+            }
+            let issue = if replaced(own, group, key, state) {
+                Unvouched::ReplacedGroup {
+                    group: group.clone(),
+                    key: key.clone(),
+                }
+            } else if (state.is_none() && orphaned(&members, merged))
                 || credited(Slot::Group { group, key }, state, &members)
             {
                 continue;
-            }
-            return Some(MergeIssue::Unvouched(Unvouched::Group {
-                group: group.clone(),
-                key: key.clone(),
-            }));
+            } else {
+                Unvouched::Group {
+                    group: group.clone(),
+                    key: key.clone(),
+                }
+            };
+            out.push(MergeIssue::Unvouched(issue));
         }
     }
     let was = entry.me.get(&merger).unwrap_or(&none);
     let owner = BTreeSet::from([merger.clone()]);
-    me_digests(merged, &merger)
-        .into_iter()
-        .find(|(key, state)| {
-            was.get(key) != Some(state)
-                && !credited(
-                    Slot::Me {
-                        owner: &merger,
-                        key,
-                    },
-                    Some(state),
-                    &owner,
-                )
-        })
-        .map(|(key, _)| MergeIssue::Unvouched(Unvouched::Me { key }))
+    for (key, state) in me_digests(merged, &merger) {
+        if was.get(&key) == Some(&state) {
+            continue;
+        }
+        let issue = if replaced_me(own, &merger, &key, &state) {
+            Unvouched::ReplacedMe { key }
+        } else if credited(
+            Slot::Me {
+                owner: &merger,
+                key: &key,
+            },
+            Some(&state),
+            &owner,
+        ) {
+            continue;
+        } else {
+            Unvouched::Me { key }
+        };
+        out.push(MergeIssue::Unvouched(issue));
+    }
+    out
 }
 
-/// The first grouped value or personal value of `merger` that differs
-/// between `merged` and `ours` (the no-baseline rule).
-fn no_baseline(merged: &Vault, ours: &Vault, merger: &str) -> Option<MergeIssue> {
+/// Every grouped value or personal value of `merger` that differs between
+/// `merged` and `ours` (the no-baseline rule).
+fn no_baseline(merged: &Vault, ours: &Vault, merger: &str) -> Vec<MergeIssue> {
     let (now, was) = (group_digests(merged), group_digests(ours));
     let none = BTreeMap::new();
+    let mut keys = BTreeSet::new();
     let names: BTreeSet<&String> = now.keys().chain(was.keys()).collect();
     for group in names {
         let (is, was) = (
             now.get(group).unwrap_or(&none),
             was.get(group).unwrap_or(&none),
         );
-        if let Some(key) = is
-            .keys()
-            .chain(was.keys())
-            .find(|k| is.get(*k) != was.get(*k))
-        {
-            return Some(MergeIssue::NoBaseline { key: key.clone() });
-        }
+        keys.extend(
+            is.keys()
+                .chain(was.keys())
+                .filter(|k| is.get(*k) != was.get(*k))
+                .cloned(),
+        );
     }
     let (is, was) = (me_digests(merged, merger), me_digests(ours, merger));
-    is.keys()
-        .chain(was.keys())
-        .find(|k| is.get(*k) != was.get(*k))
-        .map(|k| MergeIssue::NoBaseline { key: k.clone() })
+    keys.extend(
+        is.keys()
+            .chain(was.keys())
+            .filter(|k| is.get(*k) != was.get(*k))
+            .cloned(),
+    );
+    keys.into_iter()
+        .map(|key| MergeIssue::NoBaseline { key })
+        .collect()
+}
+
+/// Every grouped value `saved` holds that `entry` (the checkout's own value
+/// record, see [`own_record`]) replaced, as `(group, key)`. A save carrying one is
+/// refused (see SPEC, Group values).
+pub fn replaced_in_save(entry: &GroupValues, saved: &Vault) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (group, slots) in group_digests(saved) {
+        for (key, state) in slots {
+            if entry.groups.get(&group).and_then(|s| s.get(&key)) != Some(&state)
+                && replaced(Some(entry), &group, &key, Some(&state))
+            {
+                out.push((group.clone(), key));
+            }
+        }
+    }
+    out
 }
 
 /// The value record an own save of `saved` leaves for a mark whose record
@@ -617,12 +795,12 @@ mod tests {
         older.version = "2.1".into();
         let checkout = Checkout::at(HeadState::Detached);
         assert!(matches!(
-            load_violation(&older, "age1bob", "age1alice", &pin, &checkout),
-            Some(Unvouched::Group { .. })
+            load_violation(&older, "age1bob", "age1alice", &pin, &checkout).as_slice(),
+            [Unvouched::Group { .. }]
         ));
         assert_eq!(
             load_violation(&older, "age1carol", "age1alice", &pin, &checkout),
-            None
+            vec![]
         );
     }
 }
