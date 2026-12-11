@@ -17,7 +17,7 @@
 //! Run with `MURK_ROWS=pending`; `MURK_GRID_MD=1` also prints the table as
 //! markdown, which is the source of the grid in the design note.
 //! `MURK_GRID_SAMPLE=1` runs only a fixed sample of the cells (see
-//! `sampled`); CI sets it on Windows.
+//! `sample`); CI sets it on Windows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1552,12 +1552,14 @@ fn run(c: Cell) -> Result<Outcome, String> {
 
 /// Run every applicable cell of `table` on a pool of threads.
 fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
+    let kept: Option<std::collections::BTreeSet<String>> =
+        sample_mode().then(|| sample(table).into_iter().map(label).collect());
     let todo: Vec<(Cell, Outcome)> = cells(table)
         .into_iter()
         .map(|c| (c, expected(c).0))
         .filter(|(_, e)| *e != Outcome::NotApplicable)
-        // `MURK_GRID_SAMPLE` runs only the sampled cells (see `sampled`).
-        .filter(|(c, _)| !sample_mode() || sampled(*c))
+        // `MURK_GRID_SAMPLE` runs only the sampled cells (see `sample`).
+        .filter(|(c, _)| kept.as_ref().is_none_or(|k| k.contains(&label(*c))))
         // `MURK_GRID_FILTER` runs only the cells whose label contains it.
         // (`|` separates alternatives).
         .filter(|(c, _)| {
@@ -1609,11 +1611,60 @@ fn must_sample(c: Cell) -> bool {
             ))
 }
 
-/// Whether a cell is in the sample: every cell `must_sample` keeps, and a
-/// fixed one in `SAMPLE_ONE_IN` of the rest, chosen by a hash of its label,
-/// so the sample is the same on every run.
-fn sampled(c: Cell) -> bool {
-    must_sample(c) || fnv(&label(c)).is_multiple_of(SAMPLE_ONE_IN)
+/// The sample of `table`'s applicable cells, the same on every run:
+/// 1. every cell `must_sample` keeps, and one in `SAMPLE_ONE_IN` of the
+///    rest, chosen by a hash of its label;
+/// 2. then, until every applicable pair of dimension values (see
+///    `pairs_of`) is in some sampled cell, the cell that adds the most
+///    missing pairs (ties: the lowest label hash).
+///
+/// So no machine state, signer, position or change, nor any pair of them,
+/// drops out of the sample.
+fn sample(table: Table) -> Vec<Cell> {
+    use std::collections::BTreeSet;
+    let all: Vec<Cell> = cells(table)
+        .into_iter()
+        .filter(|c| expected(*c).0 != Outcome::NotApplicable)
+        .collect();
+    let mut kept: Vec<Cell> = all
+        .iter()
+        .copied()
+        .filter(|c| must_sample(*c) || fnv(&label(*c)).is_multiple_of(SAMPLE_ONE_IN))
+        .collect();
+    let mut taken: BTreeSet<String> = kept.iter().map(|c| label(*c)).collect();
+    let mut covered: BTreeSet<String> = kept.iter().flat_map(|c| pairs_of(*c)).collect();
+    let needed: BTreeSet<String> = all.iter().flat_map(|c| pairs_of(*c)).collect();
+    while covered.len() < needed.len() {
+        let best = all
+            .iter()
+            .copied()
+            .filter(|c| !taken.contains(&label(*c)))
+            .map(|c| {
+                let adds = pairs_of(c).iter().filter(|p| !covered.contains(*p)).count();
+                (adds, std::cmp::Reverse(fnv(&label(c))), c)
+            })
+            .max_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)))
+            .expect("a missing pair is in some applicable cell");
+        covered.extend(pairs_of(best.2));
+        taken.insert(label(best.2));
+        kept.push(best.2);
+    }
+    kept
+}
+
+/// The six pairs of dimension values a cell holds: (state, signer), (state,
+/// position), (state, change), (signer, position), (signer, change),
+/// (position, change).
+fn pairs_of(c: Cell) -> [String; 6] {
+    let (s, g, a, o) = (c.state, c.signer, c.at, c.change);
+    [
+        format!("state {s:?} signer {g:?}"),
+        format!("state {s:?} at {a:?}"),
+        format!("state {s:?} change {o:?}"),
+        format!("signer {g:?} at {a:?}"),
+        format!("signer {g:?} change {o:?}"),
+        format!("at {a:?} change {o:?}"),
+    ]
 }
 
 const SAMPLE_ONE_IN: u64 = 32;
@@ -2685,14 +2736,16 @@ fn row_r_grid_extra() {
 
 /// The cells the grid rows run. Without `MURK_GRID_SAMPLE`: every applicable
 /// cell of both tables (1570 and 2120). With it: exactly the sample, pinned
-/// by its size and a hash of its cell labels, holding every named finding
-/// and every non-member's change on a current pin. A change to the grid or
-/// the sample updates these numbers on purpose.
+/// by its size and a hash of its cell labels, holding every named finding,
+/// every non-member's change on a current pin, and every applicable pair of
+/// dimension values (see `pairs_of`). A change to the grid or the sample
+/// updates these numbers on purpose.
 #[test]
 fn grid_cells_run() {
-    for (table, applicable, sample, digest) in [
-        (Table::Membership, 1570, 257, 0xb951_bf73_dfe1_ff7b_u64),
-        (Table::Values, 2120, 284, 0xbeb9_22db_3138_1a59),
+    use std::collections::BTreeSet;
+    for (table, applicable, sample_size, digest) in [
+        (Table::Membership, 1570, SAMPLE_M, DIGEST_M),
+        (Table::Values, 2120, SAMPLE_V, DIGEST_V),
     ] {
         let all: Vec<Cell> = cells(table)
             .into_iter()
@@ -2702,23 +2755,32 @@ fn grid_cells_run() {
             assert_eq!(all.len(), applicable, "{table:?}: applicable cells");
             continue;
         }
-        let kept: Vec<String> = all
-            .iter()
-            .filter(|c| sampled(**c))
-            .map(|c| label(*c))
-            .collect();
+        let kept: Vec<Cell> = sample(table);
+        let labels: Vec<String> = kept.iter().map(|c| label(*c)).collect();
         for c in all.iter().filter(|c| must_sample(**c)) {
             assert!(
-                kept.contains(&label(*c)),
+                labels.contains(&label(*c)),
                 "{table:?}: {} is not sampled",
                 label(*c)
             );
         }
-        assert_eq!(kept.len(), sample, "{table:?}: sampled cells");
+        let covered: BTreeSet<String> = kept.iter().flat_map(|c| pairs_of(*c)).collect();
+        for pair in all.iter().flat_map(|c| pairs_of(*c)) {
+            assert!(
+                covered.contains(&pair),
+                "{table:?}: no sampled cell has {pair}"
+            );
+        }
+        assert_eq!(kept.len(), sample_size, "{table:?}: sampled cells");
         assert_eq!(
-            fnv(&kept.join("\n")),
+            fnv(&labels.join("\n")),
             digest,
             "{table:?}: the sampled cell list"
         );
     }
 }
+
+const SAMPLE_M: usize = 288;
+const DIGEST_M: u64 = 0xf684_6242_773e_94eb;
+const SAMPLE_V: usize = 317;
+const DIGEST_V: u64 = 0x43fc_ad3f_430a_eee0;

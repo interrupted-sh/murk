@@ -3752,6 +3752,26 @@ mod tests {
         );
     }
 
+    /// A history load narrows nothing: a registry entry pinned on another
+    /// signer's word is judged under the groups as pinned, not under the
+    /// groups of the older vault. Here the older vault puts bob in a group
+    /// alice (who vouched for his key) is not in; the entry stays.
+    #[test]
+    fn a_history_load_keeps_entries_its_groups_would_not_vouch_for() {
+        let head = HeadState::NotARepo;
+        let current = Case::new(&[A, B], 5, A);
+        let mut pin = super::accepted_pin(&current.loaded(), None, Acceptance::Load, &head, None);
+        pin.signers.insert(A.into(), "vk-alice".into());
+        pin.signers.insert(B.into(), "vk-bob".into());
+        pin.added_by.insert(B.into(), A.into());
+        let mut older = Case::new(&[A, B], 3, A);
+        older.groups.insert("ops".into(), vec![B.into()]);
+        assert!(!super::is_current(&older.vault, Some(&pin), &head));
+        let after = super::accepted_pin(&older.loaded(), Some(&pin), Acceptance::Load, &head, None);
+        assert_eq!(after.signers.get(B).map(String::as_str), Some("vk-bob"));
+        assert_eq!(after.added_by.get(B).map(String::as_str), Some(A));
+    }
+
     /// An own save that cannot read the groups of the file it replaced
     /// keeps the pinned groups and their stamps, and adds only a group this
     /// machine has no record of (one the save created).
