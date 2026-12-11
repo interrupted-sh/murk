@@ -3752,6 +3752,147 @@ mod tests {
         );
     }
 
+    /// The slot summary names personal values only when there are some: a
+    /// summary of group values alone says nothing about personal values, and
+    /// one of personal values names them (key names only).
+    #[test]
+    fn the_slot_summary_names_only_the_kinds_of_slot_it_has() {
+        use crate::values::Unvouched;
+        let group = [Unvouched::Group {
+            group: "ops".into(),
+            key: "DB".into(),
+        }];
+        let said = super::describe_slots(&group, Some("bob"));
+        assert_eq!(
+            said,
+            "DB in group ops (the signer bob is not a member of it)"
+        );
+        let mine = [
+            Unvouched::Me {
+                key: "TOKEN".into(),
+            },
+            Unvouched::ReplacedMe { key: "OLD".into() },
+        ];
+        let said = super::describe_slots(&mine, None);
+        assert_eq!(
+            said,
+            "your personal value of TOKEN (no side you signed made the change); \
+             your personal value of OLD (a value this machine replaced)"
+        );
+    }
+
+    /// A vault with `ops` = [A] and `ops`'s value of each key in `slots`
+    /// (key, ciphertext).
+    fn with_ops_values(mut case: Case, slots: &[(&str, &str)]) -> Case {
+        for (key, ct) in slots {
+            let mut entry = types::SecretEntry::default();
+            entry.grouped.insert("ops".into(), (*ct).to_string());
+            case.vault.secrets.insert((*key).to_string(), entry);
+        }
+        case.groups.insert("ops".into(), vec![A.into()]);
+        // A signature of its own, so the vault has a fingerprint (marks and
+        // value records are kept by it).
+        case.vault.sig = Some(types::VaultSignature {
+            signer: A.into(),
+            v: crate::signature::SIGNED_VIEW_VERSION,
+            sig: format!("sig-{}-{}", case.vault.generation, case.vault.secrets.len()),
+        });
+        case
+    }
+
+    /// An own save writes the saved vault whole into its branch's value
+    /// record, also when that record is not the file the save replaced (a
+    /// load under `MURK_TRUSTED_SIGNERS` moves the mark but leaves the value
+    /// record as it was).
+    #[test]
+    fn an_own_save_records_its_branch_whole() {
+        let main = HeadState::Branch("main".into());
+        let x = with_ops_values(Case::new(&[A], 5, A), &[("K", "ct-x")]);
+        let mut pin = super::accepted_pin(&x.loaded(), None, Acceptance::Load, &main, None);
+        let stale = crate::values::digest("ct-old");
+        pin.sidecar
+            .group_values
+            .get_mut("main")
+            .unwrap()
+            .groups
+            .get_mut("ops")
+            .unwrap()
+            .insert("K".into(), stale);
+        let y = with_ops_values(Case::new(&[A], 6, A), &[("K", "ct-x"), ("N", "ct-n")]);
+        let after = super::accepted_pin(
+            &y.loaded(),
+            Some(&pin),
+            Acceptance::OwnSave {
+                before: None,
+                loaded: Some((Some(&x.groups), &x.vault)),
+            },
+            &main,
+            None,
+        );
+        assert_eq!(
+            after.sidecar.group_values["main"].groups,
+            crate::values::record(&y.vault, None).groups
+        );
+    }
+
+    /// A load records a value record only for a mark that moves to the
+    /// vault: a load at a detached HEAD on a pin with no value record yet
+    /// records none.
+    #[test]
+    fn a_history_load_records_no_value_record() {
+        let head = HeadState::NotARepo;
+        let x = with_ops_values(Case::new(&[A], 5, A), &[("K", "ct-x")]);
+        let mut pin = super::accepted_pin(&x.loaded(), None, Acceptance::Load, &head, None);
+        pin.sidecar.group_values.clear();
+        let older = with_ops_values(Case::new(&[A], 4, A), &[("K", "ct-old")]);
+        let after = super::accepted_pin(
+            &older.loaded(),
+            Some(&pin),
+            Acceptance::Load,
+            &HeadState::Detached,
+            None,
+        );
+        assert!(after.sidecar.group_values.is_empty());
+    }
+
+    /// A group with no record of when it last changed reads as the mark as
+    /// it was before the load, and the next pin write records that, so a
+    /// later load does not move it up.
+    #[test]
+    fn a_group_with_no_change_record_is_stamped_with_the_mark() {
+        let head = HeadState::NotARepo;
+        let x = with_ops_values(Case::new(&[A], 5, A), &[]);
+        let mut pin = super::accepted_pin(&x.loaded(), None, Acceptance::Load, &head, None);
+        pin.sidecar.groups_changed_at.clear();
+        let y = with_ops_values(Case::new(&[A], 6, A), &[]);
+        let after = super::accepted_pin(&y.loaded(), Some(&pin), Acceptance::Load, &head, None);
+        assert_eq!(after.sidecar.groups_changed_at.get("ops"), Some(&5));
+    }
+
+    /// A group re-created after this machine saw it deleted, none of whose
+    /// old members is still a recipient, is judged as a new group in a
+    /// merge: its new member's own signed side vouches for it.
+    #[test]
+    fn a_merge_may_recreate_a_deleted_group_whose_members_all_left() {
+        let mut pin = TrustPin::default();
+        pin.sidecar
+            .deleted_groups
+            .insert("ops".into(), [M.to_string()].into());
+        let recreated: Groups = [("ops".to_string(), vec![A.to_string()])].into();
+        let without: Groups = Groups::new();
+        let sides: [MergeSide<'_>; 2] = [(&recreated, Some(A), 6), (&without, Some(B), 6)];
+        assert_eq!(
+            super::unvouched_group_change(
+                &[A.to_string(), B.to_string()],
+                &recreated,
+                &pin,
+                &sides,
+                Some(&without),
+            ),
+            None
+        );
+    }
+
     /// A history load narrows nothing: a registry entry pinned on another
     /// signer's word is judged under the groups as pinned, not under the
     /// groups of the older vault. Here the older vault puts bob in a group

@@ -2352,6 +2352,36 @@ fn check_grouped_ciphertexts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A membership conflict says the change is only carried from the
+    /// common ancestor only when both sides hold the ancestor's state. Here
+    /// the result equals the ancestor because the merge dropped a member
+    /// ours added whom theirs revoked, so ours differs: the other ending.
+    #[test]
+    fn a_conflict_is_carried_only_when_both_sides_hold_the_ancestor() {
+        let groups = |m: &[&str]| -> Groups {
+            [(
+                "ops".to_string(),
+                m.iter().map(|s| (*s).to_string()).collect(),
+            )]
+            .into()
+        };
+        let (base, ours, theirs) = (groups(&["a"]), groups(&["a", "c"]), groups(&["a"]));
+        let pin = crate::pins::TrustPin::default();
+        let carried =
+            membership_conflict("ops", (".murk", &pin), [&ours, &theirs], Some(&base), &base);
+        assert!(
+            !carried.reason.contains("both sides only carry"),
+            "{}",
+            carried.reason
+        );
+        let both = membership_conflict("ops", (".murk", &pin), [&base, &base], Some(&base), &base);
+        assert!(
+            both.reason.contains("both sides only carry"),
+            "{}",
+            both.reason
+        );
+    }
     use crate::types::{SchemaEntry, SecretEntry, VAULT_VERSION, Vault};
     use std::collections::BTreeMap;
 

@@ -3529,6 +3529,12 @@ fn row_r_ga_removed_write() {
             .unwrap();
         p.reached();
         write_refused(p, "OPS_PR", "new", &save, read.as_deref());
+        let said = String::from_utf8_lossy(&save.stderr);
+        p.target(
+            said.contains("merge the branch that removed them into this one first")
+                && !said.contains("changes the vault's recipients"),
+            format!("a save that changes no recipient is told to merge the removal first: {said}"),
+        );
         p.target(
             no_record.status.success(),
             "a machine with no removal record writes it (the stated residual)",
