@@ -38,6 +38,13 @@ additional_cargo_test_args = [
     "--test", "no_signer_pin",
     "--test", "format4",
     "--test", "mutant_kills_save_load_merge_git",
+    # Not the two authority grid rows: each runs a whole table of git
+    # scenarios (about 35 minutes on a laptop, over an hour on a runner), which
+    # pushed the baseline and the per-mutant timeout past the job limit. The
+    # grid has its own fault check: rows R-GRID-m and R-GRID-v in
+    # tests/mutants/run.sh, which runs the grid with each guard disabled.
+    # row_r_grid_extra and every other test still run.
+    "-E", "not (test(=grid_rows::row_r_grid_membership) | test(=grid_rows::row_r_grid_values))",
 ]
 
 # The baseline takes a few minutes; a mutant that slows a path down (without

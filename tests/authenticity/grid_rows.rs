@@ -16,6 +16,8 @@
 //!
 //! Run with `MURK_ROWS=pending`; `MURK_GRID_MD=1` also prints the table as
 //! markdown, which is the source of the grid in the design note.
+//! `MURK_GRID_SAMPLE=1` runs only a fixed sample of the cells (see
+//! `sampled`); CI sets it on Windows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1554,6 +1556,8 @@ fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
         .into_iter()
         .map(|c| (c, expected(c).0))
         .filter(|(_, e)| *e != Outcome::NotApplicable)
+        // `MURK_GRID_SAMPLE` runs only the sampled cells (see `sampled`).
+        .filter(|(c, _)| !sample_mode() || sampled(*c))
         // `MURK_GRID_FILTER` runs only the cells whose label contains it.
         // (`|` separates alternatives).
         .filter(|(c, _)| {
@@ -1583,6 +1587,43 @@ fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
         }
     });
     results.into_inner().unwrap()
+}
+
+/// Whether `MURK_GRID_SAMPLE` is set (non-empty): the grid rows then run
+/// only the sampled cells. CI sets it on the Windows test job, where the
+/// whole grid takes hours; the other jobs, and the grid mutants in
+/// `tests/mutants/run.sh`, run every cell.
+fn sample_mode() -> bool {
+    std::env::var_os("MURK_GRID_SAMPLE").is_some_and(|v| !v.is_empty())
+}
+
+/// Whether a cell must be in the sample: a named finding (in every machine
+/// state), or a change by a signer who is not a member of the group (an
+/// outsider, a removed member or a removed recipient) on a current pin.
+fn must_sample(c: Cell) -> bool {
+    finding(c).is_some()
+        || (c.state == MachineState::Current
+            && matches!(
+                c.signer,
+                Signer::Outsider | Signer::RemovedMember | Signer::RemovedRecipient
+            ))
+}
+
+/// Whether a cell is in the sample: every cell `must_sample` keeps, and a
+/// fixed one in `SAMPLE_ONE_IN` of the rest, chosen by a hash of its label,
+/// so the sample is the same on every run.
+fn sampled(c: Cell) -> bool {
+    must_sample(c) || fnv(&label(c)).is_multiple_of(SAMPLE_ONE_IN)
+}
+
+const SAMPLE_ONE_IN: u64 = 32;
+
+/// FNV-1a, 64-bit: a fixed hash that does not change between runs or
+/// toolchains, unlike `std`'s.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn label(c: Cell) -> String {
@@ -2640,4 +2681,44 @@ fn row_r_grid_extra() {
         }
         Ok(())
     });
+}
+
+/// The cells the grid rows run. Without `MURK_GRID_SAMPLE`: every applicable
+/// cell of both tables (1570 and 2120). With it: exactly the sample, pinned
+/// by its size and a hash of its cell labels, holding every named finding
+/// and every non-member's change on a current pin. A change to the grid or
+/// the sample updates these numbers on purpose.
+#[test]
+fn grid_cells_run() {
+    for (table, applicable, sample, digest) in [
+        (Table::Membership, 1570, 257, 0xb951_bf73_dfe1_ff7b_u64),
+        (Table::Values, 2120, 284, 0xbeb9_22db_3138_1a59),
+    ] {
+        let all: Vec<Cell> = cells(table)
+            .into_iter()
+            .filter(|c| expected(*c).0 != Outcome::NotApplicable)
+            .collect();
+        if !sample_mode() {
+            assert_eq!(all.len(), applicable, "{table:?}: applicable cells");
+            continue;
+        }
+        let kept: Vec<String> = all
+            .iter()
+            .filter(|c| sampled(**c))
+            .map(|c| label(*c))
+            .collect();
+        for c in all.iter().filter(|c| must_sample(**c)) {
+            assert!(
+                kept.contains(&label(*c)),
+                "{table:?}: {} is not sampled",
+                label(*c)
+            );
+        }
+        assert_eq!(kept.len(), sample, "{table:?}: sampled cells");
+        assert_eq!(
+            fnv(&kept.join("\n")),
+            digest,
+            "{table:?}: the sampled cell list"
+        );
+    }
 }
