@@ -31,7 +31,7 @@ use super::keys::{self, Member};
 use super::vault4::{self, Aud, FORMAT_DIRECT, Place, SEAL_TAG, Slot, Vault4};
 use super::world::World;
 use crate::common::machines::{Machine, git_in};
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 const G: &str = "prod";
 const ONE: &str = "s1-one";
@@ -52,7 +52,7 @@ const MERGE_REPLACED: &str = "put back a value of";
 const MERGE_UNMADE: &str = "no input that holds the change";
 const BOUND: &str = "numbered after this machine's last change";
 const OTHER_ID: &str = "names vault";
-const TOO_LARGE: &str = "larger than the 64 MiB";
+const TOO_LARGE: &str = "larger than";
 
 /// The place of `name`'s value in `prod`.
 fn grouped(name: &str) -> Place {
@@ -575,6 +575,14 @@ fn row_pq_v2_owner_merge() {
             w.m("alice"),
             "two different repairs",
             (&base, &ours, &theirs_other),
+            &["P1"],
+        )?;
+        let theirs_absent = forge_bytes(&base, &alice, |v| drop_secret(v, "P1"))?;
+        merge_refused(
+            p,
+            w.m("alice"),
+            "a removal against a repair, over an unusable base",
+            (&base, &ours, &theirs_absent),
             &["P1"],
         )?;
         Ok(())
@@ -1158,6 +1166,224 @@ fn row_pq_v6_lowered() {
     });
 }
 
+/// SPEC.md rule 14, V3 and Recording: "V3 applies to every load and save on
+/// a branch with a mark, whether the load is current or a next-state load
+/// below the overall mark … A next-state move … updates that branch's mark
+/// and its value record together, only after V3 and V4 pass". The case:
+/// carol gives `side` its first mark with an own save at `s1-two`; `main`
+/// then moves far above it on her machine. A next state of `side` that alice
+/// signs with a fresh `S1` loads; then one that puts `s1-two` back, which
+/// that load retired on `side`, is refused. Target unmet today: carol reads
+/// `s1-two` again.
+///
+/// Mutant: exempt every history load from V3, or give a branch its first
+/// mark without a value record.
+#[test]
+fn row_pq_v3_next_state() {
+    check("PQ-V3-next-state", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let alice = w.key("alice");
+        w.git("carol", &["checkout", "-q", "-B", "side"])?;
+        driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side")?;
+        w.commit("carol", "carol's save on side")?;
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        for i in 0..3 {
+            driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "main moves on")?;
+        reads(w, "carol", "S1", TWO)?;
+        let overall = w.vault("carol")?.generation();
+        w.git("carol", &["checkout", "-q", "-f", "side"])?;
+        let side = w.m("carol").vault();
+        let fresh = group_seal(&Vault4::parse(&side)?, &alice, "S1", "s1-side")?;
+        let next = forge_bytes(&side, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &fresh)
+        })?;
+        p.require(
+            Vault4::parse(&next)?.generation() < overall,
+            "the next state of side is numbered below the overall mark",
+        )?;
+        w.put("carol", &next)?;
+        w.commit("carol", "side's next state")?;
+        p.reached();
+        let read = driver::load(w.m("carol"));
+        p.target(
+            read.values().get("S1").map(String::as_str) == Some("s1-side"),
+            format!("a fresh next state of side loads: {}", read.summary()),
+        );
+        let back = forge_bytes(&next, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &s.two)
+        })?;
+        w.put("carol", &back)?;
+        w.commit("carol", "s1-two back on side")?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "a retired blob in the next state of side",
+            &["S1", REPLACED],
+            TWO,
+            &["export", "--json"],
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, The fallback: "Every update of the snapshot … puts the
+/// digests it displaces or removes into the fallback's own `retired` …
+/// Outside git, a digest that `murk trust` accepted loads at once and is not
+/// taken out of any branch's `retired`". The case: dave uses a vault only
+/// outside git (no marks): he replaces his private `P` and removes his `Q`;
+/// a vault he signs that puts either back is refused by V3. Then carol, on
+/// the rotation scene, reviews a put-back of `s1-one` outside git with
+/// `murk trust`: it loads there at once, and `main` still refuses it.
+/// Target unmet today: every put-back loads.
+///
+/// Mutant: build the fallback's `retired` only from branch history.
+#[test]
+fn row_pq_v3_outside_git() {
+    check("PQ-V3-outside-git", |p| {
+        let s = rotated(false)?;
+        let mut w = s.w;
+        let alone = w.root.path().join("alone");
+        std::fs::create_dir_all(&alone).map_err(|e| e.to_string())?;
+        let base = w.machine("dave", "dave")?;
+        let dave = w.adopt(
+            "dave-alone",
+            Machine {
+                dir: alone.clone(),
+                ..base
+            },
+        );
+        driver::init_pq(&dave).need("dave makes a vault outside git")?;
+        let dk = w.key("dave");
+        driver::add(&dave, "P", "p-one", Some("me")).need("dave stores P")?;
+        let p_one = blob_at(&Vault4::parse(&dave.vault())?, &private(&dk, "P"))?;
+        driver::add(&dave, "P", "p-two", Some("me")).need("dave changes P")?;
+        driver::add(&dave, "Q", "q-old", Some("me")).need("dave stores Q")?;
+        let saved = entries_of(&Vault4::parse(&dave.vault())?, "Q")?;
+        driver::rm(&dave, "Q").need("dave removes Q")?;
+        driver::load(&dave).need("dave loads")?;
+        let now = dave.vault();
+        let bytes = forge_bytes(&now, &dk, |v| {
+            forge::set_place(v, &private(&dk, "P"), &p_one)
+        })?;
+        std::fs::write(alone.join(".murk"), &bytes).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            &dave,
+            "a replaced value outside git",
+            &["P", REPLACED],
+            "p-one",
+            &["export", "--json"],
+        );
+        // Numbered two above, so that it is no fork of the first put-back.
+        let bytes = forge_bytes(
+            &forge_bytes(&now, &dk, |v| put_entries(v, "Q", &saved))?,
+            &dk,
+            |_| Ok(()),
+        )?;
+        std::fs::write(alone.join(".murk"), &bytes).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            &dave,
+            "a removed value outside git",
+            &["Q", REPLACED],
+            "q-old",
+            &["export", "--json"],
+        );
+
+        let outside = w.root.path().join("outside");
+        std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let file = outside.join(".murk");
+        std::fs::write(&file, w.m("carol").vault()).map_err(|e| e.to_string())?;
+        let path = file.display().to_string();
+        let load = ["export", "--json", "--vault", path.as_str()];
+        driver::murk(w.m("carol"), &load).need("carol loads the vault outside git")?;
+        let bytes = forge_from(&w, "bob", &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+        let review = driver::murk(w.m("carol"), &["trust", "--yes", "--vault", path.as_str()]);
+        p.target(
+            review.ok,
+            format!("murk trust outside git accepts it: {}", review.summary()),
+        );
+        let read = driver::murk(w.m("carol"), &load);
+        p.target(
+            read.values().get("S1").map(String::as_str) == Some(ONE),
+            format!(
+                "the accepted digest loads outside git at once: {}",
+                read.summary()
+            ),
+        );
+        w.publish("bob", &bytes, "s1-one back on main, signed by alice")?;
+        refused_on(
+            p,
+            &w,
+            "carol",
+            "the same put-back on main",
+            &["S1", REPLACED],
+            ONE,
+        )?;
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, V5: "A source blob in the `retired` set of the branch's
+/// record **or** of the fallback is a conflict, unless ours holds it and
+/// ours is the vault accepted at the branch's mark". The case: carol's
+/// machine retired `s1-one` on `main`. On `side3`, marked by carol's own save
+/// at `s1-one`, a merge that keeps ours' `s1-one` is clean. On `side2`,
+/// marked by carol's own save at `s1-two`, a theirs that alice signs with
+/// `s1-one` is a conflict: only the fallback retired it. Target unmet today:
+/// the merge takes `s1-one`.
+///
+/// Mutant: check only the branch's `retired` when the branch has a mark.
+#[test]
+fn row_pq_v5_fallback_retired() {
+    check("PQ-V5-fallback-retired", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let alice = w.key("alice");
+        w.fetch("carol")?;
+        w.git("carol", &["checkout", "-q", "-B", "side3", "origin/old"])?;
+        driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side3")?;
+        w.commit("carol", "carol's save on side3")?;
+        let ours3 = w.m("carol").vault();
+        let theirs3 = forge_bytes(&ours3, &alice, |v| {
+            v.json
+                .at_mut(&["schema", "Z"])
+                .ok_or("a schema entry for Z")?
+                .set("description", Json::str("from theirs"));
+            Ok(())
+        })?;
+        p.reached();
+        let (ran, merged) = driver::merge_driver(w.m("carol"), &ours3, &ours3, &theirs3, &[])?;
+        p.note(format!("an accepted ours with s1-one: {}", ran.summary()));
+        p.target(
+            ran.ok
+                && Vault4::parse(&merged)
+                    .is_ok_and(|v| blob_at(&v, &grouped("S1")).is_ok_and(|b| b == s.one)),
+            "a merge that keeps an accepted ours' s1-one is clean",
+        );
+        w.git("carol", &["checkout", "-q", "-f", "-B", "side2", "main"])?;
+        driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side2")?;
+        w.commit("carol", "carol's save on side2")?;
+        let ours2 = w.m("carol").vault();
+        let theirs2 = forge_bytes(&ours2, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "a source only the fallback retired",
+            (&ours2, &ours2, &theirs2),
+            &["S1", MERGE_REPLACED],
+        )
+    });
+}
+
 // ── The group bound and V7 ──
 
 /// alice, carol and dave; `prod` holds all three. alice takes dave out of
@@ -1211,13 +1437,13 @@ fn set_stamp(m: &Machine, to: Option<u64>) -> Result<(), String> {
 
 /// SPEC.md rule 10, V7: "an input's change to G also does not count when its
 /// epoch of G is one that this machine recorded as replaced … whatever its
-/// number". The case: carol's keyed merge, on `main` with dave back in
-/// `prod`, of theirs = alice's genuine revision without dave, over the
-/// ancestor with him. That revision's epoch held `main`'s mark on carol's
-/// machine and was replaced there. The group bound would refuse it too, so
-/// the row lowers carol's stamp for `prod` below theirs' generation first:
-/// only V7 can refuse it. Target unmet today: the merge takes dave out of
-/// `prod` again.
+/// number". The case: carol's machine accepted `prod` without dave on
+/// `main`, then with him again. alice, on a branch `w` cut from the revision
+/// without dave, saves three times after that, so `w` is numbered above
+/// carol's stamp for `prod` and the group bound passes it. carol's keyed
+/// merge of `w` over the ancestor with dave is a conflict: `w`'s epoch of
+/// `prod` is one carol's machine saw replaced on `main`. Target unmet today:
+/// the merge takes dave out of `prod` again.
 ///
 /// Mutant: credit an input's group change whatever the `replaced` flag of
 /// its epoch.
@@ -1225,13 +1451,33 @@ fn set_stamp(m: &Machine, to: Option<u64>) -> Result<(), String> {
 fn row_pq_v7_replaced_epoch() {
     check("PQ-V7-replaced-epoch", |p| {
         let (w, [with, without, again]) = readd_scene()?;
-        let below = Vault4::parse(&without)?.generation() - 1;
-        set_stamp(w.m("carol"), Some(below))?;
+        w.git("alice", &["checkout", "-q", "-B", "w", "HEAD~1"])?;
+        for i in 0..3 {
+            driver::add(w.m("alice"), &format!("W{i}"), "w", None).need("alice saves on w")?;
+        }
+        let theirs = w.m("alice").vault();
+        let (tg, sg) = (
+            Vault4::parse(&theirs)?.generation(),
+            Vault4::parse(&again)?.generation(),
+        );
+        p.require(
+            tg > sg,
+            format!("w ({tg}) is numbered above carol's last change to prod ({sg})"),
+        )?;
+        let epoch = |b: &[u8]| {
+            Vault4::parse(b)
+                .ok()
+                .and_then(|v| v.envelope(&Aud::Group(G.into())).map(|e| e.0))
+        };
+        p.require(
+            epoch(&theirs) == epoch(&without),
+            "w keeps the epoch of prod without dave",
+        )?;
         merge_refused(
             p,
             w.m("carol"),
-            "a change from a replaced epoch",
-            (&with, &again, &without),
+            "a change from a replaced epoch, numbered above the bound",
+            (&with, &again, &theirs),
             &[G, "as it was at epoch"],
         )
     });
@@ -1300,6 +1546,64 @@ fn row_pq_ga_bound() {
     });
 }
 
+/// SPEC.md rule 10, The group bound: "When rule 10 credits the authority
+/// ancestor as the input that made a change (both sides carry it from
+/// there), the bound … judge[s] the ancestor by its own signed generation
+/// … A side that only carries the change gives it neither its higher
+/// number nor its signature". The case: on `x`, alice admits erin to `prod`
+/// (carol's machine never loads it); on `main`, alice later adds frank, which
+/// carol accepts. Both sides of carol's merge are alice's later saves on `x`,
+/// numbered above carol's stamp, and only carry erin's admission from the
+/// ancestor, which is numbered at or below it. The merge is a conflict.
+/// Target unmet today: the merge admits erin.
+///
+/// Mutant: credit an admission because the sides carry it from the
+/// ancestor.
+#[test]
+fn row_pq_ga_bound_ancestor() {
+    check("PQ-GA-bound-ancestor", |p| {
+        let w = World::team(&["alice", "carol", "erin", "frank"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
+        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads prod")?;
+        w.branch("alice", "x")?;
+        driver::group_add(w.m("alice"), G, "erin", &Confirm::Yes).need("alice adds erin on x")?;
+        w.commit_push("alice", "erin in prod on x")?;
+        let ancestor = w.m("alice").vault();
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        for i in 0..3 {
+            driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves")?;
+        }
+        driver::group_add(w.m("alice"), G, "frank", &Confirm::Yes).need("alice adds frank")?;
+        w.commit_push("alice", "frank in prod")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads frank's join")?;
+        let stamp = w.vault("carol")?.generation();
+        w.git("alice", &["checkout", "-q", "-f", "x"])?;
+        driver::add(w.m("alice"), "Y1", "y", None).need("alice saves on x")?;
+        let ours = w.m("alice").vault();
+        // theirs carries ours' content, signed again one higher: the two
+        // sides differ from the ancestor only by what they carry from it and
+        // by Y1, which both hold alike.
+        let theirs = forge_bytes(&ours, &w.key("alice"), |_| Ok(()))?;
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        let number = |b: &[u8]| Vault4::parse(b).map(|v| v.generation());
+        p.require(
+            number(&ancestor)? <= stamp && number(&ours)? > stamp && number(&theirs)? > stamp,
+            "the ancestor is at or below carol's stamp, and both sides above it",
+        )?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "an admission only the ancestor made",
+            (&ancestor, &ours, &theirs),
+            &[G, BOUND],
+        )
+    });
+}
+
 // ── Rule 7: another vault id at a pinned path ──
 
 /// Add group `prod` with `members` to `v`, with a fresh key and epoch made
@@ -1331,138 +1635,193 @@ fn create_group(v: &mut Vault4, maker: &Member, members: &[&Member]) -> Result<(
     })
 }
 
-/// SPEC.md rule 7, Another vault id at a pinned path: "a vault of a
-/// different id loads only after `murk trust` at a terminal … whether or
-/// not this machine has records for the new id … N1 … applies in the review
-/// and to later loads". The case: carol's machine knows vault A at `.murk`
-/// (with `prod` = alice and carol) and, from another place, vault B with the
-/// same members and no `prod`. B's file at `.murk` is refused by a load and
-/// by `murk trust --yes`, at the identity gate, showing no value and
-/// recording nothing. After `murk trust` at a terminal, a vault of B in which
-/// bob creates `prod` is refused (N1: bob was not in A's `prod`). Target
-/// unmet today: carol loads B at `.murk`.
+/// carol's machine with a second vault B made at `dir`, outside git, by
+/// `maker` (carol herself, or bob on his own machine), with the same members
+/// as A. Returns the maker's machine there.
+fn vault_b(w: &mut World, maker: &str, dir: &str, others: [&str; 2]) -> Result<Machine, String> {
+    let path = w.root.path().join(dir);
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let at = w.adopt(
+        &format!("{maker}-{dir}"),
+        Machine {
+            dir: path,
+            ..w.m(maker).clone()
+        },
+    );
+    driver::init_pq(&at).need(&format!("{maker} makes vault B"))?;
+    for who in others {
+        let bundle = w.bundle_of(who)?;
+        driver::authorize(&at, &bundle, who, &Confirm::Yes)
+            .need(&format!("{maker} adds {who} to B"))?;
+    }
+    driver::load(&at).need(&format!("{maker} loads B"))?;
+    Ok(at)
+}
+
+/// A world where carol's machine knows vault A at `.murk`, with `prod` =
+/// alice and carol and a value.
+fn pinned_a() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    driver::group_create(w.m("alice"), G).need("alice creates prod")?;
+    driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
+    driver::add(w.m("alice"), "S1", ONE, Some(G)).need("alice stores S1")?;
+    w.commit_push("alice", "prod")?;
+    reads(&w, "carol", "S1", ONE)?;
+    Ok(w)
+}
+
+/// B at A's path on carol's machine: refused at the identity gate by a load
+/// and by `murk trust --yes`; accepted by `murk trust` at a terminal, after
+/// which it loads cleanly; then a vault of B in which bob, not in A's
+/// `prod`, creates `prod` is refused by N1's seeded standing.
+fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
+    w.put("carol", b)?;
+    let carol = w.m("carol");
+    refused_here(
+        p,
+        carol,
+        "a load of B at A's path",
+        &[OTHER_ID],
+        "{",
+        &["export", "--json"],
+    );
+    refused_here(
+        p,
+        carol,
+        "murk trust --yes of B at A's path",
+        &[OTHER_ID],
+        ONE,
+        &["trust", "--yes"],
+    );
+    let review = driver::trust_interactive(carol, false);
+    p.note(format!("murk trust at a terminal: {}", review.summary()));
+    p.target(review.ok, "murk trust at a terminal accepts B at A's path");
+    let read = driver::load(carol);
+    p.target(
+        read.ok,
+        format!("B then loads cleanly at A's path: {}", read.summary()),
+    );
+    let bob = w.key("bob");
+    let made = forge_bytes(b, &bob, |v| create_group(v, &bob, &[&bob]))?;
+    w.put("carol", &made)?;
+    refused_here(
+        p,
+        carol,
+        "B with prod made by bob",
+        &[G, "member"],
+        "zzz-no-value",
+        &["export", "--json"],
+    );
+    Ok(())
+}
+
+/// SPEC.md rule 7, Another vault id at a pinned path, and N1 on every id
+/// change: "a vault of a different id loads only after `murk trust` at a
+/// terminal … whether or not this machine has records for the new id …
+/// a new id this machine already knows keeps its value record". The case:
+/// carol's machine knows vault A at `.murk` and, from another place, vault B
+/// with the same members and no `prod`, where carol replaced her private
+/// `P`. B at `.murk` passes the gate only through `murk trust` at a terminal,
+/// then loads; a vault of B in which bob creates `prod` is refused by N1; and
+/// at B's own place, `P`'s earlier blob is still refused. Target unmet today:
+/// carol loads B at `.murk`.
 ///
 /// Mutant: let a vault of another id at a pinned path load without the
-/// review, or skip N1's seeding after it.
+/// review, apply N1 only to ids with no records, or reset a known id's value
+/// record.
 #[test]
 fn row_pq_e7_new_id() {
     check("PQ-E7-new-id", |p| {
-        let mut w = World::team(&["alice", "bob", "carol"])?;
-        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
-        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
-        driver::add(w.m("alice"), "S1", ONE, Some(G)).need("alice stores S1")?;
-        w.commit_push("alice", "prod")?;
-        reads(&w, "carol", "S1", ONE)?;
-        let elsewhere = w.root.path().join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).map_err(|e| e.to_string())?;
-        let other = w.adopt(
-            "carol-elsewhere",
-            Machine {
-                dir: elsewhere.clone(),
-                ..w.m("carol").clone()
-            },
-        );
-        driver::init_pq(&other).need("carol makes vault B elsewhere")?;
-        for who in ["alice", "bob"] {
-            let bundle = w.bundle_of(who)?;
-            driver::authorize(&other, &bundle, who, &Confirm::Yes)
-                .need(&format!("carol adds {who} to B"))?;
-        }
-        driver::load(&other).need("carol loads B elsewhere")?;
+        let mut w = pinned_a()?;
+        let other = vault_b(&mut w, "carol", "elsewhere", ["alice", "bob"])?;
+        let ck = w.key("carol");
+        driver::add(&other, "P", "p-one", Some("me")).need("carol stores P in B")?;
+        let p_one = blob_at(&Vault4::parse(&other.vault())?, &private(&ck, "P"))?;
+        driver::add(&other, "P", "p-two", Some("me")).need("carol changes P in B")?;
+        driver::load(&other).need("carol loads B")?;
         let b = other.vault();
         p.require(
-            driver::vault_id_at(&elsewhere.join(".murk"))
-                != driver::vault_id_at(&w.m("carol").dir.join(".murk")),
+            Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
-        w.put("carol", &b)?;
-        let carol = w.m("carol");
+        gate_then_n1(p, &w, &b)?;
+        let back = forge_bytes(&b, &ck, |v| forge::set_place(v, &private(&ck, "P"), &p_one))?;
+        std::fs::write(other.dir.join(".murk"), &back).map_err(|e| e.to_string())?;
         refused_here(
             p,
-            carol,
-            "a load of B at A's path",
-            &[OTHER_ID],
-            "{",
-            &["export", "--json"],
-        );
-        refused_here(
-            p,
-            carol,
-            "murk trust --yes of B at A's path",
-            &[OTHER_ID],
-            ONE,
-            &["trust", "--yes"],
-        );
-        let review = driver::trust_interactive(carol, false);
-        p.note(format!("murk trust at a terminal: {}", review.summary()));
-        p.target(review.ok, "murk trust at a terminal accepts B at A's path");
-        let bob = w.key("bob");
-        let made = forge_bytes(&b, &bob, |v| create_group(v, &bob, &[&bob]))?;
-        w.put("carol", &made)?;
-        refused_here(
-            p,
-            w.m("carol"),
-            "B with prod made by bob",
-            &[G],
-            "zzz-no-value",
+            &other,
+            "B's earlier P at B's own place, after the approval",
+            &["P", REPLACED],
+            "p-one",
             &["export", "--json"],
         );
         Ok(())
     });
 }
 
+/// As PQ-E7-new-id, for a new id this machine has no records for: bob makes
+/// B on his own machine, with the same members as A.
+///
+/// Mutant: apply N1 only when the new id is known here, or skip the gate for
+/// an id with no records.
+#[test]
+fn row_pq_e7_fresh_id() {
+    check("PQ-E7-fresh-id", |p| {
+        let mut w = pinned_a()?;
+        let other = vault_b(&mut w, "bob", "bobs", ["alice", "carol"])?;
+        let b = other.vault();
+        p.require(
+            Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
+            "B has another vault id than A",
+        )?;
+        gate_then_n1(p, &w, &b)
+    });
+}
+
 // ── The trust file's size ──
 
-/// SPEC.md rule 14, The trust file's size: "A write that would make the
-/// trust file larger than its read limit (64 MiB …) is refused before the
-/// vault file or the trust file is published". The case: carol's trust
-/// file is padded with branch marks to just under 64 MiB; her save, which
-/// records one more accepted head, is refused and changes nothing. Target
-/// unmet today: the save writes.
+/// SPEC.md rule 14, The trust file's size, with the `MURK_TEST_TRUST_FILE_LIMIT`
+/// hook: "A write that would make the trust file larger than its read limit
+/// … is refused before the vault file or the trust file is published". The
+/// case: carol's save with a limit it fits under goes through; her next save,
+/// with the limit set to the trust file's current size, would grow it past
+/// the limit and is refused, changing nothing. Target unmet today: the save
+/// writes.
 ///
 /// Mutant: check the trust file's size only when it is read.
 #[test]
 fn row_pq_e9_cap() {
-    check("PQ-E9-cap", |p| {
+    const ID: &str = "PQ-E9-cap";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(ID, "needs test-hooks (the trust-file limit hook)");
+        return;
+    }
+    check(ID, |p| {
+        const LIMIT: &str = "MURK_TEST_TRUST_FILE_LIMIT";
         let w = World::team(&["alice", "carol"])?;
         let carol = w.m("carol");
         driver::add(carol, "X", "x", None).need("carol stores X")?;
-        let (path, mut file) = trust_json(carol)?;
-        const LIMIT: usize = 64 * 1024 * 1024;
-        // Each `"pad-0000000":1,` is 16 bytes in compact JSON.
-        let base = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
-        let n = (LIMIT - 40 - base) / 16 - 1;
-        let pad = |file: &mut serde_json::Value, name: String| {
-            if let Some(b) = file.get_mut("branches").and_then(|b| b.as_object_mut()) {
-                b.insert(name, 1.into());
-            }
+        let size = |m: &Machine| -> Result<u64, String> {
+            let path = driver::pq_file(m).ok_or("no trust file")?;
+            Ok(std::fs::metadata(path).map_err(|e| e.to_string())?.len())
         };
-        for i in 0..n {
-            pad(&mut file, format!("pad-{i:07}"));
-        }
-        let len = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
-        // One more entry of `"p…":1,` takes the file to 40 bytes below the limit.
-        let short = (LIMIT - 40).saturating_sub(len);
-        pad(
-            &mut file,
-            format!("p{}", "a".repeat(short.saturating_sub(6))),
-        );
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        p.require(
-            bytes.len() < LIMIT && bytes.len() > LIMIT - 64,
-            format!(
-                "the padded file ({} bytes) is just under the limit",
-                bytes.len()
-            ),
-        )?;
-        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-        refused_here(
+        let roomy = (size(carol)? + 65536).to_string();
+        driver::murk_env(carol, &["describe", "X", "first"], &[(LIMIT, &roomy)])
+            .need("a save under a roomy limit")?;
+        let tight = size(carol)?.to_string();
+        let before = (carol.vault(), driver::trust_files(carol));
+        p.reached();
+        let ran = driver::murk_env(carol, &["describe", "X", "second"], &[(LIMIT, &tight)]);
+        judge(
             p,
-            carol,
-            "a save with the trust file at its limit",
+            &ran,
+            "a save past the trust file's limit",
             &[TOO_LARGE],
             "zzz-no-value",
-            &["describe", "X", "a description"],
+        );
+        p.target(
+            (carol.vault(), driver::trust_files(carol)) == before,
+            "the refused save changes neither the vault file nor the trust file",
         );
         Ok(())
     });
