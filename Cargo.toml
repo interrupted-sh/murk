@@ -3,7 +3,7 @@ members = [".", "node"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.15.6"
+version = "0.15.7"
 
 [package]
 name = "murk-cli"
@@ -17,8 +17,22 @@ homepage = "https://murk.interrupted.sh"
 documentation = "https://murk.interrupted.sh"
 keywords = ["secrets", "encryption", "age", "dotenv", "security"]
 categories = ["command-line-utilities", "cryptography"]
-# rust-toolchain.toml pins CI's toolchain; it must not force crate users onto it.
-exclude = ["CLAUDE.md", "AGENTS.md", "SPEC.md", "rust-toolchain.toml"]
+# Ship only what building murk needs: the crate must stay under crates.io's
+# 10 MiB limit, and tests, docs, demos, CI files and the bindings are built
+# from the repository, not from the crate (CI checks the size, see
+# scripts/check-crate-size.sh). rust-toolchain.toml stays out: it pins CI's
+# toolchain and must not force crate users onto it. murk.pyi is the Python
+# type stub: the maturin sdist takes its files from this list.
+include = [
+    "/src/**/*.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/murk.pyi",
+]
 
 [lints.clippy]
 # Secret-handling guardrail: dbg! prints the Debug of any value — including a
