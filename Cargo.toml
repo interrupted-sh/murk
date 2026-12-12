@@ -3,7 +3,7 @@ members = [".", "node"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.15.6"
+version = "0.15.7"
 
 [package]
 name = "murk-cli"
