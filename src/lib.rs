@@ -60,6 +60,7 @@ pub mod time;
 pub mod trust;
 pub mod types;
 pub(crate) mod validate;
+pub mod values;
 pub mod vault;
 pub mod vault4;
 

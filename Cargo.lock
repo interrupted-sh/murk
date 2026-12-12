@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "murk-cli"
-version = "0.15.5"
+version = "0.15.7"
 dependencies = [
  "age",
  "assert_cmd",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "murk-napi"
-version = "0.15.5"
+version = "0.15.7"
 dependencies = [
  "murk-cli",
  "napi",

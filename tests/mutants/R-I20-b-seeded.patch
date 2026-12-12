@@ -1,6 +1,6 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1480,7 +1480,8 @@
+@@ -1570,7 +1570,8 @@
              reason,
          });
      }
@@ -9,4 +9,4 @@
 +    None
  }
  
- /// The conflict for a merge result that holds a grant key this machine
+ /// The conflict for a result whose membership of `group` no side vouches for

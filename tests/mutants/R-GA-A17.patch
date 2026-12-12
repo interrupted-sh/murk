@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2335,7 +2335,7 @@
+                     })
+             };
+         let vouched = if let Some(was) = was {
+-            let bound = group_changed_at(pin, group).unwrap_or(0);
++            let bound = pin.generation;
+             let member = |_: &BTreeSet<String>, s: &str, generation: u64| {
+                 was.contains(s) && generation > bound
+             };

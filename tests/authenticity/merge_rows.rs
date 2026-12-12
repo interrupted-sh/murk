@@ -1995,6 +1995,244 @@ fn row_r_i20_b() {
     });
 }
 
+// ── R-I19-c: a merge result changes a group only as a member signed it ──
+
+/// A group change in the common ancestor that no member of the group signed.
+/// The signer is bob, a trusted recipient in no group.
+#[derive(Clone, Copy, Debug)]
+enum UnvouchedChange {
+    /// `prod`, which holds `PROD_SECRET`, gains bob.
+    AddsSigner,
+    /// `ops` loses carol.
+    RemovesMember,
+    /// `ops`, which holds no value, is deleted.
+    DeletesGroup,
+}
+
+/// Alice's repo: `prod` = [alice] holds `PROD_SECRET`, `ops` = [alice,
+/// carol], and bob, in neither, saved last; the driver is committed.
+fn group_team(base: &Path) -> (Machine, Machine, PathBuf) {
+    let (alice, repo) = alice_repo(base);
+    let bob = Machine::new(base, "bob");
+    bob.init(&base.join("bob-scratch"), "bob");
+    let carol = Machine::new(base, "carol");
+    carol.init(&base.join("carol-scratch"), "carol");
+    authorize(&alice, &repo, &bob, "bob");
+    authorize(&alice, &repo, &carol, "carol");
+    murk_ok(&alice, &repo, &["group", "create", "prod"]);
+    alice
+        .murk(&repo)
+        .args(["add", "PROD_SECRET", "--group", "prod"])
+        .write_stdin("prod-value\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["group", "create", "ops"]);
+    murk_ok(&alice, &repo, &["group", "add", "ops", "--member", "carol"]);
+    let bob_key = bob.key_file();
+    bob.with_key(&repo, &bob_key)
+        .args(["trust", "--yes"])
+        .assert()
+        .success();
+    bob.with_key(&repo, &bob_key)
+        .args(["add", "FROM_BOB"])
+        .write_stdin("bob\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["trust", "--yes"]);
+    use_merge_driver(&repo);
+    (alice, bob, repo)
+}
+
+/// Sign the working vault as bob, one generation up, with `edit` applied to
+/// its header and `meta` to its meta, and commit it. Built on the library,
+/// so it can write a vault the CLI would refuse to write.
+fn bob_signs(
+    bob: &Machine,
+    repo: &Path,
+    message: &str,
+    edit: impl FnOnce(&mut Vault),
+    meta: impl FnOnce(&mut murk_cli::types::Meta),
+) {
+    let id = murk_cli::crypto::parse_identity(&bob.secret_key()).unwrap();
+    let mut vault = parse(&working(repo)).unwrap();
+    vault.generation += 1;
+    edit(&mut vault);
+    forgery::rewrite_meta(&mut vault, &id, meta);
+    put(repo, &to_file(&vault), message);
+}
+
+/// Bob adds a shared secret `key`, a change any recipient may make.
+fn bob_adds(bob: &Machine, repo: &Path, key: &str) {
+    bob_signs(
+        bob,
+        repo,
+        &format!("bob adds {key}"),
+        |vault| {
+            let recipients: Vec<_> = vault
+                .recipients
+                .iter()
+                .map(|r| murk_cli::crypto::parse_recipient(r).unwrap())
+                .collect();
+            let shared = murk_cli::encrypt_value(b"harmless", &recipients).unwrap();
+            let entry = SecretEntry {
+                shared,
+                ..SecretEntry::default()
+            };
+            vault.secrets.insert(key.into(), entry);
+        },
+        |_| {},
+    );
+}
+
+/// The common ancestor of a merge holds `change`, signed by bob, and alice's
+/// machine never loads it. Bob then adds a secret on `feature` and another
+/// on main, so both sides keep the ancestor's groups. Alice, a member of
+/// both groups, merges main into `feature`.
+fn merge_over_unvouched_ancestor(base: &Path, change: UnvouchedChange) -> Merged {
+    let (alice, bob, repo) = group_team(base);
+    let bob_pk = bob.pubkey();
+    bob_signs(
+        &bob,
+        &repo,
+        &format!("ancestor: {change:?}"),
+        |_| {},
+        |meta| match change {
+            UnvouchedChange::AddsSigner => meta.groups.get_mut("prod").unwrap().push(bob_pk),
+            UnvouchedChange::RemovesMember => meta.groups.get_mut("ops").unwrap().truncate(1),
+            UnvouchedChange::DeletesGroup => {
+                meta.groups.remove("ops");
+            }
+        },
+    );
+    git_ok(&repo, &["checkout", "-q", "-b", "feature"]);
+    bob_adds(&bob, &repo, "FEATURE_K");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    bob_adds(&bob, &repo, "MAIN_K");
+    git_ok(&repo, &["checkout", "-q", "feature"]);
+    Merged::merge(&alice, &repo, "main")
+}
+
+/// A keyed merge result changes a group this machine accepted only as an
+/// input signed by a member of that group holds the change. A result whose
+/// group change only a non-member's inputs hold is a conflict naming the
+/// group, and nothing is signed, whoever merges. The control: a stale
+/// branch whose ancestor a non-member signed, from before a member removed
+/// carol from `ops`, merges cleanly and keeps the removal.
+#[test]
+fn row_r_i19_c() {
+    check("R-I19-c", |p| {
+        let control = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(control.path());
+        git_ok(&repo, &["checkout", "-q", "-b", "stale"]);
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "STALE_K"])
+            .write_stdin("stale\n")
+            .assert()
+            .success();
+        commit(&repo, "stale: bob adds STALE_K");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+        commit(&repo, "main: alice removes carol from ops");
+        let merged = Merged::merge(&alice, &repo, "stale");
+        p.require(
+            merged.ok && merged.has("STALE_K"),
+            format!("an honest stale branch merges cleanly: {}", merged.stderr),
+        )?;
+        let loads = alice.murk(&repo).args(["get", "STALE_K"]).output().unwrap();
+        p.require(
+            loads.status.success(),
+            format!(
+                "alice loads the merge of the stale branch: {}",
+                String::from_utf8_lossy(&loads.stderr)
+            ),
+        )?;
+
+        let mut runs = Vec::new();
+        for change in [
+            UnvouchedChange::AddsSigner,
+            UnvouchedChange::RemovesMember,
+            UnvouchedChange::DeletesGroup,
+        ] {
+            let base = TempDir::new().unwrap();
+            let merged = merge_over_unvouched_ancestor(base.path(), change);
+            require_ran(p, &merged, &format!("{change:?} merge"))?;
+            runs.push((change, merged));
+        }
+        p.reached();
+        for (change, merged) in &runs {
+            let group = match change {
+                UnvouchedChange::AddsSigner => "prod",
+                UnvouchedChange::RemovesMember | UnvouchedChange::DeletesGroup => "ops",
+            };
+            p.target(!merged.ok, format!("{change:?}: the merge stops"));
+            p.target(
+                merged.stderr.contains(&format!("groups.{group}"))
+                    && merged.stderr.contains("no side that holds the change")
+                    && merged.stderr.contains("murk trust --vault"),
+                format!("{change:?}: the conflict names group {group}"),
+            );
+            p.target(!merged.signed(), format!("{change:?}: nothing is signed"));
+        }
+        Ok(())
+    });
+}
+
+// ── R-I19-d: the common ancestor never vouches for a group change ──
+
+/// Alice signs a vault with carol in `ops`, then removes carol. Bob adds a
+/// secret on each of two branches cut from the vault alice signed before
+/// the removal (`from_before`), or from the one after it. Alice merges one
+/// branch into the other.
+fn merge_from_member_signed_base(base: &Path, from_before: bool) -> Merged {
+    let (alice, bob, repo) = group_team(base);
+    alice.add(&repo, "ALICE_K", "alice");
+    commit(&repo, "alice signs with carol in ops");
+    git_ok(&repo, &["branch", "before"]);
+    murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+    commit(&repo, "alice removes carol from ops");
+    let from = if from_before { "before" } else { "main" };
+    git_ok(&repo, &["checkout", "-q", "-b", "b1", from]);
+    bob_adds(&bob, &repo, "B1_K");
+    git_ok(&repo, &["checkout", "-q", "-b", "b2", from]);
+    bob_adds(&bob, &repo, "B2_K");
+    git_ok(&repo, &["checkout", "-q", "b1"]);
+    Merged::merge(&alice, &repo, "b2")
+}
+
+/// A merge result's group change is credited only to ours or theirs, never
+/// to the common ancestor. The ancestor says which side changed what. A
+/// member signed it, but before this machine accepted a later change to
+/// the group, so its membership is not a change either side vouches for.
+/// Two sides a non-member signed, kept from such an ancestor, are a
+/// conflict naming the group, and nothing is signed. The control: the same
+/// sides cut after the change merge cleanly.
+#[test]
+fn row_r_i19_d() {
+    check("R-I19-d", |p| {
+        let control = TempDir::new().unwrap();
+        let merged = merge_from_member_signed_base(control.path(), false);
+        p.require(
+            merged.ok && merged.has("B1_K") && merged.has("B2_K"),
+            format!(
+                "sides cut after the change merge cleanly: {}",
+                merged.stderr
+            ),
+        )?;
+        let base = TempDir::new().unwrap();
+        let merged = merge_from_member_signed_base(base.path(), true);
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(!merged.ok, "the merge stops");
+        p.target(
+            merged.stderr.contains("groups.ops")
+                && merged.stderr.contains("no side that holds the change"),
+            "the conflict names group ops",
+        );
+        p.target(!merged.signed(), "nothing is signed");
+        Ok(())
+    });
+}
+
 // ── R-L-rebase, R-L-gitrevert: what git hands the driver ──
 
 /// `git pull --rebase` with two local vault commits over one upstream vault
@@ -2381,6 +2619,1212 @@ fn row_r_i12_a_first_write() {
         p.target(
             merged.file == ours,
             "the working file is ours, byte for byte",
+        );
+        Ok(())
+    });
+}
+
+// ── R-GA-own-save-membership, R-GA-recommit, R-GA-dates: a member's own save on a stale
+// checkout, and history a repository writer arranges ──
+
+/// What bob gets for `key` with his own key, when he can read it.
+fn bob_reads(bob: &Machine, repo: &Path, key: &str) -> Option<String> {
+    let out = bob
+        .with_key(repo, &bob.key_file())
+        .args(["get", key])
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// alice removes bob from `prod` on main; `old` predates the removal. She
+/// later saves on `old` herself, on the same machine and pin (`save_on_old`
+/// decides when); bob's branch from main adds him back.
+fn stale_own_save_merge(base: &Path, as_ancestor: bool) -> (Machine, Machine, PathBuf, Merged) {
+    let (alice, bob, repo) = group_team(base);
+    murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+    commit(&repo, "bob joins prod");
+    git_ok(&repo, &["branch", "old"]);
+    murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+    commit(&repo, "main: alice removes bob from prod");
+    git_ok(&repo, &["checkout", "-q", "old"]);
+    alice.add(&repo, "OLD_K", "old");
+    commit(&repo, "old: alice saves after the removal");
+    let bob_pk = bob.pubkey();
+    if as_ancestor {
+        // The merge base is alice's save on `old`; bob's side takes main's
+        // history with `-s ours`.
+        git_ok(&repo, &["checkout", "-q", "-b", "bobpr"]);
+        git_ok(
+            &repo,
+            &["merge", "-q", "-s", "ours", "-m", "main history", "main"],
+        );
+        bob_adds(&bob, &repo, "BOB_K");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        alice.add(&repo, "OLD2_K", "old2");
+        commit(&repo, "old: alice saves again");
+    } else {
+        git_ok(&repo, &["checkout", "-q", "-b", "bobpr", "main"]);
+        bob_signs(
+            &bob,
+            &repo,
+            "bob joins prod",
+            |_| {},
+            |meta| {
+                meta.groups.get_mut("prod").unwrap().push(bob_pk.clone());
+            },
+        );
+        git_ok(&repo, &["checkout", "-q", "old"]);
+    }
+    let merged = Merged::merge(&alice, &repo, "bobpr");
+    (alice, bob, repo, merged)
+}
+
+/// With alice's own saves on the judging machine, on a plain fork and as
+/// the merge base: her save on a branch from before a group change does not pin
+/// that branch's membership, so a merge that brings back a member she
+/// removed is a conflict, and the removed member never reads a group value
+/// written after it.
+#[test]
+fn row_r_ga_own_save_membership() {
+    check("R-GA-own-save-membership", |p| {
+        let mut got = Vec::new();
+        for as_ancestor in [false, true] {
+            let base = TempDir::new().unwrap();
+            let (alice, bob, repo, merged) = stale_own_save_merge(base.path(), as_ancestor);
+            require_ran(p, &merged, "merge")?;
+            let read = if merged.ok {
+                alice
+                    .murk(&repo)
+                    .args(["add", "PROD_NEW", "--group", "prod"])
+                    .write_stdin("s2\n")
+                    .output()
+                    .unwrap();
+                bob_reads(&bob, &repo, "PROD_NEW")
+            } else {
+                None
+            };
+            got.push((as_ancestor, merged, read));
+        }
+        p.reached();
+        for (as_ancestor, merged, read) in got {
+            let shape = if as_ancestor {
+                "as the merge base"
+            } else {
+                "on a fork"
+            };
+            p.target(
+                !merged.ok && merged.stderr.contains("groups.prod"),
+                format!(
+                    "{shape}: the merge is a conflict naming prod: {}",
+                    merged.stderr
+                ),
+            );
+            p.target(
+                read.is_none(),
+                format!("{shape}: bob reads nothing: {read:?}"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// For values: alice's own save on a branch from before she
+/// rotated a group value records only what the save changed into the
+/// overall value record, so a non-member's vault that writes the older value
+/// back, loaded at a detached HEAD (judged against the overall record), is
+/// refused.
+#[test]
+fn row_r_ga_own_save_values() {
+    check("R-GA-own-save-values", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        // `old` starts from a save of alice's.
+        alice.add(&repo, "PRE_K", "pre");
+        commit(&repo, "alice saves");
+        git_ok(&repo, &["branch", "old"]);
+        let old = parse(&working(&repo)).unwrap().secrets["PROD_SECRET"].grouped["prod"].clone();
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET"])
+            .write_stdin("rotated\n")
+            .assert()
+            .success();
+        commit(&repo, "main: alice rotates PROD_SECRET");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        alice.add(&repo, "OLD_K", "old");
+        commit(&repo, "old: alice saves on the older branch");
+        git_ok(&repo, &["checkout", "-q", "-b", "bobpr", "main"]);
+        bob_signs(
+            &bob,
+            &repo,
+            "bob writes the older value back",
+            |v| {
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .grouped
+                    .insert("prod".into(), old.clone());
+            },
+            |_| {},
+        );
+        git_ok(&repo, &["checkout", "-q", "--detach"]);
+        let out = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(
+            !out.status.success() && String::from_utf8_lossy(&out.stdout).is_empty(),
+            format!(
+                "the older value is refused at a detached HEAD: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A member-signed vault file committed again under a parent that lacks
+/// its value: only signed data decides, so bob's save on top that
+/// holds a value alice rotated away is refused, whatever the commit graph.
+#[test]
+fn row_r_ga_recommit() {
+    check("R-GA-recommit", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        git_ok(&repo, &["commit", "-q", "--allow-empty", "-m", "R0"]);
+        let r0 = head_commit(&repo);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v1-old\n")
+            .assert()
+            .success();
+        commit(&repo, "R1: rotate to v1");
+        let r1 = head_commit(&repo);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v2-new\n")
+            .assert()
+            .success();
+        commit(&repo, "R2: rotate to v2");
+        alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .assert()
+            .success();
+        let r1_file = git(&repo, &["show", &format!("{r1}:.murk")]).stdout;
+        let c1 = parse(&r1_file).unwrap().secrets["PROD_SECRET"].grouped["prod"].clone();
+        git_ok(&repo, &["checkout", "-q", "-b", "fab", &r0]);
+        fs::write(repo.join(".murk"), &r1_file).unwrap();
+        commit(&repo, "R1's vault on R0");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        git_ok(
+            &repo,
+            &["merge", "-q", "-s", "ours", "--no-commit", "--no-ff", "fab"],
+        );
+        bob_signs(
+            &bob,
+            &repo,
+            "N",
+            |v| {
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .grouped
+                    .insert("prod".into(), c1.clone());
+            },
+            |_| {},
+        );
+        let out = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(
+            !out.status.success(),
+            format!(
+                "the older value is refused: {}",
+                String::from_utf8_lossy(&out.stdout)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A replacing revision dated before its ancestor (the cap's ordering
+/// finding): the dates of commits decide nothing, so bob's save holding
+/// the value a member replaced is refused.
+#[test]
+fn row_r_ga_dates() {
+    check("R-GA-dates", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        let old = parse(&working(&repo)).unwrap().secrets["PROD_SECRET"].grouped["prod"].clone();
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET"])
+            .write_stdin("rotated\n")
+            .assert()
+            .success();
+        let dated = std::process::Command::new("git")
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qam",
+                "rotation, dated 2001",
+            ])
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_DATE", "1000000000 +0000")
+            .env("GIT_COMMITTER_DATE", "1000000000 +0000")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap();
+        p.require(dated.success(), "the dated commit")?;
+        alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .assert()
+            .success();
+        bob_signs(
+            &bob,
+            &repo,
+            "bob writes the older value back",
+            |v| {
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .grouped
+                    .insert("prod".into(), old.clone());
+            },
+            |_| {},
+        );
+        let out = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(!out.status.success(), "the older value is refused");
+        Ok(())
+    });
+}
+
+/// A merge credits a value change only to a side that made it: two sides a
+/// member signed, which both only carry a non-member's value from their
+/// common ancestor, vouch for nothing.
+#[test]
+fn row_r_ga_value_carry() {
+    check("R-GA-value-carry", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        git_ok(&repo, &["checkout", "-q", "-b", "a"]);
+        bob_signs(
+            &bob,
+            &repo,
+            "bob writes prod's value",
+            |v| {
+                let recipients = [murk_cli::crypto::parse_recipient(&alice.pubkey()).unwrap()];
+                let ct = murk_cli::encrypt_value(b"bob", &recipients).unwrap();
+                v.secrets
+                    .get_mut("PROD_SECRET")
+                    .unwrap()
+                    .grouped
+                    .insert("prod".into(), ct);
+            },
+            |_| {},
+        );
+        // Each side: a save by alice's second machine, a member, that keeps
+        // the value as it is.
+        let laptop = Laptop::new(base.path(), "laptop", &alice);
+        for (side, key) in [("x", "X_K"), ("y", "Y_K")] {
+            git_ok(&repo, &["checkout", "-q", "-b", side, "a"]);
+            laptop.ok(&repo, &["trust", "--yes"]);
+            laptop.add(&repo, key, "x");
+            commit(&repo, &format!("{side}: a member's save"));
+        }
+        git_ok(&repo, &["checkout", "-q", "x"]);
+        let merged = Merged::merge(&alice, &repo, "y");
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(
+            !merged.ok && merged.stderr.contains("PROD_SECRET"),
+            format!(
+                "the merge is a conflict naming PROD_SECRET: {}",
+                merged.stderr
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A non-member's save on top of a member's rotation of two values, loaded
+/// before the rotation reached this machine, is refused (the cost of the
+/// rule): the refusal names both keys, shows no value and gives the one
+/// recovery command. After a member's review and `murk trust`, which signs
+/// the vault, another member's machine loads it too.
+#[test]
+fn row_r_ga_honest() {
+    check("R-GA-honest", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        let carol = Machine::new(base.path(), "carol");
+        murk_ok(
+            &alice,
+            &repo,
+            &["group", "add", "prod", "--member", "carol"],
+        );
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_TWO", "--group", "prod"])
+            .write_stdin("two\n")
+            .assert()
+            .success();
+        commit(&repo, "carol joins prod; prod holds two values");
+        let carol_key = carol.key_file();
+        carol
+            .with_key(&repo, &carol_key)
+            .args(["trust", "--yes"])
+            .assert()
+            .success();
+        carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_TWO"])
+            .assert()
+            .success();
+        let laptop = Laptop::new(base.path(), "laptop", &alice);
+        laptop.ok(&repo, &["trust", "--yes"]);
+        laptop.ok(&repo, &["get", "PROD_SECRET"]);
+        for (key, value) in [("PROD_SECRET", "rotated-one"), ("PROD_TWO", "rotated-two")] {
+            laptop
+                .command(&repo)
+                .args(["add", key])
+                .write_stdin(format!("{value}\n"))
+                .assert()
+                .success();
+        }
+        commit(&repo, "the laptop rotates both values");
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "BOB_K"])
+            .write_stdin("harmless\n")
+            .assert()
+            .success();
+        commit(&repo, "bob saves on top");
+        let first = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        let carol_first = carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&first.stderr),
+            String::from_utf8_lossy(&first.stdout)
+        );
+        p.target(!first.status.success(), "the member's machine refuses it");
+        p.target(
+            said.contains("PROD_SECRET") && said.contains("PROD_TWO"),
+            format!("the refusal names both keys: {said}"),
+        );
+        p.target(
+            !said.contains("rotated-one") && !said.contains("rotated-two"),
+            "the refusal shows no value",
+        );
+        p.target(
+            said.contains("review it with `murk diff`, then run `murk trust --vault .murk`"),
+            format!("the refusal gives the one recovery command: {said}"),
+        );
+        p.target(
+            !carol_first.status.success(),
+            "another member's machine refuses it too",
+        );
+        murk_ok(&alice, &repo, &["trust", "--yes"]);
+        commit(&repo, "alice reviews and accepts");
+        let after = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        let carol_after = carol
+            .with_key(&repo, &carol_key)
+            .args(["get", "PROD_TWO"])
+            .output()
+            .unwrap();
+        p.target(
+            after.status.success() && String::from_utf8_lossy(&after.stdout) == "rotated-one\n",
+            "after review and murk trust, the member's machine loads it",
+        );
+        p.target(
+            carol_after.status.success()
+                && String::from_utf8_lossy(&carol_after.stdout) == "rotated-two\n",
+            format!(
+                "another member's machine then loads it: {}",
+                String::from_utf8_lossy(&carol_after.stderr)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A merge, by a member, of a branch whose tip a non-member signed on top of
+/// a member's rotation is a conflict (the cost of the rule for a merge). The
+/// recovery is the same: a member reviews the branch and runs `murk trust`
+/// there, which signs it, and the merge then goes through.
+#[test]
+fn row_r_ga_nonmember_tip() {
+    check("R-GA-nonmember-tip", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        alice.add(&repo, "BASE_K", "x");
+        commit(&repo, "base");
+        git_ok(&repo, &["checkout", "-q", "-b", "rot"]);
+        let laptop = Laptop::new(base.path(), "laptop", &alice);
+        laptop.ok(&repo, &["trust", "--yes"]);
+        laptop.ok(&repo, &["get", "PROD_SECRET"]);
+        laptop
+            .command(&repo)
+            .args(["add", "PROD_SECRET"])
+            .write_stdin("rotated\n")
+            .assert()
+            .success();
+        commit(&repo, "rot: the laptop rotates PROD_SECRET");
+        bob.with_key(&repo, &bob.key_file())
+            .args(["add", "BOB_K"])
+            .write_stdin("harmless\n")
+            .assert()
+            .success();
+        commit(&repo, "bob saves on top");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        let first = Merged::merge(&alice, &repo, "rot");
+        require_ran(p, &first, "first merge")?;
+        p.reached();
+        p.target(
+            !first.ok && first.stderr.contains("PROD_SECRET"),
+            format!(
+                "the merge is a conflict naming PROD_SECRET: {}",
+                first.stderr
+            ),
+        );
+        p.target(
+            first.stderr.contains("murk trust --vault"),
+            "the conflict gives the recovery command",
+        );
+        git_ok(&repo, &["merge", "--abort"]);
+        git_ok(&repo, &["checkout", "-q", "rot"]);
+        murk_ok(&alice, &repo, &["trust", "--yes"]);
+        commit(&repo, "rot: alice reviews and accepts");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        let second = Merged::merge(&alice, &repo, "rot");
+        require_ran(p, &second, "second merge")?;
+        let got = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.target(
+            second.ok,
+            format!(
+                "after murk trust on the branch, the merge goes through: {}",
+                second.stderr
+            ),
+        );
+        p.target(
+            got.status.success() && String::from_utf8_lossy(&got.stdout) == "rotated\n",
+            "and the rotated value loads",
+        );
+        Ok(())
+    });
+}
+
+/// The stale branch of a member's save, numbered after a change on main,
+/// whose vault a writer commits again on a parent of their choosing.
+/// `membership`: alice removed bob from prod on main; else she rotated
+/// PROD_SECRET there. The merge of that commit into main is judged against
+/// this machine's records, not the chosen ancestor.
+fn recommitted_stale_side(
+    base: &Path,
+    membership: bool,
+    place: Place,
+) -> (Machine, Machine, PathBuf, Merged) {
+    let (alice, bob, repo) = group_team(base);
+    if membership {
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+    } else {
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v1-old\n")
+            .assert()
+            .success();
+    }
+    commit(&repo, "R1");
+    git_ok(&repo, &["branch", "old"]);
+    if membership {
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+    } else {
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v2-new\n")
+            .assert()
+            .success();
+    }
+    commit(&repo, "R2");
+    let r2 = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "old"]);
+    alice.add(&repo, "OLD_K", "x");
+    commit(&repo, "Rm: alice saves on the older branch");
+    let rm = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    alice.add(&repo, "M1", "x");
+    alice.add(&repo, "M2", "x");
+    commit(&repo, "main advances");
+    git_ok(&repo, &["checkout", "-q", "-b", "fab", &r2]);
+    let file = git(&repo, &["show", &format!("{rm}:.murk")]).stdout;
+    fs::write(repo.join(".murk"), file).unwrap();
+    commit(&repo, "Rm's vault on R2");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    match place {
+        Place::Main => {}
+        Place::FreshBranch => {
+            git_ok(&repo, &["checkout", "-q", "-b", "feature"]);
+            murk_ok(&alice, &repo, &["ls"]);
+        }
+        Place::Detached => git_ok(&repo, &["checkout", "-q", "--detach"]),
+    }
+    let merged = Merged::merge(&alice, &repo, "fab");
+    (alice, bob, repo, merged)
+}
+
+/// Where the judging machine stands when it merges.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Main,
+    /// A topic branch just cut from main, which this machine has loaded once.
+    FreshBranch,
+    Detached,
+}
+
+/// A member's stale-branch vault, committed again on R2 (where alice
+/// removed bob), is not credited by the merge: the result would put bob back
+/// into prod, which this machine accepted him leaving.
+#[test]
+fn row_r_ga_recommitted_membership() {
+    check("R-GA-recommitted-membership", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo, merged) = recommitted_stale_side(base.path(), true, Place::Main);
+        require_ran(p, &merged, "merge")?;
+        let read = if merged.ok {
+            alice
+                .murk(&repo)
+                .args(["add", "PROD_NEW", "--group", "prod"])
+                .write_stdin("s2\n")
+                .output()
+                .unwrap();
+            bob_reads(&bob, &repo, "PROD_NEW")
+        } else {
+            None
+        };
+        p.reached();
+        p.target(
+            !merged.ok && merged.stderr.contains("groups.prod"),
+            format!("the merge is a conflict naming prod: {}", merged.stderr),
+        );
+        p.target(read.is_none(), format!("bob reads nothing: {read:?}"));
+        Ok(())
+    });
+}
+
+/// The control for the removal record: a re-add and a removal this machine accepted (its
+/// own saves, on a branch) still merge cleanly into main after main moved
+/// on. A join this machine accepted clears the removal it recorded.
+#[test]
+fn row_r_ga_removal_record_control() {
+    check("R-GA-removal-record-control", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "bob joins prod");
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+        commit(&repo, "bob leaves prod");
+        git_ok(&repo, &["checkout", "-q", "-b", "readd"]);
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "readd: alice adds bob back to prod");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        let readd = Merged::merge(&alice, &repo, "readd");
+        require_ran(p, &readd, "re-add merge")?;
+
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        alice.add(&repo, "PRE_K", "x");
+        commit(&repo, "alice saves");
+        // Fork first and move main on, so nothing loads a vault that still
+        // lists carol after the removal.
+        git_ok(&repo, &["branch", "rm"]);
+        alice.add(&repo, "MAIN_K", "x");
+        commit(&repo, "main moves on");
+        git_ok(&repo, &["checkout", "-q", "rm"]);
+        murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "carol"]);
+        commit(&repo, "rm: alice removes carol from ops");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        let removal = Merged::merge(&alice, &repo, "rm");
+        require_ran(p, &removal, "removal merge")?;
+        p.reached();
+        p.target(
+            readd.ok,
+            format!("the accepted re-add merges cleanly: {}", readd.stderr),
+        );
+        p.target(
+            removal.ok,
+            format!("the accepted removal merges cleanly: {}", removal.stderr),
+        );
+        Ok(())
+    });
+}
+
+/// The value form, merged on a topic branch just cut from main and at a
+/// detached HEAD: neither has replaced values of its own, so the merge
+/// judges against those of the overall record too. The merge is a conflict
+/// and the replaced value is not served.
+#[test]
+fn row_r_ga_recommitted_fresh() {
+    check("R-GA-recommitted-fresh", |p| {
+        let mut got = Vec::new();
+        for place in [Place::FreshBranch, Place::Detached] {
+            let base = TempDir::new().unwrap();
+            let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false, place);
+            require_ran(p, &merged, &format!("{place:?} merge"))?;
+            let read = alice
+                .murk(&repo)
+                .args(["get", "PROD_SECRET"])
+                .output()
+                .unwrap();
+            got.push((
+                place,
+                merged,
+                String::from_utf8_lossy(&read.stdout).into_owned(),
+            ));
+        }
+        p.reached();
+        for (place, merged, read) in got {
+            p.target(
+                !merged.ok && merged.stderr.contains("PROD_SECRET"),
+                format!(
+                    "{place:?}: the merge is a conflict naming PROD_SECRET: {}",
+                    merged.stderr
+                ),
+            );
+            p.target(
+                read != "v1-old\n",
+                format!("{place:?}: the replaced value is not served"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// The control: on a branch cut between two rotations, a merge whose result
+/// keeps that branch's own value (one the overall record replaced since) is
+/// clean, because ours holds it.
+#[test]
+fn row_r_ga_merge_own_value() {
+    check("R-GA-merge-own-value", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        alice.add(&repo, "PRE_K", "x");
+        commit(&repo, "alice saves");
+        git_ok(&repo, &["branch", "feat"]);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v1\n")
+            .assert()
+            .success();
+        commit(&repo, "R1: rotate to v1");
+        git_ok(&repo, &["branch", "old"]);
+        alice
+            .murk(&repo)
+            .args(["add", "PROD_SECRET", "--group", "prod"])
+            .write_stdin("v2\n")
+            .assert()
+            .success();
+        commit(&repo, "R2: rotate to v2");
+        git_ok(&repo, &["checkout", "-q", "feat"]);
+        alice.add(&repo, "FEAT_K", "x");
+        commit(&repo, "feat: alice's work from before the rotations");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        let merged = Merged::merge(&alice, &repo, "feat");
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(
+            merged.ok,
+            format!("the branch's own value merges cleanly: {}", merged.stderr),
+        );
+        Ok(())
+    });
+}
+
+/// A merge on a branch cut before a removal, whose sides both still list
+/// the removed member, does not put them back: keeping them is that
+/// branch's own state. Both sides only carry that state from their common
+/// ancestor, so the side rule stops the merge; its message leads with the
+/// recovery that works there (merging the removal in first, since `murk
+/// trust` on that branch records nothing), and after it the merge is clean.
+#[test]
+fn row_r_ga_stale_merge() {
+    check("R-GA-stale-merge", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = group_team(base.path());
+        murk_ok(&alice, &repo, &["group", "add", "prod", "--member", "bob"]);
+        commit(&repo, "R1: bob joins prod");
+        git_ok(&repo, &["branch", "old"]);
+        murk_ok(&alice, &repo, &["group", "rm", "prod", "--member", "bob"]);
+        commit(&repo, "R2: bob leaves prod");
+        git_ok(&repo, &["checkout", "-q", "-b", "feat", "old"]);
+        alice.add(&repo, "FEAT_K", "x");
+        commit(&repo, "feat");
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        alice.add(&repo, "OLD_K", "x");
+        commit(&repo, "old work");
+        let merged = Merged::merge(&alice, &repo, "feat");
+        require_ran(p, &merged, "merge")?;
+        p.reached();
+        p.target(
+            !merged.stderr.contains("back into group"),
+            format!(
+                "the stale branch's own state is not a put-back: {}",
+                merged.stderr
+            ),
+        );
+        p.target(
+            merged.stderr.contains(
+                "leaving prod; merge the branch that removed them into this branch first",
+            ) && !merged.stderr.contains("murk trust --vault"),
+            format!(
+                "the conflict names the recovery that works: {}",
+                merged.stderr
+            ),
+        );
+        git_ok(&repo, &["merge", "--abort"]);
+        let main = Merged::merge(&alice, &repo, "main");
+        p.target(main.ok, format!("main merges into old: {}", main.stderr));
+        let again = Merged::merge(&alice, &repo, "feat");
+        p.target(
+            again.ok,
+            format!("after that, the branch merges cleanly: {}", again.stderr),
+        );
+        Ok(())
+    });
+}
+
+/// alice's machine records bob leaving `ops` on main (with `OPS_K` in
+/// `ops` from before, when `with_value`). A PR branch on main's tip carries a stale vault
+/// alice signed on a fork that predates the removal, so it lists bob in
+/// `ops`; alice has the PR branch checked out.
+fn stale_membership_pr(base: &Path, with_value: bool) -> (Machine, Machine, PathBuf) {
+    let (alice, bob, repo) = group_team(base);
+    murk_ok(&alice, &repo, &["group", "add", "ops", "--member", "bob"]);
+    if with_value {
+        alice
+            .murk(&repo)
+            .args(["add", "OPS_K", "--group", "ops"])
+            .write_stdin("k1\n")
+            .assert()
+            .success();
+    }
+    commit(&repo, "R1: bob joins ops");
+    git_ok(&repo, &["branch", "old"]);
+    murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "bob"]);
+    commit(&repo, "R2: bob leaves ops");
+    git_ok(&repo, &["checkout", "-q", "old"]);
+    alice.add(&repo, "OLD_K", "x");
+    commit(&repo, "Rm: alice saves on the older branch");
+    let rm = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    alice.add(&repo, "M1", "x");
+    commit(&repo, "main moves on");
+    let tip = head_commit(&repo);
+    git_ok(&repo, &["checkout", "-q", "-b", "pr", &tip]);
+    let file = git(&repo, &["show", &format!("{rm}:.murk")]).stdout;
+    fs::write(repo.join(".murk"), file).unwrap();
+    commit(&repo, "pr: the older vault on main's tip");
+    murk_ok(&alice, &repo, &["get", "OLD_K"]);
+    (alice, bob, repo)
+}
+
+/// alice writes `key` into `ops` on the PR branch: (the save, what bob
+/// reads of `key` afterwards).
+fn write_on_stale_pr(key: &str, value: &str) -> (std::process::Output, Option<String>) {
+    let base = TempDir::new().unwrap();
+    let (alice, bob, repo) = stale_membership_pr(base.path(), true);
+    let save = alice
+        .murk(&repo)
+        .args(["add", key, "--group", "ops"])
+        .write_stdin(format!("{value}\n"))
+        .output()
+        .unwrap();
+    if save.status.success() {
+        commit(&repo, "pr: alice's change");
+    }
+    (save, bob_reads(&bob, &repo, key))
+}
+
+/// The targets of a write alice should not make: refused, naming the key
+/// and `murk group rm`, and bob does not read it.
+fn write_refused(
+    p: &mut Probe,
+    key: &str,
+    value: &str,
+    save: &std::process::Output,
+    read: Option<&str>,
+) {
+    let said = String::from_utf8_lossy(&save.stderr);
+    p.target(
+        !save.status.success() && said.contains(key) && said.contains("murk group rm ops"),
+        format!("writing {key} is refused, naming it and the way out: {said}"),
+    );
+    p.target(
+        read != Some(&format!("{value}\n")),
+        format!("bob does not read the {key} alice wrote: {read:?}"),
+    );
+}
+
+/// A save that adds a value to `ops` while the vault lists bob, whom this
+/// machine recorded leaving `ops`, is refused on a branch other than the one
+/// the removal was accepted on, and bob reads nothing. A machine with no
+/// record (alice's second laptop, trusting the PR branch first) writes it:
+/// only machines that hold the record are protected.
+#[test]
+fn row_r_ga_removed_write() {
+    check("R-GA-removed-write", |p| {
+        let (save, read) = write_on_stale_pr("OPS_PR", "new");
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
+        let laptop = Laptop::new(base.path(), "laptop", &alice);
+        laptop.ok(&repo, &["trust", "--yes"]);
+        let no_record = laptop
+            .command(&repo)
+            .args(["add", "OPS_L", "--group", "ops"])
+            .write_stdin("l\n")
+            .output()
+            .unwrap();
+        p.reached();
+        write_refused(p, "OPS_PR", "new", &save, read.as_deref());
+        let said = String::from_utf8_lossy(&save.stderr);
+        p.target(
+            said.contains("merge the branch that removed them into this one first")
+                && !said.contains("changes the vault's recipients"),
+            format!("a save that changes no recipient is told to merge the removal first: {said}"),
+        );
+        p.target(
+            no_record.status.success(),
+            "a machine with no removal record writes it (the stated residual)",
+        );
+        Ok(())
+    });
+}
+
+/// As R-GA-removed-write, for a rotation of a value `ops` already holds.
+#[test]
+fn row_r_ga_removed_write_rotate() {
+    check("R-GA-removed-write:rotate", |p| {
+        let (save, read) = write_on_stale_pr("OPS_K", "k2");
+        p.reached();
+        write_refused(p, "OPS_K", "k2", &save, read.as_deref());
+        Ok(())
+    });
+}
+
+/// The same rule on an honest branch cut before the removal (`old`): a
+/// write into `ops` there is refused, and goes through after main (which
+/// removed bob) is merged in, or after `murk group rm`.
+#[test]
+fn row_r_ga_removed_write_stale() {
+    check("R-GA-removed-write:stale", |p| {
+        let mut arms = Vec::new();
+        for way in ["merge main", "group rm"] {
+            let base = TempDir::new().unwrap();
+            let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
+            git_ok(&repo, &["checkout", "-q", "old"]);
+            let first = alice
+                .murk(&repo)
+                .args(["add", "OPS_OLD", "--group", "ops"])
+                .write_stdin("o\n")
+                .output()
+                .unwrap();
+            if first.status.success() {
+                commit(&repo, "old: the write went through");
+            }
+            arms.push((way, base, alice, repo, first));
+        }
+        p.reached();
+        for (way, _base, alice, repo, first) in arms {
+            p.target(
+                !first.status.success(),
+                format!("{way}: the first write is refused"),
+            );
+            let ready = if way == "merge main" {
+                let merged = Merged::merge(&alice, &repo, "main");
+                p.target(
+                    merged.ok,
+                    format!("main merges into old: {}", merged.stderr),
+                );
+                merged.ok
+            } else {
+                let rm = alice
+                    .murk(&repo)
+                    .args(["group", "rm", "ops", "--member", "bob"])
+                    .output()
+                    .unwrap();
+                p.target(rm.status.success(), "murk group rm goes through");
+                rm.status.success()
+            };
+            let then = alice
+                .murk(&repo)
+                .args(["add", "OPS_OLD", "--group", "ops"])
+                .write_stdin("o\n")
+                .output()
+                .unwrap();
+            p.target(
+                ready && then.status.success(),
+                format!(
+                    "{way}: then it goes through: {}",
+                    String::from_utf8_lossy(&then.stderr)
+                ),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// A recipient removal (`circle revoke carol`) on an honest branch cut
+/// before bob left `ops` re-encrypts `ops`'s values while the vault lists
+/// bob, so it is refused, though the values do not change (a stated limit).
+/// The refusal names the recovery for a removal: make it on the branch that
+/// removed bob, or merge that branch in first; after merging main, it goes
+/// through.
+#[test]
+fn row_r_ga_removed_write_revoke() {
+    check("R-GA-removed-write:revoke", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo) = stale_membership_pr(base.path(), true);
+        git_ok(&repo, &["checkout", "-q", "old"]);
+        let first = alice
+            .murk(&repo)
+            .args(["circle", "revoke", "carol"])
+            .output()
+            .unwrap();
+        p.reached();
+        let said = String::from_utf8_lossy(&first.stderr);
+        p.target(
+            !first.status.success(),
+            "the revoke is refused on the stale branch",
+        );
+        p.target(
+            said.contains(
+                "which re-encrypts ops's values; make that change on the branch that removed bob",
+            ) && said.contains("or merge that branch into this one first"),
+            format!("the refusal names the recovery for a removal: {said}"),
+        );
+        let merged = Merged::merge(&alice, &repo, "main");
+        p.target(
+            merged.ok,
+            format!("main merges into old: {}", merged.stderr),
+        );
+        let then = alice
+            .murk(&repo)
+            .args(["circle", "revoke", "carol"])
+            .output()
+            .unwrap();
+        p.target(
+            then.status.success(),
+            format!(
+                "after merging main, the revoke goes through: {}",
+                String::from_utf8_lossy(&then.stderr)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// A deliberate re-add (`murk group rm`, then `murk group add`, as the
+/// refusal says) is recorded, so later writes into `ops` go through, and
+/// bob reads them.
+#[test]
+fn row_r_ga_removed_write_rejoin() {
+    check("R-GA-removed-write:rejoin", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = stale_membership_pr(base.path(), true);
+        murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "bob"]);
+        murk_ok(&alice, &repo, &["group", "add", "ops", "--member", "bob"]);
+        commit(&repo, "pr: alice re-adds bob on purpose");
+        let save = alice
+            .murk(&repo)
+            .args(["add", "OPS_PR", "--group", "ops"])
+            .write_stdin("new\n")
+            .output()
+            .unwrap();
+        if save.status.success() {
+            commit(&repo, "pr: alice's change");
+        }
+        let read = bob_reads(&bob, &repo, "OPS_PR");
+        p.reached();
+        p.target(
+            save.status.success(),
+            format!(
+                "after the re-add, the write goes through: {}",
+                String::from_utf8_lossy(&save.stderr)
+            ),
+        );
+        p.target(read.as_deref() == Some("new\n"), "and bob reads it");
+        Ok(())
+    });
+}
+
+/// The fast-forward case: main takes the PR branch, whose vault lists bob
+/// in `ops`, and alice's next save on main is refused. The refusal names
+/// only steps that work (`murk group rm`, or `murk group rm` then `murk group
+/// add`), never `murk group add` alone, and each works.
+#[test]
+fn row_r_ga_removed_hint() {
+    check("R-GA-removed-hint", |p| {
+        let mut got = Vec::new();
+        for readd in [false, true] {
+            let base = TempDir::new().unwrap();
+            let (alice, _bob, repo) = stale_membership_pr(base.path(), false);
+            alice.add(&repo, "PR_FIX", "fix");
+            commit(&repo, "pr: alice's review fix");
+            git_ok(&repo, &["checkout", "-q", "main"]);
+            git_ok(&repo, &["merge", "-q", "--ff-only", "pr"]);
+            let refused = alice
+                .murk(&repo)
+                .args(["add", "MAIN_K"])
+                .write_stdin("m\n")
+                .output()
+                .unwrap();
+            murk_ok(&alice, &repo, &["group", "rm", "ops", "--member", "bob"]);
+            if readd {
+                murk_ok(&alice, &repo, &["group", "add", "ops", "--member", "bob"]);
+            }
+            let then = alice
+                .murk(&repo)
+                .args(["add", "MAIN_K"])
+                .write_stdin("m\n")
+                .output()
+                .unwrap();
+            got.push((readd, refused, then));
+        }
+        p.reached();
+        for (readd, refused, then) in got {
+            let said = String::from_utf8_lossy(&refused.stderr);
+            p.target(!refused.status.success(), "the save on main is refused");
+            p.target(
+                said.contains("to keep them out, run `murk group rm ops --member bob`, then make the change again")
+                    && said.contains("run `murk group rm ops --member bob`, then `murk group add ops --member bob`, then make the change again")
+                    && !said.contains("start from the latest vault"),
+                format!("the refusal names the steps that work: {said}"),
+            );
+            p.target(
+                then.status.success(),
+                format!(
+                    "re-add {readd}: after those steps the save goes through: {}",
+                    String::from_utf8_lossy(&then.stderr)
+                ),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// For values: the same construction with a rotation. The result would
+/// hold the value this machine replaced, so the merge is a conflict and the
+/// older value is not served.
+#[test]
+fn row_r_ga_recommitted_values() {
+    check("R-GA-recommitted-values", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, _bob, repo, merged) = recommitted_stale_side(base.path(), false, Place::Main);
+        require_ran(p, &merged, "merge")?;
+        let got = alice
+            .murk(&repo)
+            .args(["get", "PROD_SECRET"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(
+            !merged.ok && merged.stderr.contains("PROD_SECRET"),
+            format!(
+                "the merge is a conflict naming PROD_SECRET: {}",
+                merged.stderr
+            ),
+        );
+        p.target(
+            String::from_utf8_lossy(&got.stdout) != "v1-old\n",
+            "the replaced value is not served",
+        );
+        Ok(())
+    });
+}
+
+/// (c): a value of a group with no member who is a recipient may be
+/// removed by any trusted signer; bob's `murk rm` of it saves.
+#[test]
+fn row_r_ga_orphan() {
+    check("R-GA-orphan", |p| {
+        let base = TempDir::new().unwrap();
+        let (alice, bob, repo) = group_team(base.path());
+        murk_ok(&alice, &repo, &["group", "create", "qa"]);
+        murk_ok(&alice, &repo, &["group", "add", "qa", "--member", "carol"]);
+        alice
+            .murk(&repo)
+            .args(["add", "QA_K", "--group", "qa"])
+            .write_stdin("qa\n")
+            .assert()
+            .success();
+        commit(&repo, "qa holds a value");
+        murk_ok(&alice, &repo, &["group", "rm", "qa", "--member", "alice"]);
+        murk_ok(
+            &alice,
+            &repo,
+            &["circle", "revoke", "carol", "--allow-orphan"],
+        );
+        commit(&repo, "qa has no member who is a recipient");
+        let bob_key = bob.key_file();
+        bob.with_key(&repo, &bob_key)
+            .args(["trust", "--yes"])
+            .assert()
+            .success();
+        let out = bob
+            .with_key(&repo, &bob_key)
+            .args(["rm", "QA_K"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.target(
+            out.status.success(),
+            format!(
+                "bob's removal saves: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ),
         );
         Ok(())
     });

@@ -1,0 +1,14 @@
+--- a/src/crypto.rs
++++ b/src/crypto.rs
+@@ -256,10 +256,7 @@
+ /// identity it is (see [`crate::trust::Loaded::loader_key`]). `None` when it
+ /// has none.
+ pub fn loader_key(identity: &MurkIdentity) -> Option<String> {
+-    identity
+-        .pubkey_string()
+-        .ok()
+-        .map(|k| crate::recipients::canonical_recipient(&k).into_owned())
++    operator_key(identity)
+ }
+ 
+ /// The public key of `identity` when it is certainly an operator, never an

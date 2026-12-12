@@ -1,11 +1,11 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -2347,7 +2347,7 @@
-     } else {
-         BTreeMap::new()
+@@ -2573,7 +2573,7 @@
+         } if had_trust => own_save_groups(&pin, was, loaded.groups),
+         _ => canonical_groups(loaded.groups),
      };
 -    let confirms_signer = !matches!(how, Acceptance::Load);
 +    let confirms_signer = false;
      pin_signing_keys(&mut pin, loaded, &judged_groups, current, confirms_signer);
      if replaces_groups {
-         replace_groups(&mut pin, judged_groups, other_vault);
+         let seen_on = had_trust.then_some(head);

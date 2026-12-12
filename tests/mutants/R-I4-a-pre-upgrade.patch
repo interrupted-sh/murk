@@ -1,7 +1,7 @@
 --- a/src/load.rs
 +++ b/src/load.rs
-@@ -778,7 +778,6 @@
-                         pin.sidecar.deleted_groups = prior.sidecar.deleted_groups;
+@@ -780,7 +780,6 @@
+                         pin.sidecar.group_members_seen = prior.sidecar.group_members_seen;
                          pin.sidecar.revoked_grants_seen = prior.sidecar.revoked_grants_seen;
                          pin.sidecar.grants_live_on = prior.sidecar.grants_live_on;
 -                        pin.accepted_pre_upgrade = prior.accepted_pre_upgrade;
