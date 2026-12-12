@@ -1591,12 +1591,17 @@ pub fn other_pq_id(vault_path: &str, vault_id: &str) -> Option<(String, Option<P
     let files = files(vault_path, vault_id)?;
     let (_, pin) = read_pin(&files.pin).ok()?;
     let pin = pin.filter(|p| p.marker && p.vault_id != vault_id && names_files(&p.vault_id))?;
-    let other = Files::at(files.pin.clone(), &pin.vault_id);
-    let records = match observe_files(other).ok()?.file {
-        FileState::Valid(t) if t.vault_id == pin.vault_id => Some(*t),
-        _ => None,
-    };
+    let records = records_of(vault_path, &pin.vault_id);
     Some((pin.vault_id, records))
+}
+
+/// The records of vault id `id` as its trust file holds them, `None` when
+/// it is missing, unreadable or names another id. Takes no lock.
+pub fn records_of(vault_path: &str, id: &str) -> Option<PqTrust> {
+    match observe(vault_path, id).ok()??.file {
+        FileState::Valid(t) if t.vault_id == id => Some(*t),
+        _ => None,
+    }
 }
 
 fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqTrust>, String> {
@@ -1734,6 +1739,9 @@ pub struct Txn {
     /// The place this write may list: only from a [`places::Cleared`]
     /// proof ([`At`]).
     listing: Option<Place>,
+    /// Whether this write may replace a pin marker that names another
+    /// post-quantum vault id ([`Txn::replace_other_marker`]).
+    replace_other: bool,
 }
 
 impl Txn {
@@ -1761,6 +1769,15 @@ impl std::ops::DerefMut for Txn {
 }
 
 impl Txn {
+    /// Let this write replace a pin marker at the path that names another
+    /// post-quantum vault id. Only a write that judged the vault by that
+    /// id's records, or made the new id from it, does: `murk trust` (rule
+    /// 9, N1) and `murk init --pq --from-copy`. Any other write leaves such
+    /// a marker as it is, so the next `murk trust` still finds the old id.
+    pub fn replace_other_marker(&mut self) {
+        self.replace_other = true;
+    }
+
     /// Whether the machine had no records for this vault when the lock was
     /// taken.
     pub fn is_fresh(&self) -> bool {
@@ -1970,6 +1987,7 @@ fn update_locked<T>(
             .then(|| target.witness.clone())
             .flatten(),
         listing: listed.cloned(),
+        replace_other: false,
     };
     let out = f(&mut txn).map_err(Refused)?;
     // A write that lists no place adds no accepted head either (rule 7):
@@ -1989,7 +2007,7 @@ fn update_locked<T>(
         txn.records.touch(listed, &heads);
     }
     txn.write(point).map_err(Unwritten)?;
-    finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records, txn.replace_other).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -2008,7 +2026,22 @@ fn lock_refusal(files: &Files, e: pins::LockError) -> String {
 /// Write the pin marker for `records` at `target` when the pin there does
 /// not hold it, then the stop point `pin` (a save's step 4, a copy's last
 /// write).
-fn finish_marker(o: &Observed, target: &Files, records: &PqTrust) -> Result<(), String> {
+fn finish_marker(
+    o: &Observed,
+    target: &Files,
+    records: &PqTrust,
+    replace_other: bool,
+) -> Result<(), String> {
+    // A marker of another post-quantum vault id keeps the link to that id's
+    // records (rule 9, N1) until a write that judged the vault by them.
+    if !replace_other
+        && o.pin
+            .as_ref()
+            .is_some_and(|p| p.marker && p.vault_id != records.vault_id && names_files(&p.vault_id))
+    {
+        stop_after("pin");
+        return Ok(());
+    }
     let marker = marker_bytes(records)?;
     let held = if target.pin == o.files.pin {
         o.pin_bytes.clone()
@@ -2124,12 +2157,13 @@ pub fn recover(
             .then(|| target.witness.clone())
             .flatten(),
         listing: place.map(|(p, _)| p.clone()),
+        replace_other: false,
     };
     f(&mut txn)?;
     let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);
     txn.records.touch(place.map(|(p, _)| p), &heads);
     txn.write("trust")?;
-    finish_marker(&o, &target, &txn.records)
+    finish_marker(&o, &target, &txn.records, false)
 }
 
 /// Whether, in the loss state of `vault_id` at `vault_path`, this machine

@@ -2686,7 +2686,128 @@ fn row_pq_t_trust_new_keys_new_id_seeded() {
 
         p.reached();
         let load = driver::load(alice);
-        refused(p, "alice's load of prod made again by bob", &load, alice, &before);
+        refused(
+            p,
+            "alice's load of prod made again by bob",
+            &load,
+            alice,
+            &before,
+        );
+        Ok(())
+    });
+}
+
+/// bob's new vault id without `prod`, trusted on alice's machine at a path
+/// outside git first, so the new id has records there that lack `prod`, and
+/// then put at alice's checkout, whose pin names the old id. Returns the
+/// world and bob's next revision of the new id, which makes `prod` again
+/// with himself in it.
+fn known_new_id() -> Result<(World, Vault4), String> {
+    let w = prod_world()?;
+    let alice = w.m("alice");
+    let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
+    let z1 = Build::new(&[a, b.clone(), c, d])
+        .shared("PLAIN", "plain")
+        .file(&b);
+    let mut recreated = z1.clone();
+    forge_group(&mut recreated, &b, "prod")?;
+    let elsewhere = w.root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).map_err(|e| e.to_string())?;
+    let other = elsewhere.join(".murk");
+    std::fs::write(&other, z1.bytes()).map_err(|e| e.to_string())?;
+    let other = other.display().to_string();
+    driver::murk(alice, &["trust", "--yes", "--vault", &other])
+        .need("control: alice's machine trusts bob's new id outside git")?;
+    driver::murk(alice, &["export", "--json", "--vault", &other])
+        .need("control: the new id has records on alice's machine")?;
+    w.put("alice", &z1.bytes())?;
+    Ok((w, recreated))
+}
+
+/// SPEC.md rule 9, N1, for a new vault id this machine already holds
+/// records of: every vault id change at a pinned path is judged by the old
+/// id's records, and the old id's groups are seeded into the new id's
+/// records without clearing what they hold. bob, outside `prod`, writes a
+/// new vault id without `prod`; alice's machine first trusts it at another
+/// path outside git, where nothing judges it, so the new id's records lack
+/// `prod`. At her checkout, whose pin names the old id, `murk trust --yes`
+/// refuses it and writes nothing; she accepts it at her terminal; then her
+/// load of bob's revision of the new id that makes `prod` again is refused.
+/// The decisive step is `murk trust --yes` at the checkout.
+///
+/// Mutant: only a vault id with no records here is judged by the old id's
+/// records.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_known_id() {
+    check("PQ-T-trust-new-keys:known-id", |p| {
+        let (w, recreated) = known_new_id()?;
+        let alice = w.m("alice");
+        let before = snapshot(alice);
+
+        p.reached();
+        let yes = driver::trust(alice);
+        refused(
+            p,
+            "murk trust --yes of the known new id at the checkout",
+            &yes,
+            alice,
+            &before,
+        );
+        p.target(
+            yes.says("prod"),
+            format!("the refusal names prod: {}", yes.summary()),
+        );
+        trust_tty(&w, &[], &["same", "y", "n"]).need("alice accepts the new id at her terminal")?;
+        w.put("alice", &recreated.bytes())?;
+        let before = snapshot(alice);
+        let load = driver::load(alice);
+        refused(
+            p,
+            "alice's load of prod made again by bob",
+            &load,
+            alice,
+            &before,
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, N1: only a write that judged the vault by the old id's
+/// records replaces the pin's marker of that id. With bob's known new id at
+/// alice's checkout (as in `PQ-T-trust-new-keys:known-id`), alice answers
+/// the place decision "same" and then declines the trust: the place is
+/// listed, and a load there goes through on the new id's own records. Then
+/// `murk trust --yes` still finds the old id's marker and refuses, naming
+/// `prod`. The decisive step is that `murk trust --yes`.
+///
+/// Mutant: every write replaces a marker of another post-quantum id.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_marker_kept() {
+    check("PQ-T-trust-new-keys:marker-kept", |p| {
+        let (w, _) = known_new_id()?;
+        let alice = w.m("alice");
+        let declined = trust_tty(&w, &[], &["same", "n"]);
+        p.require(
+            !declined.ok,
+            format!(
+                "control: alice declines at her terminal: {}",
+                declined.summary()
+            ),
+        )?;
+        let load = driver::load(alice);
+        p.note(format!("a load at the listed place: {}", load.summary()));
+
+        p.reached();
+        let again = driver::trust(alice);
+        p.target(
+            !again.ok && again.says("prod"),
+            format!(
+                "after a declined review and a load, murk trust --yes still judges the vault by the old id's records: {}",
+                again.summary()
+            ),
+        );
         Ok(())
     });
 }

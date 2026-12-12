@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -454,7 +454,7 @@
+     // The post-quantum vault id the pin at this path names, when it is
+     // another id, with its records: read before anything this command
+     // writes (rule 9, N1).
+-    let replaces = (!lost)
++    let replaces = (!lost && records.is_none())
+         .then(|| pqtrust::other_pq_id(&path_str, &id))
+         .flatten();
+     let h = check::header(&v)?;

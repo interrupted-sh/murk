@@ -192,6 +192,9 @@ pub struct Review {
     /// What the records of that id refuse in the vault, judged as a vault
     /// of that id (rule 9, N1): each needs a person.
     pub old_refusals: Vec<String>,
+    /// Groups the old id's records would give this id that its own records
+    /// already hold otherwise: they keep their own record (rule 9, N1).
+    pub seed_conflicts: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -245,20 +248,48 @@ fn records_member(
     }
 }
 
-/// Record in `r`, as deleted, the groups the records `old` of another
-/// vault id hold that `groups` does not, and every group `old` holds as
-/// deleted, each with its members there less the keys `old` records as
-/// removed from the vault or from the group (rule 9, A vault id with
-/// another id's records: N1).
-fn inherit_groups(r: &mut pqtrust::PqTrust, old: &pqtrust::PqTrust, groups: &registry::GroupMap) {
+/// The groups a vault id takes from the records `old` of the id the pin at
+/// its path names (rule 9, N1): the groups `old` holds that `groups` does
+/// not, and every group `old` holds as deleted, each with its members there
+/// less the keys `old` records as removed from the vault or from the group.
+fn inherited(old: &pqtrust::PqTrust, groups: &registry::GroupMap) -> registry::GroupMap {
     let lacked = old.groups.iter().filter(|(g, _)| !groups.contains_key(*g));
+    let mut out = registry::GroupMap::new();
     for (g, members) in lacked.chain(&old.deleted_groups) {
-        r.deleted_groups.entry(g.clone()).or_default().extend(
+        out.entry(g.clone()).or_default().extend(
             members
                 .iter()
                 .filter(|k| !old.is_removed(k) && !old.is_group_removed(g, k))
                 .cloned(),
         );
+    }
+    out
+}
+
+/// Whether the records `r` of a vault id lack group `g` as live and as
+/// deleted, so that [`inherit_groups`] seeds it.
+fn seeds(r: &pqtrust::PqTrust, g: &str) -> bool {
+    !r.groups.contains_key(g) && !r.deleted_groups.contains_key(g)
+}
+
+/// Record in `r`, as deleted, each group of `taken` ([`inherited`]) that
+/// `r` holds neither as live nor as deleted. Nothing `r` holds is cleared
+/// (rule 9, N1). Where `r` also holds the group as deleted, the stricter
+/// record applies: only the members at deletion both records list may make
+/// it again, unless none is, which would let anyone; then `r` keeps its
+/// own. A group `r` holds as live keeps its record.
+fn inherit_groups(r: &mut pqtrust::PqTrust, taken: registry::GroupMap) {
+    for (g, members) in taken {
+        if seeds(r, &g) {
+            r.deleted_groups.insert(g, members);
+        } else if !r.groups.contains_key(&g)
+            && let Some(own) = r.deleted_groups.get_mut(&g)
+        {
+            let both: BTreeSet<String> = own.intersection(&members).cloned().collect();
+            if !both.is_empty() {
+                *own = both;
+            }
+        }
     }
 }
 
@@ -430,6 +461,12 @@ pub fn trust(
         Err(_) if pqtrust::is_lost(&path_str, &id) && re_add.is_empty() => (None, true),
         Err(e) => return Err(e),
     };
+    // The post-quantum vault id the pin at this path names, when it is
+    // another id, with its records: read before anything this command
+    // writes (rule 9, N1).
+    let replaces = (!lost)
+        .then(|| pqtrust::other_pq_id(&path_str, &id))
+        .flatten();
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
@@ -605,14 +642,9 @@ pub fn trust(
             judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
                 && check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path).is_ok()
         });
-    // A vault id this machine has no records of, at a path whose pin names
-    // another post-quantum vault id: that id's records judge the makers of
-    // its keys (rule 9, A new key in `murk trust`).
-    let replaces = if records.is_none() && !lost {
-        pqtrust::other_pq_id(&path_str, &id)
-    } else {
-        None
-    };
+    // A vault at a path whose pin names another post-quantum vault id: that
+    // id's records judge it too (rule 9, N1), and judge the makers of its
+    // keys when this machine has no records of its own id.
     let judge = match (&lifted, &replaces) {
         _ if lost && pqtrust::held_records(&path_str, &id) => Judge::Unreadable,
         _ if lost => Judge::Fresh,
@@ -662,10 +694,46 @@ pub fn trust(
         .filter_map(Result::err)
         .collect()
     };
+    let unread_old = |o: &str| {
+        vec![format!(
+            "this machine's records of vault {o}, which its pin at this path names, cannot be read, so they cannot judge this vault"
+        )]
+    };
     let old_refusals = match &replaces {
         Some((_, Some(old))) => as_old(old),
+        Some((o, None)) if records.is_some() => unread_old(o),
         _ => Vec::new(),
     };
+    // The groups the old id's records give this id, and where this id's
+    // own records already hold one of them otherwise (rule 9, N1).
+    let taken = match &replaces {
+        Some((_, Some(old))) => inherited(old, &meta.groups),
+        _ => registry::GroupMap::new(),
+    };
+    let mut seed_conflicts = Vec::new();
+    if let (Some(r), Some((o, _))) = (&lifted, &replaces) {
+        for (g, members) in &taken {
+            let own = r.groups.get(g).or_else(|| r.deleted_groups.get(g));
+            if let Some(own) = own
+                && own != members
+            {
+                seed_conflicts.push(format!(
+                    "group {} of vault {id} is recorded here with members {}, and vault {o}'s records give it {}: the stricter record applies (only members both list may make it again; a group recorded here as live keeps its record)",
+                    show(g),
+                    own.iter().cloned().collect::<Vec<_>>().join(", "),
+                    members.iter().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+    }
+    // A vault this machine's own records already accept still needs the
+    // old id's judgement and seeding when its path's pin names another id.
+    let already = already
+        && replaces.is_none()
+        && old_refusals.is_empty()
+        && lifted
+            .as_ref()
+            .is_none_or(|r| taken.keys().all(|g| !seeds(r, g)));
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written.
     if let Some(cause) = unattended {
@@ -747,6 +815,7 @@ pub fn trust(
         new_keys,
         replaces: replaces.map(|(old, _)| old),
         old_refusals,
+        seed_conflicts,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
@@ -797,12 +866,20 @@ pub fn trust(
         // judge them again on the records under it, and refuse when what
         // the review showed no longer holds (rule 9, A new key in `murk
         // trust`).
-        // No records of this id: the records of the id the pin at the path
-        // names judged the keys. The lock set holds that id's lock too, so
-        // they are read as no writer can change them.
-        let other = (!lost && txn.is_fresh() && records.is_none())
-            .then(|| pqtrust::other_pq_id(&path_str, &id))
-            .flatten();
+        // The records of the id the pin at the path names judged the vault
+        // (and, with no records of this id, the makers of its keys). The
+        // lock set holds that id's lock too, so they are read as no writer
+        // can change them.
+        let other = review
+            .replaces
+            .as_ref()
+            .map(|o| (o.clone(), pqtrust::records_of(&path_str, o)));
+        let again = match &other {
+            Some((_, Some(old))) => as_old(old),
+            Some((o, None)) if records.is_some() => unread_old(o),
+            _ => Vec::new(),
+        };
+        let other_changed = again != review.old_refusals;
         if !lost {
             let changed = if txn.is_fresh() {
                 records.is_some() || {
@@ -811,12 +888,7 @@ pub fn trust(
                         Some((_, None)) => Judge::Unreadable,
                         None => Judge::Fresh,
                     };
-                    let again = match &other {
-                        Some((_, Some(old))) => as_old(old),
-                        _ => Vec::new(),
-                    };
-                    other.as_ref().map(|(o, _)| o) != review.replaces.as_ref()
-                        || again != review.old_refusals
+                    other_changed
                         || judge_new_keys(
                             &reviewed,
                             &super::KnownKeys::of(None, &[], branch.as_deref()),
@@ -826,6 +898,7 @@ pub fn trust(
             } else {
                 let now: &pqtrust::PqTrust = txn;
                 records.is_none()
+                    || other_changed
                     || judge_new_keys(
                         &reviewed,
                         &super::KnownKeys::of(Some(now), &[], branch.as_deref()),
@@ -865,8 +938,11 @@ pub fn trust(
         // of the new id that makes the group again is judged as rule 7
         // judges a group made again, by a member of it.
         if let Some((_, Some(old))) = &other {
-            inherit_groups(txn, old, &meta.groups);
+            inherit_groups(txn, inherited(old, &meta.groups));
         }
+        // This write judged the vault by the records of the id the pin
+        // names, so it may replace that pin's marker.
+        txn.replace_other_marker();
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }

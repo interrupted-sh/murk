@@ -961,6 +961,9 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 }
             }
         }
+        for c in &r.seed_conflicts {
+            eprintln!("  {}", murk_cli::terminal_text(c, false).yellow());
+        }
         if r.at_limit {
             eprintln!(
                 "  {}",

@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2034,7 +2034,7 @@
+ ) -> Result<(), String> {
+     // A marker of another post-quantum vault id keeps the link to that id's
+     // records (rule 9, N1) until a write that judged the vault by them.
+-    if !replace_other
++    if false && !replace_other
+         && o.pin
+             .as_ref()
+             .is_some_and(|p| p.marker && p.vault_id != records.vault_id && names_files(&p.vault_id))
