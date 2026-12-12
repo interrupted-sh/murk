@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -941,7 +941,7 @@
+         if !r.new_keys.is_empty() {
+             eprintln!("  new audience keys");
+         }
+-        for k in &r.new_keys {
++        for k in r.new_keys.iter().take(0) {
+             let name =
+                 murk_cli::terminal_text(k.maker_name.as_deref().unwrap_or("(no name)"), false);
+             let standing = match k.member {

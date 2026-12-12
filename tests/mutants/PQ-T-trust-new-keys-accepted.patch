@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -557,7 +557,7 @@
+             me,
+             &h.shared,
+             &meta.groups,
+-            &epochs,
++            &[],
+             generation,
+             &place,
+             &fork,

@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -171,7 +171,7 @@
+             epoch: epoch.clone(),
+             maker: signer.to_string(),
+             maker_name: signer_name.cloned(),
+-            member: r.map(|r| records_member(r, &aud, signer, groups, listed)),
++            member: r.map(|r| records_member(r, &aud, signer, groups, listed) && false),
+         })
+         .collect()
+ }

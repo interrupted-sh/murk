@@ -29,6 +29,31 @@ pub struct ReviewMember {
     pub name: Option<String>,
 }
 
+/// An audience key the reviewed vault brings that this machine's records do
+/// not hold yet (rules 5 and 9): another epoch, or another key under an
+/// epoch this machine accepted. Private values and agent grants are direct
+/// seals with no audience key, so only `shared` and the groups have one.
+pub struct NewKey {
+    /// The audience as murk names it: `shared` or `group G`.
+    pub audience: String,
+    pub epoch: String,
+    /// Its maker: the recipient fingerprint of the vault's signer.
+    pub maker: String,
+    /// The display name the meta gives the maker.
+    pub maker_name: Option<String>,
+    /// Whether the maker is a member of the audience in this machine's
+    /// records, as a load judges it (rule 9). `None` with no trust records
+    /// (a first trust or the recovery): there is nothing to judge it by.
+    pub member: Option<bool>,
+}
+
+impl NewKey {
+    /// Whether this machine's records say the maker is outside the audience.
+    pub fn outsider(&self) -> bool {
+        self.member == Some(false)
+    }
+}
+
 /// What `murk trust` shows before it accepts a 4.0 vault.
 #[allow(clippy::struct_excessive_bools)] // each a separate fact the command shows
 pub struct Review {
@@ -54,6 +79,9 @@ pub struct Review {
     /// The keys `--re-add` names, by recipient fingerprint, and whether the
     /// vault lists each.
     pub re_add: Vec<(String, bool)>,
+    /// Every audience key the vault brings that this machine's records do
+    /// not hold, with its maker.
+    pub new_keys: Vec<NewKey>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -82,6 +110,70 @@ fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) 
             r.lift_group_removal(g, key);
         }
     }
+}
+
+/// Whether `signer` may make a new key for `aud` by this machine's records
+/// `r`, as a load judges the vault's signer (rule 9): not recorded as
+/// removed; for `shared` a member of the vault as recorded here; for a group
+/// a member of it in the vault and as recorded here, and not recorded as
+/// removed from it (a group the records do not hold: a member of the group
+/// it made, judged against its members at deletion as rule 7 judges it).
+fn records_member(
+    r: &pqtrust::PqTrust,
+    aud: &Aud,
+    signer: &str,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+) -> bool {
+    if r.is_removed(signer) {
+        return false;
+    }
+    match aud {
+        Aud::Group(g) => {
+            groups.get(g).is_some_and(|m| m.contains(signer))
+                && !r.is_group_removed(g, signer)
+                && match r.groups.get(g) {
+                    Some(m) => m.contains(signer),
+                    None => r.deleted_groups.get(g).is_none_or(|d| {
+                        d.contains(signer) || d.iter().all(|k| !listed.contains(k))
+                    }),
+                }
+        }
+        _ => r.trusted.contains(signer),
+    }
+}
+
+/// The audience keys of `envelopes` that `known` does not hold, each made by
+/// `signer` and judged against the records `r` (none: no records to judge
+/// by). `commits` holds the commitments of the keys the reviewer opens; a
+/// key it cannot open is compared by its epoch id, as a load compares it.
+#[allow(clippy::too_many_arguments)] // the vault's audiences, its signer and the records judging them
+fn new_keys(
+    envelopes: &format::Envelopes,
+    commits: &std::collections::BTreeMap<String, String>,
+    known: &super::KnownKeys,
+    r: Option<&pqtrust::PqTrust>,
+    signer: &str,
+    signer_name: Option<&String>,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+) -> Vec<NewKey> {
+    let shared = (Aud::Shared, &envelopes.shared.epoch);
+    let each = envelopes
+        .groups
+        .iter()
+        .map(|(g, e)| (Aud::Group(g.clone()), &e.epoch));
+    std::iter::once(shared)
+        .chain(each)
+        .filter(|(aud, epoch)| !known.holds(&aud.label(), epoch, commits.get(&aud.label())))
+        .map(|(aud, epoch)| NewKey {
+            audience: aud.show(),
+            epoch: epoch.clone(),
+            maker: signer.to_string(),
+            maker_name: signer_name.cloned(),
+            member: r.map(|r| records_member(r, &aud, signer, groups, listed)),
+        })
+        .collect()
 }
 
 /// The removed key `name` names: a display name in the meta, a full
@@ -322,19 +414,35 @@ pub fn trust(
     }
 
     let place = place_of(path);
+    // The records with the keys --re-add names no longer removed: what
+    // `murk trust` judges the vault by.
+    let lifted = records.as_ref().map(|r| {
+        let mut r = r.clone();
+        for k in &readd {
+            lift_readd(&mut r, k, &meta.groups);
+        }
+        r
+    });
     // A vault that already loads here, once the keys --re-add names are no
     // longer removed, is left as it is: only their removal records (committed
     // or pending) are cleared, whether or not the vault lists them.
     let already = !lost
-        && records.as_ref().is_some_and(|r| {
-            let mut r = r.clone();
-            for k in &readd {
-                lift_readd(&mut r, k, &meta.groups);
-            }
-            judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
-                && check_groups(&r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
-                    .is_ok()
+        && lifted.as_ref().is_some_and(|r| {
+            judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
+                && check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path).is_ok()
         });
+    // Every audience key the records do not hold, and whether its maker is a
+    // member of the audience here (rules 5 and 9).
+    let new_keys = new_keys(
+        &v.body.envelopes,
+        &commits,
+        &super::KnownKeys::of(lifted.as_ref(), &[], super::branch_of(path).as_deref()),
+        lifted.as_ref(),
+        &signer,
+        meta.recipients.get(&signer),
+        &meta.groups,
+        &listed,
+    );
     // At a new place, a `murk trust` that would change the records needs the
     // place decision before its review: a trust decision or a `--re-add`.
     let ask = |reason: &str| -> Result<places::Cleared, String> {
@@ -386,6 +494,7 @@ pub fn trust(
             .iter()
             .map(|k| (k.clone(), listed.contains(k)))
             .collect(),
+        new_keys,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),

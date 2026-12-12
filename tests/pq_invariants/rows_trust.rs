@@ -2200,6 +2200,262 @@ fn row_pq_t_liveness_structural() {
     });
 }
 
+// ── PQ-T-trust-new-keys (SPEC.md rule 9, A new key in `murk trust`) ──
+
+/// `by`'s own code giving `prod` a key it made: a fresh key and epoch
+/// wrapped to `prod`'s members alice and carol, `STRIPE` dropped (its sealed
+/// value is under the old key, which only a member could seal again), the
+/// file numbered `step` above `v` and signed by `by`. Returns the file and
+/// the new epoch in hex.
+fn new_prod_key(w: &World, v: &Vault4, by: &Member, step: u64) -> Result<(Vault4, String), String> {
+    let mut v = v.clone();
+    let id = v.vault_id().ok_or("the vault has no id")?;
+    let key: [u8; 32] = rand::random();
+    let epoch: [u8; 16] = rand::random();
+    let to = [w.key("alice").recipient(), w.key("carol").recipient()];
+    let mut envelope = Json::obj();
+    envelope.set("epoch", Json::str(vault4::to_hex(&epoch)));
+    envelope.set(
+        "wrap",
+        Json::str(vault4::b64(&vault4::wrap(
+            &to,
+            &id,
+            &Aud::Group("prod".into()),
+            &epoch,
+            &key,
+        ))),
+    );
+    v.json
+        .at_mut(&["envelopes", "groups"])
+        .ok_or("the vault has no group envelopes")?
+        .set("prod", envelope);
+    if let Some(secrets) = v.json.get_mut("secrets") {
+        secrets.remove("STRIPE");
+    }
+    let next = v.generation() + step;
+    v.json.set("generation", Json::num(next));
+    v.sign(by);
+    Ok((v, vault4::to_hex(&epoch)))
+}
+
+/// The review line `murk trust` prints for a new key of `prod` made by
+/// `who`, with what this machine's records say of them.
+fn made_by(w: &World, who: &str, standing: &str) -> String {
+    format!("made by {who} (recipient {}): {standing}", rfp(&w.key(who)))
+}
+
+/// `murk trust` on alice's terminal, answering `answers`, with `env` set.
+#[cfg(unix)]
+fn trust_tty(w: &World, env: &[(&str, &str)], answers: &[&str]) -> Ran {
+    let answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    super::terminal::on_terminal(w.m("alice"), &["trust".to_string()], env, &answers, false)
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, A new key in `murk trust`:
+/// "the review lists every audience key the vault brings that this
+/// machine's records do not hold: the audience, the epoch and its maker,
+/// with whether the maker is a member of that audience in this machine's
+/// records". bob, outside `prod`, gives `prod` a key he made; alice's
+/// terminal review names it as bob's, not a member's. A first trust on a
+/// machine with no records lists `shared` and `prod`, with no records to
+/// judge their maker by. The decisive step is alice's terminal review.
+///
+/// Mutant: the review does not list the new keys.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_review() {
+    check("PQ-T-trust-new-keys:review", |p| {
+        let mut w = prod_world()?;
+        let fresh = w.fresh("dave-new", "dave")?;
+        let (v, epoch) = new_prod_key(&w, &w.vault("alice")?, &w.key("bob"), 1)?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        let before = snapshot(alice);
+
+        p.reached();
+        let ran = trust_tty(&w, &[], &["n"]);
+        p.note(format!("alice's review, answered no: {}", ran.summary()));
+        p.target(
+            ran.says(&format!("group prod epoch {epoch}")),
+            "the review names prod's new key and its epoch",
+        );
+        p.target(
+            ran.says(&made_by(
+                &w,
+                "bob",
+                "NOT a member of group prod on this machine",
+            )),
+            "the review names bob as its maker, not a member of prod here",
+        );
+        refused(p, "alice's declined review", &ran, alice, &before);
+
+        let first = driver::trust(&fresh);
+        p.note(format!("a first trust: {}", first.summary()));
+        p.target(first.ok, "a first trust under --yes accepts the vault");
+        p.target(
+            first.says("shared epoch") && first.says("group prod epoch"),
+            "a first trust lists the keys of shared and prod",
+        );
+        p.target(
+            first.says("no trust records on this machine to judge the maker by"),
+            "a first trust says it has no records to judge their maker by",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`: "`murk trust --yes` refuses a
+/// vault that brings a key whose maker is not a member of its audience in
+/// this machine's records, names the audience and the maker, and writes
+/// nothing; so does `murk trust` in agent context, under `MURK_STRICT` and
+/// with no terminal". bob, outside `prod`, gives `prod` a key he made:
+/// alice's load refuses it and names `murk trust`; `murk trust --yes`,
+/// `MURK_AGENT` and `MURK_STRICT` at a terminal, and a pipe all refuse, and
+/// the vault and the trust files stay byte for byte. The decisive step is
+/// `murk trust --yes`.
+///
+/// Mutant: `murk trust` takes a key made outside its audience like any other.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_yes() {
+    check("PQ-T-trust-new-keys:yes", |p| {
+        let w = prod_world()?;
+        let (v, _) = new_prod_key(&w, &w.vault("alice")?, &w.key("bob"), 1)?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        let load = driver::load(alice);
+        p.require(
+            !load.ok && load.says("new key") && load.says("murk trust"),
+            format!(
+                "control: alice's load refuses bob's key and names `murk trust`: {}",
+                load.summary()
+            ),
+        )?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let yes = driver::trust(alice);
+        refused(p, "murk trust --yes", &yes, alice, &before);
+        p.target(
+            yes.says("group prod") && yes.says(&rfp(&w.key("bob"))) && yes.says("not a member"),
+            format!(
+                "the --yes refusal names prod and bob as a non-member: {}",
+                yes.summary()
+            ),
+        );
+        for (what, env) in [
+            ("MURK_AGENT at a terminal", ("MURK_AGENT", "1")),
+            ("MURK_STRICT at a terminal", ("MURK_STRICT", "1")),
+        ] {
+            let ran = trust_tty(&w, &[env], &["y", "n"]);
+            refused(p, &format!("murk trust under {what}"), &ran, alice, &before);
+        }
+        let piped = driver::murk_in(alice, &["trust"], "y\nn\n");
+        refused(p, "murk trust with no terminal", &piped, alice, &before);
+        p.target(
+            !driver::load(alice).ok,
+            "alice's load still refuses bob's key",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`: a key the user accepts at a
+/// terminal is recorded as the audience's current key, so the next load
+/// takes it; its maker stays outside the audience, so a later key of
+/// theirs is judged anew. bob, outside `prod`, gives `prod` a key he made;
+/// alice accepts it at her terminal and loads; bob's next key for `prod` is
+/// refused by her load and by `murk trust --yes`. The decisive step is her
+/// load after the acceptance.
+///
+/// Mutant: `murk trust` does not record the epochs it accepts.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_accepted() {
+    check("PQ-T-trust-new-keys:accepted", |p| {
+        let w = prod_world()?;
+        let bob = w.key("bob");
+        let (v, _) = new_prod_key(&w, &w.vault("alice")?, &bob, 1)?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        p.require(
+            !driver::load(alice).ok,
+            "control: alice's load refuses bob's key",
+        )?;
+        trust_tty(&w, &[], &["y", "n"]).need("alice accepts bob's key at her terminal")?;
+
+        p.reached();
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!("alice loads the key she accepted: {}", load.summary()),
+        );
+        let (again, _) = new_prod_key(&w, &v, &bob, 1)?;
+        w.put("alice", &again.bytes())?;
+        let before = snapshot(alice);
+        let load = driver::load(alice);
+        p.target(
+            !load.ok && load.says("new key"),
+            format!("bob's next key for prod is refused: {}", load.summary()),
+        );
+        refused(
+            p,
+            "murk trust --yes of bob's next key",
+            &driver::trust(alice),
+            alice,
+            &before,
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`: a key made by a member of its
+/// audience is listed and taken under `--yes` as before. carol, a member of
+/// `prod`, gives `prod` a key she made in a revision numbered past the
+/// counter step, which alice's load refuses until `murk trust`; `murk trust
+/// --yes` lists the key as carol's, a member's, and accepts, and alice
+/// loads. The decisive step is `murk trust --yes`.
+///
+/// Mutant: every maker counts as outside the audience.
+#[test]
+fn row_pq_t_trust_new_keys_member() {
+    check("PQ-T-trust-new-keys:member", |p| {
+        let w = prod_world()?;
+        // carol signs a save first, so the vault carries her own entry.
+        driver::add(w.m("carol"), "CAROL", "c", None).need("carol saves a plain value")?;
+        w.commit_push("carol", "carol's value")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads carol's save")?;
+        let (v, epoch) = new_prod_key(&w, &w.vault("alice")?, &w.key("carol"), 1_000_001)?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        let load = driver::load(alice);
+        p.require(
+            !load.ok && load.says("murk trust"),
+            format!(
+                "control: alice's load refuses the counter jump: {}",
+                load.summary()
+            ),
+        )?;
+
+        p.reached();
+        let ran = driver::trust(alice);
+        p.note(format!("murk trust --yes: {}", ran.summary()));
+        p.target(ran.ok, "murk trust --yes accepts carol's key");
+        p.target(
+            ran.says(&format!("group prod epoch {epoch}"))
+                && ran.says(&made_by(
+                    &w,
+                    "carol",
+                    "a member of group prod on this machine",
+                )),
+            "the review lists prod's new key as carol's, a member's",
+        );
+        p.target(driver::load(alice).ok, "alice loads carol's key");
+        Ok(())
+    });
+}
+
 // ── Self-checks of this file's forgeries ──
 //
 // They run in every build and need no 4.0 murk: each shows that a vault the
