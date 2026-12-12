@@ -88,6 +88,8 @@ mod rows_strict;
 mod rows_trust;
 #[path = "pq_invariants/rows_trustfile.rs"]
 mod rows_trustfile;
+#[path = "pq_invariants/rows_values.rs"]
+mod rows_values;
 #[path = "pq_invariants/selfcheck.rs"]
 mod selfcheck;
 #[path = "pq_invariants/strict.rs"]

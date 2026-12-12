@@ -233,6 +233,12 @@ impl Member {
         pair_entry(self.recipient_fp(), self.signer_fp())
     }
 
+    /// The key of this member's owner tags (SPEC.md, Value encryption, V2):
+    /// `blake3::derive_key("murk.vault.private.owner.v1", seed)`.
+    pub fn owner_key(&self) -> [u8; 32] {
+        blake3::derive_key("murk.vault.private.owner.v1", &self.seed)
+    }
+
     /// This member's key bundle (SPEC.md, *Authorizing a member*).
     pub fn bundle(&self) -> String {
         bundle(&self.recipient_str(), &self.signing_key())
