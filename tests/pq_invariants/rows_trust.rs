@@ -2208,11 +2208,22 @@ fn row_pq_t_liveness_structural() {
 /// file numbered `step` above `v` and signed by `by`. Returns the file and
 /// the new epoch in hex.
 fn new_prod_key(w: &World, v: &Vault4, by: &Member, step: u64) -> Result<(Vault4, String), String> {
+    new_prod_key_to(w, v, by, step, &["alice", "carol"])
+}
+
+/// As [`new_prod_key`], wrapped to the people `to`.
+fn new_prod_key_to(
+    w: &World,
+    v: &Vault4,
+    by: &Member,
+    step: u64,
+    to: &[&str],
+) -> Result<(Vault4, String), String> {
     let mut v = v.clone();
     let id = v.vault_id().ok_or("the vault has no id")?;
     let key: [u8; 32] = rand::random();
     let epoch: [u8; 16] = rand::random();
-    let to = [w.key("alice").recipient(), w.key("carol").recipient()];
+    let to: Vec<_> = to.iter().map(|who| w.key(who).recipient()).collect();
     let mut envelope = Json::obj();
     envelope.set("epoch", Json::str(vault4::to_hex(&epoch)));
     envelope.set(
@@ -2463,6 +2474,196 @@ fn row_pq_t_trust_new_keys_member() {
             "the review lists prod's new key as carol's, a member's",
         );
         p.target(driver::load(alice).ok, "alice loads carol's key");
+        Ok(())
+    });
+}
+
+/// A whole new vault, with a new vault id, that `by` builds with the
+/// members of `prod_world` and `prod` holding alice and carol, a fresh key
+/// for every audience, signed by `by`. Returns the file.
+fn new_id_vault(w: &World, by: &Member) -> Vault4 {
+    let (alice, carol) = (w.key("alice"), w.key("carol"));
+    Build::new(&[alice.clone(), w.key("bob"), carol.clone(), w.key("dave")])
+        .group("prod", &[alice, carol])
+        .shared("PLAIN", "plain")
+        .file(by)
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`: "For a vault id this machine
+/// has no records of, at a path whose pin names another post-quantum vault
+/// id, the records of that id judge the makers". bob, a vault member
+/// outside `prod`, writes a whole new vault (a new vault id) with the same
+/// members and `prod`, whose key he made, at alice's path. Her load
+/// refuses it; `murk trust --yes` and `murk trust` in agent context refuse,
+/// name bob as outside `prod` and the id change, and write nothing; her
+/// terminal review shows the id change and bob's standing. A new id made by
+/// alice, a member of every audience (as `murk init --pq --from-copy` makes
+/// it), is taken by dave's `murk trust --yes`. The decisive step is alice's
+/// `murk trust --yes`.
+///
+/// Mutant: judge a vault id with no records here as on a fresh machine.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_new_id() {
+    check("PQ-T-trust-new-keys:new-id", |p| {
+        let w = prod_world()?;
+        let alice = w.m("alice");
+        let old = driver::pin_marker(alice)
+            .map(|(id, _)| id)
+            .ok_or("control: alice's pin holds the marker")?;
+        let forged = new_id_vault(&w, &w.key("bob"));
+        let new = vault4::to_hex(&forged.vault_id().ok_or("no vault id")?);
+        p.require(new != old, "control: bob's vault has a new vault id")?;
+        w.put("alice", &forged.bytes())?;
+        p.require(
+            !driver::load(alice).ok,
+            "control: alice's load refuses bob's new vault",
+        )?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let yes = driver::trust(alice);
+        refused(p, "murk trust --yes of bob's new id", &yes, alice, &before);
+        p.target(
+            yes.says("group prod")
+                && yes.says(&format!(
+                    "(recipient {}, signer {})",
+                    rfp(&w.key("bob")),
+                    w.key("bob").signer_fp()
+                ))
+                && yes.says("not a member")
+                && yes.says(&old)
+                && yes.says(&new),
+            format!(
+                "the refusal names prod, bob as a non-member and the id change: {}",
+                yes.summary()
+            ),
+        );
+        let agent = trust_tty(&w, &[("MURK_AGENT", "1")], &["y", "n"]);
+        refused(p, "murk trust in agent context", &agent, alice, &before);
+        let review = trust_tty(&w, &[], &["n"]);
+        refused(p, "alice's declined review", &review, alice, &before);
+        p.target(
+            review.says(&format!("this machine knows vault id {old} at this path"))
+                && review.says(&made_by(
+                    &w,
+                    "bob",
+                    "NOT a member of group prod on this machine",
+                )),
+            format!(
+                "the review shows the id change and bob outside prod: {}",
+                review.summary()
+            ),
+        );
+
+        let honest = new_id_vault(&w, &w.key("alice"));
+        let dave = w.m("dave");
+        w.put("dave", &honest.bytes())?;
+        let ran = driver::trust(dave);
+        p.target(
+            ran.ok,
+            format!(
+                "dave's murk trust --yes takes a new id made by alice, a member of every audience: {}",
+                ran.summary()
+            ),
+        );
+        p.target(driver::load(dave).ok, "dave then loads alice's new id");
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`: "When the vault puts a key in
+/// the audience that the records do not, the review says that accepting
+/// it adds them, and when that is the maker, that accepting makes the
+/// maker a member". bob, outside `prod`, gives `prod` a key he made and
+/// lists himself in it; alice's terminal review says that accepting makes
+/// him a member of `prod`; she declines and nothing is written. The
+/// decisive step is the review.
+///
+/// Mutant: the review does not say that accepting makes the maker a member.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_join() {
+    check("PQ-T-trust-new-keys:join", |p| {
+        let w = prod_world()?;
+        let bob = w.key("bob");
+        let (mut v, epoch) =
+            new_prod_key_to(&w, &w.vault("alice")?, &bob, 1, &["alice", "carol", "bob"])?;
+        let me = rfp(&bob);
+        forge::edit_meta(&mut v, &bob, |meta| {
+            if let Some(prod) = meta
+                .get_mut("groups")
+                .and_then(|g| g.get_mut("prod"))
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                prod.push(serde_json::json!(me));
+            }
+        })?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        p.require(
+            !driver::load(alice).ok,
+            "control: alice's load refuses bob's self-join",
+        )?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let ran = trust_tty(&w, &[], &["n"]);
+        p.note(format!("alice's review, answered no: {}", ran.summary()));
+        p.target(
+            ran.says(&format!("group prod epoch {epoch}"))
+                && ran.says("accepting it makes its maker a member of group prod on this machine"),
+            "the review says that accepting bob's key makes him a member of prod",
+        );
+        refused(p, "alice's declined review", &ran, alice, &before);
+        refused(p, "murk trust --yes", &driver::trust(alice), alice, &before);
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, A new key in `murk trust`, and rule 7's recovery: "in
+/// the recovery, records existed and cannot be read, so a key the reviewer
+/// did not make needs a person". alice's trust file is damaged; bob, outside
+/// `prod`, gave `prod` a key. `murk trust --yes` refuses it, says the
+/// records that would judge him cannot be read, and writes nothing (the
+/// damaged file is not even kept aside); alice's terminal recovery then
+/// takes it. The decisive step is `murk trust --yes`.
+///
+/// Mutant: the recovery judges every key as on a fresh machine.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_lost() {
+    check("PQ-T-trust-new-keys:lost", |p| {
+        let w = prod_world()?;
+        let (v, _) = new_prod_key(&w, &w.vault("alice")?, &w.key("bob"), 1)?;
+        w.put("alice", &v.bytes())?;
+        let alice = w.m("alice");
+        let file = driver::pq_file(alice).ok_or("alice has no trust file")?;
+        std::fs::write(&file, b"damaged").map_err(|e| e.to_string())?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let yes = driver::trust(alice);
+        refused(p, "murk trust --yes in the recovery", &yes, alice, &before);
+        p.target(
+            yes.says("group prod") && yes.says("cannot be read"),
+            format!(
+                "the refusal names prod and says its maker cannot be judged: {}",
+                yes.summary()
+            ),
+        );
+        p.target(
+            driver::bad_files(alice).is_empty(),
+            "nothing was kept aside: the recovery did not start",
+        );
+        let ran = trust_tty(&w, &[], &["y", "n"]);
+        p.target(
+            ran.ok && driver::load(alice).ok,
+            format!(
+                "alice's terminal recovery takes the vault, which then loads: {}",
+                ran.summary()
+            ),
+        );
         Ok(())
     });
 }

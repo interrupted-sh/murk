@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -300,7 +300,7 @@
+                 Judge::Records(_) => Standing::Outsider,
+                 Judge::Fresh => Standing::NoRecords,
+                 Judge::Unreadable if v.signer == v.me => Standing::Member,
+-                Judge::Unreadable => Standing::Unknown,
++                Judge::Unreadable => Standing::NoRecords,
+             };
+             let joins = match (judge, &aud) {
+                 (Judge::Records(r), Aud::Group(g)) => match (r.groups.get(g), v.groups.get(g)) {

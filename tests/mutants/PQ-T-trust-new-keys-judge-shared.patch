@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -244,7 +244,7 @@
+                     }),
+                 }
+         }
+-        _ => r.trusted.contains(signer),
++        _ => true,
+     }
+ }
+ 

@@ -1,11 +1,11 @@
---- a/src/commands/pq.rs
-+++ b/src/commands/pq.rs
-@@ -986,7 +986,7 @@
-             // at a terminal who has seen it: never under --yes, in agent
-             // context or MURK_STRICT, or with no terminal (rule 9).
-             let outsiders: Vec<_> = r.new_keys.iter().filter(|k| k.outsider()).collect();
--            if !outsiders.is_empty() {
-+            if false && !outsiders.is_empty() {
-                 let cause = if yes {
-                     Some("--yes")
-                 } else if murk_cli::hardening::agent_context() {
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -622,7 +622,7 @@
+             .filter(|k| k.needs_person())
+             .map(NewKey::refusal)
+             .collect();
+-        if !refused.is_empty() {
++        if false && !refused.is_empty() {
+             let id_change = replaces.as_ref().map_or_else(String::new, |(old, _)| {
+                 format!(
+                     "{} carries vault id {id}, but this machine knows vault id {old} at this path. ",

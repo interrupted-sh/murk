@@ -1,7 +1,7 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -959,7 +959,7 @@
-                 eprintln!("{line}");
+@@ -961,7 +961,7 @@
+                 }
              }
          }
 -        if r.at_limit {

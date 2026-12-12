@@ -904,6 +904,16 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
             );
         }
         eprintln!("  vault id   {}", r.vault_id);
+        if let Some(old) = &r.replaces {
+            eprintln!(
+                "  {}",
+                format!(
+                    "this machine knows vault id {old} at this path, not {}: this is another vault id, and its new keys are judged by the records of {old}",
+                    r.vault_id
+                )
+                .yellow()
+            );
+        }
         eprintln!("  counter    {}", r.generation);
         eprintln!(
             "  signed by  {}\n             recipient {}\n             signer    {}",
@@ -942,21 +952,13 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
             eprintln!("  new audience keys");
         }
         for k in &r.new_keys {
-            let name =
-                murk_cli::terminal_text(k.maker_name.as_deref().unwrap_or("(no name)"), false);
-            let standing = match k.member {
-                Some(true) => format!("a member of {} on this machine", k.audience),
-                Some(false) => format!("NOT a member of {} on this machine", k.audience),
-                None => "no trust records on this machine to judge the maker by".to_string(),
-            };
-            let line = format!(
-                "    {} epoch {}\n      made by {name} (recipient {}, signer {}): {standing}",
-                k.audience, k.epoch, k.maker, k.maker_signer
-            );
-            if k.outsider() {
-                eprintln!("{}", line.yellow());
-            } else {
-                eprintln!("{line}");
+            for (i, line) in k.lines().into_iter().enumerate() {
+                let line = format!("    {line}");
+                if k.needs_person() || (i > 1 && k.maker_joins()) {
+                    eprintln!("{}", line.yellow());
+                } else {
+                    eprintln!("{line}");
+                }
             }
         }
         if r.at_limit {
@@ -971,10 +973,24 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
         }
     };
     let places_note = std::cell::RefCell::new(None::<String>);
+    // Who cannot answer the outsider question: `murk trust` refuses a key
+    // made outside its audience there before it writes anything (rule 9).
+    let unattended = if yes {
+        Some("--yes")
+    } else if murk_cli::hardening::agent_context() {
+        Some("agent context (MURK_AGENT)")
+    } else if murk_cli::hardening::strict_mode() {
+        Some("MURK_STRICT")
+    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        Some("no terminal")
+    } else {
+        None
+    };
     let outcome = try_or_die(vault4::trust(
         path,
         &me,
         re_add,
+        unattended,
         |r| {
             show(r);
             places_note.replace(r.places.clone());
@@ -982,50 +998,16 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 "  {}",
                 "check the signer's pair with them out of band before you trust it".dimmed()
             );
-            // A key made outside its audience is accepted only by a person
-            // at a terminal who has seen it: never under --yes, in agent
-            // context or MURK_STRICT, or with no terminal (rule 9).
-            let outsiders: Vec<_> = r.new_keys.iter().filter(|k| k.outsider()).collect();
-            if !outsiders.is_empty() {
-                let cause = if yes {
-                    Some("--yes")
-                } else if murk_cli::hardening::agent_context() {
-                    Some("agent context (MURK_AGENT)")
-                } else if murk_cli::hardening::strict_mode() {
-                    Some("MURK_STRICT")
-                } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    Some("no terminal")
-                } else {
-                    None
-                };
-                let lines: Vec<String> = outsiders
-                    .iter()
-                    .map(|k| {
-                        format!(
-                            "{} epoch {} is a new key made by {} (recipient {}, signer {}), who is not a member of {} on this machine. Whoever made it can read every value stored in {} after it",
-                            k.audience,
-                            k.epoch,
-                            murk_cli::terminal_text(
-                                k.maker_name.as_deref().unwrap_or("(no name)"),
-                                false
-                            ),
-                            k.maker,
-                            k.maker_signer,
-                            k.audience,
-                            k.audience
-                        )
-                    })
-                    .collect();
-                if let Some(cause) = cause {
-                    die(
-                        &format_args!(
-                            "refusing to trust it under {cause}: {}\nnothing was written. Review it at a terminal and run `murk trust` without --yes, or ask a member of the audience to give it a new key",
-                            lines.join("; ")
-                        ),
-                        1,
-                    );
-                }
-                for l in &lines {
+            // A key that needs a person reaches here only at a terminal,
+            // outside agent context and MURK_STRICT, without --yes.
+            let asked: Vec<String> = r
+                .new_keys
+                .iter()
+                .filter(|k| k.needs_person())
+                .map(|k| k.refusal())
+                .collect();
+            if !asked.is_empty() {
+                for l in &asked {
                     eprintln!("  {}", l.yellow());
                 }
                 return confirm(

@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -236,7 +236,7 @@
+     match aud {
+         Aud::Group(g) => {
+             groups.get(g).is_some_and(|m| m.contains(signer))
+-                && !r.is_group_removed(g, signer)
++                && true
+                 && match r.groups.get(g) {
+                     Some(m) => m.contains(signer),
+                     None => r.deleted_groups.get(g).is_none_or(|d| {

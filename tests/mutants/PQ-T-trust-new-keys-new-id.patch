@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -584,7 +584,7 @@
+     // A vault id this machine has no records of, at a path whose pin names
+     // another post-quantum vault id: that id's records judge the makers of
+     // its keys (rule 9, A new key in `murk trust`).
+-    let replaces = if records.is_none() && !lost {
++    let replaces = if false && records.is_none() && !lost {
+         pqtrust::other_pq_id(&path_str, &id)
+     } else {
+         None
