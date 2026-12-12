@@ -100,6 +100,8 @@ jobs:
           bash scripts/test-advisories-automerge.sh
       - name: Check every authored source file carries the SPDX header
         run: node scripts/spdx-headers.cjs --check
+      - name: Check the crate package stays under crates.io's size limit
+        run: scripts/check-crate-size.sh
 
   msrv:
     name: MSRV
