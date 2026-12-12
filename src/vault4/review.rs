@@ -220,11 +220,12 @@ fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) 
 /// Whether `signer` may make a new key for `aud` by this machine's records
 /// `r`, as a load judges the vault's signer (rule 9): not recorded as
 /// removed; for `shared` a member of the vault as recorded here; for a group
-/// a member of it in the vault and as recorded here, and not recorded as
-/// removed from it (a group the records do not hold: a member of the group
-/// it made, judged against its members at deletion as rule 7 judges it).
+/// a member of it in the vault's own groups `groups` and as recorded here
+/// ([`super::GroupRecords`], read as `held` gives them), and not recorded as
+/// removed from it.
 fn records_member(
     r: &pqtrust::PqTrust,
+    held: &super::GroupRecords,
     aud: &Aud,
     signer: &str,
     groups: &registry::GroupMap,
@@ -234,16 +235,7 @@ fn records_member(
         return false;
     }
     match aud {
-        Aud::Group(g) => {
-            groups.get(g).is_some_and(|m| m.contains(signer))
-                && !r.is_group_removed(g, signer)
-                && match r.groups.get(g) {
-                    Some(m) => m.contains(signer),
-                    None => r.deleted_groups.get(g).is_none_or(|d| {
-                        d.contains(signer) || d.iter().all(|k| !listed.contains(k))
-                    }),
-                }
-        }
+        Aud::Group(g) => held.is_member(r, g, signer, Some(groups), listed),
         _ => r.trusted.contains(signer),
     }
 }
@@ -275,6 +267,8 @@ struct Reviewed<'a> {
     listed: &'a BTreeSet<String>,
     /// The reviewer's own recipient fingerprint.
     me: &'a str,
+    /// The branch the vault is checked out on, for the groups at its mark.
+    branch: Option<&'a str>,
 }
 
 /// The audience keys of `v` that `known` does not hold, each made by `v`'s
@@ -283,6 +277,10 @@ struct Reviewed<'a> {
 /// judge the maker cannot be read, a key the reviewer made itself is its
 /// own: it is a member of every audience it makes a key for.
 fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) -> Vec<NewKey> {
+    let held = match judge {
+        Judge::Records(r) => Some(super::GroupRecords::of(r, v.branch)),
+        _ => None,
+    };
     let shared = (Aud::Shared, &v.envelopes.shared.epoch);
     let each = v
         .envelopes
@@ -294,7 +292,11 @@ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) 
         .filter(|(aud, epoch)| !known.holds(&aud.label(), epoch, v.commits.get(&aud.label())))
         .map(|(aud, epoch)| {
             let standing = match judge {
-                Judge::Records(r) if records_member(r, &aud, v.signer, v.groups, v.listed) => {
+                Judge::Records(r)
+                    if held.as_ref().is_some_and(|h| {
+                        records_member(r, h, &aud, v.signer, v.groups, v.listed)
+                    }) =>
+                {
                     Standing::Member
                 }
                 Judge::Records(_) => Standing::Outsider,
@@ -596,6 +598,7 @@ pub fn trust(
         (None, None) => Judge::Fresh,
     };
     let me_fp = fp_text(&me.fp);
+    let branch = super::branch_of(path);
     let reviewed = Reviewed {
         envelopes: &v.body.envelopes,
         commits: &commits,
@@ -605,8 +608,8 @@ pub fn trust(
         groups: &meta.groups,
         listed: &listed,
         me: &me_fp,
+        branch: branch.as_deref(),
     };
-    let branch = super::branch_of(path);
     // Every audience key the records do not hold, and whether its maker is a
     // member of the audience here (rules 5 and 9).
     let new_keys = judge_new_keys(
@@ -840,7 +843,8 @@ mod tests {
 
     fn judged(r: &pqtrust::PqTrust, aud: &Aud) -> bool {
         let listed = BTreeSet::from([S.to_string(), OTHER.to_string()]);
-        records_member(r, aud, S, &vault_groups(), &listed)
+        let held = crate::vault4::GroupRecords::of(r, None);
+        records_member(r, &held, aud, S, &vault_groups(), &listed)
     }
 
     /// Row PQ-T-trust-new-keys:judge-removed. A maker this machine recorded
