@@ -627,6 +627,7 @@ impl InspectedVault {
             revoked: &self.murk.revoked_grants,
             loader_can_sign: self.identity.is_signing_capable(),
             operator_key: crypto::operator_key(&self.identity),
+            loader_key: crypto::loader_key(&self.identity),
         }
     }
 
@@ -774,6 +775,9 @@ impl InspectedVault {
                         pin.removed_at_commit = prior.removed_at_commit;
                         pin.groups = prior.groups;
                         pin.sidecar.deleted_groups = prior.sidecar.deleted_groups;
+                        pin.sidecar.group_values = prior.sidecar.group_values;
+                        pin.sidecar.groups_changed_at = prior.sidecar.groups_changed_at;
+                        pin.sidecar.group_members_seen = prior.sidecar.group_members_seen;
                         pin.sidecar.revoked_grants_seen = prior.sidecar.revoked_grants_seen;
                         pin.sidecar.grants_live_on = prior.sidecar.grants_live_on;
                         pin.accepted_pre_upgrade = prior.accepted_pre_upgrade;
@@ -959,6 +963,7 @@ pub fn decrypt_vault_revision(
         revoked: &side.revoked,
         loader_can_sign: identity.is_signing_capable(),
         operator_key: crypto::operator_key(identity),
+        loader_key: crypto::loader_key(identity),
     };
     let pin = crate::pins::read(vault_path).map_err(MurkError::Trust)?;
     let anchored = pin.as_ref().is_some_and(crate::pins::TrustPin::has_trust)

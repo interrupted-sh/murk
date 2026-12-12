@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -522,7 +522,7 @@
+         pin.sidecar.group_values.get(""),
+     ];
+     state.is_some()
+-        && slot.state(ours).as_ref() != state
++        && (slot.state(ours).as_ref() != state || ours.generation > 0)
+         && records.iter().any(|r| match slot {
+             Slot::Group { group, key } => replaced(*r, group, key, state),
+             Slot::Me { owner, key } => state.is_some_and(|s| replaced_me(*r, owner, key, s)),

@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -290,7 +290,7 @@
+         let Some(base) = sides.base else {
+             return false;
+         };
+-        slot.state(base).as_ref() != state
++        (slot.state(base).as_ref() != state || base.generation < u64::MAX)
+             && [sides.ours, sides.theirs].iter().any(|side| {
+                 slot.state(side).as_ref() == state
+                     && side

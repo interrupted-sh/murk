@@ -1,0 +1,12 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -125,6 +125,9 @@
+     {
+         return Some((name.as_str(), entry));
+     }
++    if matches!(head, HeadState::Branch(_)) {
++        return None;
++    }
+     values.get_key_value("").map(|(n, e)| (n.as_str(), e))
+ }
+ 

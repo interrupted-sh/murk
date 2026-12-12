@@ -1,0 +1,14 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2570,7 +2570,10 @@
+         Acceptance::OwnSave {
+             loaded: Some((was, _)),
+             ..
+-        } if had_trust => own_save_groups(&pin, was, loaded.groups),
++        } if had_trust => {
++            let _ = (was, own_save_groups);
++            canonical_groups(loaded.groups)
++        }
+         _ => canonical_groups(loaded.groups),
+     };
+     let confirms_signer = !matches!(how, Acceptance::Load);

@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -452,7 +452,7 @@
+             .flatten()
+             .map(|m| canonical_recipient(m).into_owned())
+             .collect();
+-        if members.contains(&saver) {
++        if members.contains(&saver) || !saver.is_empty() {
+             continue;
+         }
+         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();

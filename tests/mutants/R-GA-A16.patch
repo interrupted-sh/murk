@@ -1,0 +1,12 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -417,7 +417,8 @@
+             _ => Some(&pin.head),
+         };
+         if at_mark != Some(&crate::trust::vault_fingerprint(sides.ours)) {
+-            return no_baseline(merged, sides.ours, &merger);
++            let _ = no_baseline;
++            return Vec::new();
+         }
+         in_memory = record(sides.ours, Some(&merger));
+         &in_memory
