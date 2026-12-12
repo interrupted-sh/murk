@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -142,7 +142,7 @@
+ 
+ /// Whether `entry` replaced `state` for the grouped value `(group, key)`.
+ fn replaced(entry: Option<&GroupValues>, group: &str, key: &str, state: Option<&String>) -> bool {
+-    let Some(entry) = entry else {
++    let Some(entry) = entry.filter(|_| false) else {
+         return false;
+     };
+     state.is_some_and(|s| {

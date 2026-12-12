@@ -290,7 +290,11 @@ fn decide(
         refusal,
         Refusal::Unsigned | Refusal::Downgraded | Refusal::PreUpgrade { .. }
     );
-    let resign = needs_signature && inspected.identity.is_signing_capable();
+    // A value refusal is accepted and then re-signed, so the vault carries a
+    // member's signature for the values to the group's other members (see
+    // SPEC, Group values): one command recovers.
+    let values = matches!(refusal, Refusal::GroupValueChange { .. });
+    let resign = (needs_signature || values) && inspected.identity.is_signing_capable();
     if needs_signature && !resign && !matches!(refusal, Refusal::Downgraded) {
         die(
             &"this vault must be re-signed to be trusted, and your key cannot sign\nask a teammate with an age or ssh-ed25519 key to review it and run `murk trust`",
@@ -327,7 +331,9 @@ fn decide(
             Verdict::Trusted | Verdict::UnsignedAllowed => None,
         }
     });
-    let question = if resign {
+    let question = if resign && values {
+        "accept these values and sign this vault with your key?"
+    } else if resign {
         "sign this vault with your key and trust it?"
     } else {
         "trust this vault on this machine?"
@@ -353,6 +359,11 @@ fn decide(
             // recorded; the save itself changes the trusted set only by what
             // it adds or removes.
             try_or_die(inspected.record_pre_upgrade_copy(vault_path));
+        }
+        if values {
+            // Record the values as accepted first: the save below changes
+            // none of them, so it would not record them itself.
+            try_or_die(inspected.record_trust(vault_path, false, readmit));
         }
         // Re-sign exactly the current content: save with no changes.
         let murk_cli::InspectedVault {
@@ -396,6 +407,13 @@ fn decide(
         try_or_die(inspected.record_trust(vault_path, reset_counter, readmit));
     }
     eprintln!("{} trusted {vault_path} on this machine", "◆".magenta());
+    if values {
+        // Only a key that cannot sign gets here: a signing key re-signed above.
+        eprintln!(
+            "{} your key cannot sign, so this accepts the values on this machine only; the group's other members load them once a member whose key can sign runs `murk trust --vault {vault_path}` and commits the re-signed file",
+            "⚠".yellow()
+        );
+    }
 }
 
 /// Ask `question` on a terminal; without one, stop and point at `--yes`.
@@ -924,6 +942,46 @@ fn print_summary(vault_path: &str, inspected: &murk_cli::InspectedVault, already
                     murk_cli::truncate_pubkey(gone)
                 );
             }
+        }
+    }
+    if let Some(p) = pin {
+        show_group_value_changes(p, vault, &murk_cli::trust::head_of(vault_path));
+    }
+}
+
+/// One line per group: how many of its values differ from this machine's
+/// value record (see SPEC, Group values). Nothing when there is no record.
+fn show_group_value_changes(
+    pin: &murk_cli::pins::TrustPin,
+    vault: &types::Vault,
+    head: &murk_cli::trust::HeadState,
+) {
+    let Some((_, record)) = murk_cli::values::baseline(pin, head) else {
+        return;
+    };
+    let now = murk_cli::values::group_digests(vault);
+    let none = std::collections::BTreeMap::new();
+    let names: std::collections::BTreeSet<&String> =
+        now.keys().chain(record.groups.keys()).collect();
+    if names.is_empty() {
+        return;
+    }
+    eprintln!("{}", "group values".bold());
+    for group in names {
+        let is = now.get(group).unwrap_or(&none);
+        let was = record.groups.get(group).unwrap_or(&none);
+        let keys: std::collections::BTreeSet<&String> = is.keys().chain(was.keys()).collect();
+        let changed = keys
+            .into_iter()
+            .filter(|k| is.get(*k) != was.get(*k))
+            .count();
+        if changed == 0 {
+            eprintln!("    {group}: as this machine last accepted");
+        } else {
+            eprintln!(
+                "  {} {group}: {changed} changed since this machine last accepted it",
+                "~".yellow().bold()
+            );
         }
     }
 }

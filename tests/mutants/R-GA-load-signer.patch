@@ -1,0 +1,14 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -354,7 +354,10 @@
+             let (group, key) = (group.clone(), key.clone());
+             if replaced(own, &group, &key, state) {
+                 out.push(Unvouched::ReplacedGroup { group, key });
+-            } else if !members.contains(&signer) && (state.is_some() || !orphaned(members, vault)) {
++            } else if !members.contains(&signer)
++                && !pin.trusted.contains(&signer)
++                && (state.is_some() || !orphaned(members, vault))
++            {
+                 out.push(Unvouched::Group { group, key });
+             }
+         }

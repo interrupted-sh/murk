@@ -337,6 +337,7 @@ pub fn pin_created_vault(
         // Read only by the trust verdict, which this record never runs.
         loader_can_sign: true,
         operator_key: None,
+        loader_key: Some(crate::recipients::canonical_recipient(&creator).into_owned()),
     };
     let head = crate::trust::head_of(vault_path);
     crate::pins::update(vault_path, |fresh| {

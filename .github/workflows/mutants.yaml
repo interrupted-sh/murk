@@ -223,8 +223,12 @@ jobs:
   # touches no trust-profile code selects no mutant, which is fine here: the
   # plan job then starts no shard. A big diff is too much for one job (the
   # 0.15.3 week was 646 mutants at about 105 s each, 19 hours), so the plan
-  # job lists the selected mutants and asks for one shard per 30. A shard is
-  # then about 50 minutes of mutants plus 7 of setup and baseline.
+  # job lists the selected mutants and asks for one shard per 15. On a laptop
+  # the baseline is about 45 s of build and 290 s of tests (the trust profile
+  # leaves out the two grid rows), a caught mutant about 30 s, and one no test
+  # catches runs the whole suite, about 5 minutes. At 2-3x that on a runner, a
+  # shard of 15 is 20-30 minutes when every mutant is caught, and still under
+  # 90 with five that run the whole suite.
   trust-diff-plan:
     name: trust profile on changed code (plan)
     if: github.event_name == 'pull_request' || github.event.schedule == '30 3 * * *'
@@ -247,7 +251,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          PER_SHARD: 30
+          PER_SHARD: 15
         run: |
           set -euo pipefail
           if [ "$EVENT" = pull_request ]; then

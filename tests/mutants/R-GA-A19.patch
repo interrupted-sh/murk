@@ -1,0 +1,23 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -481,6 +481,20 @@
+                 return Some(format!(
+                     "the personal value of {key} for {} can be changed only by them",
+                     crate::truncate_pubkey(&owner)
++                ));
++            }
++        }
++    }
++    for (key, entry) in before.secrets.iter().filter(|(_, e)| !e.grouped.is_empty()) {
++        for pk in entry.private.keys() {
++            let owner = canonical_recipient(pk);
++            let kept = after
++                .secrets
++                .get(key)
++                .is_some_and(|e| e.private.keys().any(|p| canonical_recipient(p) == owner));
++            if owner != saver && !grant_keys.contains(owner.as_ref()) && !kept {
++                return Some(format!(
++                    "the personal value of {key} for {owner} can be changed only by them"
+                 ));
+             }
+         }

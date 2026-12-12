@@ -1,0 +1,12 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2783,6 +2783,9 @@
+                 .or_default();
+             for member in was.symmetric_difference(is) {
+                 let in_group = is.contains(member);
++                if in_group {
++                    continue;
++                }
+                 seen.insert(
+                     member.clone(),
+                     pins::MemberSeen {

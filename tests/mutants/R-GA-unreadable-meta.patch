@@ -1,0 +1,12 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2603,7 +2603,8 @@
+     saved: &Groups,
+ ) -> BTreeMap<String, BTreeSet<String>> {
+     let Some(was) = was else {
+-        return created_groups(pin, saved);
++        let _ = created_groups;
++        return canonical_groups(saved);
+     };
+     let (was, saved) = (canonical_groups(was), canonical_groups(saved));
+     let mut out = pin.groups.clone();
