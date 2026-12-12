@@ -1805,12 +1805,25 @@ fn row_pq_e9_cap() {
             let path = driver::pq_file(m).ok_or("no trust file")?;
             Ok(std::fs::metadata(path).map_err(|e| e.to_string())?.len())
         };
-        let roomy = (size(carol)? + 65536).to_string();
+        // Each save goes on a new branch, so that it records a new mark and
+        // the trust file must grow: a save on a branch it already marked may
+        // only replace entries.
+        let before_roomy = size(carol)?;
+        w.git("carol", &["checkout", "-q", "-B", "roomy"])?;
+        let roomy = (before_roomy + 65536).to_string();
         driver::murk_env(carol, &["describe", "X", "first"], &[(LIMIT, &roomy)])
             .need("a save under a roomy limit")?;
-        let tight = size(carol)?.to_string();
+        let tight = size(carol)?;
+        p.require(
+            tight > before_roomy,
+            format!(
+                "a save on a new branch grows the trust file ({before_roomy} to {tight} bytes)"
+            ),
+        )?;
+        w.git("carol", &["checkout", "-q", "-B", "tight"])?;
         let before = (carol.vault(), driver::trust_files(carol));
         p.reached();
+        let tight = tight.to_string();
         let ran = driver::murk_env(carol, &["describe", "X", "second"], &[(LIMIT, &tight)]);
         judge(
             p,
