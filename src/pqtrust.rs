@@ -1043,9 +1043,15 @@ fn id_lock_pin(id: &str) -> Option<PathBuf> {
 /// its locks, waits as a publish does ([`pins::backoff`]) and starts again,
 /// at most [`LOCK_ATTEMPTS`] times. The verified candidates come back with
 /// the locks ([`Held`]). `files` names the pin directory in a refusal.
-fn lock(vault_path: &str, id: &str, files: &Files) -> Result<Held, String> {
+fn lock(vault_path: &str, id: &str, also: Option<&str>, files: &Files) -> Result<Held, String> {
     let id_pin = id_lock_pin(id)
         .ok_or_else(|| format!("internal error: vault id {id} names no post-quantum trust file"))?;
+    let also_pin = match also {
+        Some(other) => Some(id_lock_pin(other).ok_or_else(|| {
+            format!("internal error: vault id {other} names no post-quantum trust file")
+        })?),
+        None => None,
+    };
     pause("MURK_TEST_PAUSE_BEFORE_LOCK");
     for attempt in 1..=LOCK_ATTEMPTS {
         if attempt > 1 {
@@ -1053,6 +1059,7 @@ fn lock(vault_path: &str, id: &str, files: &Files) -> Result<Held, String> {
         }
         let mut held = pins::pin_paths(vault_path);
         held.push(id_pin.clone());
+        held.extend(also_pin.iter().cloned());
         held.sort();
         held.dedup();
         note_lock_attempt();
@@ -1864,6 +1871,22 @@ pub fn update<T>(
     at: At<'_>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
+    update_also(vault_path, vault_id, None, point, at, f)
+}
+
+/// [`update`], also holding the vault id lock of `also`, so that `f` reads
+/// that id's records as no writer of it can change them: `murk trust` of a
+/// vault id with no records here, whose keys the records of the id the pin
+/// at its path names judge (rule 9, A new key in `murk trust`). The id
+/// locks are taken with the rest of the set, in sorted order.
+pub fn update_also<T>(
+    vault_path: &str,
+    vault_id: &str,
+    also: Option<&str>,
+    point: &str,
+    at: At<'_>,
+    f: impl FnOnce(&mut Txn) -> Result<T, String>,
+) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked};
     write_guard(vault_path).map_err(Unlocked)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
@@ -1876,7 +1899,7 @@ pub fn update<T>(
         ))
     })?;
     let place = at.place(vault_path, vault_id).map_err(Refused)?;
-    let out = update_locked(vault_path, vault_id, point, &files, place, f);
+    let out = update_locked(vault_path, vault_id, also, point, &files, place, f);
     pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
     out
 }
@@ -1910,16 +1933,18 @@ impl<'a> At<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the update, and the other id it reads under the lock
 fn update_locked<T>(
     vault_path: &str,
     vault_id: &str,
+    also: Option<&str>,
     point: &str,
     files: &Files,
     place: Option<(&Place, bool)>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked, Unwritten};
-    let held = lock(vault_path, vault_id, files).map_err(Unlocked)?;
+    let held = lock(vault_path, vault_id, also, files).map_err(Unlocked)?;
     let o = observe_files(held.read_files()).map_err(Refused)?;
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
@@ -2057,7 +2082,7 @@ pub fn recover(
         )
     })?;
     let place = at.place(vault_path, vault_id)?;
-    let held = lock(vault_path, vault_id, &files)?;
+    let held = lock(vault_path, vault_id, None, &files)?;
     let o = observe_files(held.read_files())?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
@@ -2105,6 +2130,19 @@ pub fn recover(
     txn.records.touch(place.map(|(p, _)| p), &heads);
     txn.write("trust")?;
     finish_marker(&o, &target, &txn.records)
+}
+
+/// Whether, in the loss state of `vault_id` at `vault_path`, this machine
+/// evidently held trust records for the id: its trust file exists and does
+/// not read for the id, or the pin at the path carries the marker for it
+/// (written only after a trust file). A witness with no trust file and no
+/// marker is also what a first trust that stopped before its trust file
+/// leaves, so it alone is not such evidence (rule 7, Loss).
+pub fn held_records(vault_path: &str, vault_id: &str) -> bool {
+    observe(vault_path, vault_id)
+        .ok()
+        .flatten()
+        .is_some_and(|o| !matches!(o.file, FileState::Missing) || o.marker_for(vault_id))
 }
 
 /// Whether the trust records of the vault id `vault_id` at `vault_path` are
@@ -2417,7 +2455,7 @@ mod tests {
             let other = home.join("elsewhere").join(".murk");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             let other = other.to_str().unwrap().to_string();
-            let held = lock(vault, ID, &files(vault, ID).unwrap()).unwrap();
+            let held = lock(vault, ID, None, &files(vault, ID).unwrap()).unwrap();
             let writer = std::thread::spawn(move || {
                 super::update(&other, ID, "unverify", At::Unlisted, |t| {
                     t.generation = 5;

@@ -2572,6 +2572,78 @@ fn row_pq_t_trust_new_keys_new_id() {
     });
 }
 
+/// SPEC.md rule 9, A new key in `murk trust`: "Under the lock set the
+/// records are read again and the new keys judged again", for a new vault
+/// id judged by the records of the id the pin at its path names. dave's
+/// `murk trust --yes` of alice's new id passes its review on those records,
+/// then waits before the lock set; meanwhile the old id's trust file stops
+/// reading. Under the lock the judgement differs, so the trust is refused
+/// as changed while deciding, and nothing is written for the new id. The
+/// decisive step is the trust's write under the lock.
+///
+/// Mutant: under the lock, judge again only a vault id's own records.
+#[test]
+fn row_pq_t_trust_new_keys_new_id_locked() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-trust-new-keys:new-id-locked",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
+    check("PQ-T-trust-new-keys:new-id-locked", |p| {
+        use std::time::{Duration, Instant};
+        let w = prod_world()?;
+        let dave = w.m("dave").clone();
+        let old = driver::pin_marker(&dave)
+            .map(|(id, _)| id)
+            .ok_or("control: dave's pin holds the marker")?;
+        let old_file = driver::pq_file_of(&dave, &old).ok_or("no trust file for the old id")?;
+        let honest = new_id_vault(&w, &w.key("alice"));
+        let new = vault4::to_hex(&honest.vault_id().ok_or("no vault id")?);
+        w.put("dave", &honest.bytes())?;
+        let before = dave.vault();
+        let pause = w.root.path().join("pause");
+        std::fs::create_dir_all(&pause).map_err(|e| e.to_string())?;
+        let pause_s = pause.display().to_string();
+        let at = dave.clone();
+        let trusting = std::thread::spawn(move || {
+            driver::murk_env(
+                &at,
+                &["trust", "--yes"],
+                &[("MURK_TEST_PAUSE_BEFORE_LOCK", &pause_s)],
+            )
+        });
+        let t = Instant::now();
+        while !pause.join("paused").exists() {
+            if t.elapsed() > Duration::from_secs(90) {
+                return Err("the trust never reached the lock".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        p.reached();
+        std::fs::write(&old_file, b"damaged").map_err(|e| e.to_string())?;
+        std::fs::write(pause.join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = trusting
+            .join()
+            .map_err(|_| "the trusting thread panicked")?;
+        p.target(
+            ran.refused() && ran.says("changed while you were deciding"),
+            format!(
+                "the trust is refused as changed while deciding: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            driver::pq_file_of(&dave, &new).is_none_or(|f| !f.exists()),
+            "no trust file is written for the new id",
+        );
+        p.target(dave.vault() == before, "the vault file is as it was");
+        Ok(())
+    });
+}
+
 /// SPEC.md rule 9, A new key in `murk trust`: "When the vault puts a key in
 /// the audience that the records do not, the review says that accepting
 /// it adds them, and when that is the maker, that accepting makes the

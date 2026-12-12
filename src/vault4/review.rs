@@ -594,7 +594,8 @@ pub fn trust(
         None
     };
     let judge = match (&lifted, &replaces) {
-        _ if lost => Judge::Unreadable,
+        _ if lost && pqtrust::held_records(&path_str, &id) => Judge::Unreadable,
+        _ if lost => Judge::Fresh,
         (Some(r), _) | (None, Some((_, Some(r)))) => Judge::Records(r),
         (None, Some((_, None))) => Judge::Unreadable,
         (None, None) => Judge::Fresh,
@@ -750,7 +751,24 @@ pub fn trust(
         // trust`).
         if !lost {
             let changed = if txn.is_fresh() {
-                records.is_some()
+                // No records of this id: the records of the id the pin at
+                // the path names judged the keys. The lock set holds that
+                // id's lock too, so they are read as no writer can change
+                // them.
+                records.is_some() || {
+                    let other = pqtrust::other_pq_id(&path_str, &id);
+                    let judge = match &other {
+                        Some((_, Some(r))) => Judge::Records(r),
+                        Some((_, None)) => Judge::Unreadable,
+                        None => Judge::Fresh,
+                    };
+                    other.as_ref().map(|(o, _)| o) != review.replaces.as_ref()
+                        || judge_new_keys(
+                            &reviewed,
+                            &super::KnownKeys::of(None, &[], branch.as_deref()),
+                            judge,
+                        ) != review.new_keys
+                }
             } else {
                 let now: &pqtrust::PqTrust = txn;
                 records.is_none()
@@ -812,7 +830,14 @@ pub fn trust(
     if lost {
         pqtrust::recover(&path_str, &id, at, record)?;
     } else {
-        pqtrust::update(&path_str, &id, point, at, record)?;
+        pqtrust::update_also(
+            &path_str,
+            &id,
+            review.replaces.as_deref(),
+            point,
+            at,
+            record,
+        )?;
     }
     Ok(Trusted::Recorded)
 }
