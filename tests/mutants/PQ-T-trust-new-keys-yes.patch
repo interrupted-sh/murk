@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -622,7 +622,7 @@
+             .filter(|k| k.needs_person())
+             .map(NewKey::refusal)
+             .collect();
+-        if !refused.is_empty() {
++        if false && !refused.is_empty() {
+             let id_change = replaces.as_ref().map_or_else(String::new, |(old, _)| {
+                 format!(
+                     "{} carries vault id {id}, but this machine knows vault id {old} at this path. ",

@@ -1573,6 +1573,25 @@ pub fn read(vault_path: &str, vault_id: &str) -> Result<Option<PqTrust>, String>
     judge_pq(vault_path, vault_id, &o)
 }
 
+/// The post-quantum vault id other than `vault_id` that the pin at
+/// `vault_path` names with the 4.0 marker, with its records when they read
+/// for it (`None` when its trust file is missing, unreadable or names
+/// another id: records that existed and cannot be read). `None` when the
+/// pin names no other post-quantum id. `murk trust` of a vault id this
+/// machine has no records of judges the makers of its keys by them (rule
+/// 9, A new key in `murk trust`). Reads take no lock and write nothing.
+pub fn other_pq_id(vault_path: &str, vault_id: &str) -> Option<(String, Option<PqTrust>)> {
+    let files = files(vault_path, vault_id)?;
+    let (_, pin) = read_pin(&files.pin).ok()?;
+    let pin = pin.filter(|p| p.marker && p.vault_id != vault_id && names_files(&p.vault_id))?;
+    let other = Files::at(files.pin.clone(), &pin.vault_id);
+    let records = match observe_files(other).ok()?.file {
+        FileState::Valid(t) if t.vault_id == pin.vault_id => Some(*t),
+        _ => None,
+    };
+    Some((pin.vault_id, records))
+}
+
 fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqTrust>, String> {
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));

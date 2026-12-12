@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -294,7 +294,7 @@
+         .filter(|(aud, epoch)| !known.holds(&aud.label(), epoch, v.commits.get(&aud.label())))
+         .map(|(aud, epoch)| {
+             let standing = match judge {
+-                Judge::Records(r) if records_member(r, &aud, v.signer, v.groups, v.listed) => {
++                Judge::Records(r) if false && records_member(r, &aud, v.signer, v.groups, v.listed) => {
+                     Standing::Member
+                 }
+                 Judge::Records(_) => Standing::Outsider,

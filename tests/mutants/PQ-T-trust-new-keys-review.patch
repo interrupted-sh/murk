@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -951,7 +951,7 @@
+         if !r.new_keys.is_empty() {
+             eprintln!("  new audience keys");
+         }
+-        for k in &r.new_keys {
++        for k in r.new_keys.iter().take(0) {
+             for (i, line) in k.lines().into_iter().enumerate() {
+                 let line = format!("    {line}");
+                 if k.needs_person() || (i > 1 && k.maker_joins()) {

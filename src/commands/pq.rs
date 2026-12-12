@@ -904,6 +904,16 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
             );
         }
         eprintln!("  vault id   {}", r.vault_id);
+        if let Some(old) = &r.replaces {
+            eprintln!(
+                "  {}",
+                format!(
+                    "this machine knows vault id {old} at this path, not {}: this is another vault id, and its new keys are judged by the records of {old}",
+                    r.vault_id
+                )
+                .yellow()
+            );
+        }
         eprintln!("  counter    {}", r.generation);
         eprintln!(
             "  signed by  {}\n             recipient {}\n             signer    {}",
@@ -938,6 +948,19 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 );
             }
         }
+        if !r.new_keys.is_empty() {
+            eprintln!("  new audience keys");
+        }
+        for k in &r.new_keys {
+            for (i, line) in k.lines().into_iter().enumerate() {
+                let line = format!("    {line}");
+                if k.needs_person() || (i > 1 && k.maker_joins()) {
+                    eprintln!("{}", line.yellow());
+                } else {
+                    eprintln!("{line}");
+                }
+            }
+        }
         if r.at_limit {
             eprintln!(
                 "  {}",
@@ -950,10 +973,24 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
         }
     };
     let places_note = std::cell::RefCell::new(None::<String>);
+    // Who cannot answer the outsider question: `murk trust` refuses a key
+    // made outside its audience there before it writes anything (rule 9).
+    let unattended = if yes {
+        Some("--yes")
+    } else if murk_cli::hardening::agent_context() {
+        Some("agent context (MURK_AGENT)")
+    } else if murk_cli::hardening::strict_mode() {
+        Some("MURK_STRICT")
+    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        Some("no terminal")
+    } else {
+        None
+    };
     let outcome = try_or_die(vault4::trust(
         path,
         &me,
         re_add,
+        unattended,
         |r| {
             show(r);
             places_note.replace(r.places.clone());
@@ -961,6 +998,22 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 "  {}",
                 "check the signer's pair with them out of band before you trust it".dimmed()
             );
+            // A key that needs a person reaches here only at a terminal,
+            // outside agent context and MURK_STRICT, without --yes.
+            let asked: Vec<String> = r
+                .new_keys
+                .iter()
+                .filter(|k| k.needs_person())
+                .map(|k| k.refusal())
+                .collect();
+            if !asked.is_empty() {
+                for l in &asked {
+                    eprintln!("  {}", l.yellow());
+                }
+                return confirm(
+                    "Trust this vault, and the keys above made outside their audience?",
+                );
+            }
             if yes {
                 return true;
             }
