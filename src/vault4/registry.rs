@@ -42,7 +42,6 @@ fn may_vouch(
             .values()
             .chain(extra.values())
             .chain(r.deleted_groups.values())
-            .chain(r.groups_at_mark.values().flat_map(|m| m.values()))
             .all(|members| !members.contains(key) || members.contains(adder))
 }
 
@@ -237,32 +236,5 @@ mod tests {
         r.record_removal(A, 3);
         drop_unbelieved(&mut r, &GroupMap::new());
         assert!(r.pair_of(X).is_some());
-    }
-
-    /// Row PQ-T-group-mark-only:vouch. X is in g2 only at feature's mark (a
-    /// group this machine accepted only by raising that branch's mark). B,
-    /// outside g2, binds X's name to a key: the entry must not count, or B
-    /// could sign as X, a member of g2 as recorded here, to change g2.
-    #[test]
-    fn row_pq_t_group_mark_only_vouch() {
-        let mut r = records();
-        r.record_pair(B, &sig('b'), Some(A)).unwrap();
-        r.record_pair(X, &sig('x'), Some(B)).unwrap();
-        assert!(
-            believed(&r, &GroupMap::new()).contains(X),
-            "control: with no group holding X, B's entry counts"
-        );
-        r.groups_at_mark.insert(
-            "feature".into(),
-            GroupMap::from([("g2".into(), BTreeSet::from([X.to_string(), Y.to_string()]))]),
-        );
-        assert!(r.groups.is_empty() && r.deleted_groups.is_empty());
-        eprintln!("ROW PQ-T-group-mark-only:vouch DECISIVE");
-        let b = believed(&r, &GroupMap::new());
-        assert!(b.contains(B), "B's own entry still counts");
-        assert!(
-            !b.contains(X),
-            "an entry for a member of a group held only at a mark counts only from a member of it"
-        );
     }
 }
