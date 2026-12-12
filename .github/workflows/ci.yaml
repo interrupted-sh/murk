@@ -100,6 +100,8 @@ jobs:
           bash scripts/test-advisories-automerge.sh
       - name: Check every authored source file carries the SPDX header
         run: node scripts/spdx-headers.cjs --check
+      - name: Check the crate package stays under crates.io's size limit
+        run: scripts/check-crate-size.sh
 
   msrv:
     name: MSRV
@@ -239,7 +241,12 @@ jobs:
             echo "HOME=$RUNNER_TEMP/home-sentinel"
           } >>"$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/home-sentinel"
+      # The authority grid runs a sample of its cells on Windows, where the
+      # whole grid takes about 4.5 hours (tests/authenticity/grid_rows.rs,
+      # MURK_GRID_SAMPLE); Linux and macOS run every cell.
       - run: cargo nextest run --all-features --profile ci
+        env:
+          MURK_GRID_SAMPLE: ${{ runner.os == 'Windows' && '1' || '' }}
       - name: No test wrote murk state into HOME
         if: runner.os != 'Windows' && !cancelled()
         run: |

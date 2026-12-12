@@ -1241,8 +1241,16 @@ fn keyed_merge_conflicts_on_a_value_encrypted_to_a_member_the_other_side_removed
     // ciphertext is readable by bob; the other side removed bob.
     let remove_bob: &[&[&str]] = &[&["group", "rm", "ops", "--member", "bob"]];
     let add_t: &[&[&str]] = &[&["add", "T", "--group", "ops"]];
-    for (writer, theirs, ours) in [("ours", remove_bob, add_t), ("theirs", add_t, remove_bob)] {
-        let (dir, key) = vault_repo(BOB_IN_OPS, theirs, ours);
+    // When ours writes T, theirs' removal is made on a teammate's machine:
+    // this machine refuses its own write into ops while the vault lists a
+    // member it accepted leaving, so such a vault comes from a machine
+    // without that record.
+    for (writer, theirs, ours, teammate) in [
+        ("ours", remove_bob, add_t, true),
+        ("theirs", add_t, remove_bob, false),
+    ] {
+        let other = TempDir::new().unwrap();
+        let (dir, key) = vault_repo_on(BOB_IN_OPS, theirs, ours, teammate.then_some(other.path()));
 
         let output = git_merge_theirs(dir.path(), dir.path(), Some(&key));
         let stderr = String::from_utf8_lossy(&output.stderr);

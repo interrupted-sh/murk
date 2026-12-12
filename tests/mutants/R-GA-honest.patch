@@ -1,0 +1,11 @@
+--- a/src/commands/trust.rs
++++ b/src/commands/trust.rs
+@@ -293,7 +293,7 @@
+     // A value refusal is accepted and then re-signed, so the vault carries a
+     // member's signature for the values to the group's other members (see
+     // SPEC, Group values): one command recovers.
+-    let values = matches!(refusal, Refusal::GroupValueChange { .. });
++    let values = false && matches!(refusal, Refusal::GroupValueChange { .. });
+     let resign = (needs_signature || values) && inspected.identity.is_signing_capable();
+     if needs_signature && !resign && !matches!(refusal, Refusal::Downgraded) {
+         die(

@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -458,7 +458,7 @@
+         let keys: BTreeSet<&String> = is.keys().chain(was.keys()).collect();
+         for key in keys {
+             let state = is.get(key);
+-            if state == was.get(key) || (state.is_none() && orphaned(&members, after)) {
++            if state == was.get(key) {
+                 continue;
+             }
+             return Some(format!(

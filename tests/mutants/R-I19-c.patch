@@ -1,0 +1,12 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1504,7 +1504,8 @@
+     {
+         return Some(reversal_conflict(&group, &member, vault_path));
+     }
+-    if let Some(pin) = pin.filter(|p| p.has_trust())
++    if false
++        && let Some(pin) = pin.filter(|p| p.has_trust())
+         && let Some(group) = crate::trust::unvouched_group_change(
+             &merged.recipients,
+             &meta.groups,

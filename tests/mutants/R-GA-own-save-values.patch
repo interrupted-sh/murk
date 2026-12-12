@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2693,7 +2693,7 @@
+         }
+         let prior_entry = values.get(&name);
+         let mut record = match how {
+-            Acceptance::OwnSave { loaded: file, .. } if name.is_empty() => {
++            Acceptance::OwnSave { loaded: file, .. } if name.is_empty() && file.is_none() => {
+                 crate::values::own_save_record(prior_entry, file.map(|(_, v)| v), loaded.vault, me)
+             }
+             _ => crate::values::record(loaded.vault, me),

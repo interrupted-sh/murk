@@ -1,8 +1,8 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -1985,7 +1985,7 @@
-     other_vault: bool,
- ) {
+@@ -2697,7 +2697,7 @@
+         pin.sidecar.groups_changed_at.insert(group, generation);
+     }
      let deleted = &mut pin.sidecar.deleted_groups;
 -    if !other_vault {
 +    if false && !other_vault {

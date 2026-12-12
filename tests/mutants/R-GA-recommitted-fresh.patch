@@ -1,0 +1,11 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -519,7 +519,7 @@
+ ) -> bool {
+     let records = [
+         own_record(pin, &checkout.head),
+-        pin.sidecar.group_values.get(""),
++        pin.sidecar.group_values.get("").filter(|_| false),
+     ];
+     state.is_some()
+         && slot.state(ours).as_ref() != state
