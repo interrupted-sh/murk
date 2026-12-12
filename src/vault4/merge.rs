@@ -32,10 +32,10 @@ use zeroize::Zeroizing;
 
 use super::seal::{Aud, AudienceKey, Slot};
 use super::{
-    Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check, check_epochs,
-    check_group_changes, check_groups, check_publish, epoch_records, format, fp_of, fp_text, json,
-    judge_in, judge_signer, key_commits, place_for_write_at, publish_locked, registry,
-    rename_with_pending,
+    GroupRecords, Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check,
+    check_epochs, check_group_changes, check_groups, check_publish, epoch_records, format, fp_of,
+    fp_text, json, judge_in, judge_signer, key_commits, place_for_write_at, publish_locked,
+    registry, rename_with_pending,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::types::{SchemaEntry, SecretEntry};
@@ -613,6 +613,7 @@ fn judge_side_groups(
     base_groups: Option<&registry::GroupMap>,
     side_groups: &[registry::GroupMap; 2],
     commits: &[BTreeMap<String, String>; 3],
+    branch: Option<&str>,
 ) -> Result<(), String> {
     if let Some(r) = records {
         // A key under an epoch this machine accepted with another key, in
@@ -650,6 +651,7 @@ fn judge_side_groups(
             .collect();
         super::check_replaced_keys(
             r,
+            &GroupRecords::of(r, branch),
             &inputs,
             &listed,
             Path::new("the merge"),
@@ -670,8 +672,7 @@ fn judge_side_groups(
                     .map(|k| super::group_removed_listed(Path::new(name), g, k))
             }),
             (None, Some(b)) => check_group_changes(
-                b,
-                &registry::GroupMap::new(),
+                &GroupRecords::ancestor(b),
                 None,
                 groups,
                 &sides[i].0.body.envelopes,
@@ -755,8 +756,7 @@ fn judge_merge_groups(
         result_commits,
     );
     check_group_changes(
-        &r.groups,
-        &r.deleted_groups,
+        &GroupRecords::of(r, branch),
         Some((r, None)),
         result_groups,
         result_envelopes,
@@ -817,7 +817,15 @@ fn keyed(
         let side_groups = [o.meta.groups.clone(), t.meta.groups.clone()];
         let base_groups = b.map(|base| base.meta.groups.clone());
         let commits = sides.each_ref().map(|s| key_commits(&s.0, me));
-        judge_side_groups(sides, records, base_groups.as_ref(), &side_groups, &commits)?;
+        let branch = super::branch_of(path);
+        judge_side_groups(
+            sides,
+            records,
+            base_groups.as_ref(),
+            &side_groups,
+            &commits,
+            branch.as_deref(),
+        )?;
         let mut found = Vec::new();
         let Some(m) = merge(b, o, t, &sides[0], me, records, &mut found)? else {
             conflicts = found;
@@ -858,8 +866,12 @@ fn keyed(
             &members_after,
             &result_groups,
         );
-        let (base_groups_judged, side_groups_judged, commits_judged) =
-            (base_groups.clone(), side_groups.clone(), commits.clone());
+        let (base_groups_judged, side_groups_judged, commits_judged, branch_judged) = (
+            base_groups.clone(),
+            side_groups.clone(),
+            commits.clone(),
+            branch.clone(),
+        );
         let judge_result = move |records: Option<&PqTrust>| -> Result<(), String> {
             let h = check::header(&file)?;
             // A side's key was judged with its side, and the ancestor's
@@ -880,7 +892,7 @@ fn keyed(
                             &result_commits,
                             &listed,
                             &h,
-                            super::branch_of(path).as_deref(),
+                            branch_judged.as_deref(),
                         )
                     })
                 })
@@ -916,7 +928,14 @@ fn keyed(
             move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
                 let records = (!txn.is_fresh()).then_some(&**txn);
                 judge_inputs(sides, me, records, env)?;
-                judge_side_groups(sides, records, base_groups.as_ref(), &side_groups, &commits)?;
+                judge_side_groups(
+                    sides,
+                    records,
+                    base_groups.as_ref(),
+                    &side_groups,
+                    &commits,
+                    branch.as_deref(),
+                )?;
                 judge_result(records)?;
                 if generation <= txn.generation {
                     return Err(super::RETRY.into());
