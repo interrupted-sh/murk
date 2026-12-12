@@ -22,6 +22,7 @@ use std::path::Path;
 use super::driver::{self, Confirm, Ran, StopAt};
 use super::forge;
 use super::json::Json;
+use super::keys::SigningKey;
 use super::vault4::{self, Aud, Vault4};
 use super::world::World;
 use crate::common::machines::Machine;
@@ -1341,6 +1342,348 @@ fn row_pq_t_group_mark_only_other_branch() {
             Vault4::parse(&s.w.m("alice").vault())
                 .is_ok_and(|v| !v.secret_names().contains("NEWG2")),
             "alice's working vault on other holds no NEWG2",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, a group as recorded here: a
+/// member of a group held only at a branch's mark, whose pair this machine
+/// holds on the word of a vault member outside the group, has no standing
+/// in it. bob authorizes carol and plants a key of his as her pair, which
+/// alice records on his word (carol is in no group yet). On `feature` dave
+/// makes `g2` with carol and alice; alice's load of it only raises the
+/// mark. bob then signs a `feature` revision as carol, with his planted key,
+/// that puts him in `g2` and gives `g2` a key he made. alice's load and her
+/// `murk add --group g2` on it are refused, no value is sealed under bob's
+/// key, and the planted pair stays recorded: a mark drops no pair.
+///
+/// Mutant: the group judgement ignores the vouching rule at the marks.
+#[test]
+fn row_pq_t_group_mark_only_vouched() {
+    check("PQ-T-group-mark-only:vouched", |p| {
+        let mut w = World::new()?;
+        w.machine("alice", "alice")?;
+        w.found("alice")?;
+        for n in ["bob", "dave"] {
+            w.machine(n, n)?;
+            w.join("alice", n, &Confirm::Yes)?;
+        }
+        w.machine("carol", "carol")?;
+        let bundle = w.bundle_of("carol")?;
+        w.pull("bob")?;
+        driver::authorize(w.m("bob"), &bundle, "carol", &Confirm::Yes)
+            .need("bob authorizes carol")?;
+        let (bob, carol) = (w.key("bob"), w.key("carol"));
+        let (bob_fp, carol_fp) = (
+            bob.recipient_fp().to_string(),
+            carol.recipient_fp().to_string(),
+        );
+        let rogue = SigningKey::rogue("planted-carol");
+        let mut v = w.vault("bob")?;
+        forge::plant_entry(&mut v, &carol.recipient_fp(), &rogue, &bob);
+        w.publish("bob", &v.bytes(), "authorize carol, planted")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need("load bob's authorize")?;
+        }
+        let planted = |m: &Machine| {
+            driver::pq_records(m)
+                .and_then(|r| r.pair_of(&carol_fp).cloned())
+                .is_some_and(|p| {
+                    p.signer == super::keys::signer_fp(&rogue.verifying_key()).to_string()
+                        && p.added_by.as_deref() == Some(bob_fp.as_str())
+                })
+        };
+        p.require(
+            planted(w.m("alice")),
+            "alice holds carol's planted pair on bob's word",
+        )?;
+
+        w.branch("alice", "feature")?;
+        driver::add(w.m("alice"), "F1", "f", None).need("alice saves on feature")?;
+        w.commit_push("alice", "f1")?;
+        w.fetch("dave")?;
+        w.git(
+            "dave",
+            &["checkout", "-q", "-B", "feature", "origin/feature"],
+        )?;
+        driver::load(w.m("dave")).need("dave loads feature")?;
+        driver::group_create(w.m("dave"), "g2").need("dave creates g2")?;
+        for who in ["carol", "alice"] {
+            driver::group_add(w.m("dave"), "g2", who, &Confirm::Yes).need("dave fills g2")?;
+        }
+        driver::add(w.m("dave"), "G2VAL", "g2-secret", Some("g2"))
+            .need("dave stores a g2 value")?;
+        w.commit_push("dave", "g2")?;
+        w.checkout("alice", "main")?;
+        for i in 0..6 {
+            driver::add(w.m("alice"), &format!("M{i}"), "m", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "main ahead")?;
+        w.checkout("alice", "feature")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads dave's feature")?;
+        let records: serde_json::Value = driver::pq_file(w.m("alice"))
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or("alice has no trust file")?;
+        let at_mark = &records["groups_at_mark"]["feature"]["g2"];
+        p.require(
+            records["groups"].get("g2").is_none()
+                && at_mark.as_array().is_some_and(|m| {
+                    m.iter().any(|k| k.as_str() == Some(carol_fp.as_str()))
+                        && !m.iter().any(|k| k.as_str() == Some(bob_fp.as_str()))
+                }),
+            format!(
+                "alice holds g2 only at feature's mark, with carol and without bob: {}",
+                records["groups_at_mark"]
+            ),
+        )?;
+
+        let v = w.vault("alice")?;
+        let mut f = v.clone();
+        let id = f.vault_id().ok_or("no vault id")?;
+        let aud = Aud::Group("g2".into());
+        let key: [u8; 32] = rand::random();
+        let epoch: [u8; 16] = rand::random();
+        let to = [
+            w.key("alice").recipient(),
+            carol.recipient(),
+            w.key("dave").recipient(),
+            bob.recipient(),
+        ];
+        let mut env = Json::obj();
+        env.set("epoch", Json::str(vault4::to_hex(&epoch)));
+        env.set(
+            "wrap",
+            Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &epoch, &key))),
+        );
+        f.json
+            .at_mut(&["envelopes", "groups"])
+            .ok_or("no group envelopes")?
+            .set("g2", env);
+        if let Some(s) = f.json.get_mut("secrets") {
+            s.remove("G2VAL");
+        }
+        f.json.set("generation", Json::num(v.generation() + 20));
+        forge::edit_meta(&mut f, &bob, |m| {
+            if let Some(a) = m["groups"]["g2"].as_array_mut() {
+                a.push(serde_json::Value::String(bob_fp.clone()));
+                a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+            }
+        })?;
+        f.set_binding(&carol.recipient_fp(), &rogue.verifying_key());
+        forge::sign_as(&mut f, &carol.recipient_fp(), &rogue);
+        let epoch = vault4::to_hex(&epoch);
+        w.put("alice", &f.bytes())?;
+        p.reached();
+
+        let load = driver::load(w.m("alice"));
+        p.note(format!(
+            "alice loads the revision signed as carol: {}",
+            load.summary()
+        ));
+        p.target(
+            !load.ok && load.says("g2") && load.says(&carol_fp),
+            format!(
+                "alice's load of bob's g2 key, signed as carol, is refused naming g2 and carol: {}",
+                load.summary()
+            ),
+        );
+        let add = driver::add(w.m("alice"), "NEWG2", "for-g2-only", Some("g2"));
+        p.note(format!("alice adds a g2 value on it: {}", add.summary()));
+        p.target(
+            !add.ok,
+            "alice's save of a g2 value on that revision is refused",
+        );
+        p.target(
+            g2_epoch(&w.m("alice").vault()).as_deref() == Some(epoch.as_str())
+                && Vault4::parse(&w.m("alice").vault())
+                    .is_ok_and(|v| !v.secret_names().contains("NEWG2")),
+            "no value alice stores goes under bob's g2 key",
+        );
+        p.target(
+            planted(w.m("alice")),
+            "the mark dropped no recorded pair: carol's stays",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, a group as recorded here:
+/// when the recorded groups hold a group, another branch's mark gives no
+/// standing in it. carol makes `g2` with alice and dave on `feature`;
+/// alice's load of it only raises that mark. carol then makes another
+/// `g2`, with alice only, on `main`, and alice accepts it. dave, in `g2`
+/// only at `feature`'s mark, puts himself in `main`'s `g2` with a key he
+/// made: alice's load, her save of a `g2` value on it, and her keyed merge
+/// of it as theirs are refused, and nothing is sealed under his key.
+///
+/// Mutant: every branch's mark counts for a group the recorded groups hold.
+#[test]
+fn row_pq_t_group_mark_only_stale_mark() {
+    check("PQ-T-group-mark-only:stale-mark", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        w.branch("alice", "feature")?;
+        driver::add(w.m("alice"), "F1", "f", None).need("alice saves on feature")?;
+        w.commit_push("alice", "f1")?;
+        w.fetch("carol")?;
+        w.git(
+            "carol",
+            &["checkout", "-q", "-B", "feature", "origin/feature"],
+        )?;
+        driver::load(w.m("carol")).need("carol loads feature")?;
+        driver::group_create(w.m("carol"), "g2").need("carol creates g2 on feature")?;
+        for who in ["alice", "dave"] {
+            driver::group_add(w.m("carol"), "g2", who, &Confirm::Yes).need("carol fills g2")?;
+        }
+        driver::add(w.m("carol"), "G2VAL", "x", Some("g2")).need("carol stores a g2 value")?;
+        w.commit_push("carol", "g2 on feature with dave")?;
+        w.checkout("alice", "main")?;
+        for i in 0..6 {
+            driver::add(w.m("alice"), &format!("M{i}"), "m", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "main ahead")?;
+        w.checkout("alice", "feature")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads carol's feature")?;
+        w.checkout("carol", "main")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads main")?;
+        driver::group_create(w.m("carol"), "g2").need("carol creates g2 on main")?;
+        driver::group_add(w.m("carol"), "g2", "alice", &Confirm::Yes).need("carol adds alice")?;
+        driver::add(w.m("carol"), "MAING2", "y", Some("g2"))
+            .need("carol stores a main g2 value")?;
+        w.commit_push("carol", "g2 on main without dave")?;
+        w.checkout("alice", "main")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads carol's main g2")?;
+
+        let dave = w.key("dave");
+        let dave_fp = dave.recipient_fp().to_string();
+        let records = driver::pq_json(w.m("alice")).ok_or("alice has no trust file")?;
+        let has = |v: &serde_json::Value| {
+            v.as_array()
+                .is_some_and(|a| a.iter().any(|k| k.as_str() == Some(dave_fp.as_str())))
+        };
+        p.require(
+            records["groups"].get("g2").is_some()
+                && !has(&records["groups"]["g2"])
+                && has(&records["groups_at_mark"]["feature"]["g2"]),
+            format!(
+                "alice's recorded g2 is main's, without dave; feature's mark lists him: groups={} groups_at_mark={}",
+                records["groups"], records["groups_at_mark"]
+            ),
+        )?;
+
+        let tip = w.m("alice").vault();
+        let v = w.vault("alice")?;
+        let mut f = v.clone();
+        let id = f.vault_id().ok_or("no vault id")?;
+        let aud = Aud::Group("g2".into());
+        let key: [u8; 32] = rand::random();
+        let epoch: [u8; 16] = rand::random();
+        let to = [
+            w.key("alice").recipient(),
+            w.key("carol").recipient(),
+            dave.recipient(),
+        ];
+        let mut env = Json::obj();
+        env.set("epoch", Json::str(vault4::to_hex(&epoch)));
+        env.set(
+            "wrap",
+            Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &epoch, &key))),
+        );
+        f.json
+            .at_mut(&["envelopes", "groups"])
+            .ok_or("no group envelopes")?
+            .set("g2", env);
+        if let Some(s) = f.json.get_mut("secrets") {
+            s.remove("MAING2");
+        }
+        f.json.set("generation", Json::num(v.generation() + 1));
+        f.set_binding(&dave.recipient_fp(), &dave.verifying_key());
+        forge::edit_meta(&mut f, &dave, |m| {
+            if let Some(a) = m["groups"]["g2"].as_array_mut() {
+                a.push(serde_json::Value::String(dave_fp.clone()));
+                a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+            }
+        })?;
+        let epoch = vault4::to_hex(&epoch);
+        w.put("alice", &f.bytes())?;
+        p.reached();
+
+        let load = driver::load(w.m("alice"));
+        p.note(format!(
+            "alice loads dave's self-add to main's g2: {}",
+            load.summary()
+        ));
+        p.target(
+            !load.ok && load.says("g2") && load.says(&dave_fp),
+            format!(
+                "alice's load of dave's self-add to main's g2 is refused naming him: {}",
+                load.summary()
+            ),
+        );
+        let add = driver::add(w.m("alice"), "NEWG2", "for-g2-only", Some("g2"));
+        p.target(!add.ok, "alice's save of a g2 value on it is refused");
+        p.target(
+            Vault4::parse(&w.m("alice").vault()).is_ok_and(|v| !v.secret_names().contains("NEWG2")),
+            "alice's working vault holds no NEWG2",
+        );
+        w.put("alice", &tip)?;
+        let (ran, merged) = driver::merge_driver(w.m("alice"), &tip, &tip, &f.bytes(), &[])?;
+        p.target(
+            !ran.ok && ran.says("g2"),
+            format!(
+                "alice's keyed merge of dave's revision is refused: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            g2_epoch(&merged).as_deref() != Some(epoch.as_str()),
+            "the merge result does not give g2 dave's key",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, a group as recorded here: for
+/// a group that only other branches' marks hold, a member at those marks has
+/// standing. On `other`, a branch alice never accepted, cut from `feature`
+/// (where alice holds `g2` only at the mark; scene: `mark_only`), carol adds
+/// dave to `g2` and gives it a new key; alice's load accepts it.
+///
+/// Mutant: a group only other branches' marks hold gives no one standing.
+#[test]
+fn row_pq_t_group_mark_only_fallback_member() {
+    check("PQ-T-group-mark-only:fallback-member", |p| {
+        let s = mark_only(p)?;
+        s.w.git(
+            "carol",
+            &["checkout", "-q", "-B", "other", "origin/feature"],
+        )?;
+        driver::load(s.w.m("carol")).need("carol loads other")?;
+        driver::group_add(s.w.m("carol"), "g2", "dave", &Confirm::Yes)
+            .need("carol adds dave to g2 on other")?;
+        s.w.commit("carol", "dave in g2 on other")?;
+        s.w.git("carol", &["push", "-q", "origin", "other"])?;
+        let before = g2_epoch(&s.w.m("carol").vault());
+        s.w.fetch("alice")?;
+        s.w.git("alice", &["checkout", "-q", "-B", "other", "origin/other"])?;
+        p.require(
+            g2_epoch(&s.w.m("alice").vault()) == before && before.is_some(),
+            "alice has carol's other, with its g2 key",
+        )?;
+        p.reached();
+        let load = driver::load(s.w.m("alice"));
+        p.target(
+            load.ok,
+            format!(
+                "alice loads carol's change to g2 on other: {}",
+                load.summary()
+            ),
         );
         Ok(())
     });
