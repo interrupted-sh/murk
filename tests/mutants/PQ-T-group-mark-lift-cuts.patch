@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -428,9 +428,6 @@
+     /// A recorded removal is cut first ([`PqTrust::cut_removed`]), so the
+     /// re-add restores no mark's or deleted group's membership.
+     pub fn lift_removal(&mut self, key: &str) {
+-        if self.is_removed(key) {
+-            self.cut_removed(None, key);
+-        }
+         self.removed.retain(|r| r.key != key);
+         self.pending_removals.retain(|r| r.key != key);
+     }

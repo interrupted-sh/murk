@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -514,7 +514,6 @@
+         }
+         self.pending_removals.retain(|r| r.key != key);
+         self.trusted.remove(key);
+-        self.cut_removed(None, key);
+     }
+ 
+     /// Write every pending removal as committed (the cleanup of rule 12,

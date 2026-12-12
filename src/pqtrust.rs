@@ -397,18 +397,51 @@ impl PqTrust {
         }
         self.pending_group_removals
             .retain(|r| !(r.group == group && r.key == key));
+        self.cut_removed(Some(group), key);
+    }
+
+    /// Take `key` out of `group` (every group with `None`) in the groups of
+    /// every branch's mark and in `deleted_groups`, as recording or lifting
+    /// its removal does (Trust in a 4.0 vault, rule 9, G5, G5b and G6): a
+    /// removal ends a membership a mark or a deleted group recorded, and a
+    /// re-add does not restore it. A deleted group left with no member is
+    /// dropped: anyone may create it again, as rule 7 says.
+    pub fn cut_removed(&mut self, group: Option<&str>, key: &str) {
+        let hit = |g: &String| group.is_none_or(|x| x == g);
+        for groups in self.groups_at_mark.values_mut() {
+            for (g, members) in groups.iter_mut() {
+                if hit(g) {
+                    members.remove(key);
+                }
+            }
+        }
+        for (g, members) in &mut self.deleted_groups {
+            if hit(g) {
+                members.remove(key);
+            }
+        }
+        self.deleted_groups.retain(|_, m| !m.is_empty());
     }
 
     /// Lift the removal of `key` from the vault, committed and pending: a
     /// deliberate re-add (`murk circle authorize` or `murk trust --re-add`).
+    /// A recorded removal is cut first ([`PqTrust::cut_removed`]), so the
+    /// re-add restores no mark's or deleted group's membership.
     pub fn lift_removal(&mut self, key: &str) {
+        if self.is_removed(key) {
+            self.cut_removed(None, key);
+        }
         self.removed.retain(|r| r.key != key);
         self.pending_removals.retain(|r| r.key != key);
     }
 
     /// Lift the removal of `key` from `group`, committed and pending: a
-    /// deliberate re-add to the group (`murk group add G --member K`).
+    /// deliberate re-add to the group (`murk group add G --member K`). A
+    /// recorded removal is cut first, as in [`PqTrust::lift_removal`].
     pub fn lift_group_removal(&mut self, group: &str, key: &str) {
+        if self.is_group_removed(group, key) {
+            self.cut_removed(Some(group), key);
+        }
         self.group_removals
             .retain(|r| !(r.group == group && r.key == key));
         self.pending_group_removals
@@ -481,6 +514,7 @@ impl PqTrust {
         }
         self.pending_removals.retain(|r| r.key != key);
         self.trusted.remove(key);
+        self.cut_removed(None, key);
     }
 
     /// Write every pending removal as committed (the cleanup of rule 12,

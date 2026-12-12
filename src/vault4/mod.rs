@@ -1115,55 +1115,106 @@ pub(crate) fn place_for_write_at(
     )
 }
 
-/// What this machine's records hold about each group, for a judgement of a
-/// vault checked out on a branch (rules 7 and 9 under Trust in a 4.0 vault):
-/// "a member of the group as recorded here". Every judgement of group
+/// Which record decides a group for a judgement (rule 9 under Trust in a
+/// 4.0 vault, G2 to G4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// G at the judged branch's mark.
+    Mark,
+    /// The recorded groups (`groups`).
+    Recorded,
+    /// G's members at its deletion (`deleted_groups`), judged by rule 7.
+    Deleted,
+    /// Only other branches' marks hold G: the keys every one of them lists.
+    Marks,
+}
+
+/// What this machine's records say about each group, for a judgement of a
+/// vault checked out on a branch: "a member of the group as recorded here"
+/// (rule 9 under Trust in a 4.0 vault, G1 to G9). Every judgement of group
 /// standing reads it: a load, the locked re-judge, a save, a keyed merge,
 /// and `murk trust`'s review.
 pub(crate) struct GroupRecords {
-    /// What a judged vault's groups are compared with: the recorded groups,
-    /// each joined with its members at the mark of the branch judged.
-    held: registry::GroupMap,
-    /// Every member any record lists for each group it knows: the recorded
-    /// groups, every branch's mark and the deleted groups.
-    members: registry::GroupMap,
-    /// The groups known only as deleted, with their members at deletion.
-    deleted_only: registry::GroupMap,
+    /// For each group a record holds, the one record that decides it (G2:
+    /// the first of the branch's mark, `groups` and `deleted_groups` that
+    /// holds it, with no join; else G4), less the keys this machine counts
+    /// as removed from the vault or from the group (G5, G5b).
+    held: BTreeMap<String, (Held, BTreeSet<String>)>,
+    /// G at each mark other than the judged branch's, less the same keys.
+    #[allow(dead_code)] // read by `murk trust`'s review
+    others: BTreeMap<String, Vec<(String, BTreeSet<String>)>>,
+    /// For each group decided by a mark, the recipients whose pair counts
+    /// by the vouching rule but not when that record's members hold them
+    /// too: a pair held on the word of someone outside the group gives no
+    /// standing in it (G7). Worked out for the judgement only (G8).
+    unvouched: registry::GroupMap,
 }
 
 impl GroupRecords {
-    /// The records `r` for a vault on `branch`. A group is new only when no
-    /// record knows it: not the recorded groups, not the groups at any
-    /// branch's mark, and not the deleted groups.
+    /// The records `r` for a vault on `branch` (`None`: a detached HEAD or
+    /// outside git, which has no mark).
     pub(crate) fn of(r: &PqTrust, branch: Option<&str>) -> Self {
-        let mut held = r.groups.clone();
-        for (g, m) in branch
-            .and_then(|b| r.groups_at_mark.get(b))
+        let cut = |g: &str, m: &BTreeSet<String>| -> BTreeSet<String> {
+            m.iter()
+                .filter(|k| !r.is_removed(k) && !r.is_group_removed(g, k))
+                .cloned()
+                .collect()
+        };
+        let own = branch.and_then(|b| r.groups_at_mark.get(b));
+        let mut others: BTreeMap<String, Vec<(String, BTreeSet<String>)>> = BTreeMap::new();
+        for (b, groups) in &r.groups_at_mark {
+            if Some(b.as_str()) == branch {
+                continue;
+            }
+            for (g, m) in groups {
+                others
+                    .entry(g.clone())
+                    .or_default()
+                    .push((b.clone(), cut(g, m)));
+            }
+        }
+        let names: BTreeSet<&String> = own
             .into_iter()
-            .flatten()
-        {
-            held.entry(g.clone()).or_default().extend(m.iter().cloned());
+            .flat_map(BTreeMap::keys)
+            .chain(r.groups.keys())
+            .chain(r.deleted_groups.keys())
+            .chain(others.keys())
+            .collect();
+        let mut held = BTreeMap::new();
+        for g in names {
+            let record = if let Some(m) = own.and_then(|o| o.get(g)) {
+                (Held::Mark, cut(g, m))
+            } else if let Some(m) = r.groups.get(g) {
+                (Held::Recorded, m.clone())
+            } else if let Some(m) = r.deleted_groups.get(g) {
+                (Held::Deleted, cut(g, m))
+            } else {
+                let mut marks = others[g].iter().map(|(_, m)| m);
+                let first = marks.next().cloned().unwrap_or_default();
+                (
+                    Held::Marks,
+                    marks.fold(first, |acc, m| acc.intersection(m).cloned().collect()),
+                )
+            };
+            held.insert(g.clone(), record);
         }
-        let mut members = held.clone();
-        for (g, m) in r.groups_at_mark.values().flatten() {
-            members
-                .entry(g.clone())
-                .or_default()
-                .extend(m.iter().cloned());
-        }
-        let mut deleted_only = registry::GroupMap::new();
-        for (g, d) in &r.deleted_groups {
-            match members.get_mut(g) {
-                Some(m) => m.extend(d.iter().cloned()),
-                None => {
-                    deleted_only.insert(g.clone(), d.clone());
-                }
+        let base = registry::believed(r, &registry::GroupMap::new());
+        let mut unvouched = registry::GroupMap::new();
+        for (g, (how, m)) in &held {
+            if !matches!(how, Held::Mark | Held::Marks) {
+                continue;
+            }
+            let extra = registry::GroupMap::from([(g.clone(), m.clone())]);
+            let with = registry::believed(r, &extra);
+            let out: BTreeSet<String> = base.difference(&with).cloned().collect();
+            if !out.is_empty() {
+                unvouched.insert(g.clone(), out);
             }
         }
         Self {
             held,
-            members,
-            deleted_only,
+            others,
+            unvouched,
         }
     }
 
@@ -1171,26 +1222,72 @@ impl GroupRecords {
     /// ancestor, which each side's change is judged against.
     pub(crate) fn ancestor(groups: &registry::GroupMap) -> Self {
         Self {
-            held: groups.clone(),
-            members: groups.clone(),
-            deleted_only: registry::GroupMap::new(),
+            held: groups
+                .iter()
+                .map(|(g, m)| (g.clone(), (Held::Recorded, m.clone())))
+                .collect(),
+            others: BTreeMap::new(),
+            unvouched: registry::GroupMap::new(),
         }
     }
 
-    /// Whether `signer` may change group `g` by these records alone: a
-    /// member any record lists for it; for a group known only as deleted,
-    /// one of its members at deletion, or anyone when none of them is in
-    /// `listed` (rule 7). `None` when the records leave it to the revision:
-    /// a group no record knows, or a deleted group the signer may create
-    /// again, is changed only by a member of the group it made.
-    fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
-        if let Some(m) = self.members.get(g) {
-            return Some(m.contains(signer));
-        }
-        self.deleted_only
+    /// The record a vault's group `g` is compared with (G2): the judged
+    /// branch's mark or the recorded groups. A group decided by its members
+    /// at deletion or by other branches' marks is compared with nothing:
+    /// every member a vault gives it is judged as put in.
+    fn compared(&self, g: &str) -> Option<&BTreeSet<String>> {
+        self.held
             .get(g)
-            .filter(|d| !d.contains(signer) && d.iter().any(|k| listed.contains(k)))
-            .map(|_| false)
+            .filter(|(how, _)| matches!(how, Held::Mark | Held::Recorded))
+            .map(|(_, m)| m)
+    }
+
+    /// The groups [`GroupRecords::compared`] holds.
+    fn compared_names(&self) -> impl Iterator<Item = &String> {
+        self.held
+            .iter()
+            .filter(|(_, (how, _))| matches!(how, Held::Mark | Held::Recorded))
+            .map(|(g, _)| g)
+    }
+
+    /// The record that decides group `g` on this branch (G2): the branch's
+    /// mark, the recorded groups or the deleted groups, the first that
+    /// holds it, after the cuts of G5 and G5b. `None` when only other
+    /// branches' marks hold it, or no record does.
+    #[allow(dead_code)] // read by `murk trust`'s review
+    pub(crate) fn recorded(&self, g: &str) -> Option<&BTreeSet<String>> {
+        self.held
+            .get(g)
+            .filter(|(how, _)| *how != Held::Marks)
+            .map(|(_, m)| m)
+    }
+
+    /// Group `g` at each mark other than the judged branch's, by branch,
+    /// after the cuts of G5: what the review shows as another group of
+    /// that name this machine knows.
+    #[allow(dead_code)] // read by `murk trust`'s review
+    pub(crate) fn others(&self, g: &str) -> &[(String, BTreeSet<String>)] {
+        self.others.get(g).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `signer` may change group `g` by these records alone (G3,
+    /// G4 and G7): a member the deciding record lists, whose pair, when it
+    /// is held on another signer's word, counts with that record's members;
+    /// for a group known only as deleted, one of its members at deletion,
+    /// or anyone when none of them is in `listed` (rule 7). `None` when the
+    /// records leave it to the revision: a group no record holds (G1), or a
+    /// deleted group the signer may create again, is changed only by a
+    /// member of the group it made.
+    fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
+        let (how, m) = self.held.get(g)?;
+        match how {
+            Held::Deleted => {
+                (!m.contains(signer) && m.iter().any(|k| listed.contains(k))).then_some(false)
+            }
+            _ => Some(
+                m.contains(signer) && !self.unvouched.get(g).is_some_and(|u| u.contains(signer)),
+            ),
+        }
     }
 
     /// Whether `signer` of a revision whose groups are `own` is a member of
@@ -1198,7 +1295,8 @@ impl GroupRecords {
     /// key: not recorded as removed from the vault or from `g`, a member of
     /// `g` in `own` (`None`: a merge's ancestor the judge cannot read, whose
     /// own groups are not checked), and a member by
-    /// [`GroupRecords::standing`].
+    /// [`GroupRecords::standing`]. `murk trust`'s review reads this, so it
+    /// judges as a load does (G9).
     pub(crate) fn is_member(
         &self,
         r: &PqTrust,
@@ -1518,9 +1616,9 @@ pub(crate) fn check_group_changes(
     if let Some((r, _)) = removals {
         check_replaced_keys(r, records, inputs, listed, path, against)?;
     }
-    let all_names: BTreeSet<&String> = records.held.keys().chain(groups.keys()).collect();
+    let all_names: BTreeSet<&String> = records.compared_names().chain(groups.keys()).collect();
     for g in all_names {
-        let (before, after) = (records.held.get(g), groups.get(g));
+        let (before, after) = (records.compared(g), groups.get(g));
         match (before, after) {
             (Some(b), None) => {
                 if b.iter().any(|k| listed.contains(k)) {
@@ -3183,6 +3281,243 @@ mod tests {
         let vk = crate::pq::PqVerifyingKey::from_bytes(&me.verifying_key).unwrap();
         assert!(vk.verify(SignatureContext::BUNDLE, &msg, sig));
         assert!(!vk.verify(SignatureContext::VAULT, &msg, sig));
+    }
+
+    const GA: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const GB: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+    const GC: &str = "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA";
+    const GD: &str = "SHA256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA";
+
+    fn gsig(n: char) -> String {
+        format!("SHA256:{}", n.to_string().repeat(42) + "A")
+    }
+
+    /// Records where A, B, C and D are trusted, A's pair is confirmed here
+    /// and the others' are on A's word.
+    fn group_records() -> PqTrust {
+        let mut r = PqTrust::fresh("0123456789abcdef0123456789abcdef");
+        r.trusted = [GA, GB, GC, GD].into_iter().map(String::from).collect();
+        r.record_pair(GA, &gsig('a'), None).unwrap();
+        for (k, c) in [(GB, 'b'), (GC, 'c'), (GD, 'd')] {
+            r.record_pair(k, &gsig(c), Some(GA)).unwrap();
+        }
+        r
+    }
+
+    fn gset(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| (*k).to_string()).collect()
+    }
+
+    /// Whether the load's group judgement on `branch` accepts a revision
+    /// signed by `signer` whose `g` is `members` under a key this machine
+    /// never saw.
+    fn load_accepts(r: &PqTrust, branch: &str, g: &str, signer: &str, members: &[&str]) -> bool {
+        let env = |e: &str| format::Envelope {
+            epoch: e.repeat(32),
+            wrap: String::new(),
+        };
+        let envelopes = format::Envelopes {
+            shared: env("1"),
+            groups: BTreeMap::from([(g.to_string(), env("2"))]),
+        };
+        let groups = registry::GroupMap::from([(g.to_string(), gset(members))]);
+        let commits = BTreeMap::new();
+        let listed = gset(&[GA, GB, GC, GD]);
+        let input = Input {
+            name: "the vault",
+            signer: signer.to_string(),
+            groups: Some(&groups),
+            envelopes: &envelopes,
+            commits: &commits,
+        };
+        check_group_changes(
+            &GroupRecords::of(r, Some(branch)),
+            Some((r, None)),
+            &groups,
+            &envelopes,
+            &commits,
+            &KnownKeys::of(Some(r), &[], Some(branch)),
+            &[input],
+            None,
+            &listed,
+            Path::new(".murk"),
+            "on this machine",
+        )
+        .is_ok()
+    }
+
+    /// One row of the G9 table: what, the records, the branch, the group, the
+    /// maker and the judged group's members.
+    type Case<'a> = (&'a str, PqTrust, &'a str, &'a str, &'a str, Vec<&'a str>);
+
+    /// Row PQ-T-group-mark-only:g9-table. `murk trust`'s review asks
+    /// [`GroupRecords::is_member`] whether a new key's maker is a member of
+    /// its group; for every case the answer is the load's verdict on that
+    /// maker's new key (rule 9 under Trust in a 4.0 vault, G9): a group held
+    /// only at a mark, a key listed only at another branch's mark of a group
+    /// the recorded groups hold, a maker recorded as removed from the group,
+    /// and a pair vouched from outside the group, each with a member who
+    /// loads beside it.
+    #[test]
+    fn row_pq_t_group_mark_only_g9_table() {
+        let mut cases: Vec<Case<'_>> = Vec::new();
+        let mut mark_only = group_records();
+        mark_only.groups_at_mark.insert(
+            "feature".into(),
+            registry::GroupMap::from([("g2".into(), gset(&[GA, GC]))]),
+        );
+        cases.push((
+            "mark-only member",
+            mark_only.clone(),
+            "other",
+            "g2",
+            GC,
+            vec![GA, GC],
+        ));
+        cases.push((
+            "mark-only outsider",
+            mark_only,
+            "other",
+            "g2",
+            GB,
+            vec![GA, GB, GC],
+        ));
+        let mut readd = group_records();
+        readd.groups.insert("prod".into(), gset(&[GA, GC]));
+        readd.groups_at_mark.insert(
+            "feature".into(),
+            registry::GroupMap::from([("prod".into(), gset(&[GA, GB, GC]))]),
+        );
+        cases.push((
+            "recorded member",
+            readd.clone(),
+            "main",
+            "prod",
+            GC,
+            vec![GA, GC],
+        ));
+        cases.push((
+            "member only at another mark",
+            readd,
+            "main",
+            "prod",
+            GB,
+            vec![GA, GB, GC],
+        ));
+        let mut removed = group_records();
+        removed.groups.insert("prod".into(), gset(&[GA, GC]));
+        removed.record_group_removal("prod", GC, 3);
+        cases.push((
+            "maker removed from the group",
+            removed,
+            "main",
+            "prod",
+            GC,
+            vec![GA, GC],
+        ));
+        let mut vouched = group_records();
+        vouched.pairs.retain(|p| p.recipient != GC);
+        vouched.record_pair(GC, &gsig('c'), Some(GB)).unwrap();
+        vouched.groups_at_mark.insert(
+            "feature".into(),
+            registry::GroupMap::from([("g2".into(), gset(&[GA, GC, GD]))]),
+        );
+        cases.push((
+            "pair vouched from outside",
+            vouched.clone(),
+            "feature",
+            "g2",
+            GC,
+            vec![GA, GC, GD],
+        ));
+        cases.push((
+            "pair vouched by a member",
+            vouched,
+            "feature",
+            "g2",
+            GD,
+            vec![GA, GC, GD],
+        ));
+        eprintln!("ROW PQ-T-group-mark-only:g9-table DECISIVE");
+        let mut seen = BTreeSet::new();
+        for (what, r, branch, g, signer, members) in &cases {
+            let loads = load_accepts(r, branch, g, signer, members);
+            let groups = registry::GroupMap::from([((*g).to_string(), gset(members))]);
+            let member = GroupRecords::of(r, Some(branch)).is_member(
+                r,
+                g,
+                signer,
+                Some(&groups),
+                &gset(&[GA, GB, GC, GD]),
+            );
+            assert_eq!(member, loads, "{what}: the review's answer is the load's");
+            seen.insert(loads);
+        }
+        assert_eq!(seen.len(), 2, "the table has members and non-members");
+    }
+
+    /// Row PQ-T-group-mark-only:pending-timing. When the cut of a removal is
+    /// written (rule 9 under Trust in a 4.0 vault, G5): a pending removal
+    /// counts at every judgement; its cut is written when it commits or
+    /// when a re-add lifts it, whichever comes first; a pending removal
+    /// discarded after a failed rename cuts nothing.
+    #[test]
+    fn row_pq_t_group_mark_only_pending_timing() {
+        let marked = || {
+            let mut r = group_records();
+            r.groups_at_mark.insert(
+                "feature".into(),
+                registry::GroupMap::from([("g2".into(), gset(&[GA, GB]))]),
+            );
+            r.deleted_groups.insert("g9".into(), gset(&[GA, GB]));
+            r.pending_removals.push(pqtrust::PendingRemoval {
+                key: GB.into(),
+                generation: 4,
+                path: "/v/.murk".into(),
+            });
+            r
+        };
+        let own = registry::GroupMap::from([("g2".into(), gset(&[GA, GB]))]);
+        let listed = gset(&[GA, GB]);
+        let member = |r: &PqTrust| {
+            GroupRecords::of(r, Some("other")).is_member(r, "g2", GB, Some(&own), &listed)
+        };
+        let held = |r: &PqTrust| {
+            r.groups_at_mark["feature"]["g2"].contains(GB)
+                || r.deleted_groups.get("g9").is_some_and(|d| d.contains(GB))
+        };
+        let pending = marked();
+        assert!(held(&pending), "the pending write cuts nothing yet");
+        eprintln!("ROW PQ-T-group-mark-only:pending-timing DECISIVE");
+        assert!(
+            !member(&pending),
+            "a pending removal counts at every judgement"
+        );
+        // (a) A re-add lifts the pending removal before any commit.
+        let mut lifted = marked();
+        lifted.lift_removal(GB);
+        assert!(!lifted.is_removed(GB));
+        assert!(!held(&lifted), "the lift cuts before it lifts");
+        assert!(
+            !member(&lifted),
+            "the re-added key has no standing from the mark"
+        );
+        // (b) Its own save discards it after a failed rename.
+        let mut discarded = marked();
+        discarded.pending_removals.clear();
+        assert!(
+            held(&discarded) && member(&discarded),
+            "a discarded removal cuts nothing"
+        );
+        // (c) A later write commits it.
+        let mut committed = marked();
+        committed.commit_pending();
+        assert!(!held(&committed), "the commit cuts");
+        committed.lift_removal(GB);
+        assert!(
+            !member(&committed),
+            "a re-add after the commit restores nothing"
+        );
     }
 
     /// A one-member vault with a shared value `DB` and a private value

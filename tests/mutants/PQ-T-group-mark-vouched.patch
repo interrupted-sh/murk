@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1285,7 +1285,7 @@
+                 (!m.contains(signer) && m.iter().any(|k| listed.contains(k))).then_some(false)
+             }
+             _ => Some(
+-                m.contains(signer) && !self.unvouched.get(g).is_some_and(|u| u.contains(signer)),
++                m.contains(signer) && !self.unvouched.get(g).is_some_and(|u| false && u.contains(signer)),
+             ),
+         }
+     }

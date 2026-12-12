@@ -19,7 +19,7 @@
 
 use std::path::Path;
 
-use super::driver::{self, Confirm, Ran, StopAt};
+use super::driver::{self, Confirm, Ran, Revoke, StopAt};
 use super::forge;
 use super::json::Json;
 use super::keys::SigningKey;
@@ -1649,39 +1649,563 @@ fn row_pq_t_group_mark_only_stale_mark() {
     });
 }
 
-/// SPEC.md rule 9 under Trust in a 4.0 vault, a group as recorded here: for
-/// a group that only other branches' marks hold, a member at those marks has
-/// standing. On `other`, a branch alice never accepted, cut from `feature`
-/// (where alice holds `g2` only at the mark; scene: `mark_only`), carol adds
-/// dave to `g2` and gives it a new key; alice's load accepts it.
+use super::rows_trust::{group_key_to, lists, mark_groups};
+
+/// `alice` saves on `branch` (cut from her current branch) so it has a
+/// mark, `maker` makes `group` there with `members` and a value, then
+/// `alice` saves on `main` until it is ahead and loads `branch`, which only
+/// raises its mark: she holds `group` there only at the mark.
+fn group_at_mark(
+    w: &World,
+    branch: &str,
+    maker: &str,
+    group: &str,
+    members: &[&str],
+) -> Result<(), String> {
+    w.checkout("alice", "main")?;
+    w.git("alice", &["checkout", "-q", "-B", branch])?;
+    driver::add(
+        w.m("alice"),
+        &format!("{}_A", branch.to_uppercase()),
+        "a",
+        None,
+    )
+    .need("alice saves on the branch")?;
+    w.commit_push("alice", "branch mark")?;
+    w.fetch(maker)?;
+    w.git(
+        maker,
+        &["checkout", "-q", "-B", branch, &format!("origin/{branch}")],
+    )?;
+    driver::load(w.m(maker)).need("the maker loads the branch")?;
+    driver::group_create(w.m(maker), group).need("the maker creates the group")?;
+    for who in members.iter().filter(|m| **m != maker) {
+        driver::group_add(w.m(maker), group, who, &Confirm::Yes)
+            .need("the maker fills the group")?;
+    }
+    driver::add(
+        w.m(maker),
+        &format!("{}_{}", branch.to_uppercase(), group.to_uppercase()),
+        "g",
+        Some(group),
+    )
+    .need("a group value")?;
+    w.commit_push(maker, "group on the branch")?;
+    w.checkout("alice", "main")?;
+    w.pull("alice")?;
+    for i in 0..10 {
+        driver::add(
+            w.m("alice"),
+            &format!("{}_M{i}", branch.to_uppercase()),
+            "m",
+            None,
+        )
+        .need("alice saves on main")?;
+    }
+    w.commit_push("alice", "main ahead")?;
+    w.checkout("alice", branch)?;
+    w.pull("alice")?;
+    driver::load(w.m("alice")).need("alice loads the branch")?;
+    Ok(())
+}
+
+fn fp_of(w: &World, who: &str) -> String {
+    w.key(who).recipient_fp().to_string()
+}
+
+/// `ran` is refused and names `group` and `who`.
+fn refused_naming(p: &mut Probe, ran: &Ran, group: &str, who: &str, what: &str) {
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(
+        !ran.ok && ran.says(group) && ran.says(who),
+        format!(
+            "{what} is refused, naming {group} and {who}: {}",
+            ran.summary()
+        ),
+    );
+}
+
+/// `alice`'s working vault has no value `name`.
+fn lacks(w: &World, name: &str) -> bool {
+    Vault4::parse(&w.m("alice").vault()).is_ok_and(|v| !v.secret_names().contains(name))
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G2 and G3: the records of a
+/// branch for a group are the first that holds it, with no join. alice
+/// saves `feature` with `prod` = {alice, carol}; on `main` she adds dave to
+/// `prod` and then deletes it, so `deleted_groups` lists dave. On
+/// `feature`, whose mark holds `prod` without dave, dave puts himself in
+/// `prod` with a key he made: alice's load and her save of a `prod` value
+/// on it are refused.
 ///
-/// Mutant: a group only other branches' marks hold gives no one standing.
+/// Mutant: G3 joins `deleted_groups` with the branch's mark.
 #[test]
-fn row_pq_t_group_mark_only_fallback_member() {
-    check("PQ-T-group-mark-only:fallback-member", |p| {
-        let s = mark_only(p)?;
-        s.w.git(
-            "carol",
-            &["checkout", "-q", "-B", "other", "origin/feature"],
-        )?;
-        driver::load(s.w.m("carol")).need("carol loads other")?;
-        driver::group_add(s.w.m("carol"), "g2", "dave", &Confirm::Yes)
-            .need("carol adds dave to g2 on other")?;
-        s.w.commit("carol", "dave in g2 on other")?;
-        s.w.git("carol", &["push", "-q", "origin", "other"])?;
-        let before = g2_epoch(&s.w.m("carol").vault());
-        s.w.fetch("alice")?;
-        s.w.git("alice", &["checkout", "-q", "-B", "other", "origin/other"])?;
+fn row_pq_t_group_mark_only_deleted_other_branch() {
+    check("PQ-T-group-mark-only:deleted-other-branch", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(alice, "S1", "v", Some("prod")).need("alice stores a prod value")?;
+        w.commit_push("alice", "prod")?;
+        w.branch("alice", "feature")?;
+        driver::add(alice, "F1", "f", None).need("alice saves on feature")?;
+        w.commit_push("alice", "f1")?;
+        w.checkout("alice", "main")?;
+        driver::group_add(alice, "prod", "dave", &Confirm::Yes).need("alice adds dave on main")?;
+        driver::rm(alice, "S1").need("alice removes prod's value")?;
+        driver::murk(alice, &["group", "rm", "prod"]).need("alice deletes prod on main")?;
+        w.commit_push("alice", "prod deleted")?;
+        let dave = fp_of(&w, "dave");
+        let records = driver::pq_json(alice).ok_or("no trust file")?;
         p.require(
-            g2_epoch(&s.w.m("alice").vault()) == before && before.is_some(),
-            "alice has carol's other, with its g2 key",
+            records["groups"].get("prod").is_none()
+                && lists(&records["deleted_groups"]["prod"], &dave)
+                && !lists(&records["groups_at_mark"]["feature"]["prod"], &dave),
+            format!(
+                "main deleted prod with dave in it; feature's mark holds it without him: {records}"
+            ),
         )?;
+        w.checkout("alice", "feature")?;
+        let (f, _) = group_key_to(
+            &w,
+            &w.vault("alice")?,
+            &w.key("dave"),
+            "prod",
+            &["alice", "carol", "dave"],
+        )?;
+        w.put("alice", &f.bytes())?;
         p.reached();
-        let load = driver::load(s.w.m("alice"));
+        let load = driver::load(alice);
+        refused_naming(
+            p,
+            &load,
+            "prod",
+            &dave,
+            "alice's load of dave's self-add on feature",
+        );
+        let add = driver::add(alice, "NEW", "x", Some("prod"));
+        p.target(
+            !add.ok && lacks(&w, "NEW"),
+            "alice's save of a prod value on it is refused",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G2 and G3: when the judged
+/// branch's mark holds a group, another branch's mark gives no standing in
+/// it. carol makes `g2` = {carol, alice} on `feature`, which alice holds
+/// only at its mark. carol adds dave to it on `f2`, and alice saves `f2`,
+/// so `f2`'s mark (and the recorded groups) list dave. Back on `feature`,
+/// dave gives `g2` a key he made: alice's load and save there are refused.
+///
+/// Mutant: every branch's mark counts for a group the judged branch's
+/// mark holds.
+#[test]
+fn row_pq_t_group_mark_only_x_mark_holds() {
+    check("PQ-T-group-mark-only:x-mark-holds", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        group_at_mark(&w, "feature", "carol", "g2", &["carol", "alice"])?;
+        w.git("carol", &["checkout", "-q", "-B", "f2", "origin/feature"])?;
+        driver::group_add(w.m("carol"), "g2", "dave", &Confirm::Yes)
+            .need("carol adds dave on f2")?;
+        w.commit("carol", "dave in g2")?;
+        w.git("carol", &["push", "-q", "origin", "f2"])?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "f2", "origin/f2"])?;
+        driver::add(w.m("alice"), "F2", "x", None).need("alice saves on f2")?;
+        w.commit("alice", "alice on f2")?;
+        let dave = fp_of(&w, "dave");
+        p.require(
+            lists(&mark_groups(w.m("alice"), "f2")["g2"], &dave)
+                && !lists(&mark_groups(w.m("alice"), "feature")["g2"], &dave),
+            "f2's mark lists dave in g2, feature's does not",
+        )?;
+        w.checkout("alice", "feature")?;
+        let (f, _) = group_key_to(
+            &w,
+            &w.vault("alice")?,
+            &w.key("dave"),
+            "g2",
+            &["alice", "carol", "dave"],
+        )?;
+        w.put("alice", &f.bytes())?;
+        p.reached();
+        let load = driver::load(w.m("alice"));
+        refused_naming(
+            p,
+            &load,
+            "g2",
+            &dave,
+            "alice's load of dave's g2 key on feature",
+        );
+        let add = driver::add(w.m("alice"), "NEW", "x", Some("g2"));
+        p.target(
+            !add.ok && lacks(&w, "NEW"),
+            "alice's save of a g2 value on it is refused",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G4: when only other
+/// branches' marks hold a group, a member is a key every one of them lists.
+/// carol makes `g2` = {carol, alice, dave} on `f1` and `g2` = {carol, alice}
+/// on `f2`; alice holds both only at the marks. On `other`, never accepted
+/// here, carol's change to `g2` loads, and dave's new key for it, listed at
+/// only one mark, is refused.
+///
+/// Mutant: G4 takes the union of the marks.
+#[test]
+fn row_pq_t_group_mark_only_g4_intersection() {
+    check("PQ-T-group-mark-only:g4-intersection", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        group_at_mark(&w, "f1", "carol", "g2", &["carol", "alice", "dave"])?;
+        group_at_mark(&w, "f2", "carol", "g2", &["carol", "alice"])?;
+        let dave = fp_of(&w, "dave");
+        let records = driver::pq_json(w.m("alice")).ok_or("no trust file")?;
+        p.require(
+            records["groups"].get("g2").is_none()
+                && lists(&records["groups_at_mark"]["f1"]["g2"], &dave)
+                && !lists(&records["groups_at_mark"]["f2"]["g2"], &dave),
+            format!("g2 is held only at f1's and f2's marks, dave only at f1's: {records}"),
+        )?;
+        w.git("carol", &["checkout", "-q", "-B", "other", "origin/f1"])?;
+        driver::load(w.m("carol")).need("carol loads other")?;
+        driver::group_add(w.m("carol"), "g2", "bob", &Confirm::Yes)
+            .need("carol adds bob on other")?;
+        w.commit("carol", "bob in g2")?;
+        w.git("carol", &["push", "-q", "origin", "other"])?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "other", "origin/other"])?;
+        let tip = w.m("alice").vault();
+        p.reached();
+        let load = driver::load(w.m("alice"));
         p.target(
             load.ok,
             format!(
-                "alice loads carol's change to g2 on other: {}",
+                "carol, listed at both marks, changes g2 on other: {}",
+                load.summary()
+            ),
+        );
+        let (f, _) = group_key_to(
+            &w,
+            &Vault4::parse(&tip).map_err(|e| e.to_string())?,
+            &w.key("dave"),
+            "g2",
+            &["alice", "bob", "carol", "dave"],
+        )?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(w.m("alice"));
+        refused_naming(
+            p,
+            &load,
+            "g2",
+            &dave,
+            "dave's g2 key on other, listed at one mark only",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G5b and G6: a removal from
+/// the vault cuts the key from the deleted groups, and a re-add puts it
+/// back in none. alice deletes `prod` = {alice, carol, dave}; dave deletes
+/// `g3` = {dave}; alice revokes dave and authorizes him again. dave's new
+/// `prod`, with his own key, is refused while alice and carol are listed;
+/// his new `g3`, a group whose only member at deletion he was, loads.
+///
+/// Mutant: a removal leaves `deleted_groups` as it was.
+#[test]
+fn row_pq_t_group_mark_only_deleted_readd() {
+    check("PQ-T-group-mark-only:deleted-readd", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        for who in ["carol", "dave"] {
+            driver::group_add(alice, "prod", who, &Confirm::Yes).need("alice fills prod")?;
+        }
+        driver::murk(alice, &["group", "rm", "prod"]).need("alice deletes prod")?;
+        w.commit_push("alice", "prod deleted")?;
+        w.pull("dave")?;
+        driver::load(w.m("dave")).need("dave loads")?;
+        driver::group_create(w.m("dave"), "g3").need("dave creates g3")?;
+        driver::add(w.m("dave"), "G3V", "x", Some("g3")).need("dave stores a g3 value")?;
+        w.commit_push("dave", "g3")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads g3")?;
+        driver::rm(w.m("dave"), "G3V").need("dave removes g3's value")?;
+        driver::murk(w.m("dave"), &["group", "rm", "g3"]).need("dave deletes g3")?;
+        w.commit_push("dave", "g3 deleted")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads g3's deletion")?;
+        let dave = fp_of(&w, "dave");
+        let records = driver::pq_json(alice).ok_or("no trust file")?;
+        p.require(
+            lists(&records["deleted_groups"]["prod"], &dave)
+                && lists(&records["deleted_groups"]["g3"], &dave),
+            format!(
+                "deleted_groups lists dave in prod and g3: {}",
+                records["deleted_groups"]
+            ),
+        )?;
+        driver::revoke(alice, "dave", &Revoke::default()).need("alice revokes dave")?;
+        w.commit_push("alice", "revoke dave")?;
+        let bundle = w.bundle_of("dave")?;
+        driver::authorize(alice, &bundle, "dave", &Confirm::Yes)
+            .need("alice authorizes dave again")?;
+        w.commit_push("alice", "re-add dave")?;
+        let v = w.vault("alice")?;
+        p.reached();
+        let records = driver::pq_json(alice).ok_or("no trust file")?;
+        p.target(
+            !lists(&records["deleted_groups"]["prod"], &dave)
+                && records["deleted_groups"].get("g3").is_none(),
+            format!(
+                "the revoke cut dave from the deleted groups, and the re-add restored none: {}",
+                records["deleted_groups"]
+            ),
+        );
+        let (f, _) = group_key_to(&w, &v, &w.key("dave"), "prod", &["dave"])?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        refused_naming(
+            p,
+            &load,
+            "prod",
+            &dave,
+            "dave's new prod while alice and carol are listed",
+        );
+        let (f, _) = group_key_to(&w, &v, &w.key("dave"), "g3", &["dave"])?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "dave's new g3, whose only member at deletion was cut, loads: {}",
+                load.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G5 (second half) and G6:
+/// `group rm G --member K` cuts K from G at every mark, and a later `group
+/// add` does not restore the mark. alice saves `feature` with `prod` =
+/// {alice, carol}; on `main` she takes carol out of `prod` and adds her
+/// back. carol's new key for `prod` on `feature` is refused.
+///
+/// Mutant: a recorded removal from a group leaves the marks as they were.
+#[test]
+fn row_pq_t_group_mark_only_group_rm_cuts() {
+    check("PQ-T-group-mark-only:group-rm-cuts", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes).need("alice adds carol")?;
+        w.commit_push("alice", "prod")?;
+        w.branch("alice", "feature")?;
+        driver::add(alice, "F1", "f", None).need("alice saves on feature")?;
+        w.commit_push("alice", "f1")?;
+        let carol = fp_of(&w, "carol");
+        p.require(
+            lists(&mark_groups(alice, "feature")["prod"], &carol),
+            "feature's mark lists carol in prod",
+        )?;
+        w.checkout("alice", "main")?;
+        driver::group_rm_member(alice, "prod", "carol").need("alice takes carol out of prod")?;
+        w.commit_push("alice", "carol out")?;
+        p.reached();
+        p.target(
+            !lists(&mark_groups(alice, "feature")["prod"], &carol),
+            "the removal cut carol from prod at feature's mark",
+        );
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes).need("alice adds carol back")?;
+        w.commit_push("alice", "carol back")?;
+        p.target(
+            !lists(&mark_groups(alice, "feature")["prod"], &carol),
+            "the re-add does not restore the mark",
+        );
+        w.checkout("alice", "feature")?;
+        let (f, _) = group_key_to(
+            &w,
+            &w.vault("alice")?,
+            &w.key("carol"),
+            "prod",
+            &["alice", "carol"],
+        )?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        refused_naming(p, &load, "prod", &carol, "carol's new prod key on feature");
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G8: a mark drops no pair.
+/// bob authorizes carol, so alice holds carol's pair on bob's word; dave
+/// makes `g2` = {dave, carol, alice} on `feature`, which alice holds only at
+/// its mark, and bob is not in it. carol's save on `feature` that changes no
+/// group loads, and carol's pair stays. After alice's `murk group confirm
+/// g2` confirms carol's pair, carol's change to `g2` loads.
+///
+/// Mutant: the groups at the marks take part in the vouching rule.
+#[test]
+fn row_pq_t_group_mark_only_g8_positive() {
+    check("PQ-T-group-mark-only:g8-positive", |p| {
+        let mut w = World::new()?;
+        w.machine("alice", "alice")?;
+        w.found("alice")?;
+        for n in ["bob", "dave"] {
+            w.machine(n, n)?;
+            w.join("alice", n, &Confirm::Yes)?;
+        }
+        w.machine("carol", "carol")?;
+        let bundle = w.bundle_of("carol")?;
+        w.pull("bob")?;
+        driver::authorize(w.m("bob"), &bundle, "carol", &Confirm::Yes)
+            .need("bob authorizes carol")?;
+        w.commit_push("bob", "authorize carol")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need("load bob's authorize")?;
+        }
+        let (carol, bob) = (fp_of(&w, "carol"), fp_of(&w, "bob"));
+        let vouched = |w: &World| {
+            driver::pq_records(w.m("alice"))
+                .and_then(|r| r.pair_of(&carol).cloned())
+                .is_some_and(|p| p.added_by.as_deref() == Some(bob.as_str()))
+        };
+        p.require(vouched(&w), "alice holds carol's pair on bob's word")?;
+        group_at_mark(&w, "feature", "dave", "g2", &["dave", "carol", "alice"])?;
+        p.require(
+            lists(&mark_groups(w.m("alice"), "feature")["g2"], &carol)
+                && !lists(&mark_groups(w.m("alice"), "feature")["g2"], &bob)
+                && vouched(&w),
+            format!(
+                "feature's mark holds g2 with carol, without bob; pair {:?}",
+                driver::pq_records(w.m("alice")).and_then(|r| r.pair_of(&carol).cloned())
+            ),
+        )?;
+        w.fetch("carol")?;
+        w.git(
+            "carol",
+            &["checkout", "-q", "-B", "feature", "origin/feature"],
+        )?;
+        driver::trust(w.m("carol")).need("carol trusts the vault on her machine")?;
+        driver::add(w.m("carol"), "C1", "c", None).need("carol saves on feature")?;
+        w.commit_push("carol", "c1")?;
+        w.pull("alice")?;
+        p.reached();
+        let load = driver::load(w.m("alice"));
+        p.target(
+            load.ok,
+            format!(
+                "alice loads carol's save that changes no group: {}",
+                load.summary()
+            ),
+        );
+        let pair = driver::pq_records(w.m("alice")).and_then(|r| r.pair_of(&carol).cloned());
+        p.target(
+            vouched(&w),
+            format!("carol's pair stays recorded on bob's word: {pair:?}"),
+        );
+        let key = w.key("carol");
+        driver::group_confirm(
+            w.m("alice"),
+            "g2",
+            &Confirm::Pair(key.recipient_fp(), key.signer_fp()),
+        )
+        .need("alice confirms carol's pair with group confirm")?;
+        p.require(
+            driver::pq_records(w.m("alice"))
+                .and_then(|r| r.pair_of(&carol).cloned())
+                .is_some_and(|p| p.added_by.is_none()),
+            "group confirm confirmed carol's pair here",
+        )?;
+        w.commit_push("alice", "confirm")?;
+        w.pull("carol")?;
+        driver::group_add(w.m("carol"), "g2", "bob", &Confirm::Yes).need("carol adds bob to g2")?;
+        w.commit_push("carol", "bob in g2")?;
+        w.pull("alice")?;
+        let load = driver::load(w.m("alice"));
+        p.target(
+            load.ok,
+            format!(
+                "after the confirmation, alice loads carol's change to g2: {}",
+                load.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, G1 and G3 for a group known
+/// only as deleted: rule 7 judges it. alice deletes `prod` = {alice, carol}:
+/// bob's new `prod` with his own key is refused, carol's loads. dave
+/// deletes `g3` = {dave} and alice revokes him: bob's new `g3` loads, as no
+/// member at deletion is still a recipient.
+///
+/// Mutant: a group known only as deleted is judged as a new group.
+#[test]
+fn row_pq_t_group_mark_only_deleted_only() {
+    check("PQ-T-group-mark-only:deleted-only", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::murk(alice, &["group", "rm", "prod"]).need("alice deletes prod")?;
+        w.commit_push("alice", "prod deleted")?;
+        w.pull("dave")?;
+        driver::load(w.m("dave")).need("dave loads")?;
+        driver::group_create(w.m("dave"), "g3").need("dave creates g3")?;
+        w.commit_push("dave", "g3")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads g3")?;
+        driver::murk(w.m("dave"), &["group", "rm", "g3"]).need("dave deletes g3")?;
+        w.commit_push("dave", "g3 deleted")?;
+        w.pull("alice")?;
+        driver::load(alice).need("alice loads g3's deletion")?;
+        let records = driver::pq_json(alice).ok_or("no trust file")?;
+        p.require(
+            records["groups"].get("prod").is_none()
+                && records["deleted_groups"].get("prod").is_some()
+                && records["groups_at_mark"]["main"].get("prod").is_none(),
+            format!("prod is known only as deleted: {records}"),
+        )?;
+        let v = w.vault("alice")?;
+        let bob = fp_of(&w, "bob");
+        p.reached();
+        let (f, _) = group_key_to(&w, &v, &w.key("bob"), "prod", &["bob"])?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        refused_naming(
+            p,
+            &load,
+            "prod",
+            &bob,
+            "bob's new prod while its members at deletion are listed",
+        );
+        let (f, _) = group_key_to(&w, &v, &w.key("carol"), "prod", &["carol"])?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "carol, a member at deletion, makes prod again: {}",
+                load.summary()
+            ),
+        );
+        driver::revoke(alice, "dave", &Revoke::default()).need("alice revokes dave")?;
+        let v = w.vault("alice")?;
+        let (f, _) = group_key_to(&w, &v, &w.key("bob"), "g3", &["bob"])?;
+        w.put("alice", &f.bytes())?;
+        let load = driver::load(alice);
+        p.target(
+            load.ok,
+            format!(
+                "bob makes g3 again, no member at deletion being a recipient: {}",
                 load.summary()
             ),
         );

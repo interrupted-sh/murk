@@ -1,0 +1,14 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1183,7 +1183,10 @@
+         let mut held = BTreeMap::new();
+         for g in names {
+             let record = if let Some(m) = own.and_then(|o| o.get(g)) {
+-                (Held::Mark, cut(g, m))
++                (
++                    Held::Mark,
++                    cut(g, m).into_iter().chain(r.groups.get(g).into_iter().flatten().cloned()).collect(),
++                )
+             } else if let Some(m) = r.groups.get(g) {
+                 (Held::Recorded, m.clone())
+             } else if let Some(m) = r.deleted_groups.get(g) {
