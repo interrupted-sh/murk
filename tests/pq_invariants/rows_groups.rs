@@ -12,12 +12,17 @@
 //! vault; `prod` holds all three and the value `S1`; a branch `old` is cut
 //! while carol is still in `prod`; then alice takes carol out of `prod` on
 //! `main`. carol stays a member of the vault.
+//!
+//! The `PQ-T-group-mark-only` rows build their own scene (`mark_only`): a
+//! group this machine holds only at a branch's mark, which a vault member
+//! outside it joins with a key he made.
 
 use std::path::Path;
 
 use super::driver::{self, Confirm, Ran, StopAt};
 use super::forge;
-use super::vault4::{Aud, Vault4};
+use super::json::Json;
+use super::vault4::{self, Aud, Vault4};
 use super::world::World;
 use crate::common::machines::Machine;
 use crate::common::rows::{Probe, check, not_applicable};
@@ -1100,6 +1105,242 @@ fn row_pq_t_merge_groups_merger_outside() {
                 "alice, a member of prod, merges dave's main into b cleanly: {}",
                 merged.git.summary()
             ),
+        );
+        Ok(())
+    });
+}
+
+/// A group alice holds only at a branch's mark, and bob's attack on it.
+struct MarkOnly {
+    w: World,
+    /// carol's revision of `feature` that made `g2`: alice's accepted tip.
+    tip: Vec<u8>,
+    /// bob's revision on top of it: bob in `g2`, and `g2` under a key he made.
+    forged: Vault4,
+    /// The epoch of bob's key for `g2`.
+    epoch: String,
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault, the groups as recorded here:
+/// alice saves on `feature`; carol, from `feature`, creates `g2` with alice
+/// and stores a value in it; alice saves on `main` until its counter is
+/// ahead, then loads carol's `feature`, which only raises that branch's
+/// mark. So alice's trust file holds `g2` only in `groups_at_mark.feature`
+/// (required below). bob, a vault member outside `g2`, then signs a newer
+/// revision of `feature` that puts him in `g2` and gives `g2` a key he made.
+fn mark_only(p: &mut Probe) -> Result<MarkOnly, String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    driver::add(w.m("bob"), "BOBV", "b", None).need("bob saves")?;
+    w.commit_push("bob", "bob")?;
+    for who in ["alice", "carol"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need("load bob's save")?;
+    }
+    w.branch("alice", "feature")?;
+    driver::add(w.m("alice"), "F1", "f", None).need("alice saves on feature")?;
+    w.commit_push("alice", "f1")?;
+    w.fetch("carol")?;
+    w.git(
+        "carol",
+        &["checkout", "-q", "-B", "feature", "origin/feature"],
+    )?;
+    driver::load(w.m("carol")).need("carol loads feature")?;
+    driver::group_create(w.m("carol"), "g2").need("carol creates g2")?;
+    driver::group_add(w.m("carol"), "g2", "alice", &Confirm::Yes).need("carol adds alice to g2")?;
+    driver::add(w.m("carol"), "G2VAL", "g2-secret", Some("g2")).need("carol stores a g2 value")?;
+    w.commit_push("carol", "g2")?;
+    w.checkout("alice", "main")?;
+    for i in 0..6 {
+        driver::add(w.m("alice"), &format!("M{i}"), "m", None).need("alice saves on main")?;
+    }
+    w.commit_push("alice", "main ahead")?;
+    w.checkout("alice", "feature")?;
+    w.pull("alice")?;
+    driver::load(w.m("alice")).need("alice loads carol's feature")?;
+
+    let bob = w.key("bob");
+    let bob_fp = bob.recipient_fp().to_string();
+    let records: serde_json::Value = driver::pq_file(w.m("alice"))
+        .and_then(|f| std::fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("alice has no trust file")?;
+    let at_mark = &records["groups_at_mark"]["feature"]["g2"];
+    p.require(
+        records["groups"].get("g2").is_none()
+            && records["deleted_groups"].get("g2").is_none()
+            && at_mark.as_array().is_some_and(|m| {
+                m.len() == 2 && !m.iter().any(|k| k.as_str() == Some(bob_fp.as_str()))
+            }),
+        format!(
+            "alice holds g2 only at feature's mark, without bob: groups={} deleted_groups={} groups_at_mark={}",
+            records["groups"], records["deleted_groups"], records["groups_at_mark"]
+        ),
+    )?;
+    p.require(
+        records["branches"]["feature"].as_u64() < records["generation"].as_u64(),
+        "feature's mark is below the overall mark: carol's revision only raised it",
+    )?;
+
+    let tip = w.m("alice").vault();
+    let v = w.vault("alice")?;
+    let mut f = v.clone();
+    let id = f.vault_id().ok_or("no vault id")?;
+    let aud = Aud::Group("g2".into());
+    let key: [u8; 32] = rand::random();
+    let epoch: [u8; 16] = rand::random();
+    let to = [
+        w.key("alice").recipient(),
+        w.key("carol").recipient(),
+        bob.recipient(),
+    ];
+    let mut env = Json::obj();
+    env.set("epoch", Json::str(vault4::to_hex(&epoch)));
+    env.set(
+        "wrap",
+        Json::str(vault4::b64(&vault4::wrap(&to, &id, &aud, &epoch, &key))),
+    );
+    f.json
+        .at_mut(&["envelopes", "groups"])
+        .ok_or("no group envelopes")?
+        .set("g2", env);
+    if let Some(s) = f.json.get_mut("secrets") {
+        s.remove("G2VAL");
+    }
+    f.json.set("generation", Json::num(v.generation() + 20));
+    f.set_binding(&bob.recipient_fp(), &bob.verifying_key());
+    forge::edit_meta(&mut f, &bob, |m| {
+        if let Some(a) = m["groups"]["g2"].as_array_mut() {
+            a.push(serde_json::Value::String(bob_fp.clone()));
+            a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+        }
+    })?;
+    let epoch = vault4::to_hex(&epoch);
+    p.require(
+        f.envelope(&aud).map(|(e, _)| vault4::to_hex(&e)).as_deref() == Some(epoch.as_str()),
+        "bob's revision gives g2 his key",
+    )?;
+    Ok(MarkOnly {
+        w,
+        tip,
+        forged: f,
+        epoch,
+    })
+}
+
+/// The epoch of `g2` in `bytes`, when they parse.
+fn g2_epoch(bytes: &[u8]) -> Option<String> {
+    Vault4::parse(bytes)
+        .ok()?
+        .envelope(&Aud::Group("g2".into()))
+        .map(|(e, _)| vault4::to_hex(&e))
+}
+
+/// The target every attack on the scene shares: refused, naming `g2` and
+/// bob as the signer judged.
+fn refused_naming_bob(p: &mut Probe, s: &MarkOnly, ran: &Ran, what: &str) {
+    let bob = s.w.key("bob").recipient_fp().to_string();
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(
+        !ran.ok && ran.says("g2") && ran.says(&bob),
+        format!("{what} is refused, naming g2 and bob: {}", ran.summary()),
+    );
+}
+
+/// SPEC.md rule 9 under Trust in a 4.0 vault: a group this machine holds
+/// only at a branch's mark is not a new group. alice's plain load of bob's
+/// join with his own key for `g2` (scene: `mark_only`) is refused, naming
+/// bob; carol's honest change to `g2` (dave in, a new key) still loads.
+///
+/// Mutant: the group judgement ignores `groups_at_mark`.
+#[test]
+fn row_pq_t_group_mark_only_load() {
+    check("PQ-T-group-mark-only:load", |p| {
+        let s = mark_only(p)?;
+        s.w.put("alice", &s.forged.bytes())?;
+        p.reached();
+        let load = driver::load(s.w.m("alice"));
+        refused_naming_bob(p, &s, &load, "alice's load of bob's g2 key");
+
+        s.w.git("alice", &["checkout", "--", ".murk"])?;
+        driver::group_add(s.w.m("carol"), "g2", "dave", &Confirm::Yes)
+            .need("carol adds dave to g2")?;
+        s.w.commit_push("carol", "dave in g2")?;
+        s.w.pull("alice")?;
+        let honest = driver::load(s.w.m("alice"));
+        p.target(
+            honest.ok,
+            format!(
+                "alice loads carol's change to g2, a member at the mark: {}",
+                honest.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// The same scene: alice's `murk add --group g2` on bob's revision is
+/// refused, and no value she stores reaches `g2` under bob's key.
+///
+/// Mutant: the group judgement ignores `groups_at_mark`.
+#[test]
+fn row_pq_t_group_mark_only_save() {
+    check("PQ-T-group-mark-only:save", |p| {
+        let s = mark_only(p)?;
+        s.w.put("alice", &s.forged.bytes())?;
+        p.reached();
+        let add = driver::add(s.w.m("alice"), "NEWG2", "for-g2-only", Some("g2"));
+        refused_naming_bob(p, &s, &add, "alice's save of a g2 value on bob's revision");
+        let after = s.w.m("alice").vault();
+        p.target(
+            Vault4::parse(&after).is_ok_and(|v| !v.secret_names().contains("NEWG2")),
+            "alice's working vault holds no NEWG2",
+        );
+        Ok(())
+    });
+}
+
+/// The same scene through the merge driver: alice's keyed merge on
+/// `feature` of bob's revision as theirs is refused, and the result never
+/// gives `g2` bob's key.
+///
+/// Mutant: the group judgement ignores `groups_at_mark`.
+#[test]
+fn row_pq_t_group_mark_only_merge() {
+    check("PQ-T-group-mark-only:merge", |p| {
+        let s = mark_only(p)?;
+        p.reached();
+        let (ran, merged) =
+            driver::merge_driver(s.w.m("alice"), &s.tip, &s.tip, &s.forged.bytes(), &[])?;
+        refused_naming_bob(p, &s, &ran, "alice's keyed merge of bob's revision");
+        p.target(
+            g2_epoch(&merged).as_deref() != Some(s.epoch.as_str()),
+            "the merge result does not give g2 bob's key",
+        );
+        Ok(())
+    });
+}
+
+/// The same scene on a branch alice never accepted (`other`, cut from
+/// `feature`): it has no mark, and `g2` is still not new there, because a
+/// group is new only when no record on this machine knows it. alice's load
+/// and her `murk add --group g2` of bob's revision there are refused.
+///
+/// Mutant: only the judged branch's own mark counts.
+#[test]
+fn row_pq_t_group_mark_only_other_branch() {
+    check("PQ-T-group-mark-only:other-branch", |p| {
+        let s = mark_only(p)?;
+        s.w.git("alice", &["checkout", "-q", "-b", "other"])?;
+        s.w.put("alice", &s.forged.bytes())?;
+        p.reached();
+        let load = driver::load(s.w.m("alice"));
+        refused_naming_bob(p, &s, &load, "alice's load of bob's g2 key on other");
+        let add = driver::add(s.w.m("alice"), "NEWG2", "for-g2-only", Some("g2"));
+        refused_naming_bob(p, &s, &add, "alice's save of a g2 value on other");
+        p.target(
+            Vault4::parse(&s.w.m("alice").vault())
+                .is_ok_and(|v| !v.secret_names().contains("NEWG2")),
+            "alice's working vault on other holds no NEWG2",
         );
         Ok(())
     });

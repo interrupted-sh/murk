@@ -1115,15 +1115,115 @@ pub(crate) fn place_for_write_at(
     )
 }
 
+/// What this machine's records hold about each group, for a judgement of a
+/// vault checked out on a branch (rules 7 and 9 under Trust in a 4.0 vault):
+/// "a member of the group as recorded here". Every judgement of group
+/// standing reads it: a load, the locked re-judge, a save, a keyed merge,
+/// and `murk trust`'s review.
+pub(crate) struct GroupRecords {
+    /// What a judged vault's groups are compared with: the recorded groups,
+    /// each joined with its members at the mark of the branch judged.
+    held: registry::GroupMap,
+    /// Every member any record lists for each group it knows: the recorded
+    /// groups, every branch's mark and the deleted groups.
+    members: registry::GroupMap,
+    /// The groups known only as deleted, with their members at deletion.
+    deleted_only: registry::GroupMap,
+}
+
+impl GroupRecords {
+    /// The records `r` for a vault on `branch`. A group is new only when no
+    /// record knows it: not the recorded groups, not the groups at any
+    /// branch's mark, and not the deleted groups.
+    pub(crate) fn of(r: &PqTrust, branch: Option<&str>) -> Self {
+        let mut held = r.groups.clone();
+        for (g, m) in branch
+            .and_then(|b| r.groups_at_mark.get(b))
+            .into_iter()
+            .flatten()
+        {
+            held.entry(g.clone()).or_default().extend(m.iter().cloned());
+        }
+        let mut members = held.clone();
+        for (g, m) in r.groups_at_mark.values().flatten() {
+            members
+                .entry(g.clone())
+                .or_default()
+                .extend(m.iter().cloned());
+        }
+        let mut deleted_only = registry::GroupMap::new();
+        for (g, d) in &r.deleted_groups {
+            match members.get_mut(g) {
+                Some(m) => m.extend(d.iter().cloned()),
+                None => {
+                    deleted_only.insert(g.clone(), d.clone());
+                }
+            }
+        }
+        Self {
+            held,
+            members,
+            deleted_only,
+        }
+    }
+
+    /// With no trust records: the groups of a keyed merge's common
+    /// ancestor, which each side's change is judged against.
+    pub(crate) fn ancestor(groups: &registry::GroupMap) -> Self {
+        Self {
+            held: groups.clone(),
+            members: groups.clone(),
+            deleted_only: registry::GroupMap::new(),
+        }
+    }
+
+    /// Whether `signer` may change group `g` by these records alone: a
+    /// member any record lists for it; for a group known only as deleted,
+    /// one of its members at deletion, or anyone when none of them is in
+    /// `listed` (rule 7). `None` when the records leave it to the revision:
+    /// a group no record knows, or a deleted group the signer may create
+    /// again, is changed only by a member of the group it made.
+    fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
+        if let Some(m) = self.members.get(g) {
+            return Some(m.contains(signer));
+        }
+        self.deleted_only
+            .get(g)
+            .filter(|d| !d.contains(signer) && d.iter().any(|k| listed.contains(k)))
+            .map(|_| false)
+    }
+
+    /// Whether `signer` of a revision whose groups are `own` is a member of
+    /// group `g` as this machine records it, so may change it or make its
+    /// key: not recorded as removed from the vault or from `g`, a member of
+    /// `g` in `own` (`None`: a merge's ancestor the judge cannot read, whose
+    /// own groups are not checked), and a member by
+    /// [`GroupRecords::standing`].
+    pub(crate) fn is_member(
+        &self,
+        r: &PqTrust,
+        g: &str,
+        signer: &str,
+        own: Option<&registry::GroupMap>,
+        listed: &BTreeSet<String>,
+    ) -> bool {
+        !r.is_removed(signer)
+            && !r.is_group_removed(g, signer)
+            && own.is_none_or(|gs| gs.get(g).is_some_and(|m| m.contains(signer)))
+            && self.standing(g, signer, listed).unwrap_or(true)
+    }
+}
+
 /// Rule 7 under Trust (and rule 9 under Trust in a 4.0 vault): a change to
 /// a group's membership is signed by a member of that group as recorded
-/// here, a new group by one of its members. A group that an accepted vault
-/// deleted is judged, when a vault holds it again, as a change from its
-/// members at deletion, unless none of them is still a recipient. Removing
-/// members who left the vault entirely is exempt, and so is deleting a group
-/// with no member left who is a recipient. A new key for a group (an epoch
-/// this machine did not accept for it, nor holds in `also`) is a group
-/// change made only by a member of the group as recorded here.
+/// here ([`GroupRecords`]), a new group by one of its members. A group that
+/// an accepted vault deleted is judged, when a vault holds it again, as a
+/// change from its members at deletion, unless none of them is still a
+/// recipient. Removing members who left the vault entirely is exempt, and
+/// so is deleting a group with no member left who is a recipient. A new key
+/// for a group (an epoch this machine did not accept for it, nor holds in
+/// `also`) is a group change made only by a member of the group as
+/// recorded here.
 #[allow(clippy::too_many_arguments)] // the records, the judged vault, and where it is
 fn check_groups(
     r: &PqTrust,
@@ -1135,14 +1235,14 @@ fn check_groups(
     path: &Path,
 ) -> Result<(), String> {
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let branch = branch_of(path);
     check_group_changes(
-        &r.groups,
-        &r.deleted_groups,
+        &GroupRecords::of(r, branch.as_deref()),
         Some((r, None)),
         groups,
         envelopes,
         commits,
-        &KnownKeys::of(Some(r), also, branch_of(path).as_deref()),
+        &KnownKeys::of(Some(r), also, branch.as_deref()),
         &[Input::of("the vault", h, groups, envelopes, commits)],
         None,
         &listed,
@@ -1275,11 +1375,13 @@ impl<'a> Input<'a> {
 /// Rules 5 and 9: a key under an epoch this machine accepted with another
 /// key (the trust file's key commitment), in any of `inputs`, is a new key
 /// made by that input's signer, who must be a member of the audience as
-/// recorded here and not recorded as removed from it (a group), or a member
-/// of the vault (`shared`). An input whose key the judge cannot open is not
-/// judged here: a member of the audience judges it when it opens it.
+/// recorded here (`records`) and not recorded as removed from it (a group),
+/// or a member of the vault (`shared`). An input whose key the judge cannot
+/// open is not judged here: a member of the audience judges it when it
+/// opens it.
 pub(crate) fn check_replaced_keys(
     r: &PqTrust,
+    records: &GroupRecords,
     inputs: &[Input<'_>],
     listed: &BTreeSet<String>,
     path: &Path,
@@ -1305,23 +1407,10 @@ pub(crate) fn check_replaced_keys(
                 continue;
             }
             let s = &x.signer;
-            let maker = !r.is_removed(s)
-                && match &aud {
-                    Aud::Group(g) => {
-                        let own = x
-                            .groups
-                            .and_then(|gs| gs.get(g.as_str()))
-                            .is_none_or(|m| m.contains(s));
-                        own && !r.is_group_removed(g, s)
-                            && match r.groups.get(g) {
-                                Some(m) => m.contains(s),
-                                None => r.deleted_groups.get(g).is_none_or(|d| {
-                                    d.contains(s) || d.iter().all(|k| !listed.contains(k))
-                                }),
-                            }
-                    }
-                    _ => r.trusted.contains(s),
-                };
+            let maker = match &aud {
+                Aud::Group(g) => records.is_member(r, g, s, x.groups, listed),
+                _ => !r.is_removed(s) && r.trusted.contains(s),
+            };
             if !maker {
                 return Err(format!(
                     "{} carries another key for {} under epoch {epoch}, which this machine accepted with a different key: a new key, made by {} (signed by {s}), who is not a member of {} {against}. Only a member of an audience makes its key: whoever makes it can read every value stored under it after it. Review the vault and run `murk trust`",
@@ -1339,26 +1428,24 @@ pub(crate) fn check_replaced_keys(
 /// The one group judgement every entry point runs (rules 7 and 9, and rule
 /// 10 at group level). `groups` and `envelopes` are what is judged: a
 /// loaded or saved vault, or a keyed merge's result. Every way they differ
-/// from `before_groups` (a group's members as the judge holds them: this
-/// machine's records, or with no records a merge's ancestor) and `deleted`
-/// (the members of each group an accepted vault deleted, at deletion) — a
-/// member put in or taken out, a group created or deleted, a key `known`
-/// does not hold — traces to an input of `inputs` that made it, whose
-/// signer is a member of the group in `before_groups` and, with `removals`,
-/// not recorded as removed from it (a new group: a member of the group it
-/// made). With more than one input, the first is a keyed merge's ancestor:
-/// it made a change when it has it (the sides carry it from there), else
-/// the sides that have it made it; a new key no input holds is
-/// `fallback`'s (the merging key). A member recorded as removed is carried,
-/// and so are a member who is not in `listed` (left the vault) and a group
-/// with no member left in `listed`, as rule 7 says. First, with `removals`,
-/// a group that gives a key recorded as removed from it the group's key is
-/// refused unless `held` (a merge's ancestor) gave it too. `path` and
-/// `against` name the judged vault and the judge in the refusal.
+/// from `records` (the groups as the judge holds them: this machine's
+/// records, or with no records a merge's ancestor) — a member put in or
+/// taken out, a group created or deleted, a key `known` does not hold —
+/// traces to an input of `inputs` that made it, whose signer is a member of
+/// the group in `records` ([`GroupRecords::standing`]) and, with `removals`,
+/// not recorded as removed from it (a group no record knows: a member of
+/// the group it made). With more than one input, the first is a keyed
+/// merge's ancestor: it made a change when it has it (the sides carry it
+/// from there), else the sides that have it made it; a new key no input
+/// holds is `fallback`'s (the merging key). A member recorded as removed is
+/// carried, and so are a member who is not in `listed` (left the vault) and
+/// a group with no member left in `listed`, as rule 7 says. First, with
+/// `removals`, a group that gives a key recorded as removed from it the
+/// group's key is refused unless `held` (a merge's ancestor) gave it too.
+/// `path` and `against` name the judged vault and the judge in the refusal.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the judge's view, the judged groups, their makers; one step per kind of change
 pub(crate) fn check_group_changes(
-    before_groups: &registry::GroupMap,
-    deleted: &registry::GroupMap,
+    records: &GroupRecords,
     removals: Option<(&PqTrust, Option<&registry::GroupMap>)>,
     groups: &registry::GroupMap,
     envelopes: &format::Envelopes,
@@ -1386,18 +1473,10 @@ pub(crate) fn check_group_changes(
     // Whether `x`'s signer may change group `g`.
     let may = |x: &Input<'_>, g: &str| {
         let s = &x.signer;
-        if recorded_out(g, s) {
-            return false;
-        }
-        match before_groups.get(g) {
-            Some(m) => m.contains(s),
-            None => {
-                x.holds(g, s)
-                    && deleted
-                        .get(g)
-                        .is_none_or(|d| d.contains(s) || d.iter().all(|k| !listed.contains(k)))
-            }
-        }
+        !recorded_out(g, s)
+            && records
+                .standing(g, s, listed)
+                .unwrap_or_else(|| x.holds(g, s))
     };
     // The inputs that made a change `has` describes.
     let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
@@ -1437,11 +1516,11 @@ pub(crate) fn check_group_changes(
         }
     };
     if let Some((r, _)) = removals {
-        check_replaced_keys(r, inputs, listed, path, against)?;
+        check_replaced_keys(r, records, inputs, listed, path, against)?;
     }
-    let all_names: BTreeSet<&String> = before_groups.keys().chain(groups.keys()).collect();
+    let all_names: BTreeSet<&String> = records.held.keys().chain(groups.keys()).collect();
     for g in all_names {
-        let (before, after) = (before_groups.get(g), groups.get(g));
+        let (before, after) = (records.held.get(g), groups.get(g));
         match (before, after) {
             (Some(b), None) => {
                 if b.iter().any(|k| listed.contains(k)) {

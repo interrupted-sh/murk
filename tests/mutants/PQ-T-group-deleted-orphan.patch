@@ -1,7 +1,7 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1245,7 +1245,7 @@
-         let (before, after) = (before_groups.get(g), groups.get(g));
+@@ -1523,7 +1523,7 @@
+         let (before, after) = (records.held.get(g), groups.get(g));
          match (before, after) {
              (Some(b), None) => {
 -                if b.iter().any(|k| listed.contains(k)) {

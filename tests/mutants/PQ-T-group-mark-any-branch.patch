@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1145,7 +1145,7 @@
+             held.entry(g.clone()).or_default().extend(m.iter().cloned());
+         }
+         let mut members = held.clone();
+-        for (g, m) in r.groups_at_mark.values().flatten() {
++        for (g, m) in r.groups_at_mark.values().flatten().filter(|_| false) {
+             members
+                 .entry(g.clone())
+                 .or_default()
