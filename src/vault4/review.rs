@@ -242,6 +242,26 @@ fn records_member(
     }
 }
 
+/// Record in `r`, as deleted, every group the records `old` of another
+/// vault id know (recorded, at any branch's mark, or deleted) that `groups`
+/// does not hold, with every member those records list for it (rule 9, A
+/// new key in `murk trust`: a new vault id at a known path).
+fn inherit_groups(r: &mut pqtrust::PqTrust, old: &pqtrust::PqTrust, groups: &registry::GroupMap) {
+    let known = old
+        .groups
+        .iter()
+        .chain(old.groups_at_mark.values().flatten())
+        .chain(&old.deleted_groups);
+    for (g, members) in known {
+        if !groups.contains_key(g) {
+            r.deleted_groups
+                .entry(g.clone())
+                .or_default()
+                .extend(members.iter().cloned());
+        }
+    }
+}
+
 /// The records that judge the makers of a vault's new keys.
 #[derive(Clone, Copy)]
 enum Judge<'a> {
@@ -749,14 +769,15 @@ pub fn trust(
         // judge them again on the records under it, and refuse when what
         // the review showed no longer holds (rule 9, A new key in `murk
         // trust`).
+        // No records of this id: the records of the id the pin at the path
+        // names judged the keys. The lock set holds that id's lock too, so
+        // they are read as no writer can change them.
+        let other = (!lost && txn.is_fresh() && records.is_none())
+            .then(|| pqtrust::other_pq_id(&path_str, &id))
+            .flatten();
         if !lost {
             let changed = if txn.is_fresh() {
-                // No records of this id: the records of the id the pin at
-                // the path names judged the keys. The lock set holds that
-                // id's lock too, so they are read as no writer can change
-                // them.
                 records.is_some() || {
-                    let other = pqtrust::other_pq_id(&path_str, &id);
                     let judge = match &other {
                         Some((_, Some(r))) => Judge::Records(r),
                         Some((_, None)) => Judge::Unreadable,
@@ -805,6 +826,14 @@ pub fn trust(
             &fork,
             true,
         )?;
+        // A new vault id accepted over the records of another: every group
+        // those records know that the vault does not hold is recorded as
+        // deleted, with every member they list for it, so a later revision
+        // of the new id that makes the group again is judged as rule 7
+        // judges a group made again, by a member of it.
+        if let Some((_, Some(old))) = &other {
+            inherit_groups(txn, old, &meta.groups);
+        }
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }

@@ -2572,6 +2572,74 @@ fn row_pq_t_trust_new_keys_new_id() {
     });
 }
 
+/// SPEC.md rule 9, A new key in `murk trust`: "every group those records
+/// know that the vault does not hold is recorded as deleted". bob, a vault
+/// member outside `prod`, writes a new vault id at alice's path with the
+/// same members and no `prod`; alice's `murk trust --yes` takes it (it
+/// brings no key of `prod` to judge). bob's next revision of the new id
+/// makes `prod` again with himself in it and a key he made: alice's load
+/// and `murk trust --yes` refuse it, and her save on it puts no value under
+/// his key. A group the old id never knew, made the same way, loads. The
+/// decisive step is the load of `prod` made again.
+///
+/// Mutant: a new vault id accepted over another id's records inherits no
+/// group from them.
+#[test]
+fn row_pq_t_trust_new_keys_new_id_recreate() {
+    check("PQ-T-trust-new-keys:new-id-recreate", |p| {
+        let w = prod_world()?;
+        let alice = w.m("alice");
+        let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
+        let z1 = Build::new(&[a, b.clone(), c, d])
+            .shared("PLAIN", "plain")
+            .file(&b);
+        w.put("alice", &z1.bytes())?;
+        driver::trust(alice).need("control: alice takes bob's new id without prod")?;
+        driver::load(alice).need("control: alice loads it")?;
+        let mut recreated = z1.clone();
+        forge_group(&mut recreated, &b, "prod")?;
+        let mut fresh_group = z1.clone();
+        forge_group(&mut fresh_group, &b, "ops")?;
+        w.put("alice", &recreated.bytes())?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let load = driver::load(alice);
+        refused(
+            p,
+            "alice's load of prod made again by bob",
+            &load,
+            alice,
+            &before,
+        );
+        refused(
+            p,
+            "murk trust --yes of prod made again by bob",
+            &driver::trust(alice),
+            alice,
+            &before,
+        );
+        let add = driver::add(alice, "NEWPROD", "v", Some("prod"));
+        p.target(
+            !add.ok,
+            format!(
+                "alice's save of a prod value on it is refused: {}",
+                add.summary()
+            ),
+        );
+        w.put("alice", &fresh_group.bytes())?;
+        let ops = driver::load(alice);
+        p.target(
+            ops.ok,
+            format!(
+                "a group the old id never knew, made by bob with himself in it, loads: {}",
+                ops.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md rule 9, A new key in `murk trust`: "Under the lock set the
 /// records are read again and the new keys judged again", for a new vault
 /// id judged by the records of the id the pin at its path names. dave's
