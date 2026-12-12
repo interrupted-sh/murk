@@ -1177,6 +1177,18 @@ impl GroupRecords {
         }
     }
 
+    /// The members these records hold for group `g`, as a judged vault's
+    /// group is compared with them: the recorded group joined with its
+    /// members at the judged branch's mark, else the members any branch's
+    /// mark lists, else its members at deletion. `None` for a group no
+    /// record knows.
+    pub(crate) fn recorded(&self, g: &str) -> Option<&BTreeSet<String>> {
+        self.held
+            .get(g)
+            .or_else(|| self.members.get(g))
+            .or_else(|| self.deleted_only.get(g))
+    }
+
     /// Whether `signer` may change group `g` by these records alone: a
     /// member any record lists for it; for a group known only as deleted,
     /// one of its members at deletion, or anyone when none of them is in

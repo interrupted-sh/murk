@@ -63,8 +63,10 @@ pub struct NewKey {
     pub maker_name: Option<String>,
     /// What the records judging the vault say of the maker.
     pub standing: Standing,
-    /// For a group the judging records hold: the keys the vault puts in it
-    /// that the records do not, each with its display name. Accepting the
+    /// For a group the judging records know (the recorded groups, a
+    /// branch's mark, a deletion: [`super::GroupRecords::recorded`]): the
+    /// keys the vault puts in it that the records do not, each with its
+    /// display name. Accepting the
     /// vault records them as members of the group here.
     pub joins: Vec<(String, Option<String>)>,
 }
@@ -304,8 +306,8 @@ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) 
                 Judge::Unreadable if v.signer == v.me => Standing::Member,
                 Judge::Unreadable => Standing::Unknown,
             };
-            let joins = match (judge, &aud) {
-                (Judge::Records(r), Aud::Group(g)) => match (r.groups.get(g), v.groups.get(g)) {
+            let joins = match (&held, &aud) {
+                (Some(held), Aud::Group(g)) => match (held.recorded(g), v.groups.get(g)) {
                     (Some(before), Some(after)) => after
                         .difference(before)
                         .map(|k| (k.clone(), v.names.get(k).cloned()))
@@ -899,6 +901,66 @@ mod tests {
         assert!(
             !judged(&r, &Aud::Shared),
             "a maker this machine does not trust is not a member of shared"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:join-mark. On a branch whose mark is the only
+    /// record of `prod`, a vault that puts its maker in `prod` with a new
+    /// key: the maker is judged outside `prod` and the review says that
+    /// accepting makes them a member, as for a group the recorded groups
+    /// hold.
+    #[test]
+    fn row_pq_t_trust_new_keys_join_mark() {
+        let mut r = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        r.trusted.insert(S.to_string());
+        r.groups_at_mark.insert(
+            "feature".into(),
+            std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                BTreeSet::from([OTHER.to_string()]),
+            )]),
+        );
+        let envelope = |epoch: &str| format::Envelope {
+            epoch: epoch.to_string(),
+            wrap: String::new(),
+        };
+        let envelopes = format::Envelopes {
+            shared: envelope("00000000000000000000000000000001"),
+            groups: std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                envelope("00000000000000000000000000000002"),
+            )]),
+        };
+        let (commits, names) = (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        let (groups, listed) = (
+            vault_groups(),
+            BTreeSet::from([S.to_string(), OTHER.to_string()]),
+        );
+        let v = Reviewed {
+            envelopes: &envelopes,
+            commits: &commits,
+            signer: S,
+            signer_fp: "SHA256:signing",
+            names: &names,
+            groups: &groups,
+            listed: &listed,
+            me: OTHER,
+            branch: Some("feature"),
+        };
+        let known = super::super::KnownKeys::of(Some(&r), &[], Some("feature"));
+        eprintln!("ROW PQ-T-trust-new-keys:join-mark DECISIVE");
+        let keys = judge_new_keys(&v, &known, Judge::Records(&r));
+        let prod = keys
+            .iter()
+            .find(|k| k.audience.contains("prod"))
+            .expect("prod's key is new");
+        assert_eq!(prod.standing, Standing::Outsider);
+        assert!(
+            prod.maker_joins(),
+            "the review says accepting makes the maker a member of prod"
         );
     }
 }
