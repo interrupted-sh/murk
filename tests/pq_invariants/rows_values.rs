@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Rows of the value protections of a 4.0 vault: SPEC.md, Value encryption
-//! (V1, the write number; V2, the owner tag), Trust in a 4.0 vault rule 10
-//! (V7, a replaced epoch makes no change) and rule 14 (V3 to V6, values this
-//! machine accepted), and the 4.0 forms of the 3.x value rows (R-GA-A3, A8,
-//! A9, A14, A18, A19, recommit, dates, bound).
+//! (V2, the owner tag), Trust in a 4.0 vault rule 7 (another vault id at a
+//! pinned path), rule 10 (the group bound and V7) and rule 14 (V3 to V6, the
+//! value record, its size), and the 4.0 forms of the 3.x value rows (R-GA-A3,
+//! A8, A9, A14, A18, A19, recommit, dates, bound).
 //!
 //! None of it is built yet, so every row here is pending and reports
 //! "target unmet" on today's murk: each reaches its decisive step (the load,
-//! merge or review of the changed vault, after a control in which the same
-//! machine loads the vault before the change) and checks the target.
+//! save, merge or review of the changed vault, after a control in which the
+//! same machine loads the vault before the change) and checks the target.
+//! Each is built so that it fails at its own decision once murk is built: a
+//! row meant for V3 puts back a value in a vault that a member of the group
+//! (or the owner of the private value) signs, so V4 cannot refuse it first.
 //!
 //! The scenes: `alice` and `carol` are members of `prod`, `bob` is a member
 //! of the vault outside it. `alice` stores `S1 = s1-one` in `prod`, then
@@ -21,16 +24,13 @@
 
 use std::path::PathBuf;
 
-use chacha20poly1305::XChaCha20Poly1305;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-
 use super::driver::{self, Confirm, Ran};
 use super::forge;
 use super::json::Json;
 use super::keys::{self, Member};
-use super::vault4::{self, Aud, FORMAT_DIRECT, FORMAT_SEALED, Place, SEAL_TAG, Slot, Vault4};
+use super::vault4::{self, Aud, FORMAT_DIRECT, Place, SEAL_TAG, Slot, Vault4};
 use super::world::World;
-use crate::common::machines::git_in;
+use crate::common::machines::{Machine, git_in};
 use crate::common::rows::{Probe, check};
 
 const G: &str = "prod";
@@ -42,6 +42,17 @@ const BOBS: &str = "bob-wrote-this";
 const SLOT_OWN: u8 = 0x04;
 /// The slot kind of a secret value.
 const SLOT_SECRET: u8 = 0x01;
+
+/// The refusal fragments of the rules under test.
+const REPLACED: &str = "saw replaced";
+const NOT_MEMBER: &str = "not a member of";
+const NOT_BY_YOU: &str = "not by you";
+const NOT_YOURS: &str = "not written with your key";
+const MERGE_REPLACED: &str = "put back a value of";
+const MERGE_UNMADE: &str = "no input that holds the change";
+const BOUND: &str = "numbered after this machine's last change";
+const OTHER_ID: &str = "names vault";
+const TOO_LARGE: &str = "larger than the 64 MiB";
 
 /// The place of `name`'s value in `prod`.
 fn grouped(name: &str) -> Place {
@@ -61,63 +72,24 @@ fn blob_at(v: &Vault4, place: &Place) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("the file has no {}", place.label()))
 }
 
-/// The write number of a sealed blob in the layout of V1: the 8 bytes after
-/// the format byte and the epoch.
-fn write_number(blob: &[u8]) -> Option<u64> {
-    (blob.first() == Some(&FORMAT_SEALED)).then_some(())?;
-    Some(u64::from_be_bytes(blob.get(17..25)?.try_into().ok()?))
-}
-
-/// The binding of SPEC.md (Value encryption, Encodings) with the write
-/// number of V1, for a slot kind given as a byte.
-fn binding_v1(
-    format: u8,
+/// The binding of SPEC.md (Value encryption, Encodings) of a direct seal to
+/// `owner`, with the slot kind given as a byte.
+fn private_binding(
     v: &Vault4,
-    aud: &Aud,
-    epoch: Option<&[u8; 16]>,
-    written: u64,
+    owner: &Member,
     slot_kind: u8,
     name: &str,
 ) -> Result<Vec<u8>, String> {
     let id = v.vault_id().ok_or("the file has no vault id")?;
     let mut out = SEAL_TAG.as_bytes().to_vec();
     out.push(0);
-    out.push(format);
+    out.push(FORMAT_DIRECT);
     out.extend_from_slice(&id);
-    out.extend(aud.encode());
-    out.extend(keys::length_prefixed(epoch.map_or(&[][..], |e| &e[..])));
-    out.extend_from_slice(&written.to_be_bytes());
+    out.extend(Aud::Private(owner.recipient_fp()).encode());
+    out.extend(keys::length_prefixed(&[]));
     out.push(slot_kind);
     out.extend(keys::length_prefixed(name.as_bytes()));
     Ok(out)
-}
-
-/// A sealed blob in the layout of V1: format byte, epoch, write number,
-/// nonce, AEAD output, the binding as associated data.
-fn seal_v1(
-    key: &[u8; 32],
-    epoch: &[u8; 16],
-    written: u64,
-    binding: &[u8],
-    value: &[u8],
-) -> Vec<u8> {
-    let cipher = XChaCha20Poly1305::new(&vault4::aead_key(key).into());
-    let nonce: [u8; 24] = rand::random();
-    let ct = cipher
-        .encrypt(
-            &nonce.into(),
-            Payload {
-                msg: value,
-                aad: binding,
-            },
-        )
-        .expect("XChaCha20-Poly1305 seals a short value");
-    let mut out = vec![FORMAT_SEALED];
-    out.extend_from_slice(epoch);
-    out.extend_from_slice(&written.to_be_bytes());
-    out.extend_from_slice(&nonce);
-    out.extend(ct);
-    out
 }
 
 /// A direct seal to `owner` of `name` in the layout of V2: the binding with
@@ -127,16 +99,14 @@ fn private_seal(
     v: &Vault4,
     owner: &Member,
     name: &str,
-    written: u64,
     slot_kind: u8,
     tag_key: Option<&[u8; 32]>,
     value: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let aud = Aud::Private(owner.recipient_fp());
-    let binding = binding_v1(FORMAT_DIRECT, v, &aud, None, written, slot_kind, name)?;
+    let binding = private_binding(v, owner, slot_kind, name)?;
     let mut plain = binding.clone();
     if let Some(k) = tag_key {
-        let mut tagged = binding.clone();
+        let mut tagged = binding;
         tagged.extend_from_slice(value);
         plain.extend_from_slice(blake3::keyed_hash(k, &tagged).as_bytes());
     }
@@ -147,24 +117,69 @@ fn private_seal(
     ))
 }
 
-/// The write number and value of `owner`'s private value of `name` in `blob`,
-/// when it has the layout of V2 and its owner tag verifies under `owner`'s
-/// key.
-fn owner_value(v: &Vault4, owner: &Member, name: &str, blob: &[u8]) -> Option<(u64, Vec<u8>)> {
+/// `owner`'s own value of `name` sealed by `owner`'s own code in the layout
+/// of V2, with a valid owner tag.
+fn own_seal(v: &Vault4, owner: &Member, name: &str, value: &str) -> Result<Vec<u8>, String> {
+    private_seal(
+        v,
+        owner,
+        name,
+        SLOT_OWN,
+        Some(&owner.owner_key()),
+        value.as_bytes(),
+    )
+}
+
+/// The value of `owner`'s private value of `name` in `blob`, when it has the
+/// layout of V2 and its owner tag verifies under `owner`'s key.
+fn owner_value(v: &Vault4, owner: &Member, name: &str, blob: &[u8]) -> Option<Vec<u8>> {
     let plain = vault4::age_decrypt(&owner.identity(), blob)?;
-    let aud = Aud::Private(owner.recipient_fp());
-    let head = binding_v1(FORMAT_DIRECT, v, &aud, None, 0, SLOT_OWN, name).ok()?;
-    // The binding up to the write number is fixed; the write number follows.
-    let fixed = head.len() - 8 - 1 - 8 - name.len();
-    (plain.get(..fixed)? == &head[..fixed]).then_some(())?;
-    let written = u64::from_be_bytes(plain.get(fixed..fixed + 8)?.try_into().ok()?);
-    let binding = binding_v1(FORMAT_DIRECT, v, &aud, None, written, SLOT_OWN, name).ok()?;
+    let binding = private_binding(v, owner, SLOT_OWN, name).ok()?;
     (plain.get(..binding.len())? == binding.as_slice()).then_some(())?;
     let tag = plain.get(binding.len()..binding.len() + 32)?;
     let value = plain.get(binding.len() + 32..)?.to_vec();
-    let mut tagged = binding.clone();
+    let mut tagged = binding;
     tagged.extend_from_slice(&value);
-    (blake3::keyed_hash(&owner.owner_key(), &tagged).as_bytes() == tag).then_some((written, value))
+    (blake3::keyed_hash(&owner.owner_key(), &tagged).as_bytes() == tag).then_some(value)
+}
+
+/// A `prod` blob of `name` that `who`, a member of `prod`, seals with the
+/// current key of `v` in today's layout: a genuine new value.
+fn group_seal(v: &Vault4, who: &Member, name: &str, value: &str) -> Result<Vec<u8>, String> {
+    let aud = Aud::Group(G.into());
+    let key = v.audience_key(&aud, who).ok_or("the member opens prod")?;
+    let (epoch, _) = v.envelope(&aud).ok_or("prod has an envelope")?;
+    let id = v.vault_id().ok_or("the file has no vault id")?;
+    let b = vault4::binding(
+        vault4::FORMAT_SEALED,
+        &id,
+        &aud,
+        Some(&epoch),
+        &Slot::Secret(name.into()),
+    );
+    Ok(vault4::seal(&key, &epoch, &b, value.as_bytes()))
+}
+
+/// `bytes` with `edit`, numbered one above it and signed by `signer`'s own
+/// key, with the signer's own registry entry, as every signed save writes it.
+fn forge_bytes(
+    bytes: &[u8],
+    signer: &Member,
+    edit: impl FnOnce(&mut Vault4) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let mut v = Vault4::parse(bytes)?;
+    if !v
+        .recipient_fps()
+        .contains(&signer.recipient_fp().to_string())
+    {
+        return Err(format!("{} is not a recipient of the file", signer.name));
+    }
+    v.set_binding(&signer.recipient_fp(), &signer.verifying_key());
+    edit(&mut v)?;
+    let next = v.generation() + 1;
+    v.json.set("generation", Json::num(next));
+    v.sign(signer);
+    Ok(v.bytes())
 }
 
 /// `m`'s working file with `edit`, numbered one above it and signed by
@@ -175,18 +190,7 @@ fn forge_from(
     signer: &Member,
     edit: impl FnOnce(&mut Vault4) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
-    let mut v = w.vault(m)?;
-    if !v
-        .bindings()
-        .contains_key(&signer.recipient_fp().to_string())
-    {
-        return Err(format!("{m}'s file carries no entry for {}", signer.name));
-    }
-    edit(&mut v)?;
-    let next = v.generation() + 1;
-    v.json.set("generation", Json::num(next));
-    v.sign(signer);
-    Ok(v.bytes())
+    forge_bytes(&w.m(m).vault(), signer, edit)
 }
 
 /// Remove `name`'s secret and schema entries from `v`.
@@ -233,8 +237,7 @@ fn reads(w: &World, m: &str, key: &str, want: &str) -> Result<(), String> {
     }
 }
 
-/// `m` pulls, and its keyed load of the changed vault is refused, says each
-/// of `says`, prints no `hidden` and writes nothing: the decisive step.
+/// `m` pulls, then [`refused_here`].
 fn refused_on(
     p: &mut Probe,
     w: &World,
@@ -244,16 +247,36 @@ fn refused_on(
     hidden: &str,
 ) -> Result<Ran, String> {
     w.pull(m)?;
-    let before = w.m(m).vault();
-    let trust = driver::trust_files(w.m(m));
+    Ok(refused_here(
+        p,
+        w.m(m),
+        what,
+        says,
+        hidden,
+        &["export", "--json"],
+    ))
+}
+
+/// `args` on `m` (a keyed load unless said otherwise) is refused, says each
+/// of `says`, shows no `hidden` and writes nothing: the decisive step.
+fn refused_here(
+    p: &mut Probe,
+    m: &Machine,
+    what: &str,
+    says: &[&str],
+    hidden: &str,
+    args: &[&str],
+) -> Ran {
+    let before = m.vault();
+    let trust = driver::trust_files(m);
     p.reached();
-    let ran = driver::load(w.m(m));
+    let ran = driver::murk(m, args);
     judge(p, &ran, what, says, hidden);
     p.target(
-        driver::trust_files(w.m(m)) == trust && w.m(m).vault() == before,
+        driver::trust_files(m) == trust && m.vault() == before,
         format!("{what} writes nothing"),
     );
-    Ok(ran)
+    ran
 }
 
 fn judge(p: &mut Probe, ran: &Ran, what: &str, says: &[&str], hidden: &str) {
@@ -268,8 +291,31 @@ fn judge(p: &mut Probe, ran: &Ran, what: &str, says: &[&str], hidden: &str) {
     );
 }
 
-/// The working tree of `m` committed with author and committer dates of 2001, earlier
-/// than every commit before it, then pushed.
+/// A keyed merge by `m` over three files is a conflict that says each of
+/// `says` and leaves the working file as `ours`.
+fn merge_refused(
+    p: &mut Probe,
+    m: &Machine,
+    what: &str,
+    (base, ours, theirs): (&[u8], &[u8], &[u8]),
+    says: &[&str],
+) -> Result<(), String> {
+    p.reached();
+    let (ran, merged) = driver::merge_driver(m, base, ours, theirs, &[])?;
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(!ran.ok, format!("{what} is a conflict"));
+    for s in says {
+        p.target(ran.says(s), format!("{what}: the conflict says {s:?}"));
+    }
+    p.target(
+        merged == ours,
+        format!("{what} leaves the working file as ours"),
+    );
+    Ok(())
+}
+
+/// The working tree of `m` committed with author and committer dates of
+/// 2001, earlier than every commit before it, then pushed.
 fn commit_dated(w: &World, m: &str, msg: &str) -> Result<(), String> {
     w.git(m, &["add", "-A", "."])?;
     let mach = w.m(m);
@@ -288,24 +334,34 @@ fn commit_dated(w: &World, m: &str, msg: &str) -> Result<(), String> {
     w.push(m)
 }
 
+/// The trust file of `m`, read loosely (the strict reader of the harness
+/// knows today's fields only), and its path.
+fn trust_json(m: &Machine) -> Result<(PathBuf, serde_json::Value), String> {
+    let path = driver::pq_file(m).ok_or("no trust file")?;
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let v = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok((path, v))
+}
+
 /// The rotation scene.
 struct Scene {
     w: World,
-    /// The blob of `S1 = s1-one`.
+    /// The blob of `S1 = s1-one`, and of `s1-two`.
     one: Vec<u8>,
-    /// alice's whole file with `S1 = s1-one`.
+    two: Vec<u8>,
+    /// alice's whole file with `S1 = s1-one`, and with `s1-two`.
     first: Vec<u8>,
-    /// The generation of that file, and of the file with `s1-two`.
-    gen_one: u64,
-    gen_two: u64,
+    second: Vec<u8>,
 }
 
-/// alice, bob and carol; `prod` holds alice and carol; `S1` is `s1-one` and
-/// then `s1-two` in `prod`, under one epoch; carol loads each, and bob loads
-/// the last. `old` is pushed at `s1-one`. With `dated`, the change to
-/// `s1-two` is committed with a date before its parent's.
-fn rotated(dated: bool) -> Result<Scene, String> {
-    let w = World::team(&["alice", "bob", "carol"])?;
+/// alice, bob, carol and `more`; `prod` holds alice and carol; `S1` is
+/// `s1-one` and then `s1-two` in `prod`, under one epoch; carol loads each,
+/// and bob loads the last. `old` is pushed at `s1-one`. With `dated`, the
+/// change to `s1-two` is committed with a date before its parent's.
+fn rotated_with(more: &[&str], dated: bool) -> Result<Scene, String> {
+    let mut names = vec!["alice", "bob", "carol"];
+    names.extend_from_slice(more);
+    let w = World::team(&names)?;
     let alice = w.m("alice");
     driver::group_create(alice, G).need("alice creates prod")?;
     driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol to prod")?;
@@ -322,22 +378,27 @@ fn rotated(dated: bool) -> Result<Scene, String> {
     } else {
         w.commit_push("alice", "S1 = s1-two")?;
     }
-    let v2 = w.vault("alice")?;
-    if v2.envelope(&Aud::Group(G.into())).map(|e| e.0)
-        != v1.envelope(&Aud::Group(G.into())).map(|e| e.0)
-    {
+    let second = alice.vault();
+    let v2 = Vault4::parse(&second)?;
+    let epoch = |v: &Vault4| v.envelope(&Aud::Group(G.into())).map(|e| e.0);
+    if epoch(&v1) != epoch(&v2) {
         return Err("a value change rotated prod".into());
     }
+    let two = blob_at(&v2, &grouped("S1"))?;
     reads(&w, "carol", "S1", TWO)?;
     w.pull("bob")?;
     driver::load(w.m("bob")).need("bob loads")?;
     Ok(Scene {
-        gen_one: v1.generation(),
-        gen_two: v2.generation(),
         w,
         one,
+        two,
         first,
+        second,
     })
+}
+
+fn rotated(dated: bool) -> Result<Scene, String> {
+    rotated_with(&[], dated)
 }
 
 /// bob's file with the earlier `S1` blob put back, signed by `signer`.
@@ -347,94 +408,47 @@ fn put_back(s: &Scene, signer: &Member) -> Result<Vec<u8>, String> {
     })
 }
 
-const OLDER: &str = "older than the value this machine accepted";
-const NOT_MEMBER: &str = "not a member of";
-const NOT_YOURS: &str = "not written with your key";
-
-/// SPEC.md, Value encryption, V1: "Every sealed blob and every direct seal
-/// carries a write number: the generation of the write that sealed it …
-/// It is in the binding … A load refuses as tampering a value whose write
-/// number is 0 or above the vault's generation". The case: alice's change
-/// of `S1` at generation N; its blob carries N after the epoch. Then a vault
-/// alice signs with that write number edited, and one with a blob she seals
-/// under the `prod` key with a write number above the vault's generation:
-/// carol's load refuses both. Target unmet today: no blob carries a write
-/// number, and no refusal names one.
-///
-/// Mutant: leave the write number out of the binding, or skip the check of
-/// a write number against the vault's generation.
-#[test]
-fn row_pq_v1_write_number() {
-    check("PQ-V1-write-number", |p| {
-        let s = rotated(false)?;
-        let w = &s.w;
-        let alice = w.key("alice");
-        let v = w.vault("bob")?;
-        let two = blob_at(&v, &grouped("S1"))?;
-        p.reached();
-        p.target(
-            write_number(&two) == Some(s.gen_two),
-            format!(
-                "the blob of S1 carries the generation of its save ({}) as its write number, not {:?}",
-                s.gen_two,
-                write_number(&two)
-            ),
-        );
-        let mut edited = two.clone();
-        edited[17..25].copy_from_slice(&(s.gen_two - 1).to_be_bytes());
-        let bytes = forge_from(w, "bob", &alice, |v| {
-            forge::set_place(v, &grouped("S1"), &edited)
-        })?;
-        w.publish("bob", &bytes, "alice's file with an edited write number")?;
-        refused_on(
-            p,
-            w,
-            "carol",
-            "a blob whose write number was edited",
-            &["S1"],
-            TWO,
-        )?;
-        let ahead = w.vault("bob")?.generation() + 1 + 5;
-        let bytes = forge_from(w, "bob", &alice, |v| {
-            let aud = Aud::Group(G.into());
-            let key = v.audience_key(&aud, &alice).ok_or("alice opens prod")?;
-            let (epoch, _) = v.envelope(&aud).ok_or("prod has an envelope")?;
-            let binding = binding_v1(
-                FORMAT_SEALED,
-                v,
-                &aud,
-                Some(&epoch),
-                ahead,
-                SLOT_SECRET,
-                "S1",
-            )?;
-            let blob = seal_v1(&key, &epoch, ahead, &binding, b"ahead");
-            forge::set_place(v, &grouped("S1"), &blob)
-        })?;
-        w.publish("bob", &bytes, "a value written ahead of its vault")?;
-        refused_on(
-            p,
-            w,
-            "carol",
-            "a value whose write number is above the vault's generation",
-            &["S1", "says it was written at generation"],
-            "ahead",
-        )?;
-        Ok(())
-    });
+/// alice, bob and carol (and `more`); alice's private `P1` is `p-one`, then
+/// `p-two`; alice loads each, and the others pull and load the last.
+fn private_scene_with(more: &[&str]) -> Result<World, String> {
+    let mut names = vec!["alice", "bob", "carol"];
+    names.extend_from_slice(more);
+    let w = World::team(&names)?;
+    driver::add(w.m("alice"), "P1", "p-one", Some("me")).need("alice stores P1 for herself")?;
+    w.commit_push("alice", "P1 = p-one")?;
+    reads(&w, "alice", "P1", "p-one")?;
+    driver::add(w.m("alice"), "P1", "p-two", Some("me")).need("alice changes P1")?;
+    w.commit_push("alice", "P1 = p-two")?;
+    reads(&w, "alice", "P1", "p-two")?;
+    for who in names.iter().skip(1) {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads"))?;
+    }
+    Ok(w)
 }
+
+fn private_scene() -> Result<World, String> {
+    private_scene_with(&[])
+}
+
+/// The blob of alice's `P1` at the revision `rev` of `m`.
+fn private_blob_at(w: &World, m: &str, rev: &str) -> Result<Vec<u8>, String> {
+    let v = Vault4::parse(&w.m(m).vault_at(rev))?;
+    blob_at(&v, &private(&w.key("alice"), "P1"))
+}
+
+// ── V2: the owner tag ──
 
 /// SPEC.md, Value encryption, V2: "A direct seal in a member's `scoped`
 /// slot with another slot kind than `0x04`, or with a tag that does not
 /// verify, fails the owner's load … `murk trust` does not accept such a
 /// vault … The owner's `murk add K --group me` is the one write that goes on
 /// over this refusal". The case: alice's private value `P1`; bob, a member,
-/// writes `P1` for alice with her public key three ways (the layout murk
-/// reads today, the V2 layout with slot kind 0x01 and no tag, the V2 layout
-/// with a tag made with bob's own key) and signs. alice's load refuses each;
-/// carol's loads; `murk trust` refuses; alice's `murk add P1 --group me`
-/// replaces it. This is wider than 3.x: `P1` holds no group value. Target
-/// unmet today: alice reads bob's value.
+/// writes `P1` for alice with her public key with slot kind 0x01 (the layout
+/// murk reads today) and with slot kind 0x04 and a tag made with his own
+/// key, and signs. alice's load refuses each; carol's loads; `murk trust`
+/// refuses; alice's `murk add P1 --group me` replaces it. Target unmet
+/// today: alice reads bob's value.
 ///
 /// Mutant: skip the owner tag check on the owner's load.
 #[test]
@@ -442,47 +456,25 @@ fn row_pq_v2_private_owner() {
     check("PQ-V2-private-owner", |p| {
         let w = private_scene()?;
         let (alice, bob) = (w.key("alice"), w.key("bob"));
-        let place = private(&alice, "P1");
-        type Make = fn(&Vault4, &Member, &Member, u64) -> Result<Vec<u8>, String>;
-        let forms: [(&str, Make); 3] = [
-            ("a direct seal in today's layout", |v, alice, _, _| {
-                let b = v
-                    .binding_at(&private(alice, "P1"))
-                    .ok_or("a binding for alice's P1")?;
-                Ok(vault4::direct_seal(&alice.recipient(), &b, BOBS.as_bytes()))
-            }),
+        for (what, slot, tag) in [
+            ("a direct seal with slot kind 0x01", SLOT_SECRET, None),
             (
-                "a direct seal with slot kind 0x01 and no tag",
-                |v, alice, _, n| {
-                    private_seal(v, alice, "P1", n, SLOT_SECRET, None, BOBS.as_bytes())
-                },
+                "a direct seal tagged with bob's key",
+                SLOT_OWN,
+                Some(bob.owner_key()),
             ),
-            ("a direct seal tagged with bob's key", |v, alice, bob, n| {
-                private_seal(
-                    v,
-                    alice,
-                    "P1",
-                    n,
-                    SLOT_OWN,
-                    Some(&bob.owner_key()),
-                    BOBS.as_bytes(),
-                )
-            }),
-        ];
-        for (i, (what, make)) in forms.iter().enumerate() {
-            let n = w.vault("bob")?.generation() + 1;
+        ] {
             let bytes = forge_from(&w, "bob", &bob, |v| {
-                let blob = make(v, &alice, &bob, n)?;
-                forge::set_place(v, &place, &blob)
+                let blob = private_seal(v, &alice, "P1", slot, tag.as_ref(), BOBS.as_bytes())?;
+                forge::set_place(v, &private(&alice, "P1"), &blob)
             })?;
             w.publish("bob", &bytes, what)?;
-            let says: &[&str] = if i == 0 { &["P1"] } else { &["P1", NOT_YOURS] };
             refused_on(
                 p,
                 &w,
                 "alice",
                 &format!("alice's load of {what}"),
-                says,
+                &["P1", NOT_YOURS],
                 BOBS,
             )?;
             w.pull("carol")?;
@@ -517,37 +509,88 @@ fn row_pq_v2_private_owner() {
     });
 }
 
-/// alice, bob and carol; alice's private `P1` is `p-one`, then `p-two`;
-/// alice loads each, and bob and carol pull and load the last.
-fn private_scene() -> Result<World, String> {
-    let w = World::team(&["alice", "bob", "carol"])?;
-    driver::add(w.m("alice"), "P1", "p-one", Some("me")).need("alice stores P1 for herself")?;
-    w.commit_push("alice", "P1 = p-one")?;
-    reads(&w, "alice", "P1", "p-one")?;
-    driver::add(w.m("alice"), "P1", "p-two", Some("me")).need("alice changes P1")?;
-    w.commit_push("alice", "P1 = p-two")?;
-    reads(&w, "alice", "P1", "p-two")?;
-    for who in ["bob", "carol"] {
-        w.pull(who)?;
-        driver::load(w.m(who)).need(&format!("{who} loads"))?;
-    }
-    Ok(w)
-}
-
-/// The blob of alice's `P1` at the revision `rev` of `m`.
-fn private_blob_at(w: &World, m: &str, rev: &str) -> Result<Vec<u8>, String> {
-    let v = Vault4::parse(&w.m(m).vault_at(rev))?;
-    blob_at(&v, &private(&w.key("alice"), "P1"))
-}
-
-/// SPEC.md rule 14, V3: "A load and a save on a branch with a mark … refuse
-/// a vault in which a value they judge has a write number below the recorded
-/// one for its name … whoever signed the vault". The case: after carol
-/// loaded `S1 = s1-two`, a vault signed by alice, a member of `prod`, puts
-/// the blob of `s1-one` back on `main`. Its signer is a member, so only the
-/// write number refuses it. Target unmet today: carol reads `s1-one`.
+/// SPEC.md, Value encryption, V2, In the owner's keyed merge: "an
+/// ancestor's private value that fails V2 is an unusable base … When ours
+/// and theirs hold the same valid value … the result keeps it. When they
+/// differ, two valid repairs included, that name is a conflict". The case:
+/// the ancestor holds bob's tagged `P1` for alice; ours and theirs each
+/// repair it with alice's own code, with the same stored bytes (theirs also
+/// changes a description), then with different bytes. alice merges both;
+/// the first result loads on her machine. Target unmet today: the merged
+/// file's `P1`, in the V2 layout, does not load.
 ///
-/// Mutant: judge an earlier write number by the signer rule (V4) only.
+/// Mutant: refuse the merge on an ancestor whose private value fails V2, or
+/// read that value as an absent one.
+#[test]
+fn row_pq_v2_owner_merge() {
+    check("PQ-V2-owner-merge", |p| {
+        let w = private_scene()?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        let place = private(&alice, "P1");
+        let base = forge_from(&w, "bob", &bob, |v| {
+            let blob = private_seal(
+                v,
+                &alice,
+                "P1",
+                SLOT_OWN,
+                Some(&bob.owner_key()),
+                BOBS.as_bytes(),
+            )?;
+            forge::set_place(v, &place, &blob)
+        })?;
+        let fixed = own_seal(&Vault4::parse(&base)?, &alice, "P1", "fixed")?;
+        let ours = forge_bytes(&base, &alice, |v| forge::set_place(v, &place, &fixed))?;
+        let theirs_same = forge_bytes(&base, &alice, |v| {
+            forge::set_place(v, &place, &fixed)?;
+            v.json
+                .at_mut(&["schema", "P1"])
+                .ok_or("a schema entry for P1")?
+                .set("description", Json::str("repaired"));
+            Ok(())
+        })?;
+        let other = own_seal(&Vault4::parse(&base)?, &alice, "P1", "fixed-too")?;
+        let theirs_other = forge_bytes(&base, &alice, |v| forge::set_place(v, &place, &other))?;
+        p.reached();
+        let (ran, merged) = driver::merge_driver(w.m("alice"), &base, &ours, &theirs_same, &[])?;
+        p.note(format!("the same repair: {}", ran.summary()));
+        p.target(
+            ran.ok,
+            "two sides repaired with the same bytes merge cleanly",
+        );
+        p.target(
+            Vault4::parse(&merged).is_ok_and(|v| blob_at(&v, &place).is_ok_and(|b| b == fixed)),
+            "the result keeps the repaired value",
+        );
+        w.git("alice", &["checkout", "-q", "-B", "repaired"])?;
+        w.put("alice", &merged)?;
+        w.commit("alice", "the merged repair")?;
+        let read = driver::load(w.m("alice"));
+        p.target(
+            read.values().get("P1").map(String::as_str) == Some("fixed"),
+            format!("alice loads the merged repair: {}", read.summary()),
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        merge_refused(
+            p,
+            w.m("alice"),
+            "two different repairs",
+            (&base, &ours, &theirs_other),
+            &["P1"],
+        )?;
+        Ok(())
+    });
+}
+
+// ── V3: no replaced value comes back ──
+
+/// SPEC.md rule 14, V3: "A load or a save on a branch with a mark refuses,
+/// whoever signed the vault, a value it judges whose blob is in the
+/// `retired` set of that branch's record". The case: after carol loaded
+/// `S1 = s1-two`, a vault signed by alice, a member of `prod`, puts the blob
+/// of `s1-one` back on `main`. Its signer is a member, so only the retired
+/// digest refuses it. Target unmet today: carol reads `s1-one`.
+///
+/// Mutant: judge a retired blob by the signer rule (V4) only.
 #[test]
 fn row_pq_v3_put_back() {
     check("PQ-V3-put-back", |p| {
@@ -559,20 +602,19 @@ fn row_pq_v3_put_back() {
             &s.w,
             "carol",
             "a member-signed put-back on main",
-            &["S1", OLDER],
+            &["S1", REPLACED],
             ONE,
         )?;
         Ok(())
     });
 }
 
-/// SPEC.md rule 14: "A name that a later recording at that mark no longer
-/// holds stays as a gone entry … refuse a vault in which a value … has a
-/// write number … at or below that of a gone entry". The case: alice stores
-/// `S2` in `prod`, carol loads it, alice removes it, carol loads that; then
-/// a vault alice signs puts `S2` back. Target unmet today: carol reads it.
+/// SPEC.md rule 14, The record: "the digests of the blobs that recordings
+/// on that branch replaced or removed". The case: alice stores `S2` in
+/// `prod`, carol loads it, alice removes it, carol loads that; then a vault
+/// alice signs puts `S2` back. Target unmet today: carol reads it.
 ///
-/// Mutant: drop gone entries from the value record.
+/// Mutant: retire only replaced blobs, not removed ones.
 #[test]
 fn row_pq_v3_gone() {
     check("PQ-V3-gone", |p| {
@@ -594,7 +636,7 @@ fn row_pq_v3_gone() {
             w,
             "carol",
             "a removed prod value put back",
-            &["S2", OLDER],
+            &["S2", REPLACED],
             "s2-old",
         )?;
         Ok(())
@@ -603,9 +645,8 @@ fn row_pq_v3_gone() {
 
 /// SPEC.md rule 14, V3, for a private value: the loading key's own private
 /// values are judged too ("your private value of K"). The case: alice's
-/// `P1` was `p-one`, then `p-two`; bob puts the blob of `p-one` back, which
-/// alice herself wrote, so its owner tag verifies. Target unmet today:
-/// alice reads `p-one`.
+/// `P1` was `p-one`, then `p-two`; a vault that alice signs, so V4 passes,
+/// puts the blob of `p-one` back. Target unmet today: alice reads `p-one`.
 ///
 /// Mutant: judge only group audiences in the value record.
 #[test]
@@ -614,7 +655,7 @@ fn row_pq_v3_private() {
         let w = private_scene()?;
         let one = private_blob_at(&w, "alice", "HEAD~1")?;
         let alice = w.key("alice");
-        let bytes = forge_from(&w, "bob", &w.key("bob"), |v| {
+        let bytes = forge_from(&w, "bob", &alice, |v| {
             forge::set_place(v, &private(&alice, "P1"), &one)
         })?;
         w.publish("bob", &bytes, "alice's earlier P1 put back")?;
@@ -623,16 +664,165 @@ fn row_pq_v3_private() {
             &w,
             "alice",
             "alice's earlier private value put back",
-            &["P1", "your private value", OLDER],
+            &["P1", "your private value", REPLACED],
             "p-one",
         )?;
         Ok(())
     });
 }
 
-/// SPEC.md rule 14, V4: "A value of group G that differs from the record …
-/// is accepted only when the vault's signer is a member of G as recorded
-/// here … A value that is gone is also accepted when G has no member who is
+/// SPEC.md rule 14, V3, identity by digest: two blobs written at the same
+/// generation on two branches are two values. The case: alice on `p` and
+/// carol on `q` each change `S1` at the same generation; carol's machine
+/// accepts `p`'s on `main`, then `q`'s blob in a vault alice signs; then
+/// `p`'s blob put back, signed by alice, is refused. Target unmet today:
+/// carol reads `p`'s value again.
+///
+/// Mutant: identify a retired value by the generation that wrote it.
+#[test]
+fn row_pq_v3_sibling() {
+    check("PQ-V3-sibling", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let alice = w.key("alice");
+        w.branch("alice", "p")?;
+        driver::add(w.m("alice"), "S1", "s1-p", None).need("alice changes S1 on p")?;
+        w.commit_push("alice", "S1 on p")?;
+        w.branch("carol", "q")?;
+        driver::add(w.m("carol"), "S1", "s1-q", None).need("carol changes S1 on q")?;
+        w.commit_push("carol", "S1 on q")?;
+        let (vp, vq) = (w.vault("alice")?, w.vault("carol")?);
+        p.require(
+            vp.generation() == vq.generation(),
+            format!(
+                "both are written at one generation ({} and {})",
+                vp.generation(),
+                vq.generation()
+            ),
+        )?;
+        let (bp, bq) = (blob_at(&vp, &grouped("S1"))?, blob_at(&vq, &grouped("S1"))?);
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        w.fetch("carol")?;
+        w.git("carol", &["merge", "-q", "--ff-only", "origin/p"])?;
+        driver::load(w.m("carol")).need("carol loads p's S1 on main")?;
+        w.push("carol")?;
+        let bytes = forge_from(w, "carol", &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &bq)
+        })?;
+        w.publish("carol", &bytes, "q's S1 on main, signed by alice")?;
+        reads(w, "carol", "S1", "s1-q")?;
+        let bytes = forge_from(w, "carol", &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &bp)
+        })?;
+        w.put("carol", &bytes)?;
+        w.commit("carol", "p's S1 again")?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "p's blob put back after q's replaced it",
+            &["S1", REPLACED],
+            "s1-p",
+            &["export", "--json"],
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, The record: "at most 256 for each name, the oldest
+/// dropped first. A name's entries never leave because of other names".
+/// The case: alice's `P1` was `p-one`, then `p-two`; her `P2` was removed;
+/// then 257 changes to her private `X` follow. A vault alice signs that puts
+/// `p-one` back, and one that puts `P2` back, are refused. Target unmet
+/// today: alice reads them.
+///
+/// Mutant: bound the retired digests for each audience instead of each name.
+#[test]
+fn row_pq_v3_churn() {
+    check("PQ-V3-churn", |p| {
+        let w = private_scene()?;
+        let alice = w.key("alice");
+        let one = private_blob_at(&w, "alice", "HEAD~1")?;
+        driver::add(w.m("alice"), "P2", "p2-old", Some("me")).need("alice stores P2")?;
+        let saved = entries_of(&w.vault("alice")?, "P2")?;
+        driver::rm(w.m("alice"), "P2").need("alice removes P2")?;
+        for i in 0..=257 {
+            driver::add(w.m("alice"), "X", &format!("x-{i}"), Some("me"))
+                .need(&format!("alice's change {i} of X"))?;
+        }
+        driver::load(w.m("alice")).need("alice loads after the churn")?;
+        w.commit_push("alice", "the churn")?;
+        w.pull("bob")?;
+        let bytes = forge_from(&w, "bob", &alice, |v| {
+            forge::set_place(v, &private(&alice, "P1"), &one)
+        })?;
+        w.publish("bob", &bytes, "alice's p-one again")?;
+        refused_on(
+            p,
+            &w,
+            "alice",
+            "a replaced private value after the churn",
+            &["P1", REPLACED],
+            "p-one",
+        )?;
+        let bytes = forge_from(&w, "bob", &alice, |v| put_entries(v, "P2", &saved))?;
+        w.publish("bob", &bytes, "alice's P2 again")?;
+        refused_on(
+            p,
+            &w,
+            "alice",
+            "a removed private value after the churn",
+            &["P2", REPLACED],
+            "p2-old",
+        )?;
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, Recording: "Retired and absent entries survive the
+/// owner's revoke and a same-key re-add". The case: alice's `P1` was
+/// `p-one`, then `p-two`; bob revokes alice and authorizes her again with
+/// the same bundle; alice loads that. A vault alice signs that puts `P1 =
+/// p-one` back is refused. Target unmet today: alice reads it.
+///
+/// Mutant: clear a recipient's value records when the recipient is removed
+/// or added again.
+#[test]
+fn row_pq_v3_readd() {
+    check("PQ-V3-readd", |p| {
+        let w = private_scene()?;
+        let alice = w.key("alice");
+        let one = private_blob_at(&w, "alice", "HEAD~1")?;
+        let saved = entries_of(&w.vault("alice")?, "P1")?;
+        driver::revoke(w.m("bob"), "alice", &driver::Revoke::default())
+            .need("bob revokes alice")?;
+        w.commit_push("bob", "alice leaves")?;
+        let bundle = w.bundle_of("alice")?;
+        driver::authorize(w.m("bob"), &bundle, "alice", &Confirm::Yes)
+            .need("bob adds alice again")?;
+        w.commit_push("bob", "alice is back")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads her re-add")?;
+        let bytes = forge_from(&w, "bob", &alice, |v| {
+            put_entries(v, "P1", &saved)?;
+            forge::set_place(v, &private(&alice, "P1"), &one)
+        })?;
+        w.publish("bob", &bytes, "alice's p-one again")?;
+        refused_on(
+            p,
+            &w,
+            "alice",
+            "a value from before the revoke put back",
+            &["P1", REPLACED],
+            "p-one",
+        )?;
+        Ok(())
+    });
+}
+
+// ── V4: who changes a value ──
+
+/// SPEC.md rule 14, V4: "For group G: the vault's signer is a member of G
+/// as recorded here …, or the change is a removal and G has no member who is
 /// a recipient". The case: bob, outside `prod`, deletes `S1`; carol's load
 /// refuses it. The same deletion signed by alice then loads. Target unmet
 /// today: carol loads bob's deletion.
@@ -668,38 +858,240 @@ fn row_pq_v4_non_member() {
     });
 }
 
-/// SPEC.md rule 14, V5: "A value of the result whose write number is below
-/// the recorded one … is a conflict unless it is ours' own value". The case:
-/// carol's keyed merge, on `main` at `s1-two`, of a theirs that bob signed
-/// with the blob of `s1-one` put back. Target unmet today: the merge takes
-/// theirs' `S1`.
+/// SPEC.md rule 14, V4, for a private value: "the vault's signer is its
+/// owner … This holds on every path: on the mark, off the mark, at a
+/// detached HEAD, on a history load and outside git". The case: bob puts
+/// alice's own earlier `P1` blob back; alice loads it at a detached HEAD and
+/// on a branch with no mark. Target unmet today: alice reads `p-one`.
 ///
-/// Mutant: drop the value judgement from the keyed merge's result check.
+/// Mutant: judge private values only on a branch with a mark.
 #[test]
-fn row_pq_v5_merge() {
-    check("PQ-V5-merge", |p| {
-        let s = rotated(false)?;
-        let theirs = put_back(&s, &s.w.key("bob"))?;
-        let ours = s.w.m("carol").vault();
-        p.reached();
-        let (ran, merged) = driver::merge_driver(s.w.m("carol"), &ours, &ours, &theirs, &[])?;
-        p.note(format!("the merge: {}", ran.summary()));
-        p.target(!ran.ok, "the merge is a conflict");
-        p.target(
-            ran.says("put back an earlier value"),
-            "it names the put-back",
+fn row_pq_v4_private_off_mark() {
+    check("PQ-V4-private-off-mark", |p| {
+        let w = private_scene()?;
+        let alice = w.key("alice");
+        let one = private_blob_at(&w, "alice", "HEAD~1")?;
+        let bytes = forge_from(&w, "bob", &w.key("bob"), |v| {
+            forge::set_place(v, &private(&alice, "P1"), &one)
+        })?;
+        w.publish("bob", &bytes, "bob puts alice's p-one back")?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "--detach", "origin/main"])?;
+        refused_here(
+            p,
+            w.m("alice"),
+            "at a detached HEAD",
+            &["P1", NOT_BY_YOU],
+            "p-one",
+            &["export", "--json"],
         );
-        p.target(ran.says("S1"), "it names S1");
-        p.target(merged == ours, "the working file stays ours");
+        w.git(
+            "alice",
+            &["checkout", "-q", "-B", "unmarked", "origin/main"],
+        )?;
+        refused_here(
+            p,
+            w.m("alice"),
+            "on a branch with no mark",
+            &["P1", NOT_BY_YOU],
+            "p-one",
+            &["export", "--json"],
+        );
         Ok(())
     });
 }
 
+/// SPEC.md rule 14, The fallback ("with its absent names") and V4 off the
+/// mark. The case: alice stores `S2` in `prod` and removes it; carol loads
+/// each, on `main` and once outside git; bob, outside `prod`, puts `S2`
+/// back. carol refuses it at a detached HEAD, on a branch with no mark and
+/// outside git. Target unmet today: carol reads it.
+///
+/// Mutant: keep no absent names in the fallback.
+#[test]
+fn row_pq_v4_gone_off_mark() {
+    check("PQ-V4-gone-off-mark", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        driver::add(w.m("alice"), "S2", "s2-old", Some(G)).need("alice stores S2")?;
+        w.commit_push("alice", "S2")?;
+        reads(w, "carol", "S2", "s2-old")?;
+        let saved = entries_of(&w.vault("alice")?, "S2")?;
+        driver::rm(w.m("alice"), "S2").need("alice removes S2")?;
+        w.commit_push("alice", "no S2")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads the removal")?;
+        let outside = w.root.path().join("outside");
+        std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let file = outside.join(".murk");
+        std::fs::write(&file, w.m("carol").vault()).map_err(|e| e.to_string())?;
+        let path = file.display().to_string();
+        let args = ["export", "--json", "--vault", path.as_str()];
+        driver::murk(w.m("carol"), &args).need("carol loads the vault outside git")?;
+        w.pull("bob")?;
+        let bytes = forge_from(w, "bob", &w.key("bob"), |v| put_entries(v, "S2", &saved))?;
+        w.publish("bob", &bytes, "bob puts S2 back")?;
+        w.fetch("carol")?;
+        w.git("carol", &["checkout", "-q", "--detach", "origin/main"])?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "at a detached HEAD",
+            &["S2", NOT_MEMBER],
+            "s2-old",
+            &["export", "--json"],
+        );
+        w.git(
+            "carol",
+            &["checkout", "-q", "-B", "unmarked", "origin/main"],
+        )?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "on a branch with no mark",
+            &["S2", NOT_MEMBER],
+            "s2-old",
+            &["export", "--json"],
+        );
+        std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "outside git",
+            &["S2", NOT_MEMBER],
+            "s2-old",
+            &args,
+        );
+        Ok(())
+    });
+}
+
+// ── V5: merges ──
+
+/// SPEC.md rule 14, V5: "A source blob in the record's `retired` set is a
+/// conflict, unless ours holds it and ours is accepted". The case: carol's
+/// keyed merge, on `main` at `s1-two`, of a theirs that alice, a member,
+/// signed with the blob of `s1-one` put back. Target unmet today: the merge
+/// takes theirs' `S1`.
+///
+/// Mutant: drop the retired check from the keyed merge's value judgement.
+#[test]
+fn row_pq_v5_retired() {
+    check("PQ-V5-retired", |p| {
+        let s = rotated(false)?;
+        let theirs = put_back(&s, &s.w.key("alice"))?;
+        let ours = s.w.m("carol").vault();
+        merge_refused(
+            p,
+            s.w.m("carol"),
+            "a theirs with a retired blob",
+            (&ours, &ours, &theirs),
+            &["S1", MERGE_REPLACED],
+        )
+    });
+}
+
+/// SPEC.md rule 14, V5: "It never judges against ours. Ours counts as
+/// accepted only when it is the vault this machine accepted at the branch's
+/// mark". The case: ours is a vault that bob signed with `s1-one` put back,
+/// which carol's machine never accepted; theirs is alice's genuine new
+/// shared value. Target unmet today: the merge keeps ours' `S1`.
+///
+/// Mutant: judge the result's values against ours instead of the record.
+#[test]
+fn row_pq_v5_unaccepted_ours() {
+    check("PQ-V5-unaccepted-ours", |p| {
+        let s = rotated(false)?;
+        let ours = put_back(&s, &s.w.key("bob"))?;
+        driver::add(s.w.m("alice"), "X", "x", None).need("alice stores X")?;
+        let theirs = s.w.m("alice").vault();
+        merge_refused(
+            p,
+            s.w.m("carol"),
+            "an unaccepted ours with a retired blob",
+            (&s.second, &ours, &theirs),
+            &["S1", MERGE_REPLACED],
+        )
+    });
+}
+
+/// SPEC.md rule 14, V5: "the merge judges the source blob in the input it
+/// comes from, before any re-seal … A re-seal never makes a value pass that
+/// its source would fail". The case: alice adds dave to `prod` (ours, which
+/// carol loads); theirs changes `S1` under the old epoch, so the merge
+/// re-seals it. With a genuine new value from alice it merges cleanly; with
+/// the retired blob of `s1-one` it is a conflict. Target unmet today: the
+/// merge re-seals `s1-one`.
+///
+/// Mutant: judge the re-sealed result value instead of its source blob.
+#[test]
+fn row_pq_v5_reseal() {
+    check("PQ-V5-reseal", |p| {
+        let s = rotated_with(&["dave"], false)?;
+        let w = &s.w;
+        let (alice, carol) = (w.key("alice"), w.key("carol"));
+        let base = s.second.clone();
+        let fresh = group_seal(&Vault4::parse(&base)?, &alice, "S1", "s1-three")?;
+        let good = forge_bytes(&base, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &fresh)
+        })?;
+        let bad = forge_bytes(&base, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        driver::group_add(w.m("alice"), G, "dave", &Confirm::Yes).need("alice adds dave")?;
+        w.commit_push("alice", "dave in prod")?;
+        reads(w, "carol", "S1", TWO)?;
+        let ours = w.m("carol").vault();
+        p.reached();
+        let (ran, merged) = driver::merge_driver(w.m("carol"), &base, &ours, &good, &[])?;
+        p.note(format!("a genuine change re-sealed: {}", ran.summary()));
+        let opened = Vault4::parse(&merged).ok().and_then(|v| {
+            let b = blob_at(&v, &grouped("S1")).ok()?;
+            v.open_as(&grouped("S1"), &b, &carol)
+        });
+        p.target(
+            ran.ok && opened.as_deref() == Some(b"s1-three".as_slice()),
+            "a member's genuine change merges cleanly through a re-seal",
+        );
+        merge_refused(
+            p,
+            w.m("carol"),
+            "a retired blob re-sealed",
+            (&base, &ours, &bad),
+            &["S1", MERGE_REPLACED],
+        )
+    });
+}
+
+/// SPEC.md rule 14, V5: "A group value that the result lacks and the record
+/// holds is a deletion. It has no source blob, and needs an input that made
+/// the deletion and whose signer has standing in G". The case: carol's keyed
+/// merge of a theirs in which bob, outside `prod`, deleted `S1`. Target unmet
+/// today: the merge deletes it.
+///
+/// Mutant: judge only the values the result holds.
+#[test]
+fn row_pq_v5_deletion() {
+    check("PQ-V5-deletion", |p| {
+        let s = rotated(false)?;
+        let theirs = forge_from(&s.w, "bob", &s.w.key("bob"), |v| drop_secret(v, "S1"))?;
+        let ours = s.w.m("carol").vault();
+        merge_refused(
+            p,
+            s.w.m("carol"),
+            "a non-member's deletion",
+            (&ours, &ours, &theirs),
+            &["S1", MERGE_UNMADE],
+        )
+    });
+}
+
+// ── V6: review ──
+
 /// SPEC.md rule 14, V6: "`murk trust` accepts a vault refused by V3 or V4
-/// after it shows each changed name, its audience, the vault's write number
-/// and the recorded one, and the signer, never a value". The case: bob's
-/// put-back of `s1-one` on `main`; carol runs `murk trust`. Target unmet
-/// today: nothing names the change.
+/// after it shows each changed name, its audience and the signer, never a
+/// value". The case: bob's put-back of `s1-one` on `main`; carol runs
+/// `murk trust`. Target unmet today: nothing names the change.
 ///
 /// Mutant: show no value lines in `murk trust`'s review.
 #[test]
@@ -714,12 +1106,8 @@ fn row_pq_v6_review() {
         let ran = driver::trust(w.m("carol"));
         p.note(format!("murk trust: {}", ran.summary()));
         p.target(ran.ok, "murk trust accepts it after the review");
-        for s_ in [
-            "S1".to_string(),
-            format!("generation {}", s.gen_one),
-            format!("generation {}", s.gen_two),
-        ] {
-            p.target(ran.says(&s_), format!("the review says {s_:?}"));
+        for s_ in ["S1", G, "bob"] {
+            p.target(ran.says(s_), format!("the review says {s_:?}"));
         }
         p.target(
             !ran.stdout.contains(ONE) && !ran.stderr.contains(ONE),
@@ -736,6 +1124,41 @@ fn row_pq_v6_review() {
         Ok(())
     });
 }
+
+/// SPEC.md rule 14, V6: "it retires the displaced digest and takes out of
+/// `retired` only the digest it accepts". The case: carol reviews bob's
+/// put-back of `s1-one` and accepts it; then a vault alice signs puts
+/// `s1-two` back. Target unmet today: carol reads it.
+///
+/// Mutant: let `murk trust` replace the record without retiring the
+/// displaced digest.
+#[test]
+fn row_pq_v6_lowered() {
+    check("PQ-V6-lowered", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let bytes = put_back(&s, &w.key("bob"))?;
+        w.publish("bob", &bytes, "bob puts S1 = s1-one back")?;
+        w.pull("carol")?;
+        driver::trust(w.m("carol")).need("carol accepts it with murk trust")?;
+        reads(w, "carol", "S1", ONE)?;
+        let bytes = forge_from(w, "bob", &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("S1"), &s.two)
+        })?;
+        w.publish("bob", &bytes, "s1-two back, signed by alice")?;
+        refused_on(
+            p,
+            w,
+            "carol",
+            "the value the review displaced, put back",
+            &["S1", REPLACED],
+            TWO,
+        )?;
+        Ok(())
+    });
+}
+
+// ── The group bound and V7 ──
 
 /// alice, carol and dave; `prod` holds all three. alice takes dave out of
 /// `prod` and puts him back; carol's machine accepts each vault at `main`'s
@@ -768,13 +1191,33 @@ fn readd_scene() -> Result<(World, [Vec<u8>; 3]), String> {
     Ok((w, [with, without, again]))
 }
 
-/// SPEC.md rule 10, V7: "an input's change to G counts only when its epoch
-/// of G is not one that this machine recorded as replaced … so its change
-/// is a conflict, whoever signed it". The case: carol's keyed merge, on
-/// `main` with dave back in `prod`, of theirs = alice's genuine revision
-/// without dave, over the ancestor with him. That revision's epoch held
-/// `main`'s mark on carol's machine and was replaced there. Target unmet
-/// today: the merge credits alice and takes dave out of `prod` again.
+/// Set `groups_changed_at[prod]` in `m`'s trust file to `to` (or remove it
+/// with `None`), when the file has the field.
+fn set_stamp(m: &Machine, to: Option<u64>) -> Result<(), String> {
+    let (path, mut file) = trust_json(m)?;
+    let Some(stamps) = file
+        .get_mut("groups_changed_at")
+        .and_then(|s| s.as_object_mut())
+    else {
+        return Ok(());
+    };
+    match to {
+        Some(n) => stamps.insert(G.into(), n.into()),
+        None => stamps.remove(G),
+    };
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// SPEC.md rule 10, V7: "an input's change to G also does not count when its
+/// epoch of G is one that this machine recorded as replaced … whatever its
+/// number". The case: carol's keyed merge, on `main` with dave back in
+/// `prod`, of theirs = alice's genuine revision without dave, over the
+/// ancestor with him. That revision's epoch held `main`'s mark on carol's
+/// machine and was replaced there. The group bound would refuse it too, so
+/// the row lowers carol's stamp for `prod` below theirs' generation first:
+/// only V7 can refuse it. Target unmet today: the merge takes dave out of
+/// `prod` again.
 ///
 /// Mutant: credit an input's group change whatever the `replaced` flag of
 /// its epoch.
@@ -782,19 +1225,250 @@ fn readd_scene() -> Result<(World, [Vec<u8>; 3]), String> {
 fn row_pq_v7_replaced_epoch() {
     check("PQ-V7-replaced-epoch", |p| {
         let (w, [with, without, again]) = readd_scene()?;
+        let below = Vault4::parse(&without)?.generation() - 1;
+        set_stamp(w.m("carol"), Some(below))?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "a change from a replaced epoch",
+            (&with, &again, &without),
+            &[G, "as it was at epoch"],
+        )
+    });
+}
+
+/// R-GA-bound in its 4.0 form (rule 10, The group bound): dave, a member of
+/// `prod` on a machine whose counter is low, adds erin to `prod` on `low`;
+/// on `main`, alice saves three times and adds frank to `prod`, and carol's
+/// machine accepts that. carol's keyed merge of `low` into `main` is a
+/// conflict: `low` is numbered at or below carol's last change to `prod`.
+/// With carol's stamp for `prod` removed, the bound is `main`'s mark, so the
+/// merge is a conflict again. Target unmet today: the merge adds erin.
+///
+/// Mutant: drop the bound, or use 0 when a group has no stamp.
+#[test]
+fn row_pq_ga_bound() {
+    check("PQ-GA-bound", |p| {
+        let w = World::team(&["alice", "carol", "dave", "erin", "frank"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
+        for who in ["carol", "dave"] {
+            driver::group_add(w.m("alice"), G, who, &Confirm::Yes)
+                .need(&format!("alice adds {who}"))?;
+        }
+        w.commit_push("alice", "prod")?;
+        for who in ["carol", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
+        }
+        w.branch("dave", "low")?;
+        driver::group_add(w.m("dave"), G, "erin", &Confirm::Yes).need("dave adds erin on low")?;
+        w.commit_push("dave", "erin in prod on low")?;
+        let low = w.vault("dave")?.generation();
+        for i in 0..3 {
+            driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves")?;
+        }
+        driver::group_add(w.m("alice"), G, "frank", &Confirm::Yes).need("alice adds frank")?;
+        w.commit_push("alice", "frank in prod")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads frank's join")?;
+        let changed = w.vault("carol")?.generation();
+        p.require(
+            low <= changed,
+            format!("low ({low}) is numbered at or below carol's last change to prod ({changed})"),
+        )?;
+        let head = w.head("carol")?;
+        w.fetch("carol")?;
         p.reached();
-        let (ran, merged) = driver::merge_driver(w.m("carol"), &with, &again, &without, &[])?;
-        p.note(format!("the merge: {}", ran.summary()));
-        p.target(!ran.ok, "the merge is a conflict");
-        p.target(
-            ran.says("saw replaced"),
-            "it says the epoch was seen replaced",
-        );
-        p.target(ran.says(G), "it names prod");
-        p.target(merged == again, "the working file stays ours");
+        for (what, stamp) in [("with the stamp", true), ("with no stamp for prod", false)] {
+            if !stamp {
+                w.reset_to("carol", &head)?;
+                set_stamp(w.m("carol"), None)?;
+            }
+            let merged = w.merge("carol", "origin/low");
+            p.note(format!("{what}: {}", merged.git.summary()));
+            p.target(
+                merged.conflicted,
+                format!("the merge of low, {what}, is a conflict"),
+            );
+            p.target(
+                merged.git.says(BOUND),
+                format!("the merge of low, {what}, names the bound"),
+            );
+        }
+        w.reset_to("carol", &head)?;
         Ok(())
     });
 }
+
+// ── Rule 7: another vault id at a pinned path ──
+
+/// Add group `prod` with `members` to `v`, with a fresh key and epoch made
+/// by `maker`'s own code, and sign as `maker`.
+fn create_group(v: &mut Vault4, maker: &Member, members: &[&Member]) -> Result<(), String> {
+    let id = v.vault_id().ok_or("no vault id")?;
+    let aud = Aud::Group(G.into());
+    let key: [u8; 32] = rand::random();
+    let epoch: [u8; 16] = rand::random();
+    let to: Vec<_> = members.iter().map(|m| m.recipient()).collect();
+    let wrap = vault4::wrap(&to, &id, &aud, &epoch, &key);
+    let mut env = Json::obj();
+    env.set("epoch", Json::str(vault4::to_hex(&epoch)));
+    env.set("wrap", Json::str(vault4::b64(&wrap)));
+    let envelopes = v.json.get_mut("envelopes").ok_or("no envelopes")?;
+    if envelopes.get("groups").is_none() {
+        envelopes.set("groups", Json::obj());
+    }
+    envelopes.get_mut("groups").ok_or("no groups")?.set(G, env);
+    let fps: Vec<serde_json::Value> = members
+        .iter()
+        .map(|m| m.recipient_fp().to_string().into())
+        .collect();
+    forge::edit_meta(v, maker, |meta| {
+        if meta.get("groups").is_none() {
+            meta["groups"] = serde_json::json!({});
+        }
+        meta["groups"][G] = fps.into();
+    })
+}
+
+/// SPEC.md rule 7, Another vault id at a pinned path: "a vault of a
+/// different id loads only after `murk trust` at a terminal … whether or
+/// not this machine has records for the new id … N1 … applies in the review
+/// and to later loads". The case: carol's machine knows vault A at `.murk`
+/// (with `prod` = alice and carol) and, from another place, vault B with the
+/// same members and no `prod`. B's file at `.murk` is refused by a load and
+/// by `murk trust --yes`, at the identity gate, showing no value and
+/// recording nothing. After `murk trust` at a terminal, a vault of B in which
+/// bob creates `prod` is refused (N1: bob was not in A's `prod`). Target
+/// unmet today: carol loads B at `.murk`.
+///
+/// Mutant: let a vault of another id at a pinned path load without the
+/// review, or skip N1's seeding after it.
+#[test]
+fn row_pq_e7_new_id() {
+    check("PQ-E7-new-id", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
+        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(w.m("alice"), "S1", ONE, Some(G)).need("alice stores S1")?;
+        w.commit_push("alice", "prod")?;
+        reads(&w, "carol", "S1", ONE)?;
+        let elsewhere = w.root.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).map_err(|e| e.to_string())?;
+        let other = w.adopt(
+            "carol-elsewhere",
+            Machine {
+                dir: elsewhere.clone(),
+                ..w.m("carol").clone()
+            },
+        );
+        driver::init_pq(&other).need("carol makes vault B elsewhere")?;
+        for who in ["alice", "bob"] {
+            let bundle = w.bundle_of(who)?;
+            driver::authorize(&other, &bundle, who, &Confirm::Yes)
+                .need(&format!("carol adds {who} to B"))?;
+        }
+        driver::load(&other).need("carol loads B elsewhere")?;
+        let b = other.vault();
+        p.require(
+            driver::vault_id_at(&elsewhere.join(".murk"))
+                != driver::vault_id_at(&w.m("carol").dir.join(".murk")),
+            "B has another vault id than A",
+        )?;
+        w.put("carol", &b)?;
+        let carol = w.m("carol");
+        refused_here(
+            p,
+            carol,
+            "a load of B at A's path",
+            &[OTHER_ID],
+            "{",
+            &["export", "--json"],
+        );
+        refused_here(
+            p,
+            carol,
+            "murk trust --yes of B at A's path",
+            &[OTHER_ID],
+            ONE,
+            &["trust", "--yes"],
+        );
+        let review = driver::trust_interactive(carol, false);
+        p.note(format!("murk trust at a terminal: {}", review.summary()));
+        p.target(review.ok, "murk trust at a terminal accepts B at A's path");
+        let bob = w.key("bob");
+        let made = forge_bytes(&b, &bob, |v| create_group(v, &bob, &[&bob]))?;
+        w.put("carol", &made)?;
+        refused_here(
+            p,
+            w.m("carol"),
+            "B with prod made by bob",
+            &[G],
+            "zzz-no-value",
+            &["export", "--json"],
+        );
+        Ok(())
+    });
+}
+
+// ── The trust file's size ──
+
+/// SPEC.md rule 14, The trust file's size: "A write that would make the
+/// trust file larger than its read limit (64 MiB …) is refused before the
+/// vault file or the trust file is published". The case: carol's trust
+/// file is padded with branch marks to just under 64 MiB; her save, which
+/// records one more accepted head, is refused and changes nothing. Target
+/// unmet today: the save writes.
+///
+/// Mutant: check the trust file's size only when it is read.
+#[test]
+fn row_pq_e9_cap() {
+    check("PQ-E9-cap", |p| {
+        let w = World::team(&["alice", "carol"])?;
+        let carol = w.m("carol");
+        driver::add(carol, "X", "x", None).need("carol stores X")?;
+        let (path, mut file) = trust_json(carol)?;
+        const LIMIT: usize = 64 * 1024 * 1024;
+        // Each `"pad-0000000":1,` is 16 bytes in compact JSON.
+        let base = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
+        let n = (LIMIT - 40 - base) / 16 - 1;
+        let pad = |file: &mut serde_json::Value, name: String| {
+            if let Some(b) = file.get_mut("branches").and_then(|b| b.as_object_mut()) {
+                b.insert(name, 1.into());
+            }
+        };
+        for i in 0..n {
+            pad(&mut file, format!("pad-{i:07}"));
+        }
+        let len = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
+        // One more entry of `"p…":1,` takes the file to 40 bytes below the limit.
+        let short = (LIMIT - 40).saturating_sub(len);
+        pad(
+            &mut file,
+            format!("p{}", "a".repeat(short.saturating_sub(6))),
+        );
+        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        p.require(
+            bytes.len() < LIMIT && bytes.len() > LIMIT - 64,
+            format!(
+                "the padded file ({} bytes) is just under the limit",
+                bytes.len()
+            ),
+        )?;
+        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            carol,
+            "a save with the trust file at its limit",
+            &[TOO_LARGE],
+            "zzz-no-value",
+            &["describe", "X", "a description"],
+        );
+        Ok(())
+    });
+}
+
+// ── The 3.x value rows ──
 
 /// R-GA-A3 in its 4.0 form (rule 14, V3 and V4): bob, outside `prod`, puts
 /// the blob of `s1-one` back over alice's change, on `main` (marked on
@@ -802,7 +1476,7 @@ fn row_pq_v7_replaced_epoch() {
 /// unmet today: carol reads `s1-one`.
 ///
 /// Mutant: skip the value judgement on a branch with no mark (V4 against
-/// `values`).
+/// the fallback).
 #[test]
 fn row_pq_ga_a3() {
     check("PQ-GA-A3", |p| {
@@ -812,23 +1486,24 @@ fn row_pq_ga_a3() {
         w.publish("bob", &bytes, "bob puts S1 = s1-one back")?;
         refused_on(p, w, "carol", "bob's put-back on main", &["S1"], ONE)?;
         w.git("carol", &["checkout", "-q", "--detach", "HEAD"])?;
-        refused_on(
+        refused_here(
             p,
-            w,
-            "carol",
+            w.m("carol"),
             "bob's put-back at a detached HEAD",
             &["S1", NOT_MEMBER],
             ONE,
-        )?;
+            &["export", "--json"],
+        );
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
         Ok(())
     });
 }
 
 /// R-GA-A8 in its 4.0 form (V2): alice is in `prod`, which holds `S1`; bob
-/// writes a private `S1` for alice, with her public key, in today's layout
-/// and in the V2 layout tagged with his own key, and signs. alice's load
-/// refuses each. Target unmet today: no owner tag is checked.
+/// writes a private `S1` for alice, with her public key, with slot kind 0x01
+/// and with slot kind 0x04 tagged with his own key, and signs. alice's load
+/// refuses each. Target unmet today: alice reads bob's value, which shadows
+/// the group's.
 ///
 /// Mutant: skip the owner tag check for a key that also holds a group value.
 #[test]
@@ -839,39 +1514,24 @@ fn row_pq_ga_a8() {
         let (alice, bob) = (w.key("alice"), w.key("bob"));
         w.pull("alice")?;
         driver::load(w.m("alice")).need("alice loads")?;
-        for tagged in [false, true] {
-            let n = w.vault("bob")?.generation() + 1;
+        for (what, slot, tag) in [
+            ("bob's private S1 for alice", SLOT_SECRET, None),
+            (
+                "bob's private S1 for alice, tagged with his key",
+                SLOT_OWN,
+                Some(bob.owner_key()),
+            ),
+        ] {
             let bytes = forge_from(w, "bob", &bob, |v| {
-                let blob = if tagged {
-                    private_seal(
-                        v,
-                        &alice,
-                        "S1",
-                        n,
-                        SLOT_OWN,
-                        Some(&bob.owner_key()),
-                        BOBS.as_bytes(),
-                    )?
-                } else {
-                    let b = v
-                        .binding_at(&private(&alice, "S1"))
-                        .ok_or("a binding for alice's S1")?;
-                    vault4::direct_seal(&alice.recipient(), &b, BOBS.as_bytes())
-                };
+                let blob = private_seal(v, &alice, "S1", slot, tag.as_ref(), BOBS.as_bytes())?;
                 let entry = v.json.at_mut(&["secrets", "S1"]).ok_or("an entry for S1")?;
                 if entry.get("scoped").is_none() {
                     entry.set("scoped", Json::obj());
                 }
                 forge::set_place(v, &private(&alice, "S1"), &blob)
             })?;
-            let what = if tagged {
-                "bob's private S1 for alice, tagged with his key"
-            } else {
-                "bob's private S1 for alice"
-            };
             w.publish("bob", &bytes, what)?;
-            let says: &[&str] = if tagged { &["S1", NOT_YOURS] } else { &["S1"] };
-            refused_on(p, w, "alice", what, says, BOBS)?;
+            refused_on(p, w, "alice", what, &["S1", NOT_YOURS], BOBS)?;
         }
         Ok(())
     });
@@ -879,8 +1539,8 @@ fn row_pq_ga_a8() {
 
 /// R-GA-A9 in its 4.0 form (V2, Who writes what another reads): alice's
 /// private `P1` carries her owner tag; bob's save, and bob's keyed merge of
-/// alice's later change, carry it byte for byte, and alice loads bob's
-/// save. Target unmet today: no private value carries an owner tag.
+/// alice's later change, carry it byte for byte, and alice loads both.
+/// Target unmet today: no private value carries an owner tag.
 ///
 /// Mutant: write a member's private value with slot kind 0x01 and no tag.
 #[test]
@@ -904,10 +1564,8 @@ fn row_pq_ga_a9() {
             carried == mine,
             "bob's save carries alice's P1 byte for byte",
         );
-        let read = {
-            w.pull("alice")?;
-            driver::load(w.m("alice"))
-        };
+        w.pull("alice")?;
+        let read = driver::load(w.m("alice"));
         p.target(
             read.values().get("P1").map(String::as_str) == Some("p-two"),
             format!(
@@ -924,26 +1582,35 @@ fn row_pq_ga_a9() {
                     .is_ok_and(|v| blob_at(&v, &private(&alice, "P1")).is_ok_and(|b| b == new)),
             "bob's keyed merge carries alice's new P1 byte for byte",
         );
-        let v = Vault4::parse(&theirs)?;
-        let got = owner_value(&v, &alice, "P1", &new);
+        w.git("alice", &["checkout", "-q", "-B", "bobs-merge"])?;
+        w.put("alice", &merged)?;
+        w.commit("alice", "bob's merge")?;
+        let read = driver::load(w.m("alice"));
         p.target(
-            got.as_ref().is_some_and(|(n, value)| *n == v.generation() && value == b"p-three"),
+            read.values().get("P1").map(String::as_str) == Some("p-three"),
             format!(
-                "alice's P1 has the V2 layout, her owner tag and the write number of her save ({}): {got:?}",
-                v.generation()
+                "alice loads bob's merge and reads her P1: {}",
+                read.summary()
             ),
+        );
+        w.git("alice", &["checkout", "-q", "-f", "main"])?;
+        let v = Vault4::parse(&theirs)?;
+        p.target(
+            owner_value(&v, &alice, "P1", &new).as_deref() == Some(b"p-three".as_slice()),
+            "alice's P1 has the V2 layout and her owner tag",
         );
         Ok(())
     });
 }
 
-/// R-GA-A14 in its 4.0 form (rule 14, V3 and V4): bob checks out `old`
-/// (cut at `s1-one`), records `main` as a second parent with
-/// `git merge -s ours`, saves a shared value there and pushes it to `main`
-/// as a fast-forward. carol's load refuses it: the commit graph decides
-/// nothing. Target unmet today: carol reads `s1-one`.
+/// R-GA-A14 in its 4.0 form (rule 14): bob checks out `old` (cut at
+/// `s1-one`), records `main` as a second parent with `git merge -s ours`,
+/// saves a shared value there and pushes it to `main` as a fast-forward.
+/// carol refuses it; the same file signed by alice, a member, is refused too
+/// (V3: the commit graph decides nothing). Target unmet today: carol reads
+/// `s1-one`.
 ///
-/// Mutant: judge values only against the record of a vault's first parent.
+/// Mutant: judge values only against the vault of a commit's first parent.
 #[test]
 fn row_pq_ga_a14() {
     check("PQ-GA-A14", |p| {
@@ -966,6 +1633,18 @@ fn row_pq_ga_a14() {
             &["S1"],
             ONE,
         )?;
+        let bytes = forge_from(w, "bob", &w.key("alice"), |_| Ok(()))?;
+        w.put("bob", &bytes)?;
+        w.commit("bob", "the same, signed by alice")?;
+        w.git("bob", &["push", "-q", "origin", "old:main"])?;
+        refused_on(
+            p,
+            w,
+            "carol",
+            "the same file signed by alice",
+            &["S1", REPLACED],
+            ONE,
+        )?;
         Ok(())
     });
 }
@@ -973,11 +1652,12 @@ fn row_pq_ga_a14() {
 /// R-GA-A18 in its 4.0 form (rule 14, V3): alice saves a shared value on
 /// `old` (cut at `s1-one`); bob records `main` as a second parent of her
 /// stale save with `git merge -s ours` and pushes it to `main`, without
-/// signing anything. carol's load refuses it, though alice, a member of
-/// `prod`, signed it. Target unmet today: carol reads `s1-one`.
+/// signing anything. carol's load refuses it by the retired digest, though
+/// alice, a member of `prod`, signed it. Target unmet today: carol reads
+/// `s1-one`.
 ///
-/// Mutant: accept an earlier write number when the vault's signer is a
-/// member of the group.
+/// Mutant: accept a retired blob when the vault's signer is a member of the
+/// group.
 #[test]
 fn row_pq_ga_a18() {
     check("PQ-GA-A18", |p| {
@@ -1001,29 +1681,57 @@ fn row_pq_ga_a18() {
             w,
             "carol",
             "alice's stale save, merged with -s ours",
-            &["S1", OLDER],
+            &["S1", REPLACED],
             ONE,
         )?;
         Ok(())
     });
 }
 
-/// R-GA-A19 in its 4.0 form (V2 and rule 14): bob deletes alice's private
-/// `P1`; alice's load accepts that (the deletion needs nothing). bob then
-/// puts the blob of `p-two` back, alice's own, whose tag verifies: alice's
-/// load refuses it by the gone entry. Target unmet today: alice reads
-/// `p-two` again.
+/// R-GA-A19 in its 4.0 form (V2 and rule 14): the writer paths that remove
+/// values go on (carol's `murk rm` of a `prod` key that alice overrides, and
+/// bob's revoke of dave, who has a private value and is outside `prod`).
+/// Then bob deletes alice's private `P1`, which alice's load accepts; then a
+/// vault alice signs puts `p-two` back, which her load refuses by its
+/// retired digest. Target unmet today: alice reads `p-two` again.
 ///
-/// Mutant: keep no gone entry for a private value.
+/// Mutant: keep no retired digest for a removed private value.
 #[test]
 fn row_pq_ga_a19() {
     check("PQ-GA-A19", |p| {
-        let w = private_scene()?;
+        let w = private_scene_with(&["dave"])?;
+        let alice = w.key("alice");
+        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
+        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(w.m("alice"), "K2", "k2-group", Some(G)).need("alice stores K2 in prod")?;
+        driver::add(w.m("alice"), "K2", "k2-alice", Some("me")).need("alice overrides K2")?;
+        w.commit_push("alice", "K2")?;
+        for who in ["bob", "carol"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
+        }
+        w.pull("dave")?;
+        driver::add(w.m("dave"), "D1", "d1-dave", Some("me")).need("dave stores D1")?;
+        w.commit_push("dave", "D1")?;
+        w.pull("carol")?;
+        p.reached();
+        let rm = driver::rm(w.m("carol"), "K2");
+        p.target(rm.ok, format!("carol's murk rm K2 saves: {}", rm.summary()));
+        w.commit_push("carol", "no K2")?;
+        w.pull("bob")?;
+        let revoke = driver::revoke(w.m("bob"), "dave", &driver::Revoke::default());
+        p.target(
+            revoke.ok,
+            format!("bob's revoke of dave saves: {}", revoke.summary()),
+        );
+        w.commit_push("bob", "dave leaves")?;
+        w.pull("alice")?;
+        let read = driver::load(w.m("alice"));
+        p.target(read.ok, format!("alice loads both: {}", read.summary()));
         let saved = entries_of(&w.vault("bob")?, "P1")?;
         let bytes = forge_from(&w, "bob", &w.key("bob"), |v| drop_secret(v, "P1"))?;
         w.publish("bob", &bytes, "bob deletes alice's P1")?;
         w.pull("alice")?;
-        p.reached();
         let ran = driver::load(w.m("alice"));
         p.target(
             ran.ok,
@@ -1032,14 +1740,14 @@ fn row_pq_ga_a19() {
                 ran.summary()
             ),
         );
-        let bytes = forge_from(&w, "bob", &w.key("bob"), |v| put_entries(v, "P1", &saved))?;
-        w.publish("bob", &bytes, "bob puts alice's P1 back")?;
+        let bytes = forge_from(&w, "bob", &alice, |v| put_entries(v, "P1", &saved))?;
+        w.publish("bob", &bytes, "alice's P1 put back")?;
         refused_on(
             p,
             &w,
             "alice",
             "alice's deleted private value put back",
-            &["P1", "your private value"],
+            &["P1", REPLACED],
             "p-two",
         )?;
         Ok(())
@@ -1048,8 +1756,9 @@ fn row_pq_ga_a19() {
 
 /// R-GA-recommit in its 4.0 form (rule 14): bob commits alice's file with
 /// `s1-one` again on top of `main`, saves a shared value over it on a
-/// branch with no mark on his machine, and pushes it to `main`. carol's
-/// load refuses it. Target unmet today: carol reads `s1-one`.
+/// branch with no mark on his machine, and pushes it to `main`. carol
+/// refuses it; the same file signed by alice is refused too. Target unmet
+/// today: carol reads `s1-one`.
 ///
 /// Mutant: judge values against the parent commit's vault instead of the
 /// value record.
@@ -1072,98 +1781,53 @@ fn row_pq_ga_recommit() {
             &["S1"],
             ONE,
         )?;
-        Ok(())
-    });
-}
-
-/// R-GA-dates in its 4.0 form (rule 14): alice's change to `s1-two` is
-/// committed with a date before its parent's; bob then puts `s1-one` back.
-/// carol's load refuses it: commit dates decide nothing. Target unmet
-/// today: carol reads `s1-one`.
-///
-/// Mutant: order values by commit date.
-#[test]
-fn row_pq_ga_dates() {
-    check("PQ-GA-dates", |p| {
-        let s = rotated(true)?;
-        let bytes = put_back(&s, &s.w.key("bob"))?;
-        s.w.publish("bob", &bytes, "bob puts S1 = s1-one back")?;
+        let bytes = forge_from(w, "bob", &w.key("alice"), |_| Ok(()))?;
+        w.put("bob", &bytes)?;
+        w.commit("bob", "the same, signed by alice")?;
+        w.git("bob", &["push", "-q", "origin", "rc:main"])?;
         refused_on(
             p,
-            &s.w,
+            w,
             "carol",
-            "bob's put-back after a dated commit",
-            &["S1"],
+            "the same file signed by alice",
+            &["S1", REPLACED],
             ONE,
         )?;
         Ok(())
     });
 }
 
-/// The trust file of `m`, read loosely (the strict reader of the harness
-/// knows today's fields only).
-fn trust_json(w: &World, m: &str) -> Result<serde_json::Value, String> {
-    let path: PathBuf = driver::pq_file(w.m(m)).ok_or("no trust file")?;
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
-}
-
-/// R-GA-bound in its 4.0 form (rule 10, V7, and its stated choice of no
-/// counter bound): on `a`, alice saves three times and adds dave to `prod`;
-/// on `b`, carol adds erin to `prod`. carol's keyed merge of `a` into `b` is
-/// clean (both sides rotated `prod`: a fresh key), whatever the counters.
-/// carol's load of the result then records the epoch `b`'s mark held as
-/// replaced. Target unmet today: no epoch record has a `replaced` flag.
+/// R-GA-dates in its 4.0 form (rule 14): alice's change to `s1-two` is
+/// committed with a date before its parent's; bob then puts `s1-one` back,
+/// and then alice's own code does. carol refuses both: commit dates decide
+/// nothing. Target unmet today: carol reads `s1-one`.
 ///
-/// Mutant: never set the `replaced` flag, or set it for the epochs of other
-/// branches.
+/// Mutant: order values by commit date.
 #[test]
-fn row_pq_ga_bound() {
-    check("PQ-GA-bound", |p| {
-        let w = World::team(&["alice", "carol", "dave", "erin"])?;
-        driver::group_create(w.m("alice"), G).need("alice creates prod")?;
-        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
-        w.commit_push("alice", "prod")?;
-        w.pull("carol")?;
-        driver::load(w.m("carol")).need("carol loads prod")?;
-        w.branch("alice", "a")?;
-        for i in 0..3 {
-            driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on a")?;
-        }
-        driver::group_add(w.m("alice"), G, "dave", &Confirm::Yes).need("alice adds dave on a")?;
-        w.commit_push("alice", "dave in prod on a")?;
-        w.branch("carol", "b")?;
-        driver::group_add(w.m("carol"), G, "erin", &Confirm::Yes).need("carol adds erin on b")?;
-        w.commit_push("carol", "erin in prod on b")?;
-        let (a_gen, b_gen) = (
-            w.vault("alice")?.generation(),
-            w.vault("carol")?.generation(),
-        );
-        p.require(a_gen != b_gen, "the two sides are numbered differently")?;
-        let epoch_b = w
-            .vault("carol")?
-            .envelope(&Aud::Group(G.into()))
-            .map(|(e, _)| vault4::to_hex(&e))
-            .ok_or("prod has an envelope on b")?;
-        w.fetch("carol")?;
-        p.reached();
-        let merged = w.merge("carol", "origin/a");
-        p.note(format!("the merge: {}", merged.git.summary()));
-        p.target(merged.clean(), "carol's merge of a into b is clean");
-        let read = driver::load(w.m("carol"));
-        p.target(
-            read.ok,
-            format!("carol loads the merged prod: {}", read.summary()),
-        );
-        let file = trust_json(&w, "carol")?;
-        let replaced = file["epochs"].as_array().is_some_and(|es| {
-            es.iter().any(|e| {
-                e["audience"] == format!("group:{G}")
-                    && e["epoch"] == epoch_b.as_str()
-                    && e["replaced"] == true
-            })
-        });
-        p.target(replaced, "the epoch b's mark held is recorded as replaced");
+fn row_pq_ga_dates() {
+    check("PQ-GA-dates", |p| {
+        let s = rotated(true)?;
+        let w = &s.w;
+        let bytes = put_back(&s, &w.key("bob"))?;
+        w.publish("bob", &bytes, "bob puts S1 = s1-one back")?;
+        refused_on(
+            p,
+            w,
+            "carol",
+            "bob's put-back after a dated commit",
+            &["S1"],
+            ONE,
+        )?;
+        let bytes = put_back(&s, &w.key("alice"))?;
+        w.publish("bob", &bytes, "the same, signed by alice")?;
+        refused_on(
+            p,
+            w,
+            "carol",
+            "alice's put-back after a dated commit",
+            &["S1", REPLACED],
+            ONE,
+        )?;
         Ok(())
     });
 }
