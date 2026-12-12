@@ -1,0 +1,15 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -3108,7 +3108,11 @@
+             env_signers.as_ref(),
+             &HeadState::Detached,
+         ) {
+-            Verdict::Refused(Refusal::GroupChange { .. }) => Verdict::Trusted,
++            Verdict::Refused(Refusal::GroupChange { .. }) | Verdict::Trusted => {
++                let full = pins::read(vault_path).ok().flatten();
++                group_value_refusal(ancestor, full.as_ref(), &Checkout::of(vault_path, full.as_ref()))
++                    .map_or(Verdict::Trusted, Verdict::Refused)
++            }
+             other => other,
+         },
+     )

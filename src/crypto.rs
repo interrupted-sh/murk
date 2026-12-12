@@ -252,6 +252,16 @@ impl MurkIdentity {
     }
 }
 
+/// The public key of `identity` in canonical spelling, whatever kind of
+/// identity it is (see [`crate::trust::Loaded::loader_key`]). `None` when it
+/// has none.
+pub fn loader_key(identity: &MurkIdentity) -> Option<String> {
+    identity
+        .pubkey_string()
+        .ok()
+        .map(|k| crate::recipients::canonical_recipient(&k).into_owned())
+}
+
 /// The public key of `identity` when it is certainly an operator, never an
 /// agent grant: an ssh or plugin identity (murk mints grant keys as native age
 /// keys). `None` for age identities, which may be either.
@@ -1071,6 +1081,24 @@ mod tests {
 
     /// An ssh identity is certainly an operator, so its public key is the
     /// operator key; an age identity may be an agent grant, so it has none.
+    #[test]
+    fn row_r_ga_a20() {
+        eprintln!("ROW R-GA-A20 DECISIVE");
+        let (secret, public) = generate_keypair();
+        assert_eq!(
+            loader_key(&parse_identity(&secret).unwrap()),
+            Some(crate::recipients::canonical_recipient(&public).into_owned())
+        );
+        let ssh = parse_identity(crate::testutil::SSH_ED25519_SK).unwrap();
+        assert_eq!(
+            loader_key(&ssh),
+            Some(
+                crate::recipients::canonical_recipient(crate::testutil::SSH_ED25519_PK)
+                    .into_owned()
+            )
+        );
+    }
+
     #[test]
     fn operator_key_is_the_pubkey_of_ssh_identities_only() {
         let (secret, _) = generate_keypair();

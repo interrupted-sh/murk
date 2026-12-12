@@ -1,0 +1,16 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -1007,7 +1007,12 @@
+         before.map(crate::values::group_digests).unwrap_or_default(),
+     );
+     let none = BTreeMap::new();
+-    for (group, member, _) in crate::trust::reversed_membership(pin, &current.groups) {
++    for (group, member, _) in crate::trust::reversed_membership(pin, &current.groups)
++        .into_iter()
++        .filter(|(_, _, seen)| {
++            matches!(crate::trust::head_of(".murk"), crate::trust::HeadState::Branch(b) if b == seen.on)
++        })
++    {
+         if !lists(loaded, &group, &member) {
+             continue;
+         }

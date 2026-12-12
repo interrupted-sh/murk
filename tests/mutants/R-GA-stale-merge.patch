@@ -1,0 +1,11 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1509,7 +1509,7 @@
+     if let Some(pin) = pin.filter(|p| p.has_trust())
+         && let Some((group, member, _)) = crate::trust::reversed_membership(pin, &meta.groups)
+             .into_iter()
+-            .find(|(group, member, _)| !ours_lists(group, member))
++            .find(|(group, member, _)| !ours_lists(group, member) || !group.is_empty())
+     {
+         return Some(reversal_conflict(&group, &member, vault_path));
+     }

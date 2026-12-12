@@ -1,0 +1,12 @@
+--- a/src/values.rs
++++ b/src/values.rs
+@@ -332,6 +332,9 @@
+     let Some((_, entry)) = baseline(pin, &checkout.head) else {
+         return out;
+     };
++    if !vault.version.starts_with("3.") {
++        return out;
++    }
+     let own = own_record(pin, &checkout.head);
+     let signer = canonical_recipient(signer).into_owned();
+     let loader = canonical_recipient(loader).into_owned();

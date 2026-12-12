@@ -1,0 +1,11 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -1043,7 +1043,7 @@
+         .filter(|name| !name.is_empty())
+         .map_or(member, String::as_str);
+     format!(
+-        "to keep them out, run `murk group rm {group} --member {arg}`, then make the change again; to re-add them on purpose, run `murk group rm {group} --member {arg}`, then `murk group add {group} --member {arg}`, then make the change again"
++        "to keep them out, run `murk group rm {group} --member {arg}` first; to re-add them on purpose, start from the latest vault of this branch and run `murk group add {group} --member {arg}`"
+     )
+ }
+ 

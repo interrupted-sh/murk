@@ -1,0 +1,10 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1528,6 +1528,7 @@
+         ));
+     }
+     if let Some(pin) = pin.filter(|p| p.has_trust())
++        && false
+         && let Ok(me) = identity.pubkey_string()
+         && let issues = crate::values::merge_violation(
+             merged,

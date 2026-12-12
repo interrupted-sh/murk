@@ -1,0 +1,20 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2327,7 +2327,7 @@
+                 let in_ancestor = ancestor
+                     .as_ref()
+                     .map(|a| a.get(group).is_some_and(|g| g.contains(m)));
+-                in_ancestor.is_some_and(|a| a != held)
++                true
+                     && sides.iter().any(|(groups, signer, generation)| {
+                         let g = groups.get(group).unwrap_or(&none);
+                         g.contains(m) == held
+@@ -2337,7 +2337,7 @@
+         let vouched = if let Some(was) = was {
+             let bound = group_changed_at(pin, group).unwrap_or(0);
+             let member = |_: &BTreeSet<String>, s: &str, generation: u64| {
+-                was.contains(s) && generation > bound
++                was.contains(s)
+             };
+             now.difference(was).all(|m| changed_by(m, true, &member))
+                 && was

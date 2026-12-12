@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -2688,7 +2688,7 @@
+             continue;
+         }
+         let values = &pin.sidecar.group_values;
+-        if was == now && values.contains_key(&name) {
++        if was == now {
+             continue;
+         }
+         let prior_entry = values.get(&name);

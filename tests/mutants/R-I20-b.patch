@@ -1,6 +1,6 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1480,7 +1480,8 @@
+@@ -1570,7 +1570,8 @@
              reason,
          });
      }
@@ -9,8 +9,8 @@
 +    None
  }
  
- /// The conflict for a merge result that holds a grant key this machine
-@@ -2091,7 +2092,7 @@
+ /// The conflict for a result whose membership of `group` no side vouches for
+@@ -2283,7 +2284,7 @@
      for (key, entry) in &merged.secrets {
          for (group, ciphertext) in &entry.grouped {
              let members = groups.get(group);
