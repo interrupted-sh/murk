@@ -950,8 +950,8 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 None => "no trust records on this machine to judge the maker by".to_string(),
             };
             let line = format!(
-                "    {} epoch {}\n      made by {name} (recipient {}): {standing}",
-                k.audience, k.epoch, k.maker
+                "    {} epoch {}\n      made by {name} (recipient {}, signer {}): {standing}",
+                k.audience, k.epoch, k.maker, k.maker_signer
             );
             if k.outsider() {
                 eprintln!("{}", line.yellow());
@@ -1002,7 +1002,7 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                     .iter()
                     .map(|k| {
                         format!(
-                            "{} epoch {} is a new key made by {} (recipient {}), who is not a member of {} on this machine. Whoever made it can read every value stored in {} after it",
+                            "{} epoch {} is a new key made by {} (recipient {}, signer {}), who is not a member of {} on this machine. Whoever made it can read every value stored in {} after it",
                             k.audience,
                             k.epoch,
                             murk_cli::terminal_text(
@@ -1010,6 +1010,7 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                                 false
                             ),
                             k.maker,
+                            k.maker_signer,
                             k.audience,
                             k.audience
                         )

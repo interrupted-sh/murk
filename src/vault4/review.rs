@@ -39,6 +39,9 @@ pub struct NewKey {
     pub epoch: String,
     /// Its maker: the recipient fingerprint of the vault's signer.
     pub maker: String,
+    /// The maker's signer fingerprint: the verifying key that signed the
+    /// vault.
+    pub maker_signer: String,
     /// The display name the meta gives the maker.
     pub maker_name: Option<String>,
     /// Whether the maker is a member of the audience in this machine's
@@ -154,6 +157,7 @@ fn new_keys(
     known: &super::KnownKeys,
     r: Option<&pqtrust::PqTrust>,
     signer: &str,
+    signer_fp: &str,
     signer_name: Option<&String>,
     groups: &registry::GroupMap,
     listed: &BTreeSet<String>,
@@ -168,6 +172,7 @@ fn new_keys(
         .filter(|(aud, epoch)| !known.holds(&aud.label(), epoch, commits.get(&aud.label())))
         .map(|(aud, epoch)| NewKey {
             audience: aud.show(),
+            maker_signer: signer_fp.to_string(),
             epoch: epoch.clone(),
             maker: signer.to_string(),
             maker_name: signer_name.cloned(),
@@ -439,6 +444,7 @@ pub fn trust(
         &super::KnownKeys::of(lifted.as_ref(), &[], super::branch_of(path).as_deref()),
         lifted.as_ref(),
         &signer,
+        &signer_fp,
         meta.recipients.get(&signer),
         &meta.groups,
         &listed,

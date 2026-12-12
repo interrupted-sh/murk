@@ -2241,7 +2241,12 @@ fn new_prod_key(w: &World, v: &Vault4, by: &Member, step: u64) -> Result<(Vault4
 /// The review line `murk trust` prints for a new key of `prod` made by
 /// `who`, with what this machine's records say of them.
 fn made_by(w: &World, who: &str, standing: &str) -> String {
-    format!("made by {who} (recipient {}): {standing}", rfp(&w.key(who)))
+    let key = w.key(who);
+    format!(
+        "made by {who} (recipient {}, signer {}): {standing}",
+        rfp(&key),
+        key.signer_fp()
+    )
 }
 
 /// `murk trust` on alice's terminal, answering `answers`, with `env` set.
@@ -2337,7 +2342,13 @@ fn row_pq_t_trust_new_keys_yes() {
         let yes = driver::trust(alice);
         refused(p, "murk trust --yes", &yes, alice, &before);
         p.target(
-            yes.says("group prod") && yes.says(&rfp(&w.key("bob"))) && yes.says("not a member"),
+            yes.says("group prod")
+                && yes.says(&format!(
+                    "(recipient {}, signer {})",
+                    rfp(&w.key("bob")),
+                    w.key("bob").signer_fp()
+                ))
+                && yes.says("not a member"),
             format!(
                 "the --yes refusal names prod and bob as a non-member: {}",
                 yes.summary()
