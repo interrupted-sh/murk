@@ -2572,18 +2572,22 @@ fn row_pq_t_trust_new_keys_new_id() {
     });
 }
 
-/// SPEC.md rule 9, A new key in `murk trust`: "every group those records
-/// know that the vault does not hold is recorded as deleted". bob, a vault
-/// member outside `prod`, writes a new vault id at alice's path with the
-/// same members and no `prod`; alice's `murk trust --yes` takes it (it
-/// brings no key of `prod` to judge). bob's next revision of the new id
-/// makes `prod` again with himself in it and a key he made: alice's load
-/// and `murk trust --yes` refuse it, and her save on it puts no value under
-/// his key. A group the old id never knew, made the same way, loads. The
-/// decisive step is the load of `prod` made again.
+/// SPEC.md rule 9, N1: a vault id with no records here, at a path whose pin
+/// names another post-quantum id, is judged by that id's records as a vault
+/// of that id; a group it lacks is a deletion by its maker; once accepted,
+/// its records take the groups it lacks as deleted. bob, a vault member
+/// outside `prod`, writes a new vault id at alice's path with the same
+/// members and no `prod`: `murk trust --yes` refuses it (bob deletes `prod`,
+/// which he is not in) and writes nothing. alice accepts it at her
+/// terminal. bob's next revision of the new id makes `prod` again with
+/// himself in it and a key he made: alice's load, on the records that
+/// acceptance wrote, refuses it, and so do `murk trust --yes` and her save.
+/// A group neither id knew, made the same way, loads. The decisive step is
+/// `murk trust --yes` of the first revision.
 ///
-/// Mutant: a new vault id accepted over another id's records inherits no
-/// group from them.
+/// Mutants: the new-id judgement checks only the makers of new keys; the
+/// accepted new id takes no group from the old id's records.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id_recreate() {
     check("PQ-T-trust-new-keys:new-id-recreate", |p| {
@@ -2593,17 +2597,30 @@ fn row_pq_t_trust_new_keys_new_id_recreate() {
         let z1 = Build::new(&[a, b.clone(), c, d])
             .shared("PLAIN", "plain")
             .file(&b);
-        w.put("alice", &z1.bytes())?;
-        driver::trust(alice).need("control: alice takes bob's new id without prod")?;
-        driver::load(alice).need("control: alice loads it")?;
         let mut recreated = z1.clone();
         forge_group(&mut recreated, &b, "prod")?;
         let mut fresh_group = z1.clone();
         forge_group(&mut fresh_group, &b, "ops")?;
-        w.put("alice", &recreated.bytes())?;
+        w.put("alice", &z1.bytes())?;
         let before = snapshot(alice);
 
         p.reached();
+        let yes = driver::trust(alice);
+        refused(
+            p,
+            "murk trust --yes of bob's new id without prod",
+            &yes,
+            alice,
+            &before,
+        );
+        p.target(
+            yes.says("prod"),
+            format!("the refusal names prod: {}", yes.summary()),
+        );
+        trust_tty(&w, &[], &["y", "n"]).need("alice accepts bob's new id at her terminal")?;
+        driver::load(alice).need("alice loads the new id she accepted")?;
+        w.put("alice", &recreated.bytes())?;
+        let before = snapshot(alice);
         let load = driver::load(alice);
         refused(
             p,
@@ -2632,10 +2649,44 @@ fn row_pq_t_trust_new_keys_new_id_recreate() {
         p.target(
             ops.ok,
             format!(
-                "a group the old id never knew, made by bob with himself in it, loads: {}",
+                "a group neither id knew, made by bob with himself in it, loads: {}",
                 ops.summary()
             ),
         );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9, N1: "When such a vault is accepted, its records take
+/// the old id's groups that it does not hold … as its own
+/// `deleted_groups`". As in `PQ-T-trust-new-keys:new-id-recreate`, alice
+/// accepts at her terminal bob's new vault id without `prod`; then, with no
+/// review in between, her load of bob's next revision of the new id, which
+/// makes `prod` again with himself in it, is refused on the records the
+/// acceptance wrote. The decisive step is that load.
+///
+/// Mutant: the accepted new id takes no group from the old id's records.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_new_id_seeded() {
+    check("PQ-T-trust-new-keys:new-id-seeded", |p| {
+        let w = prod_world()?;
+        let alice = w.m("alice");
+        let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
+        let z1 = Build::new(&[a, b.clone(), c, d])
+            .shared("PLAIN", "plain")
+            .file(&b);
+        let mut recreated = z1.clone();
+        forge_group(&mut recreated, &b, "prod")?;
+        w.put("alice", &z1.bytes())?;
+        trust_tty(&w, &[], &["y", "n"]).need("alice accepts bob's new id at her terminal")?;
+        driver::load(alice).need("alice loads the new id she accepted")?;
+        w.put("alice", &recreated.bytes())?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let load = driver::load(alice);
+        refused(p, "alice's load of prod made again by bob", &load, alice, &before);
         Ok(())
     });
 }

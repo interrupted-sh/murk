@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -662,7 +662,7 @@
+         .filter_map(Result::err)
+         .collect()
+     };
+-    let old_refusals = match &replaces {
++    let old_refusals = match &None::<(String, Option<pqtrust::PqTrust>)> {
+         Some((_, Some(old))) => as_old(old),
+         _ => Vec::new(),
+     };

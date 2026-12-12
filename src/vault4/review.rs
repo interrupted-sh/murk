@@ -189,6 +189,9 @@ pub struct Review {
     /// machine has no records of the reviewed vault's id: its records judge
     /// the new keys.
     pub replaces: Option<String>,
+    /// What the records of that id refuse in the vault, judged as a vault
+    /// of that id (rule 9, N1): each needs a person.
+    pub old_refusals: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -242,23 +245,20 @@ fn records_member(
     }
 }
 
-/// Record in `r`, as deleted, every group the records `old` of another
-/// vault id know (recorded, at any branch's mark, or deleted) that `groups`
-/// does not hold, with every member those records list for it (rule 9, A
-/// new key in `murk trust`: a new vault id at a known path).
+/// Record in `r`, as deleted, the groups the records `old` of another
+/// vault id hold that `groups` does not, and every group `old` holds as
+/// deleted, each with its members there less the keys `old` records as
+/// removed from the vault or from the group (rule 9, A vault id with
+/// another id's records: N1).
 fn inherit_groups(r: &mut pqtrust::PqTrust, old: &pqtrust::PqTrust, groups: &registry::GroupMap) {
-    let known = old
-        .groups
-        .iter()
-        .chain(old.groups_at_mark.values().flatten())
-        .chain(&old.deleted_groups);
-    for (g, members) in known {
-        if !groups.contains_key(g) {
-            r.deleted_groups
-                .entry(g.clone())
-                .or_default()
-                .extend(members.iter().cloned());
-        }
+    let lacked = old.groups.iter().filter(|(g, _)| !groups.contains_key(*g));
+    for (g, members) in lacked.chain(&old.deleted_groups) {
+        r.deleted_groups.entry(g.clone()).or_default().extend(
+            members
+                .iter()
+                .filter(|k| !old.is_removed(k) && !old.is_group_removed(g, k))
+                .cloned(),
+        );
     }
 }
 
@@ -640,6 +640,32 @@ pub fn trust(
         &super::KnownKeys::of(lifted.as_ref(), &[], branch.as_deref()),
         judge,
     );
+    // A vault id with no records here, at a path whose pin names another
+    // post-quantum id with readable records, is judged by those records as
+    // a vault of that id would be (rule 9, N1): the removals and pinned
+    // pairs, and every group change, a group it lacks included. Each
+    // refusal needs a person.
+    let as_old = |old: &pqtrust::PqTrust| -> Vec<String> {
+        [
+            record_checks(old),
+            check_groups(
+                old,
+                &meta.groups,
+                &v.body.envelopes,
+                &commits,
+                &[],
+                &h,
+                path,
+            ),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect()
+    };
+    let old_refusals = match &replaces {
+        Some((_, Some(old))) => as_old(old),
+        _ => Vec::new(),
+    };
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written.
     if let Some(cause) = unattended {
@@ -647,6 +673,7 @@ pub fn trust(
             .iter()
             .filter(|k| k.needs_person())
             .map(NewKey::refusal)
+            .chain(old_refusals.iter().cloned())
             .collect();
         if !refused.is_empty() {
             let id_change = replaces.as_ref().map_or_else(String::new, |(old, _)| {
@@ -719,6 +746,7 @@ pub fn trust(
             .collect(),
         new_keys,
         replaces: replaces.map(|(old, _)| old),
+        old_refusals,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
@@ -783,7 +811,12 @@ pub fn trust(
                         Some((_, None)) => Judge::Unreadable,
                         None => Judge::Fresh,
                     };
+                    let again = match &other {
+                        Some((_, Some(old))) => as_old(old),
+                        _ => Vec::new(),
+                    };
                     other.as_ref().map(|(o, _)| o) != review.replaces.as_ref()
+                        || again != review.old_refusals
                         || judge_new_keys(
                             &reviewed,
                             &super::KnownKeys::of(None, &[], branch.as_deref()),

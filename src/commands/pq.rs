@@ -1005,14 +1005,13 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 .iter()
                 .filter(|k| k.needs_person())
                 .map(|k| k.refusal())
+                .chain(r.old_refusals.iter().cloned())
                 .collect();
             if !asked.is_empty() {
                 for l in &asked {
                     eprintln!("  {}", l.yellow());
                 }
-                return confirm(
-                    "Trust this vault, and the keys above made outside their audience?",
-                );
+                return confirm("Trust this vault despite what is shown above?");
             }
             if yes {
                 return true;
