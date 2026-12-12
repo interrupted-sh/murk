@@ -1638,7 +1638,7 @@ fn create_group(v: &mut Vault4, maker: &Member, members: &[&Member]) -> Result<(
 /// carol's machine with a second vault B made at `dir`, outside git, by
 /// `maker` (carol herself, or bob on his own machine), with the same members
 /// as A. Returns the maker's machine there.
-fn vault_b(w: &mut World, maker: &str, dir: &str, others: [&str; 2]) -> Result<Machine, String> {
+fn vault_b(w: &mut World, maker: &str, dir: &str, others: &[&str]) -> Result<Machine, String> {
     let path = w.root.path().join(dir);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     let at = w.adopt(
@@ -1649,7 +1649,7 @@ fn vault_b(w: &mut World, maker: &str, dir: &str, others: [&str; 2]) -> Result<M
         },
     );
     driver::init_pq(&at).need(&format!("{maker} makes vault B"))?;
-    for who in others {
+    for &who in others {
         let bundle = w.bundle_of(who)?;
         driver::authorize(&at, &bundle, who, &Confirm::Yes)
             .need(&format!("{maker} adds {who} to B"))?;
@@ -1733,7 +1733,7 @@ fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
 fn row_pq_e7_new_id() {
     check("PQ-E7-new-id", |p| {
         let mut w = pinned_a()?;
-        let other = vault_b(&mut w, "carol", "elsewhere", ["alice", "bob"])?;
+        let other = vault_b(&mut w, "carol", "elsewhere", &["alice", "bob"])?;
         let ck = w.key("carol");
         driver::add(&other, "P", "p-one", Some("me")).need("carol stores P in B")?;
         let p_one = blob_at(&Vault4::parse(&other.vault())?, &private(&ck, "P"))?;
@@ -1768,13 +1768,232 @@ fn row_pq_e7_new_id() {
 fn row_pq_e7_fresh_id() {
     check("PQ-E7-fresh-id", |p| {
         let mut w = pinned_a()?;
-        let other = vault_b(&mut w, "bob", "bobs", ["alice", "carol"])?;
+        let other = vault_b(&mut w, "bob", "bobs", &["alice", "carol"])?;
         let b = other.vault();
         p.require(
             Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
         gate_then_n1(p, &w, &b)
+    });
+}
+
+// ── R6: both standings at an id change ──
+
+/// Delete group `prod` from `v` as `maker`'s own code would: its envelope
+/// and its meta entry go.
+fn delete_group(v: &mut Vault4, maker: &Member) -> Result<(), String> {
+    let envelopes = v.json.get_mut("envelopes").ok_or("no envelopes")?;
+    if let Some(groups) = envelopes.get_mut("groups") {
+        groups.remove(G);
+        if groups.entries().is_empty() {
+            envelopes.remove("groups");
+        }
+    }
+    forge::edit_meta(v, maker, |meta| {
+        if let Some(groups) = meta.get_mut("groups").and_then(|g| g.as_object_mut()) {
+            groups.remove(G);
+        }
+    })
+}
+
+/// What each vault holds of `prod` in an R6 scene.
+struct Standing<'a> {
+    members: &'a [&'a str],
+    deleted: bool,
+}
+
+/// alice, bob, carol and dave. In vault A at carol's `.murk`, `prod` with
+/// `a.members` is made by its first member with murk, and deleted by it when
+/// `a.deleted`; then each of `a_revoke` is revoked from A by carol's own save;
+/// carol loads each step. Vault B, which carol makes at `elsewhere` with
+/// `b_others`, gets `prod` with `b.members` from bob's own code, deleted by it
+/// when `b.deleted`; carol loads each step there. B's file then goes to A's
+/// path and carol reviews it with `murk trust` at a terminal. Returns the
+/// world, B's file and the review.
+fn r6_scene(
+    p: &mut Probe,
+    a: Standing,
+    a_revoke: &[&str],
+    b_others: &[&str],
+    b: Standing,
+) -> Result<(World, Vec<u8>, Ran), String> {
+    let mut w = World::team(&["alice", "bob", "carol", "dave"])?;
+    let maker = a.members[0];
+    w.pull(maker)?;
+    driver::group_create(w.m(maker), G).need(&format!("{maker} creates prod in A"))?;
+    for &who in &a.members[1..] {
+        driver::group_add(w.m(maker), G, who, &Confirm::Yes)
+            .need(&format!("{maker} adds {who}"))?;
+    }
+    w.commit_push(maker, "prod in A")?;
+    w.pull("carol")?;
+    driver::load(w.m("carol")).need("carol loads A's prod")?;
+    if a.deleted {
+        driver::murk(w.m(maker), &["group", "rm", G])
+            .need(&format!("{maker} deletes prod in A"))?;
+        w.commit_push(maker, "no prod in A")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads A's deletion")?;
+    }
+    for &who in a_revoke {
+        driver::revoke(w.m("carol"), who, &driver::Revoke::default())
+            .need(&format!("carol revokes {who} from A"))?;
+        w.commit_push("carol", "revoke")?;
+    }
+    let other = vault_b(&mut w, "carol", "elsewhere", b_others)?;
+    let bob = w.key("bob");
+    let members: Vec<Member> = b.members.iter().map(|m| w.key(m)).collect();
+    let refs: Vec<&Member> = members.iter().collect();
+    let made = forge_bytes(&other.vault(), &bob, |v| create_group(v, &bob, &refs))?;
+    std::fs::write(other.dir.join(".murk"), &made).map_err(|e| e.to_string())?;
+    driver::load(&other).need("carol loads B's prod")?;
+    if b.deleted {
+        let gone = forge_bytes(&made, &bob, |v| delete_group(v, &bob))?;
+        std::fs::write(other.dir.join(".murk"), &gone).map_err(|e| e.to_string())?;
+        driver::load(&other).need("carol loads B's deletion")?;
+    }
+    let file = other.vault();
+    w.put("carol", &file)?;
+    let review = driver::trust_interactive(w.m("carol"), false);
+    p.note(format!("murk trust at a terminal: {}", review.summary()));
+    Ok((w, file, review))
+}
+
+/// A vault of B in which `signer`'s own code makes `prod` with `members` (a
+/// creation, or, over a live `prod`, a change of its members and key), put
+/// at A's path and loaded by carol: refused, or loaded when `allowed`.
+fn r6_attempt(
+    p: &mut Probe,
+    w: &World,
+    base: &[u8],
+    signer: &str,
+    members: &[&str],
+    allowed: bool,
+) -> Result<(), String> {
+    let who = w.key(signer);
+    let keys: Vec<Member> = members.iter().map(|m| w.key(m)).collect();
+    let refs: Vec<&Member> = keys.iter().collect();
+    let bytes = forge_bytes(base, &who, |v| create_group(v, &who, &refs))?;
+    w.put("carol", &bytes)?;
+    let what = format!("prod made by {signer} in B at A's path");
+    if allowed {
+        p.reached();
+        let ran = driver::load(w.m("carol"));
+        p.target(ran.ok, format!("{what} loads: {}", ran.summary()));
+    } else {
+        refused_here(
+            p,
+            w.m("carol"),
+            &what,
+            &[G],
+            "zzz-no-value",
+            &["export", "--json"],
+        );
+    }
+    Ok(())
+}
+
+/// SPEC.md rule 7, N1 on every id change (R6): "a change to G … is
+/// authorized only when it passes both: the old id's standing for G and the
+/// new id's standing for G … When both records are non-orphaned and share
+/// no eligible member, no signer may change G". The case: A deleted `prod`
+/// with {alice}; B, which carol's machine knows, deleted it with {bob}.
+/// After the review, bob's and alice's recreations are both refused. Target
+/// unmet today: carol loads bob's.
+///
+/// Mutant: fall back to the new id's list when the two lists share no one.
+#[test]
+fn row_pq_r6_disjoint() {
+    check("PQ-R6-disjoint", |p| {
+        let a = Standing {
+            members: &["alice"],
+            deleted: true,
+        };
+        let b = Standing {
+            members: &["bob"],
+            deleted: true,
+        };
+        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        r6_attempt(p, &w, &file, "bob", &["bob"], false)?;
+        r6_attempt(p, &w, &file, "alice", &["alice"], false)
+    });
+}
+
+/// R6 with a signer in both lists: A deleted `prod` with {alice, dave}, B
+/// with {bob, dave}. bob's and alice's recreations are refused; dave's, the
+/// positive control, loads. Target unmet today: carol loads bob's.
+///
+/// Mutant: judge only the record G2 selects.
+#[test]
+fn row_pq_r6_both() {
+    check("PQ-R6-both", |p| {
+        let a = Standing {
+            members: &["alice", "dave"],
+            deleted: true,
+        };
+        let b = Standing {
+            members: &["bob", "dave"],
+            deleted: true,
+        };
+        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob", "dave"], b)?;
+        r6_attempt(p, &w, &file, "bob", &["bob"], false)?;
+        r6_attempt(p, &w, &file, "alice", &["alice"], false)?;
+        r6_attempt(p, &w, &file, "dave", &["dave"], true)
+    });
+}
+
+/// R6 with live records: A holds `prod` live with {alice}, B with {bob}.
+/// After the review, bob's change of `prod`'s members and key is refused.
+/// Target unmet today: carol loads it.
+///
+/// Mutant: let the live new-id record shadow the old standing through G2.
+#[test]
+fn row_pq_r6_live() {
+    check("PQ-R6-live", |p| {
+        let a = Standing {
+            members: &["alice"],
+            deleted: false,
+        };
+        let b = Standing {
+            members: &["bob"],
+            deleted: false,
+        };
+        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        r6_attempt(p, &w, &file, "bob", &["bob", "carol"], false)
+    });
+}
+
+/// R6 with an orphaned old record: A deleted `prod` with {alice, dave}, and
+/// carol then revoked both, so A's record has no eligible member left; B,
+/// whose recipients are carol and bob, deleted `prod` with {bob}. After the
+/// review, the new standing alone decides: bob's recreation loads and
+/// carol's is refused. Target unmet today: carol loads her own.
+///
+/// Mutant: let an orphaned record still constrain.
+#[test]
+fn row_pq_r6_orphaned() {
+    check("PQ-R6-orphaned", |p| {
+        let a = Standing {
+            members: &["alice", "dave"],
+            deleted: true,
+        };
+        let b = Standing {
+            members: &["bob"],
+            deleted: true,
+        };
+        let (w, file, review) = r6_scene(p, a, &["alice", "dave"], &["bob"], b)?;
+        r6_attempt(p, &w, &file, "carol", &["carol"], false)?;
+        r6_attempt(p, &w, &file, "bob", &["bob"], true)?;
+        // The review shows each group both ids hold, with both standings.
+        p.target(
+            review.ok && review.says(G),
+            format!(
+                "the review shows prod and its two standings: {}",
+                review.summary()
+            ),
+        );
+        Ok(())
     });
 }
 
