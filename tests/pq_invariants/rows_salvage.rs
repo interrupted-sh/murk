@@ -2106,10 +2106,13 @@ fn row_pq_t_verified_salvage_bundle() {
 
 /// The signed view of `v` with every ciphertext (the meta, the wraps, the
 /// sealed values and the grant records) replaced by its length: ciphertexts
-/// carry fresh nonces, so two saves of one value differ in bytes. What is
-/// left is the signed view modulo nonces, which is stricter than SPEC.md line
-/// 1475's "semantic state (recipients, bindings, schema, envelopes' members,
-/// plaintext values, meta)": the ciphertext lengths stay in it.
+/// carry fresh nonces, so two saves of one value differ in bytes. The counter
+/// and the schema's `created` and `updated` stamps are left out too: they say
+/// when and in which order a run happened (the second run's merge is numbered
+/// above the first's, because the machine's mark moved), not what it
+/// published. What is left is SPEC.md line 1475's "semantic state
+/// (recipients, bindings, schema, envelopes' members, plaintext values,
+/// meta)", with the ciphertext lengths in it.
 fn shape(v: &Vault4) -> serde_json::Value {
     fn blind(value: &mut serde_json::Value) {
         if let Some(text) = value.as_str() {
@@ -2120,6 +2123,16 @@ fn shape(v: &Vault4) -> serde_json::Value {
         serde_json::from_slice(&v.json.compact()).unwrap_or(serde_json::Value::Null);
     if let Some(top) = doc.as_object_mut() {
         top.remove("sig");
+        // The counter and the schema's wall-clock stamps say when and in
+        // which order a save ran, not what it published (a machine's mark
+        // makes the second run's merge number higher).
+        top.remove("generation");
+        if let Some(schema) = top.get_mut("schema").and_then(|s| s.as_object_mut()) {
+            for entry in schema.values_mut().filter_map(|e| e.as_object_mut()) {
+                entry.remove("created");
+                entry.remove("updated");
+            }
+        }
         if let Some(meta) = top.get_mut("meta") {
             blind(meta);
         }
