@@ -340,6 +340,22 @@ fn marker_pin(id: &str, fp: &str) -> Vec<u8> {
     serde_json::to_vec_pretty(&pin).unwrap_or_default()
 }
 
+/// Whether the pin file at `pin` is the 4.0 marker for vault id `id`. It reads
+/// the one pin it is given, where [`driver::pin_marker`] reads the only pin
+/// of the pin directory and finds none once a row has planted a second one.
+fn marker_at(pin: &Path, id: &str) -> bool {
+    let Some(v) = read(pin)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return false;
+    };
+    v["vault_id"].as_str() == Some(id)
+        && v["ever_trusted"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:"))))
+}
+
 /// Delete every file of `m`'s pin directory: a machine that never loaded.
 fn wipe(m: &Machine) -> Result<(), String> {
     match fs::remove_dir_all(driver::pin_dir(m)) {
@@ -3962,9 +3978,7 @@ fn row_pq_t_trust_file_retirement_ignored() {
         let save = driver::add(alice, "AFTER", "x", None);
         p.note(format!("the next write: {}", save.summary()));
         p.target(
-            save.ok
-                && driver::pin_marker(alice)
-                    .is_some_and(|(vault, ever)| vault == id && !ever.is_empty()),
+            save.ok && marker_at(&paths.pin, &id),
             "the next write goes through and restores the marker",
         );
         Ok(())
