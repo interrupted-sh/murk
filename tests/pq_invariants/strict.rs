@@ -438,7 +438,7 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 27] = [
+    const FIELDS: [&str; 28] = [
         "v",
         "vault_id",
         "kind",
@@ -463,6 +463,7 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "epochs_at_mark",
         "epochs",
         "deleted_groups",
+        "inherited_groups",
         "revoked_grants_seen",
         "readmitted_grants",
         "grants_live_on",
@@ -512,6 +513,31 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
     for k in ["groups", "deleted_groups", "members_at_mark"] {
         map_of(at(k), &format!("pq.json.{k}"), |_, x, p| fp_list(x, p))?;
     }
+    // Each group's inherited standings: 1 to 16 objects of a `from` vault id
+    // and its members, sorted by canonical JSON with no two equal (rule 7,
+    // N1 on every id change; Encodings, `inherited_groups`).
+    map_of(
+        at("inherited_groups"),
+        "pq.json.inherited_groups",
+        |_, x, p| {
+            let standings = list(x, p)?;
+            if standings.is_empty() || standings.len() > 16 {
+                return Err(format!("{p}: {} standings, not 1 to 16", standings.len()));
+            }
+            for (i, s) in standings.iter().enumerate() {
+                let q = format!("{p}[{i}]");
+                fixed(s, &q, &["from", "members"], &[])?;
+                let field = |k: &str| s.get(k).expect("a field checked above");
+                hex(
+                    string(field("from"), &format!("{q}.from"))?,
+                    32,
+                    &format!("{q}.from"),
+                )?;
+                fp_list(field("members"), &format!("{q}.members"))?;
+            }
+            sorted_unique(standings, None, p)
+        },
+    )?;
     map_of(at("groups_at_mark"), "pq.json.groups_at_mark", |_, x, p| {
         map_of(x, p, |_, y, q| fp_list(y, q))
     })?;

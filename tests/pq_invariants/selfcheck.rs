@@ -274,7 +274,7 @@ fn pq_file() -> String {
 "generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
 "members_at_mark":{{"main":["{r}"]}},"groups_at_mark":{{"main":{{"prod":["{r}"]}}}},"epochs_at_mark":{{"main":{{"shared":{{"epoch":"{hex32}","key_sha256":"{h}"}}}}}},
 "epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true}}],
-"deleted_groups":{{"ops":["{r}"]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
+"deleted_groups":{{"ops":["{r}"]}},"inherited_groups":{{"prod":[{{"from":"{hex32}","members":["{r}"]}}]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
 "readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
         h = "ab".repeat(32)
     )
@@ -301,6 +301,11 @@ fn pq_file_reads_strictly() {
         alice().recipient_fp(),
         alice().signer_fp()
     );
+    let standing = format!(
+        r#"{{"from":"0123456789abcdef0123456789abcdef","members":["{}"]}}"#,
+        alice().recipient_fp()
+    );
+    assert!(good.contains(&standing));
     let bad = [
         good.replace("\"kind\"", "\"x\":1,\"kind\""),
         good.replace("\"grants_live_on\"", "\"grants_live_onx\""),
@@ -313,6 +318,13 @@ fn pq_file_reads_strictly() {
         good.replace("\"at\":12", "\"at\":12,\"branch\":\"main\""),
         good.replace(",\"verified\":true", ""),
         good.replace("\"audience\":\"shared\"", "\"audience\":\"prod\""),
+        good.replace(&standing, &format!("{standing},{standing}")),
+        good.replace(&standing, &vec![standing.clone(); 17].join(",")),
+        good.replace(&standing, &standing.replace("\"from\"", "\"x\":1,\"from\"")),
+        good.replace(
+            &standing,
+            &standing.replace("0123456789abcdef0123456789abcdef", "0123"),
+        ),
     ];
     for (i, text) in bad.iter().enumerate() {
         assert!(PqRecords::parse(text.as_bytes()).is_err(), "case {i}");
