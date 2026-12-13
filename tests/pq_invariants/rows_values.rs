@@ -2023,6 +2023,70 @@ fn row_pq_r6_orphaned() {
     });
 }
 
+/// carol's vault at `dir`, outside git, with `others` as recipients and
+/// `prod` = `members`, made by bob's own code; carol loads it there.
+/// Returns its file.
+fn vault_with_prod(
+    w: &mut World,
+    dir: &str,
+    others: &[&str],
+    members: &[&str],
+) -> Result<Vec<u8>, String> {
+    let at = vault_b(w, "carol", dir, others)?;
+    let bob = w.key("bob");
+    let keys: Vec<Member> = members.iter().map(|m| w.key(m)).collect();
+    let refs: Vec<&Member> = keys.iter().collect();
+    let made = forge_bytes(&at.vault(), &bob, |v| create_group(v, &bob, &refs))?;
+    std::fs::write(at.dir.join(".murk"), &made).map_err(|e| e.to_string())?;
+    driver::load(&at).need(&format!("carol loads prod at {dir}"))?;
+    Ok(made)
+}
+
+/// SPEC.md rule 7, N1 on every id change (R7): "every standing of the old
+/// id's `inherited_groups[G]` carried into the new id's
+/// `inherited_groups[G]` … at this and every later id change". The case:
+/// at carol's `.murk`, vault A holds `prod` with {alice}; carol's machine
+/// changes the path's id to B (`prod` = {alice, bob}) and then to C (`prod`
+/// = {bob}), each after a review at a terminal. bob's change of C's `prod` is
+/// refused by A's standing. Positive control: once carol revokes alice from
+/// C, A's standing is orphaned, and bob's change loads. Target unmet today:
+/// the reviews are not accepted and carol loads bob's change.
+///
+/// Mutant: carry only the old id's groups and deleted groups, or store one
+/// intersection in place of separate standings.
+#[test]
+fn row_pq_r7_chain() {
+    check("PQ-R7-chain", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod in A")?;
+        w.commit_push("alice", "prod in A")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads A's prod")?;
+        let b = vault_with_prod(&mut w, "vault-b", &["alice", "bob"], &["alice", "bob"])?;
+        let c = vault_with_prod(&mut w, "vault-c", &["alice", "bob"], &["bob"])?;
+        w.put("carol", &b)?;
+        let to_b = driver::trust_interactive(w.m("carol"), false);
+        p.note(format!("review A to B: {}", to_b.summary()));
+        w.put("carol", &c)?;
+        let to_c = driver::trust_interactive(w.m("carol"), false);
+        p.note(format!("review B to C: {}", to_c.summary()));
+        p.reached();
+        p.target(
+            to_b.ok && to_c.ok && to_c.says(G),
+            "both reviews are accepted, and the second shows prod with A's standing",
+        );
+        r6_attempt(p, &w, &c, "bob", &["bob", "carol"], false)?;
+        w.put("carol", &c)?;
+        let revoke = driver::revoke(w.m("carol"), "alice", &driver::Revoke::default());
+        p.target(
+            revoke.ok,
+            format!("carol revokes alice from C: {}", revoke.summary()),
+        );
+        let after = w.m("carol").vault();
+        r6_attempt(p, &w, &after, "bob", &["bob", "carol"], true)
+    });
+}
+
 // ── The trust file's size ──
 
 /// SPEC.md rule 14, The trust file's size, with the `MURK_TEST_TRUST_FILE_LIMIT`
