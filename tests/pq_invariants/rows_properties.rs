@@ -2388,7 +2388,11 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
 /// bob could read); (c) alice and bob each add a different member to `prod`
-/// (a fresh key and epoch that is neither side's).
+/// (a fresh key and epoch that is neither side's). Alice's machine records
+/// her removal of bob from `prod` in (b''), and a branch whose `prod` still
+/// gives him its key neither loads nor saves there afterwards (SPEC.md,
+/// Leaving a group), so (c) runs before (b'') and (b''') has a world of its
+/// own.
 ///
 /// Three more cases from a second base (four members and `prod` held by
 /// alice, bob and carol, a shared and a prod value), where alice revokes carol
@@ -2417,18 +2421,7 @@ fn row_pq_p7_merge() {
         let w = World::team(&["alice", "bob", "carol", "dave"])?;
         let (carol, dave) = (w.key("carol"), w.key("dave"));
         let prod = Aud::Group("prod".into());
-        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-        driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes)
-            .need("alice adds bob to prod")?;
-        driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
-        driver::add(w.m("alice"), "STRIPE", "sk-1", Some("prod"))
-            .need("alice stores a prod value")?;
-        driver::add(w.m("alice"), "MINE", "a-1", Some("me"))
-            .need("alice stores a private value")?;
-        w.commit_push("alice", "the base")?;
-        w.pull("bob")?;
-        let base = w.head("alice")?;
-        p.require(driver::load(w.m("bob")).ok, "bob loads the base")?;
+        let base = prod_base(&w)?;
 
         p.reached();
         // (a) both sides add values, no membership change
@@ -2502,48 +2495,6 @@ fn row_pq_p7_merge() {
             );
         }
 
-        // (b'') the rotation removes a member, the other side adds a value under the old epoch
-        fork(&w, &base, "d")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
-        driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
-        // SPEC.md case (b): a value changed only on the old-epoch side is
-        // re-sealed under the new epoch when the merging key opens both
-        // epochs, with `revoked_at` when the rotation removed a member; a
-        // merging key that cannot (bob, out of `prod` on alice's side) gets a
-        // conflict.
-        for o in merges(p, &w, "d", &["STRIPE"], Some("alice"))?
-            .iter()
-            .filter(|o| !o.keyless)
-        {
-            if o.ours == "alice" {
-                p.target(
-                    o.trial.merged.clean()
-                        && o.result.as_ref().is_some_and(|v| v.revoked_at("Q3").is_some()),
-                    "case d, alice merges: a value under the old epoch of a rotation that removed a member is re-sealed under the new epoch with revoked_at",
-                );
-            } else {
-                p.target(
-                    !o.trial.merged.clean(),
-                    format!("case d, {} merges: a merging key that cannot open the rotated epoch gets a conflict", o.ours),
-                );
-            }
-        }
-
-        // (b''') the same removal, the other side adds only a private value
-        fork(&w, &base, "e")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "BP2", "b-2", Some("me")).need("bob adds a private value")?;
-        driver::add(w.m("bob"), "DB", "db-4", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
-        for o in merges(p, &w, "e", &["STRIPE"], Some("alice"))?
-            .iter()
-            .filter(|o| !o.keyless && o.ours == "alice")
-        {
-            p.target(o.trial.merged.clean(), "case e, alice merges: nothing under the old epoch is left to drop, so the merge is clean");
-        }
-
         // (c) both sides rotate the same audience
         fork(&w, &base, "f")?;
         driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
@@ -2573,9 +2524,79 @@ fn row_pq_p7_merge() {
                 );
             }
         }
+
+        // (b'') the rotation removes a member, the other side adds a value under the old epoch
+        fork(&w, &base, "d")?;
+        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
+        driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
+        publish_forks(&w)?;
+        // SPEC.md case (b): a value changed only on the old-epoch side is
+        // re-sealed under the new epoch when the merging key opens both
+        // epochs, with `revoked_at` when the rotation removed a member; a
+        // merging key that cannot (bob, out of `prod` on alice's side) gets a
+        // conflict.
+        for o in merges(p, &w, "d", &["STRIPE"], Some("alice"))?
+            .iter()
+            .filter(|o| !o.keyless)
+        {
+            if o.ours == "alice" {
+                p.target(
+                    o.trial.merged.clean()
+                        && o.result.as_ref().is_some_and(|v| v.revoked_at("Q3").is_some()),
+                    "case d, alice merges: a value under the old epoch of a rotation that removed a member is re-sealed under the new epoch with revoked_at",
+                );
+            } else {
+                p.target(
+                    !o.trial.merged.clean(),
+                    format!("case d, {} merges: a merging key that cannot open the rotated epoch gets a conflict", o.ours),
+                );
+            }
+        }
+
+        // (b''') in a world of its own, then the revoke against stale forks
+        removal_with_private_value(p)?;
         revoke_against_stale_forks(p)?;
         Ok(())
     });
+}
+
+/// The base of the first merge cases: four members, `prod` held by alice and
+/// bob, a shared, a prod and a private value, which bob has loaded. Returns
+/// the commit of alice's machine.
+fn prod_base(w: &World) -> Result<String, String> {
+    driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+    driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+    driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
+    driver::add(w.m("alice"), "STRIPE", "sk-1", Some("prod")).need("alice stores a prod value")?;
+    driver::add(w.m("alice"), "MINE", "a-1", Some("me")).need("alice stores a private value")?;
+    w.commit_push("alice", "the base")?;
+    w.pull("bob")?;
+    let base = w.head("alice")?;
+    driver::load(w.m("bob")).need("bob loads the base")?;
+    Ok(base)
+}
+
+/// Case (e) of the merge row, in a world of its own: the removal of bob from
+/// `prod` that alice makes here is the one case (d) makes, and a machine that
+/// recorded a removal from a group neither loads nor saves a branch whose
+/// group still gives the member its key (SPEC.md, Leaving a group, and rule
+/// 10, Removal from a group).
+fn removal_with_private_value(p: &mut Probe) -> Result<(), String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    let base = prod_base(&w)?;
+    fork(&w, &base, "e")?;
+    driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+    driver::add(w.m("bob"), "BP2", "b-2", Some("me")).need("bob adds a private value")?;
+    driver::add(w.m("bob"), "DB", "db-4", None).need("bob edits the shared value")?;
+    publish_forks(&w)?;
+    for o in merges(p, &w, "e", &["STRIPE"], Some("alice"))?
+        .iter()
+        .filter(|o| !o.keyless && o.ours == "alice")
+    {
+        p.target(o.trial.merged.clean(), "case e, alice merges: nothing under the old epoch is left to drop, so the merge is clean");
+    }
+    Ok(())
 }
 
 /// Cases (g), (h) and (i) of the merge row: a revoke on one side and branches
