@@ -2126,8 +2126,13 @@ fn row_pq_p6_liveness() {
             };
 
         p.reached();
-        // alice authorizes dave and revokes him while carol is dormant, then saves
+        // alice authorizes dave and revokes him while carol is dormant, then saves.
+        // bob loads the vault that lists dave, so the load of the revoke below
+        // makes him a machine that recorded the removal: the one that needs
+        // `murk trust --re-add` once dave is authorized again.
         w.join("alice", "dave", &Confirm::Yes)?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the vault that lists dave")?;
         driver::revoke(w.m("alice"), "dave", &Revoke::default()).need("alice revokes dave")?;
         driver::add(w.m("alice"), "V1", "v-1", None).need("alice stores a value")?;
         w.commit_push("alice", "dave authorized and revoked, then a value")?;
