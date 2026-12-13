@@ -954,7 +954,11 @@ fn row_pq_t_group_deleted_recreate() {
     check("PQ-T-group-deleted:recreate", |p| {
         let w = prod_world()?;
         driver::group_create(w.m("alice"), "dev").need("alice creates dev")?;
-        driver::group_add(w.m("alice"), "dev", "carol", &Confirm::Interactive)
+        // `--yes`, as in `prod_world`: the row is about who creates a group
+        // again, and bob's save has left the vault with no copy of carol's
+        // verifying key, which the interactive check would need (SPEC.md,
+        // Key bytes for a confirmation).
+        driver::group_add(w.m("alice"), "dev", "carol", &Confirm::Yes)
             .need("alice adds carol to dev")?;
         w.commit_push("alice", "dev with carol")?;
         for who in ["bob", "carol", "dave"] {
@@ -1429,7 +1433,15 @@ fn row_pq_t_confirmation_authorize_yes() {
         w.commit_push("dave", "dave removes alice")?;
         for who in ["bob", "erin", "dave"] {
             w.pull(who)?;
-            driver::load(w.m(who)).need(&format!("{who} loads the removal of alice"))?;
+            let m = w.m(who);
+            if who == "erin" {
+                // erin joined on bob's vault and holds no pair for dave, who
+                // signed this one: a trusted signer with no pinned key is
+                // refused until `murk trust` (SPEC.md, Trust, rule 4).
+                driver::trust(m).need("erin accepts the removal of alice with murk trust")?;
+            } else {
+                driver::load(m).need(&format!("{who} loads the removal of alice"))?;
+            }
         }
         p.target(
             !is_independent(bob, &carol),
