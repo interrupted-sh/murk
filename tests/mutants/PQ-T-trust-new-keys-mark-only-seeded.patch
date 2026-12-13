@@ -1,13 +1,13 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -312,7 +312,10 @@
+@@ -313,7 +313,10 @@
              })
          };
          let mut out = Self::default();
 -        for (g, standing) in records.decided() {
 +        for (g, standing) in records
 +            .decided()
-+            .filter(|(g, _)| records.recorded(g).is_some())
++            .filter(|(g, _)| records.others(g).is_empty())
 +        {
              if holds(g) {
                  out.inherited

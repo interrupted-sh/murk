@@ -1266,23 +1266,18 @@ impl GroupRecords {
             .map(|(g, _)| g)
     }
 
-    /// The record that decides group `g` on this branch (G2): the branch's
-    /// mark, the recorded groups or the deleted groups, the first that
-    /// holds it, after the cuts of G5 and G5b. `None` when only other
-    /// branches' marks hold it, or no record does.
-    pub(crate) fn recorded(&self, g: &str) -> Option<&BTreeSet<String>> {
-        self.held
-            .get(g)
-            .filter(|(how, _)| *how != Held::Marks)
-            .map(|(_, m)| m)
-    }
-
     /// Each group these records hold with the record that decides it: G2's
     /// record, else, for a group only other branches' marks hold, G4's (a
     /// key every such mark lists), after the cuts of G5 and G5b. What an id
     /// change keeps of each group (rule 7, N1 on every id change).
     pub(crate) fn decided(&self) -> impl Iterator<Item = (&String, &BTreeSet<String>)> {
         self.held.iter().map(|(g, (_, m))| (g, m))
+    }
+
+    /// The record that decides group `g` (G2, else G4), after the cuts of
+    /// G5 and G5b: [`GroupRecords::decided`] for one group.
+    pub(crate) fn decides(&self, g: &str) -> Option<&BTreeSet<String>> {
+        self.held.get(g).map(|(_, m)| m)
     }
 
     /// Group `g` at each mark other than the judged branch's, by branch,
