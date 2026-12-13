@@ -1716,11 +1716,17 @@ fn row_pq_p4_pairs() {
         driver::revoke(w.m("bob"), "carol", &Revoke::default()).need("bob revokes carol")?;
         w.commit_push("bob", "revoke carol")?;
         everyone(p, &mut rec, "main", "after bob revokes carol")?;
-        p.target(
-            rec.of("bob")
-                .is_some_and(|r| r.removed.contains(&carol_fp) || r.pair_of(&carol_fp).is_some()),
-            "bob's records still hold carol's pair or her removal after the revoke",
-        );
+        // SPEC.md, Property 4: "the pair of a removed member stays recorded".
+        for m in ["alice", "bob"] {
+            p.target(
+                rec.of(m).is_some_and(|r| {
+                    r.removed.contains(&carol_fp) && r.pair_of(&carol_fp).is_some()
+                }),
+                format!(
+                    "{m}'s records hold carol's removal and still hold her pair after the revoke"
+                ),
+            );
+        }
         // 4. bob re-pairs a current member
         forge_branch(&w, "bob", "forge3", |v| {
             own_entry(v, &bob);
