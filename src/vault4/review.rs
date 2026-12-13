@@ -359,8 +359,9 @@ impl Seeding {
     }
 
     /// The standings each group would hold in `new` after this seeding: its
-    /// own and the added ones, an added one equal to one it holds counted
-    /// once. Each stays apart; none is merged.
+    /// own and the added ones, each exactly equal pair (same `from`, same
+    /// members) kept once, before the limit is counted. Different standings
+    /// stay apart; none is merged.
     fn merged(
         &self,
         new: Option<&pqtrust::PqTrust>,
@@ -368,11 +369,8 @@ impl Seeding {
         let mut all = new.map(|r| r.inherited_groups.clone()).unwrap_or_default();
         for (g, added) in &self.inherited {
             let list = all.entry(g.clone()).or_default();
-            for s in added {
-                if !list.contains(s) {
-                    list.push(s.clone());
-                }
-            }
+            list.extend(added.iter().cloned());
+            pqtrust::dedup_standings(list);
         }
         all
     }

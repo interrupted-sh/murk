@@ -223,6 +223,15 @@ pub struct Inherited {
     pub members: BTreeSet<String>,
 }
 
+/// Keep each standing of `standings` once: two with the same `from` and
+/// the same members are the same constraint, and the file holds no two
+/// equal entries (rule 7, N1 on every id change). Different standings stay
+/// apart.
+pub fn dedup_standings(standings: &mut Vec<Inherited>) {
+    let mut seen = BTreeSet::new();
+    standings.retain(|s| seen.insert(s.clone()));
+}
+
 /// How many inherited standings one group keeps (rule 7, N1 on every id
 /// change). An id change that would give a group more is refused.
 pub const MAX_INHERITED: usize = 16;
@@ -449,6 +458,7 @@ impl PqTrust {
                 for s in standings.iter_mut() {
                     s.members.remove(key);
                 }
+                dedup_standings(standings);
             }
         }
     }
@@ -2590,6 +2600,20 @@ mod tests {
             2,
             "a cut merges nothing"
         );
+        // Two standings from one id that a cut makes equal are kept once,
+        // so the file still reads back.
+        let mut same = PqTrust::fresh("00112233445566778899aabbccddeeff");
+        same.inherited_groups.insert(
+            "prod".into(),
+            vec![
+                standing("ffeeddccbbaa99887766554433221100", &[1, 2]),
+                standing("ffeeddccbbaa99887766554433221100", &[1, 3]),
+            ],
+        );
+        same.cut_removed(None, &fp(2));
+        same.cut_removed(None, &fp(3));
+        assert_eq!(same.inherited_groups["prod"].len(), 1);
+        assert!(parse(&same.to_bytes().unwrap()).is_ok());
         let many: Vec<Inherited> = (0..=MAX_INHERITED)
             .map(|i| standing(&format!("{i:032x}"), &[1]))
             .collect();
