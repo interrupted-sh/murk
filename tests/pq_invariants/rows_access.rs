@@ -363,7 +363,10 @@ fn fork(
 
 /// The targets of a keyed merge that SPEC.md line 1240 makes a
 /// conflict: git reports a conflict, nothing is signed afresh, the file keeps
-/// ours' envelope for `aud` (no fresh key), and it does not load.
+/// ours' envelope for `aud` (no fresh key), and it does not load unless
+/// nothing of theirs got through (SPEC.md, Conflicted files: "When nothing
+/// of theirs got through, its signed view is ours', and the driver writes
+/// ours' bytes unchanged, so it loads as ours").
 fn conflict_targets(
     p: &mut Probe,
     label: &str,
@@ -391,8 +394,10 @@ fn conflict_targets(
         ),
     );
     p.target(
-        !loaded.ok,
-        format!("{label}: the conflicted file does not load"),
+        merged.file == am.ours_file.bytes() || !loaded.ok,
+        format!(
+            "{label}: the conflicted file does not load, unless it is ours' bytes unchanged"
+        ),
     );
 }
 
@@ -2094,7 +2099,10 @@ fn row_pq_t_epochs_merge() {
 /// does not touch `DBPASS`, the merge is clean (the value changed on one side
 /// is re-sealed). The decisive step is the keyed merge in each orientation:
 /// a conflict that names `DBPASS`, with no fresh signature, ours' envelope
-/// kept, and a file that does not load.
+/// kept, and a file that does not load unless it is ours' bytes unchanged
+/// (nothing of theirs fits ours' envelopes: SPEC.md, Conflicted files, "When
+/// nothing of theirs got through, its signed view is ours', and the driver
+/// writes ours' bytes unchanged, so it loads as ours").
 ///
 /// Mutant: re-seal the old-epoch side's value under the new epoch without
 /// comparing it with the ancestor and the other side (skip the three-way
@@ -2143,7 +2151,8 @@ fn row_pq_t_add_only_k_conflict() {
 /// ancestor's. Control: alice, who opens all three, merges the same
 /// branches cleanly with a fresh epoch. The decisive step is carol's keyed
 /// merge: a conflict, ours' envelope kept (no fresh key), nothing signed,
-/// and a file that does not load.
+/// and a file that does not load unless it is ours' bytes unchanged (SPEC.md,
+/// Conflicted files).
 ///
 /// Mutant: make the fresh key whenever the merging key is in the merged
 /// audience, without requiring that it open the ancestor's epoch.
