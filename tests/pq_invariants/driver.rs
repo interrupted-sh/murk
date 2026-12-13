@@ -1122,7 +1122,7 @@ fn names(value: &serde_json::Value, fp: &str) -> bool {
 }
 
 /// `m`'s trust file as JSON, when it parses.
-fn pq_json(m: &Machine) -> Option<serde_json::Value> {
+pub fn pq_json(m: &Machine) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(pq_file(m)?).ok()?).ok()
 }
 
