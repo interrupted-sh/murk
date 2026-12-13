@@ -1574,6 +1574,15 @@ fn row_pq_p3_addition() {
 
 // ── Property 4: Pairs ──
 
+/// The signer's own `bindings` entry: every signed save holds one for its
+/// signer (SPEC.md, Signed saves carry the signer's entry), and a vault
+/// without one is refused as malformed before any pair is judged. A forgery
+/// that bob writes from a working vault in which he never saved carries it
+/// too, so that what is refused is the pair it plants.
+fn own_entry(v: &mut Vault4, signer: &Member) {
+    v.set_binding(&signer.recipient_fp(), &signer.verifying_key());
+}
+
 /// SPEC.md line 1530, property 4 (**Pairs**): "A pinned pair is never
 /// replaced while it counts, and the pair of a removed member stays recorded.
 /// A dropped entry of a current member is recorded again only through `murk
@@ -1591,9 +1600,12 @@ fn row_pq_p3_addition() {
 /// signing key of his own, one that pairs dave with carol's verifying key (a
 /// signer fingerprint for two recipients), and, after bob revokes carol and alice
 /// authorizes her again with the same bundle (`murk trust --re-add` on bob's
-/// and dave's machines), one that pairs dave with another key of his own and
-/// one that pairs carol with his key once more. After every step each
-/// machine's records are compared with its records one step earlier.
+/// machine, which recorded the removal; dave's refused bob's revoke and has
+/// nothing to re-add), one that pairs dave with another key of his own and
+/// one that pairs carol with his key once more. Each forged vault carries
+/// bob's own entry, as every signed save does, so that it is the planted pair
+/// that is judged. After every step each machine's records are compared with
+/// its records one step earlier.
 ///
 /// Witness: [`oracles::p4_pairs`] on the snapshots of [`driver::pq_records`]
 /// of every machine, the check that the vault which dropped an entry does not
@@ -1679,6 +1691,7 @@ fn row_pq_p4_pairs() {
         );
         // 1. bob pairs carol with a key of his own
         forge_branch(&w, "bob", "forge1", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &carol.recipient_fp(), &carol_rogue, &bob);
         })?;
         everyone(
@@ -1689,6 +1702,7 @@ fn row_pq_p4_pairs() {
         )?;
         // 2. one signer fingerprint for two recipients
         forge_branch(&w, "bob", "forge2", |v| {
+            own_entry(v, &bob);
             v.set_binding(&dave.recipient_fp(), &carol.verifying_key());
             v.sign(&bob);
         })?;
@@ -1709,6 +1723,7 @@ fn row_pq_p4_pairs() {
         );
         // 4. bob re-pairs a current member
         forge_branch(&w, "bob", "forge3", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &dave.recipient_fp(), &dave_rogue, &bob);
         })?;
         everyone(
@@ -1748,6 +1763,7 @@ fn row_pq_p4_pairs() {
         rec.step(p, &w, "after bob re-adds carol and dave loads");
         // 6. bob pairs carol with his key once more
         forge_branch(&w, "bob", "forge4", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &carol.recipient_fp(), &carol_rogue, &bob);
         })?;
         everyone(
