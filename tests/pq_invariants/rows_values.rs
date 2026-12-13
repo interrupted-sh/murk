@@ -1881,8 +1881,12 @@ fn r6_attempt(
         p.reached();
         let ran = driver::load(w.m("carol"));
         p.target(ran.ok, format!("{what} loads: {}", ran.summary()));
+        p.target(
+            !ran.says("read-only"),
+            format!("{what} loads as an accepted vault, not read-only"),
+        );
     } else {
-        refused_here(
+        let ran = refused_here(
             p,
             w.m("carol"),
             &what,
@@ -1890,8 +1894,34 @@ fn r6_attempt(
             "zzz-no-value",
             &["export", "--json"],
         );
+        p.target(
+            !ran.says("read-only") && !ran.says(OTHER_ID),
+            format!("{what} is judged by the standings, not by the place or identity gate"),
+        );
     }
     Ok(())
+}
+
+/// The terminal review of B at A's path went through: it exits 0, names
+/// `prod` with its two standings, and leaves B accepted there, not
+/// read-only. Every refusal after it is then judged by the standings.
+fn r6_reviewed(p: &mut Probe, w: &World, review: &Ran) {
+    p.reached();
+    p.target(
+        review.ok && review.says(G),
+        format!(
+            "the review accepts B at A's path and shows prod with its two standings: {}",
+            review.summary()
+        ),
+    );
+    let read = driver::murk(w.m("carol"), &["export", "--json"]);
+    p.target(
+        read.ok && !read.says("read-only"),
+        format!(
+            "after the review, B loads at A's path as accepted: {}",
+            read.summary()
+        ),
+    );
 }
 
 /// SPEC.md rule 7, N1 on every id change (R6): "a change to G … is
@@ -1914,7 +1944,8 @@ fn row_pq_r6_disjoint() {
             members: &["bob"],
             deleted: true,
         };
-        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        let (w, file, review) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        r6_reviewed(p, &w, &review);
         r6_attempt(p, &w, &file, "bob", &["bob"], false)?;
         r6_attempt(p, &w, &file, "alice", &["alice"], false)
     });
@@ -1936,7 +1967,8 @@ fn row_pq_r6_both() {
             members: &["bob", "dave"],
             deleted: true,
         };
-        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob", "dave"], b)?;
+        let (w, file, review) = r6_scene(p, a, &[], &["alice", "bob", "dave"], b)?;
+        r6_reviewed(p, &w, &review);
         r6_attempt(p, &w, &file, "bob", &["bob"], false)?;
         r6_attempt(p, &w, &file, "alice", &["alice"], false)?;
         r6_attempt(p, &w, &file, "dave", &["dave"], true)
@@ -1959,7 +1991,8 @@ fn row_pq_r6_live() {
             members: &["bob"],
             deleted: false,
         };
-        let (w, file, _) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        let (w, file, review) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        r6_reviewed(p, &w, &review);
         r6_attempt(p, &w, &file, "bob", &["bob", "carol"], false)
     });
 }
@@ -1983,16 +2016,9 @@ fn row_pq_r6_orphaned() {
             deleted: true,
         };
         let (w, file, review) = r6_scene(p, a, &["alice", "dave"], &["bob"], b)?;
+        r6_reviewed(p, &w, &review);
         r6_attempt(p, &w, &file, "carol", &["carol"], false)?;
         r6_attempt(p, &w, &file, "bob", &["bob"], true)?;
-        // The review shows each group both ids hold, with both standings.
-        p.target(
-            review.ok && review.says(G),
-            format!(
-                "the review shows prod and its two standings: {}",
-                review.summary()
-            ),
-        );
         Ok(())
     });
 }
