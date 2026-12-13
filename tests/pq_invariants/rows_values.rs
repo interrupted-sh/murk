@@ -1187,6 +1187,15 @@ fn row_pq_v3_next_state() {
         w.git("carol", &["checkout", "-q", "-B", "side"])?;
         driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side")?;
         w.commit("carol", "carol's save on side")?;
+        // The first mark of `side`, from an own save, wrote its value record
+        // with it: no later step can rebuild it from the fallback.
+        let (_, records) = trust_json(w.m("carol"))?;
+        p.require(
+            records["values_at_mark"]["side"]["group:prod"]["values"]
+                .get("S1")
+                .is_some_and(|d| d.as_str().is_some_and(|d| !d.is_empty())),
+            "carol's own save gave side its first mark with a value record holding S1",
+        )?;
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
         for i in 0..3 {
             driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on main")?;
@@ -1215,6 +1224,10 @@ fn row_pq_v3_next_state() {
         let back = forge_bytes(&next, &alice, |v| {
             forge::set_place(v, &grouped("S1"), &s.two)
         })?;
+        p.require(
+            Vault4::parse(&back)?.generation() < overall,
+            "the put-back on side is numbered below the overall mark too",
+        )?;
         w.put("carol", &back)?;
         w.commit("carol", "s1-two back on side")?;
         refused_here(
