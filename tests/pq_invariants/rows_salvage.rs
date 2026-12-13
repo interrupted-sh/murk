@@ -1960,6 +1960,21 @@ fn row_pq_t_verified_unset_by() {
 /// bob on `main`, so alice's machine will not load that branch and salvage
 /// reads it.
 fn scene_erin() -> Result<World, String> {
+    scene_erin_with(false)
+}
+
+/// [`scene_erin`], where erin runs `murk trust` once alice's `prod` vault
+/// has made her pair for alice count no longer: erin held it on carol's word,
+/// and carol is not in `prod`, which holds alice (SPEC.md, Signer registry:
+/// a pair on another member's word counts only while that member is in every
+/// group that holds the recipient). A machine in that state refuses every
+/// later save until its member has checked alice's pair again, so a row that
+/// has erin save needs this step.
+fn scene_erin_trusted() -> Result<World, String> {
+    scene_erin_with(true)
+}
+
+fn scene_erin_with(erin_trusts: bool) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "erin", "frank"])?;
     w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", &Confirm::Yes)?;
@@ -1973,6 +1988,9 @@ fn scene_erin() -> Result<World, String> {
     w.commit_push("alice", "prod with erin")?;
     w.pull("erin")?;
     driver::load(w.m("erin")).need("erin loads prod")?;
+    if erin_trusts {
+        driver::trust(w.m("erin")).need("erin checks alice's pair with murk trust")?;
+    }
     w.branch("erin", "erin-stale")?;
     driver::add(w.m("erin"), "ERIN_VALUE", "from-erin", None).need("erin saves on erin-stale")?;
     w.commit_push("erin", "erin-stale: a value")?;
@@ -2993,7 +3011,7 @@ fn row_pq_t_verified_bundle_stdin() {
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
-        let w = scene_erin()?;
+        let w = scene_erin_trusted()?;
         let alice = w.m("alice");
         let erin = w.key("erin");
         let fp = rfp(&erin);
