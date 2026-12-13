@@ -13,6 +13,9 @@
 //!   the value's binding as associated data.
 //! - A **direct seal** ([`direct_seal`]) is an age file to exactly one
 //!   recipient whose plaintext is the binding and the value.
+//! - A member's **own private value** ([`own_seal`], [`open_own`]) is a
+//!   direct seal with slot kind `0x04` whose plaintext is the binding, the
+//!   owner tag and the value (V2). Only the owner's key makes the tag.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -107,6 +110,8 @@ pub enum Slot<'a> {
     Secret(&'a str),
     Meta,
     GrantRecord,
+    /// A member's own private value (V2).
+    Own(&'a str),
 }
 
 impl Slot<'_> {
@@ -115,12 +120,13 @@ impl Slot<'_> {
             Slot::Secret(_) => 0x01,
             Slot::Meta => 0x02,
             Slot::GrantRecord => 0x03,
+            Slot::Own(_) => 0x04,
         }
     }
 
     fn name(&self) -> &[u8] {
         match self {
-            Slot::Secret(n) => n.as_bytes(),
+            Slot::Secret(n) | Slot::Own(n) => n.as_bytes(),
             Slot::Meta | Slot::GrantRecord => &[],
         }
     }
@@ -292,6 +298,87 @@ pub fn open_direct(
         Some(value) => Ok(Some(Zeroizing::new(value.to_vec()))),
         None => Err("is bound to another vault, recipient, slot or secret name".into()),
     }
+}
+
+/// The owner tag of V2: BLAKE3 in keyed mode, with `owner_key`, over the
+/// binding (slot kind `0x04`) followed by the value.
+fn owner_tag(owner_key: &[u8; 32], binding: &[u8], value: &[u8]) -> blake3::Hash {
+    let mut h = blake3::Hasher::new_keyed(owner_key);
+    h.update(binding);
+    h.update(value);
+    h.finalize()
+}
+
+/// A member's own private value (V2): a direct seal to `to`, whose
+/// plaintext is the binding with slot kind `0x04`, the owner tag made with
+/// `owner_key` ([`crate::pq::MemberSeed::owner_key`]) and the value. Only the
+/// owner's key writes one.
+pub fn own_seal(
+    to: &age::pq::Recipient,
+    owner_key: &[u8; 32],
+    vault_id: &[u8; 16],
+    name: &str,
+    value: &[u8],
+) -> Result<Vec<u8>, String> {
+    let fp = *crate::pq::recipient_fingerprint(to).as_bytes();
+    let b = binding(
+        FORMAT_DIRECT,
+        vault_id,
+        &Aud::Private(fp),
+        None,
+        &Slot::Own(name),
+    );
+    let tag = owner_tag(owner_key, &b, value);
+    let mut plain = Zeroizing::new(Vec::with_capacity(b.len() + 32 + value.len()));
+    plain.extend_from_slice(&b);
+    plain.extend_from_slice(tag.as_bytes());
+    plain.extend_from_slice(value);
+    age_encrypt(std::slice::from_ref(to), &plain)
+}
+
+/// What the owner finds in a private slot sealed to its key.
+pub enum Own {
+    /// The owner's key wrote it: the value.
+    Value(Zeroizing<Vec<u8>>),
+    /// Another key wrote it (V2): a direct seal with slot kind `0x01`, which
+    /// anyone with the public key writes, or one with slot kind `0x04` whose
+    /// owner tag does not verify.
+    NotYours,
+}
+
+/// Open the private value `name` of the owner `id` (whose recipient
+/// fingerprint is `fp`) in `file`, and check its slot kind, its owner tag
+/// and its binding before the value is used. `Ok(None)` when the file is
+/// not to `id`; `Err` when its binding differs from its place in any other
+/// field, which is tampering.
+pub fn open_own(
+    id: &age::pq::Identity,
+    owner_key: &[u8; 32],
+    vault_id: &[u8; 16],
+    fp: &[u8; 32],
+    name: &str,
+    file: &[u8],
+) -> Result<Option<Own>, String> {
+    let Some(plain) = age_decrypt(id, file)? else {
+        return Ok(None);
+    };
+    let aud = Aud::Private(*fp);
+    let own = binding(FORMAT_DIRECT, vault_id, &aud, None, &Slot::Own(name));
+    if let Some(rest) = plain.strip_prefix(own.as_slice()) {
+        let Some((tag, value)) = rest.split_at_checked(32) else {
+            return Ok(Some(Own::NotYours));
+        };
+        let tag: [u8; 32] = tag.try_into().expect("32 bytes");
+        if owner_tag(owner_key, &own, value) != blake3::Hash::from_bytes(tag) {
+            return Ok(Some(Own::NotYours));
+        }
+        return Ok(Some(Own::Value(Zeroizing::new(value.to_vec()))));
+    }
+    let secret = binding(FORMAT_DIRECT, vault_id, &aud, None, &Slot::Secret(name));
+    if plain.starts_with(&secret) {
+        return Ok(Some(Own::NotYours));
+    }
+    Err("is bound to another vault, recipient, slot or secret name".into())
 }
 
 /// A key of `shared` or of one group, with its epoch and the members it was
@@ -603,5 +690,94 @@ mod tests {
             &Slot::Secret("L"),
         );
         assert!(open_direct(&ida, &other, &file).is_err());
+    }
+
+    fn own_value(
+        id: &age::pq::Identity,
+        key: &[u8; 32],
+        fp: &[u8; 32],
+        name: &str,
+        file: &[u8],
+    ) -> Result<Option<Own>, String> {
+        open_own(id, key, &seq(0), fp, name, file)
+    }
+
+    /// SPEC.md, Encodings: the plaintext of a member's own private value is
+    /// the binding with slot kind `0x04`, the owner tag and the value.
+    #[test]
+    fn an_own_value_has_the_v2_layout_and_opens_only_with_its_owner_s_tag() {
+        let (ida, ra, fa) = member();
+        let (_, rb, _) = member();
+        let key: [u8; 32] = seq(40);
+        let other_key: [u8; 32] = seq(80);
+        let file = own_seal(&ra, &key, &seq(0), "K", b"secret").unwrap();
+        check_stanzas(&file, 1).unwrap();
+        let plain = age_decrypt(&ida, &file).unwrap().unwrap();
+        let b = binding(
+            FORMAT_DIRECT,
+            &seq(0),
+            &Aud::Private(fa),
+            None,
+            &Slot::Own("K"),
+        );
+        let mut tagged = b.clone();
+        tagged.extend_from_slice(b"secret");
+        let mut want = b.clone();
+        want.extend_from_slice(blake3::keyed_hash(&key, &tagged).as_bytes());
+        want.extend_from_slice(b"secret");
+        assert_eq!(*plain, want);
+        assert_eq!(b[b.len() - 8 - 1 - 1], 0x04, "the slot kind of the binding");
+        assert!(
+            matches!(own_value(&ida, &key, &fa, "K", &file), Ok(Some(Own::Value(v))) if &**v == b"secret")
+        );
+
+        // Another key's tag, a slot kind of a grant's copy, a missing tag
+        // and a cut tag: not written with the owner's key.
+        let by_other = own_seal(&ra, &other_key, &seq(0), "K", b"secret").unwrap();
+        assert!(matches!(
+            own_value(&ida, &key, &fa, "K", &by_other),
+            Ok(Some(Own::NotYours))
+        ));
+        let copy_binding = binding(
+            FORMAT_DIRECT,
+            &seq(0),
+            &Aud::Private(fa),
+            None,
+            &Slot::Secret("K"),
+        );
+        let as_copy = direct_seal(&ra, &copy_binding, b"secret").unwrap();
+        assert!(matches!(
+            own_value(&ida, &key, &fa, "K", &as_copy),
+            Ok(Some(Own::NotYours))
+        ));
+        let untagged = direct_seal(&ra, &b, b"secret").unwrap();
+        assert!(matches!(
+            own_value(&ida, &key, &fa, "K", &untagged),
+            Ok(Some(Own::NotYours))
+        ));
+        let short = direct_seal(&ra, &b, &[7; 31]).unwrap();
+        assert!(matches!(
+            own_value(&ida, &key, &fa, "K", &short),
+            Ok(Some(Own::NotYours))
+        ));
+
+        // A seal to another key is not the owner's; a binding that differs
+        // from the place in any other field is tampering.
+        let to_other = own_seal(&rb, &key, &seq(0), "K", b"secret").unwrap();
+        assert!(matches!(
+            own_value(&ida, &key, &fa, "K", &to_other),
+            Ok(None)
+        ));
+        assert!(own_value(&ida, &key, &fa, "L", &file).is_err());
+        assert!(open_own(&ida, &key, &seq(1), &fa, "K", &file).is_err());
+        let grant_record = binding(
+            FORMAT_DIRECT,
+            &seq(0),
+            &Aud::Private(fa),
+            None,
+            &Slot::GrantRecord,
+        );
+        let as_record = direct_seal(&ra, &grant_record, b"secret").unwrap();
+        assert!(own_value(&ida, &key, &fa, "K", &as_record).is_err());
     }
 }

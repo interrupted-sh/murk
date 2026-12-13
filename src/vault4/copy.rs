@@ -22,10 +22,10 @@ use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
 
 use super::format::{self, Meta4, Vault4};
-use super::seal::{self, Aud, AudienceKey, FORMAT_DIRECT, Slot};
+use super::seal::{self, Aud, AudienceKey, Slot};
 use super::{
-    Member, accept, b64d, check, check_publish, epoch_records, fp_text, places, publish_locked,
-    read_file, registry,
+    Member, OwnPrivate, accept, b64d, check, check_publish, epoch_records, fp_text, places,
+    publish_locked, read_file, registry,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::validate::show;
@@ -327,6 +327,7 @@ pub fn from_copy(
         group_keys.insert(g.clone(), key);
     }
     let me_text = fp_text(&me.fp);
+    let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
     let mut shared_values: Values = BTreeMap::new();
     let mut grouped: BTreeMap<String, Values> = BTreeMap::new();
     let mut private: Values = BTreeMap::new();
@@ -348,11 +349,7 @@ pub fn from_copy(
                 .insert(g.clone(), plain);
         }
         if let Some(blob) = entry.private.get(&me_text) {
-            let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(me.fp), None, &slot);
-            let plain = seal::open_direct(&ident, &b, &b64d(blob))
-                .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?
-                .ok_or_else(|| format!("your private value of {} does not open", show(name)))?;
-            private.insert(name.clone(), plain);
+            private.insert(name.clone(), own.open(name, blob)?);
         }
     }
 
@@ -406,10 +403,15 @@ pub fn from_copy(
             );
         }
         if let Some(val) = private.get(name) {
-            let b = seal::binding(FORMAT_DIRECT, &new_id, &Aud::Private(me.fp), None, &slot);
             entry.private.insert(
                 me_text.clone(),
-                STANDARD.encode(seal::direct_seal(&me.recipient, &b, val)?),
+                STANDARD.encode(seal::own_seal(
+                    &me.recipient,
+                    &me.seed.owner_key(),
+                    &new_id,
+                    name,
+                    val,
+                )?),
             );
         }
         if entry.shared.is_empty() && entry.grouped.is_empty() && entry.private.is_empty() {

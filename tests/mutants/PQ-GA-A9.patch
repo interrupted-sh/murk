@@ -1,0 +1,28 @@
+--- a/src/vault4/seal.rs
++++ b/src/vault4/seal.rs
+@@ -326,12 +326,12 @@
+         vault_id,
+         &Aud::Private(fp),
+         None,
+-        &Slot::Own(name),
++        &Slot::Secret(name),
+     );
+     let tag = owner_tag(owner_key, &b, value);
+     let mut plain = Zeroizing::new(Vec::with_capacity(b.len() + 32 + value.len()));
+     plain.extend_from_slice(&b);
+-    plain.extend_from_slice(tag.as_bytes());
++    let _ = tag;
+     plain.extend_from_slice(value);
+     age_encrypt(std::slice::from_ref(to), &plain)
+ }
+@@ -375,8 +375,8 @@
+         return Ok(Some(Own::Value(Zeroizing::new(value.to_vec()))));
+     }
+     let secret = binding(FORMAT_DIRECT, vault_id, &aud, None, &Slot::Secret(name));
+-    if plain.starts_with(&secret) {
+-        return Ok(Some(Own::NotYours));
++    if let Some(value) = plain.strip_prefix(secret.as_slice()) {
++        return Ok(Some(Own::Value(Zeroizing::new(value.to_vec()))));
+     }
+     Err("is bound to another vault, recipient, slot or secret name".into())
+ }

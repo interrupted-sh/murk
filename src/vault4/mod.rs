@@ -200,6 +200,9 @@ pub struct Opened {
     pub grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>>,
     /// This member's own private values.
     pub private: BTreeMap<String, Zeroizing<String>>,
+    /// The private values this load neither opened nor judged, because the
+    /// command replaces them (V2, The way out): a repair names exactly these.
+    pub repair: BTreeSet<String>,
     /// Warnings to show.
     pub warnings: Vec<String>,
     /// The commitments of the audience keys this member opened
@@ -853,8 +856,20 @@ pub fn record_open(path: &Path, o: &Opened, me: &Member) -> Result<(), String> {
 
 /// [`open_checked`] without recording the load: judge and decrypt only.
 /// The caller records it with [`record_open`] once its own checks pass.
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
+    open_repairing(path, pre, me, &[])
+}
+
+/// [`open_unrecorded`] for a command that replaces the private values named
+/// in `repair` with values of its own: the load neither opens nor judges
+/// those (V2, The way out), and every other check stands.
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub fn open_repairing(
+    path: &Path,
+    pre: Preflight,
+    me: &Member,
+    repair: &[&str],
+) -> Result<Opened, String> {
     let Preflight {
         file: v,
         header: h,
@@ -867,7 +882,7 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
     // (rule 7, First use at a place).
     judge_record_free(&v, &h, me, path)?;
     if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let id = v.vault_id();
@@ -934,10 +949,11 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
         )
         .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
     {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let me_text = fp_text(&me.fp);
+    let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
@@ -970,18 +986,12 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
                     .insert(g.clone(), text(name, plain)?);
             }
         }
-        if let Some(blob) = entry.private.get(&me_text) {
-            let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(me.fp), None, &slot);
-            let plain = seal::open_direct(&ident, &b, &b64d(blob))
-                .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?
-                .ok_or_else(|| {
-                    format!(
-                        "your private value of {} is not sealed to your key: {}",
-                        show(name),
-                        check::TAMPERED
-                    )
-                })?;
-            private.insert(name.clone(), text(name, plain)?);
+        // The loading operator's own entries are always judged (V2), whatever
+        // the header claims about the key; only a repair skips one.
+        if let Some(blob) = entry.private.get(&me_text)
+            && !repair.contains(&name.as_str())
+        {
+            private.insert(name.clone(), text(name, own.open(name, blob)?)?);
         }
     }
 
@@ -1013,12 +1023,77 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
         values,
         grouped,
         private,
+        repair: repair.iter().map(|k| (*k).to_string()).collect(),
         warnings,
         commits,
         records,
         git_place: place,
         place: info,
     })
+}
+
+/// A member's own private values as the owner reads them (SPEC.md, Value
+/// encryption, V2): the slot kind, the owner tag and the binding are
+/// checked before a value is used.
+pub(crate) struct OwnPrivate<'a> {
+    ident: &'a age::pq::Identity,
+    key: Zeroizing<[u8; 32]>,
+    fp: [u8; 32],
+    id: [u8; 16],
+    path: &'a Path,
+    signer: String,
+}
+
+impl<'a> OwnPrivate<'a> {
+    /// The owner `me`'s view of `v`, whose meta is `meta` and whose signer
+    /// the refusal names.
+    pub(crate) fn new(
+        me: &Member,
+        ident: &'a age::pq::Identity,
+        v: &Vault4,
+        h: &check::Header,
+        meta: &Meta4,
+        path: &'a Path,
+    ) -> Self {
+        let signer = match meta.recipients.get(&fp_text(&h.signer)) {
+            Some(name) => format!(
+                "{} ({})",
+                show(name),
+                Fingerprint::from_bytes(h.signer).short()
+            ),
+            None => fp_text(&h.signer),
+        };
+        Self {
+            ident,
+            key: me.seed.owner_key(),
+            fp: me.fp,
+            id: v.vault_id(),
+            path,
+            signer,
+        }
+    }
+
+    /// The value of the private slot `name` sealed in `blob`. A value
+    /// another key wrote is refused as the owner's refusal of V2; a binding
+    /// that differs from the place is tampering.
+    pub(crate) fn open(&self, name: &str, blob: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        match seal::open_own(self.ident, &self.key, &self.id, &self.fp, name, &b64d(blob))
+            .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?
+        {
+            Some(seal::Own::Value(plain)) => Ok(plain),
+            Some(seal::Own::NotYours) => Err(format!(
+                "your private value of {k} in {p} was not written with your key (the vault is signed by {s}): someone else wrote it. Nothing was changed. Run `murk add {k} --group me` to replace it with a value of your own, or ask {s} to revert the change",
+                k = show(name),
+                p = self.path.display(),
+                s = self.signer
+            )),
+            None => Err(format!(
+                "your private value of {} is not sealed to your key: {}",
+                show(name),
+                check::TAMPERED
+            )),
+        }
+    }
 }
 
 /// The refusals of a load that read no record of this machine: `me` not a
@@ -1060,6 +1135,7 @@ fn at_new_place(
     v: &Vault4,
     info: &places::PlaceInfo,
     records: Option<&PqTrust>,
+    repair: &[&str],
     refusal: String,
 ) -> Result<Opened, String> {
     let Some(r) = records.filter(|_| info.is_new()) else {
@@ -1083,7 +1159,7 @@ fn at_new_place(
             r.vault_id
         )],
     )?;
-    open_unrecorded(path, preflight(path)?, me)
+    open_repairing(path, preflight(path)?, me, repair)
 }
 
 /// The place decision a write at a new place needs when the lineage check
@@ -2802,10 +2878,14 @@ fn next_revision(
         if let Some(v) = changes.private.get(name) {
             let blob = match before.and_then(|b| b.private.get(&me_text)) {
                 Some(blob) if o.private.get(name) == Some(v) => blob.clone(),
-                _ => {
-                    let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(me.fp), None, &slot);
-                    STANDARD.encode(seal::direct_seal(&me.recipient, &b, v.as_bytes())?)
-                }
+                // A member's own private value carries the owner tag (V2).
+                _ => STANDARD.encode(seal::own_seal(
+                    &me.recipient,
+                    &me.seed.owner_key(),
+                    &id,
+                    name,
+                    v.as_bytes(),
+                )?),
             };
             entry.private.insert(me_text.clone(), blob);
         }
@@ -3855,14 +3935,9 @@ mod tests {
         .unwrap()
         .unwrap();
         let db = STANDARD.encode(key.seal(&id, &Slot::Secret("DB"), b"db-1"));
-        let b = seal::binding(
-            FORMAT_DIRECT,
-            &id,
-            &Aud::Private(me.fp),
-            None,
-            &Slot::Secret("MINE"),
+        let mine = STANDARD.encode(
+            seal::own_seal(&me.recipient, &me.seed.owner_key(), &id, "MINE", b"mine").unwrap(),
         );
-        let mine = STANDARD.encode(seal::direct_seal(&me.recipient, &b, b"mine").unwrap());
         v.body.secrets.insert(
             "DB".into(),
             crate::types::SecretEntry {
@@ -4045,6 +4120,7 @@ mod tests {
         let o = Opened {
             values: BTreeMap::from([("DB".into(), Zeroizing::new("db-1".to_string()))]),
             private: BTreeMap::from([("MINE".into(), Zeroizing::new("mine".to_string()))]),
+            repair: BTreeSet::new(),
             grouped: BTreeMap::new(),
             keys: BTreeMap::from([(Aud::Shared, shared)]),
             file: v.clone(),

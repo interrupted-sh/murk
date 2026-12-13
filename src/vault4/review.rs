@@ -714,8 +714,9 @@ pub fn trust(
 
     // The meta, for the names, the groups and the keys --re-add names.
     let vid = v.vault_id();
+    let ident = me.seed.identity();
     let shared = AudienceKey::unwrap(
-        &me.seed.identity(),
+        &ident,
         &vid,
         Aud::Shared,
         seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
@@ -734,6 +735,15 @@ pub fn trust(
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
+    // V2: the owner tag is checked on every load, so no record could accept
+    // a private value of this member's that another key wrote.
+    let own = super::OwnPrivate::new(me, &ident, &v, &h, &meta, path);
+    let me_text = fp_text(&me.fp);
+    for (name, entry) in &v.body.secrets {
+        if let Some(blob) = entry.private.get(&me_text) {
+            own.open(name, blob)?;
+        }
+    }
     let commits = super::key_commits(&v, me);
     let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups, &commits);
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();

@@ -30,7 +30,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
 
-use super::seal::{Aud, AudienceKey, Slot};
+use super::seal::{self, Aud, AudienceKey, Slot};
 use super::{
     GroupRecords, Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check,
     check_epochs, check_group_changes, check_groups, check_publish, epoch_records, format, fp_of,
@@ -335,7 +335,10 @@ fn write_conflicted(
             o.body.schema.get(k),
             t.body.schema.get(k),
         );
-        if let Some(e) = if y == x { z } else { y } {
+        // A schema entry goes with its value: theirs' removal of a key does
+        // not go through while the file still holds a value of it.
+        let kept = if y == x { z } else { y };
+        if let Some(e) = kept.or_else(|| y.filter(|_| body.secrets.contains_key(k))) {
             schema.insert(k.clone(), e.clone());
         }
     }
@@ -502,6 +505,17 @@ fn open_side<'a>(
         meta,
         keys,
     })
+}
+
+/// Whether the owner's private value in `blob` was written with its key
+/// (V2): `None` for no value. Each distinct blob is opened once.
+fn own_valid<'a>(
+    judged: &mut BTreeMap<&'a String, bool>,
+    blob: Option<&'a String>,
+    own: &impl Fn(&str) -> bool,
+) -> Option<bool> {
+    let blob = blob?;
+    Some(*judged.entry(blob).or_insert_with(|| own(blob)))
 }
 
 /// A three-way pick of equal-comparable values: the side that changed.
@@ -1455,6 +1469,9 @@ fn merge(
     // ── Private values and grant records: direct seals, by ciphertext ──
     let keep_private = |k: &String| members.contains(k) || grant_keys.contains(k);
     let mut private: BTreeMap<(String, String), String> = BTreeMap::new();
+    let me_text = fp_text(&me.fp);
+    let ident = me.seed.identity();
+    let owner_key = me.seed.owner_key();
     for name in &names {
         let get = |s: Option<&Side<'_>>| -> BTreeMap<String, String> {
             s.and_then(|s| s.v.body.secrets.get(name))
@@ -1473,6 +1490,46 @@ fn merge(
                     ));
                 }
                 continue;
+            }
+            // The merging key's own private value is judged as its owner
+            // reads it (V2): a value another key wrote is no value to merge.
+            if *k == me_text {
+                let mut judged = BTreeMap::new();
+                let own = |blob: &str| {
+                    let open = seal::open_own(&ident, &owner_key, &id, &me.fp, name, &b64d(blob));
+                    matches!(open, Ok(Some(seal::Own::Value(_))))
+                };
+                let mut valid = |blob| own_valid(&mut judged, blob, &own);
+                let (vy, vz) = (valid(y), valid(z));
+                if vy == Some(false) || vz == Some(false) {
+                    conflicts.push(format!(
+                        "secrets.{} (private {k}): your private value on {} was not written with your key, so the merge cannot keep it; replace it on that side with `murk add {} --group me`, then merge again",
+                        show(name),
+                        match (vy, vz) {
+                            (Some(false), Some(false)) => "both sides",
+                            (Some(false), _) => "ours",
+                            _ => "theirs",
+                        },
+                        show(name)
+                    ));
+                    continue;
+                }
+                if valid(x) == Some(false) {
+                    // The ancestor is no evidence of absence: a side's
+                    // removal does not agree with a side's repair.
+                    if y == z {
+                        if let Some(v) = y {
+                            private.insert((name.clone(), k.clone()), v.clone());
+                        }
+                    } else {
+                        conflicts.push(format!(
+                            "secrets.{} (private {k}): the common ancestor's private value was not written with your key, and ours and theirs differ; replace it with `murk add {} --group me` on one side, then merge again",
+                            show(name),
+                            show(name)
+                        ));
+                    }
+                    continue;
+                }
             }
             match pick(&x, &y, &z) {
                 Some(Some(v)) => {

@@ -391,13 +391,21 @@ fn member(vault_path: &str) -> Member {
 /// Open the vault: its strict read, header, signature and trust-record
 /// checks first, then this machine's key, then the decryption.
 fn open(vault_path: &str) -> (Member, Opened) {
+    open_repairing(vault_path, &[])
+}
+
+/// [`open`] for a command that replaces the private values named in
+/// `repair` with values of its own: the load neither opens nor judges those
+/// (SPEC.md, Value encryption, V2, The way out).
+fn open_repairing(vault_path: &str, repair: &[&str]) -> (Member, Opened) {
     if let Some(warning) = murk_cli::env_permission_warning() {
         eprintln!("{warning}");
     }
     let path = Path::new(vault_path);
     let pre = try_or_die(vault4::preflight(path));
     let me = member(vault_path);
-    let opened = try_or_die(vault4::open_checked(path, pre, &me));
+    let opened = try_or_die(vault4::open_repairing(path, pre, &me, repair));
+    try_or_die(vault4::record_open(path, &opened, &me));
     for w in &opened.warnings {
         eprintln!("{} {w}", "warn".yellow().bold());
     }
@@ -811,7 +819,15 @@ fn add(
     }
     let tier = super::secrets::resolve_secret_tier(group, scoped);
     let _lock = lock(vault_path);
-    let (me, o) = open(vault_path);
+    // Writing the key as a private value of this member replaces whatever
+    // private value of it the vault holds, so the load does not judge that
+    // one: the way out of a value another key wrote (V2).
+    let repair: &[&str] = if tier == Some(murk_cli::SecretTier::Me) {
+        &[key]
+    } else {
+        &[]
+    };
+    let (me, o) = open_repairing(vault_path, repair);
     let (mut header, mut murk) = projection(&o, &me);
     let write = try_or_die(murk_cli::set_secret(
         &mut header,

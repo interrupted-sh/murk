@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -989,6 +989,7 @@
+         // the header claims about the key; only a repair skips one.
+         if let Some(blob) = entry.private.get(&me_text)
+             && !repair.contains(&name.as_str())
++            && entry.grouped.is_empty()
+         {
+             private.insert(name.clone(), text(name, own.open(name, blob)?)?);
+         }

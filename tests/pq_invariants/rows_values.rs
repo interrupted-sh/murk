@@ -589,6 +589,56 @@ fn row_pq_v2_owner_merge() {
     });
 }
 
+/// SPEC.md, Value encryption, V2, The way out: the owner's `murk add K
+/// --group me` goes on "for exactly the keys the command names"; "a second
+/// invalid slot, or any other refusal, still refuses it". bob writes alice's
+/// `P1` and `P2` with slot kind 0x01 and signs: alice's `murk add P1 --group
+/// me` is refused for `P2`, her `murk add P2 --group me` for `P1`, and her
+/// `murk add P1` with no `--group me` for `P1`; none writes anything.
+#[test]
+fn v2_repair_skips_only_the_slot_it_names() {
+    let run = || -> Result<(), String> {
+        let w = private_scene()?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        driver::add(w.m("alice"), "P2", "p2-one", Some("me")).need("alice stores P2")?;
+        w.commit_push("alice", "P2 = p2-one")?;
+        w.pull("bob")?;
+        let bytes = forge_from(&w, "bob", &bob, |v| {
+            for name in ["P1", "P2"] {
+                let blob = private_seal(v, &alice, name, SLOT_SECRET, None, BOBS.as_bytes())?;
+                forge::set_place(v, &private(&alice, name), &blob)?;
+            }
+            Ok(())
+        })?;
+        w.publish("bob", &bytes, "bob writes both of alice's values")?;
+        w.pull("alice")?;
+        let before = w.m("alice").vault();
+        for (key, group, refused_for) in [
+            ("P1", Some("me"), "P2"),
+            ("P2", Some("me"), "P1"),
+            ("P1", None, "P1"),
+        ] {
+            let ran = driver::add(w.m("alice"), key, "x", group);
+            if !(ran.refused()
+                && ran.says(NOT_YOURS)
+                && ran.says(&format!("private value of {refused_for} in"))
+                && !ran.stdout.contains(BOBS)
+                && !ran.stderr.contains(BOBS))
+            {
+                return Err(format!(
+                    "murk add {key} ({group:?}) is not refused for {refused_for}: {}",
+                    ran.summary()
+                ));
+            }
+            if w.m("alice").vault() != before {
+                return Err(format!("murk add {key} ({group:?}) wrote the vault"));
+            }
+        }
+        Ok(())
+    };
+    run().unwrap();
+}
+
 // ── V3: no replaced value comes back ──
 
 /// SPEC.md rule 14, V3: "A load or a save on a branch with a mark refuses,
