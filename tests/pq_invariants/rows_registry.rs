@@ -1102,6 +1102,12 @@ fn row_pq_t_voucher_outlived() {
         w.checkout("pat", "main")?;
         w.machine("xena", "xena")?;
         w.join("alice", "xena", &Confirm::Yes)?;
+        // pat's save on `topic` moved her mark to the generation of alice's
+        // authorizing vault, and only a load of a newer vault records its
+        // entries (SPEC.md, What a load records: a current load): alice
+        // saves once more, so that pat's and nina's loads are current.
+        driver::add(w.m("alice"), "ASAVE", "a", None).need("alice saves again")?;
+        w.commit_push("alice", "alice saves again")?;
         sync(&w, "pat")?;
         sync(&w, "nina")?;
         let (pat_m, nina) = (w.m("pat"), w.m("nina"));
@@ -1146,7 +1152,13 @@ fn row_pq_t_voucher_outlived() {
             held(nina, &xena).is_none(),
             "xena's pair stops counting on nina once alice is removed",
         );
-        catch_up(&w, "xena")?;
+        // xena holds pat's pair on alice's word, so her load of the vault
+        // that removes alice passes (the signer is judged before the
+        // removals) and drops pat's pair: her next save needs `murk trust`
+        // (SPEC.md, Trust in a 4.0 vault, Order).
+        w.pull("xena")?;
+        driver::load(w.m("xena")).need("xena loads the vault that removes alice")?;
+        driver::trust(w.m("xena")).need("xena accepts pat's vault with murk trust")?;
         driver::add(w.m("xena"), "XNEXT", "x", None).need("xena saves")?;
         w.commit_push("xena", "xena saves")?;
         w.pull("nina")?;
@@ -1229,6 +1241,21 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
             );
             if !merged.clean() {
                 return Ok(());
+            }
+            // The merge writes what a save by pat would: xena's entry only
+            // when pat confirmed it independently (SPEC.md, Signer registry
+            // in a 4.0 vault, What a save writes).
+            let carried = w.vault("pat")?.pairs().get(&fp(&xena)).cloned();
+            if checked {
+                p.target(
+                    carried == Some(signer(&xena)),
+                    "pat's merge carries xena's entry: pat checked the pair out of band",
+                );
+            } else {
+                p.target(
+                    carried.is_none(),
+                    "pat's merge does not carry xena's entry: --yes confirmed nothing",
+                );
             }
             w.push("pat")?;
         }
@@ -1419,9 +1446,13 @@ fn row_pq_t_group_join_merge_yes() {
 /// beforehand and adds xena with `--yes` on `main`, then saves once more
 /// there; nina fast-forwards and does not load. alice cuts a branch at the
 /// group-add vault and writes a vault on it that adds alice to `prod` under a
-/// key she made, signed as xena under her second key. A control side by pat
-/// merges clean. The decisive step is nina's merge of alice's branch, as
-/// theirs and as ours.
+/// key she made, signed as xena under her second key. nina is a member of
+/// `prod`: "A merge whose result changes the members of a group the merging
+/// key is not in is refused even when a member of that group made the
+/// change" (SPEC.md, Merges in a 4.0 vault, Removed members), and the
+/// merge of any side over the group add changes `prod` as nina has it. A
+/// control side by pat merges clean. The decisive step is nina's merge of
+/// alice's branch, as theirs and as ours.
 ///
 /// Mutant: judge each merge side with the groups the pin holds instead of
 /// the authority ancestor's groups (so an entry that stopped counting at the
@@ -1430,9 +1461,16 @@ fn row_pq_t_group_join_merge_yes() {
 fn row_pq_t_ancestor_groups() {
     check("PQ-T-ancestor-groups", |p| {
         let mut w = World::team(&["pat", "alice", "nina"])?;
-        let (pat, alice, xena) = (w.key("pat"), w.key("alice"), w.key("xena"));
+        let (pat, alice, nina_key, xena) = (
+            w.key("pat"),
+            w.key("alice"),
+            w.key("nina"),
+            w.key("xena"),
+        );
         let second = SigningKey::rogue("alice's second signing key");
         driver::group_create(w.m("pat"), "prod").need("pat creates prod")?;
+        driver::group_add(w.m("pat"), "prod", "nina", &Confirm::Yes)
+            .need("pat adds nina to prod")?;
         w.commit_push("pat", "prod")?;
         sync(&w, "alice")?;
         sync(&w, "nina")?;
@@ -1481,7 +1519,7 @@ fn row_pq_t_ancestor_groups() {
         rekey_group(
             &mut forged,
             "prod",
-            &[&pat, &xena, &alice],
+            &[&pat, &nina_key, &xena, &alice],
             "alice makes prod's key",
         )?;
         bump(&mut forged);
