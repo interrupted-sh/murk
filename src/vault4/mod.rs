@@ -3241,8 +3241,10 @@ fn record_own_save(
     removals: &Removals,
     saved: &values::Saved,
 ) -> Result<(), String> {
-    // The groups this save changes against this machine's records, a group
-    // it records for the first time included (rule 10, The group bound).
+    // The groups this save changes against this machine's records (rule 10,
+    // The group bound): one it changes against the file it saved over is
+    // stamped with this save's generation; one it records for the first
+    // time without changing it, with the generation of that file.
     let stamps = values::group_changes(r, &changes.groups, epochs);
     accept(
         r,
@@ -3257,7 +3259,10 @@ fn record_own_save(
         &saved.snap,
         &values::Fallback::Only(&saved.changed),
     )?;
-    values::stamp(r, &stamps, generation);
+    let (made, carried): (BTreeSet<String>, BTreeSet<String>) =
+        stamps.into_iter().partition(|g| saved.groups.contains(g));
+    values::stamp(r, &made, generation);
+    values::stamp(r, &carried, saved.over);
     // A key this save puts in a group from which this machine recorded its
     // removal is a deliberate re-add to that group (`group add --member`):
     // a save of a vault that already gave it the group's key was refused
@@ -3462,6 +3467,13 @@ pub fn save_with(
                     &saved_snap,
                 ),
                 snap: saved_snap,
+                groups: values::changed_groups(
+                    &o.meta.groups,
+                    &old_epochs,
+                    &changes.groups,
+                    &epochs,
+                ),
+                over: o.file.body.generation,
             };
             let record = {
                 let (epochs, place, removals) = (epochs.clone(), place.clone(), removals.clone());
