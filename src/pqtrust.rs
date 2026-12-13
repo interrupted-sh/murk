@@ -212,6 +212,21 @@ impl Place {
     }
 }
 
+/// One standing a group inherited from an earlier vault id (rule 7, N1 on
+/// every id change): the members that id's records gave the group when the
+/// vault id at its path changed, less the keys cut since (G5, G5b).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inherited {
+    /// The vault id the standing came from.
+    pub from: String,
+    pub members: BTreeSet<String>,
+}
+
+/// How many inherited standings one group keeps (rule 7, N1 on every id
+/// change). An id change that would give a group more is refused.
+pub const MAX_INHERITED: usize = 16;
+
 /// How many places and accepted heads the file keeps (Encodings, `seq`).
 pub const MAX_PLACES: usize = 64;
 pub const MAX_ACCEPTED_HEADS: usize = 1024;
@@ -255,6 +270,13 @@ pub struct PqTrust {
     pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
+    /// Group → the standings that earlier vault ids at a pinned path held
+    /// for it when the vault id changed (rule 7, N1 on every id change),
+    /// each with the id it came from: at most [`MAX_INHERITED`] per group.
+    /// Each is cut and orphaned on its own, and never merged or cleared by
+    /// a later acceptance; a change to the group passes every standing that
+    /// is not orphaned.
+    pub inherited_groups: BTreeMap<String, Vec<Inherited>>,
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
     pub readmitted_grants: BTreeMap<String, BTreeSet<String>>,
     pub grants_live_on: BTreeMap<String, BTreeMap<String, String>>,
@@ -288,6 +310,7 @@ impl PqTrust {
             epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
             deleted_groups: BTreeMap::new(),
+            inherited_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
             readmitted_grants: BTreeMap::new(),
             grants_live_on: BTreeMap::new(),
@@ -421,6 +444,13 @@ impl PqTrust {
             }
         }
         self.deleted_groups.retain(|_, m| !m.is_empty());
+        for (g, standings) in &mut self.inherited_groups {
+            if hit(g) {
+                for s in standings.iter_mut() {
+                    s.members.remove(key);
+                }
+            }
+        }
     }
 
     /// Lift the removal of `key` from the vault, committed and pending: a
@@ -541,6 +571,9 @@ impl PqTrust {
         sort_canonical(&mut sorted.group_removals)?;
         sort_canonical(&mut sorted.pending_group_removals)?;
         sort_canonical(&mut sorted.epochs)?;
+        for standings in sorted.inherited_groups.values_mut() {
+            sort_canonical(standings)?;
+        }
         let mut bytes = serde_json::to_vec_pretty(&sorted)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
         bytes.push(b'\n');
@@ -655,9 +688,23 @@ struct Wire {
     epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
     deleted_groups: StrictMap<Vec<String>>,
+    #[serde(default = "no_inherited")]
+    inherited_groups: StrictMap<Vec<WireInherited>>,
     revoked_grants_seen: StrictMap<Vec<String>>,
     readmitted_grants: StrictMap<Vec<String>>,
     grants_live_on: StrictMap<StrictMap<String>>,
+}
+
+/// An inherited standing as it is read.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WireInherited {
+    from: String,
+    members: Vec<String>,
+}
+
+fn no_inherited() -> StrictMap<Vec<WireInherited>> {
+    StrictMap(BTreeMap::new())
 }
 
 type R = Result<(), String>;
@@ -906,6 +953,30 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
+    let mut inherited_groups = BTreeMap::new();
+    for (g, standings) in w.inherited_groups.0 {
+        group_name(&g, "inherited_groups")?;
+        if standings.is_empty() || standings.len() > MAX_INHERITED {
+            return Err(format!(
+                "inherited_groups: group {g:?} has {} standings, not 1 to {MAX_INHERITED}",
+                standings.len()
+            ));
+        }
+        let mut out = Vec::new();
+        for s in standings {
+            hex(&s.from, 32, "inherited_groups.from")?;
+            out.push(Inherited {
+                from: s.from,
+                members: fp_list(s.members, "inherited_groups.members")?,
+            });
+        }
+        sorted_unique(
+            &out,
+            |s| (s.from.clone(), s.members.clone()),
+            "inherited_groups",
+        )?;
+        inherited_groups.insert(g, out);
+    }
     let revoked_grants_seen = id_lists(w.revoked_grants_seen, "revoked_grants_seen")?;
     let readmitted_grants = id_lists(w.readmitted_grants, "readmitted_grants")?;
     let mut grants_live_on = BTreeMap::new();
@@ -942,6 +1013,7 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         epochs_at_mark,
         epochs: w.epochs,
         deleted_groups,
+        inherited_groups,
         revoked_grants_seen,
         readmitted_grants,
         grants_live_on,
@@ -2489,6 +2561,44 @@ pub fn stop_after(point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inherited standings read back byte for byte, each apart, and the
+    /// reader refuses a group with more than [`MAX_INHERITED`].
+    #[test]
+    fn inherited_groups_round_trip_and_cap() {
+        let fp = |n: u8| crate::pq::Fingerprint::from_bytes([n; 32]).to_string();
+        let mut r = PqTrust::fresh("00112233445566778899aabbccddeeff");
+        let standing = |from: &str, m: &[u8]| Inherited {
+            from: from.to_string(),
+            members: m.iter().map(|n| fp(*n)).collect(),
+        };
+        r.inherited_groups.insert(
+            "prod".into(),
+            vec![
+                standing("ffeeddccbbaa99887766554433221100", &[2]),
+                standing("00112233445566778899aabbccddeeff", &[1, 2]),
+            ],
+        );
+        let bytes = r.to_bytes().unwrap();
+        let back = parse(&bytes).unwrap();
+        assert_eq!(back.to_bytes().unwrap(), bytes);
+        assert_eq!(back.inherited_groups["prod"].len(), 2);
+        let mut cut = back.clone();
+        cut.cut_removed(None, &fp(2));
+        assert_eq!(
+            cut.inherited_groups["prod"].len(),
+            2,
+            "a cut merges nothing"
+        );
+        let many: Vec<Inherited> = (0..=MAX_INHERITED)
+            .map(|i| standing(&format!("{i:032x}"), &[1]))
+            .collect();
+        r.inherited_groups.insert("prod".into(), many);
+        assert!(
+            r.to_bytes().is_err(),
+            "more than the cap does not read back"
+        );
+    }
 
     /// [`super::update`] with the place of `vault_path` cleared to be
     /// listed: these tests exercise storage, not the place decision.

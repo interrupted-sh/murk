@@ -45,6 +45,9 @@ pub enum Standing {
     Unknown,
 }
 
+/// A recipient fingerprint with the display name the meta gives it.
+pub type Named = (String, Option<String>);
+
 /// An audience key the reviewed vault brings that this machine's records do
 /// not hold yet (rules 5 and 9): another epoch, or another key under an
 /// epoch this machine accepted. Private values and agent grants are direct
@@ -68,7 +71,10 @@ pub struct NewKey {
     /// keys the vault puts in it that the records do not, each with its
     /// display name. Accepting the
     /// vault records them as members of the group here.
-    pub joins: Vec<(String, Option<String>)>,
+    pub joins: Vec<Named>,
+    /// For a group: the group of that name this machine knows at other
+    /// branches' marks, by branch, with each member's display name (N2).
+    pub elsewhere: Vec<(String, Vec<Named>)>,
 }
 
 impl NewKey {
@@ -123,6 +129,27 @@ impl NewKey {
             out.push(format!(
                 "  accepting it makes its maker a member of {} on this machine: their later keys for it load without review",
                 self.audience
+            ));
+        }
+        for (branch, members) in &self.elsewhere {
+            let shown: Vec<String> = members
+                .iter()
+                .map(|(k, name)| {
+                    format!(
+                        "{} ({k})",
+                        crate::terminal_text(name.as_deref().unwrap_or("(no name)"), false)
+                    )
+                })
+                .collect();
+            out.push(format!(
+                "  this machine knows another {} with members {} at branch {}",
+                self.audience,
+                if shown.is_empty() {
+                    "(none left)".to_string()
+                } else {
+                    shown.join(", ")
+                },
+                crate::terminal_text(branch, false)
             ));
         }
         for (k, name) in &self.joins {
@@ -192,9 +219,10 @@ pub struct Review {
     /// What the records of that id refuse in the vault, judged as a vault
     /// of that id (rule 9, N1): each needs a person.
     pub old_refusals: Vec<String>,
-    /// Groups the old id's records would give this id that its own records
-    /// already hold otherwise: they keep their own record (rule 9, N1).
-    pub seed_conflicts: Vec<String>,
+    /// The standings of earlier vault ids an acceptance keeps for groups
+    /// this id already holds a record of, each with the id it came from
+    /// (rule 7, N1 on every id change).
+    pub standings: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -248,48 +276,126 @@ fn records_member(
     }
 }
 
-/// The groups a vault id takes from the records `old` of the id the pin at
-/// its path names (rule 9, N1): the groups `old` holds that `groups` does
-/// not, and every group `old` holds as deleted, each with its members there
-/// less the keys `old` records as removed from the vault or from the group.
-fn inherited(old: &pqtrust::PqTrust, groups: &registry::GroupMap) -> registry::GroupMap {
-    let lacked = old.groups.iter().filter(|(g, _)| !groups.contains_key(*g));
-    let mut out = registry::GroupMap::new();
-    for (g, members) in lacked.chain(&old.deleted_groups) {
-        out.entry(g.clone()).or_default().extend(
-            members
-                .iter()
-                .filter(|k| !old.is_removed(k) && !old.is_group_removed(g, k))
-                .cloned(),
-        );
-    }
-    out
+/// What an accepted vault id change at a pinned path adds to the new id's
+/// records (rule 7, N1 on every id change).
+#[derive(Default)]
+struct Seeding {
+    /// Groups the new id holds no record of and the vault lacks: the old
+    /// id's standing, as the new id's `deleted_groups`.
+    deleted: registry::GroupMap,
+    /// Groups the new id already holds a record of: the old id's standing,
+    /// and every standing the old id itself inherited, kept next to it.
+    inherited: std::collections::BTreeMap<String, Vec<pqtrust::Inherited>>,
 }
 
-/// Whether the records `r` of a vault id lack group `g` as live and as
-/// deleted, so that [`inherit_groups`] seeds it.
-fn seeds(r: &pqtrust::PqTrust, g: &str) -> bool {
-    !r.groups.contains_key(g) && !r.deleted_groups.contains_key(g)
-}
-
-/// Record in `r`, as deleted, each group of `taken` ([`inherited`]) that
-/// `r` holds neither as live nor as deleted. Nothing `r` holds is cleared
-/// (rule 9, N1). Where `r` also holds the group as deleted, the stricter
-/// record applies: only the members at deletion both records list may make
-/// it again, unless none is, which would let anyone; then `r` keeps its
-/// own. A group `r` holds as live keeps its record.
-fn inherit_groups(r: &mut pqtrust::PqTrust, taken: registry::GroupMap) {
-    for (g, members) in taken {
-        if seeds(r, &g) {
-            r.deleted_groups.insert(g, members);
-        } else if !r.groups.contains_key(&g)
-            && let Some(own) = r.deleted_groups.get_mut(&g)
-        {
-            let both: BTreeSet<String> = own.intersection(&members).cloned().collect();
-            if !both.is_empty() {
-                *own = both;
+impl Seeding {
+    /// The seeding of a change from vault id `old_id`, whose records are
+    /// `old`, to a vault with groups `groups` on `branch`, against the new
+    /// id's records `new` before the acceptance (`None`: it has none). The
+    /// old id's standing for a group is the record that decides it there
+    /// ([`super::GroupRecords::recorded`]), after the G5 and G5b cuts.
+    fn of(
+        old_id: &str,
+        old: &pqtrust::PqTrust,
+        new: Option<&pqtrust::PqTrust>,
+        groups: &registry::GroupMap,
+        branch: Option<&str>,
+    ) -> Self {
+        let records = super::GroupRecords::of(old, branch);
+        let holds = |g: &str| {
+            new.is_some_and(|r| {
+                r.groups.contains_key(g)
+                    || r.deleted_groups.contains_key(g)
+                    || r.groups_at_mark.values().any(|m| m.contains_key(g))
+                    || r.inherited_groups.contains_key(g)
+            })
+        };
+        let names: BTreeSet<&String> = old
+            .groups
+            .keys()
+            .chain(old.deleted_groups.keys())
+            .chain(
+                branch
+                    .and_then(|b| old.groups_at_mark.get(b))
+                    .into_iter()
+                    .flat_map(|m| m.keys()),
+            )
+            .collect();
+        let mut out = Self::default();
+        for g in names {
+            let Some(standing) = records.recorded(g) else {
+                continue;
+            };
+            if holds(g) {
+                out.inherited
+                    .entry(g.clone())
+                    .or_default()
+                    .push(pqtrust::Inherited {
+                        from: old_id.to_string(),
+                        members: standing.clone(),
+                    });
+            } else if !groups.contains_key(g) {
+                out.deleted.insert(g.clone(), standing.clone());
             }
         }
+        for (g, standings) in &old.inherited_groups {
+            for s in standings {
+                let members = s
+                    .members
+                    .iter()
+                    .filter(|k| !old.is_removed(k) && !old.is_group_removed(g, k))
+                    .cloned()
+                    .collect();
+                out.inherited
+                    .entry(g.clone())
+                    .or_default()
+                    .push(pqtrust::Inherited {
+                        from: s.from.clone(),
+                        members,
+                    });
+            }
+        }
+        out
+    }
+
+    /// The standings each group would hold in `new` after this seeding: its
+    /// own and the added ones, an added one equal to one it holds counted
+    /// once. Each stays apart; none is merged.
+    fn merged(
+        &self,
+        new: Option<&pqtrust::PqTrust>,
+    ) -> std::collections::BTreeMap<String, Vec<pqtrust::Inherited>> {
+        let mut all = new.map(|r| r.inherited_groups.clone()).unwrap_or_default();
+        for (g, added) in &self.inherited {
+            let list = all.entry(g.clone()).or_default();
+            for s in added {
+                if !list.contains(s) {
+                    list.push(s.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// The groups that would hold more inherited standings than the trust
+    /// file keeps, with their count.
+    fn over_cap(&self, new: Option<&pqtrust::PqTrust>) -> Vec<(String, usize)> {
+        self.merged(new)
+            .into_iter()
+            .filter(|(_, l)| l.len() > pqtrust::MAX_INHERITED)
+            .map(|(g, l)| (g, l.len()))
+            .collect()
+    }
+
+    /// Write this seeding into `r`, the new id's records under the lock:
+    /// nothing `r` holds is cleared.
+    fn apply(&self, r: &mut pqtrust::PqTrust) {
+        for (g, members) in &self.deleted {
+            if !r.groups.contains_key(g) && !r.deleted_groups.contains_key(g) {
+                r.deleted_groups.insert(g.clone(), members.clone());
+            }
+        }
+        r.inherited_groups = self.merged(Some(r));
     }
 }
 
@@ -367,7 +473,23 @@ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) 
                 },
                 _ => Vec::new(),
             };
+            let elsewhere = match (&held, &aud) {
+                (Some(held), Aud::Group(g)) => held
+                    .others(g)
+                    .iter()
+                    .map(|(b, m)| {
+                        (
+                            b.clone(),
+                            m.iter()
+                                .map(|k| (k.clone(), v.names.get(k).cloned()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             NewKey {
+                elsewhere,
                 audience: aud.show(),
                 epoch: epoch.clone(),
                 maker: v.signer.to_string(),
@@ -704,36 +826,46 @@ pub fn trust(
         Some((o, None)) if records.is_some() => unread_old(o),
         _ => Vec::new(),
     };
-    // The groups the old id's records give this id, and where this id's
-    // own records already hold one of them otherwise (rule 9, N1).
-    let taken = match &replaces {
-        Some((_, Some(old))) => inherited(old, &meta.groups),
-        _ => registry::GroupMap::new(),
-    };
-    let mut seed_conflicts = Vec::new();
-    if let (Some(r), Some((o, _))) = (&lifted, &replaces) {
-        for (g, members) in &taken {
-            let own = r.groups.get(g).or_else(|| r.deleted_groups.get(g));
-            if let Some(own) = own
-                && own != members
-            {
-                seed_conflicts.push(format!(
-                    "group {} of vault {id} is recorded here with members {}, and vault {o}'s records give it {}: the stricter record applies (only members both list may make it again; a group recorded here as live keeps its record)",
-                    show(g),
-                    own.iter().cloned().collect::<Vec<_>>().join(", "),
-                    members.iter().cloned().collect::<Vec<_>>().join(", ")
-                ));
-            }
+    // What an acceptance adds to this id's records (rule 7, N1 on every id
+    // change): every standing of the old id is kept, and an acceptance that
+    // could not keep them all is refused before anything is written.
+    let seeding = match &replaces {
+        Some((o, Some(old))) => {
+            Seeding::of(o, old, lifted.as_ref(), &meta.groups, branch.as_deref())
         }
+        _ => Seeding::default(),
+    };
+    if let (Some((o, _)), Some((g, n))) = (&replaces, seeding.over_cap(lifted.as_ref()).first()) {
+        return Err(format!(
+            "changing {} from vault {o} to vault {id} would give group {} {n} inherited standings, more than the {} murk keeps. Nothing was changed. Keep {} on vault {o}, or make {id} a separate vault at another path",
+            path.display(),
+            show(g),
+            pqtrust::MAX_INHERITED,
+            path.display()
+        ));
     }
+    let standings: Vec<String> = seeding
+        .inherited
+        .iter()
+        .flat_map(|(g, list)| {
+            list.iter().map(move |s| {
+                format!(
+                    "group {} keeps the standing of vault {} ({}): a change to {} must pass it as well as this vault's record",
+                    show(g),
+                    s.from,
+                    if s.members.is_empty() {
+                        "no member left".to_string()
+                    } else {
+                        s.members.iter().cloned().collect::<Vec<_>>().join(", ")
+                    },
+                    show(g)
+                )
+            })
+        })
+        .collect();
     // A vault this machine's own records already accept still needs the
     // old id's judgement and seeding when its path's pin names another id.
-    let already = already
-        && replaces.is_none()
-        && old_refusals.is_empty()
-        && lifted
-            .as_ref()
-            .is_none_or(|r| taken.keys().all(|g| !seeds(r, g)));
+    let already = already && replaces.is_none();
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written.
     if let Some(cause) = unattended {
@@ -815,7 +947,7 @@ pub fn trust(
         new_keys,
         replaces: replaces.map(|(old, _)| old),
         old_refusals,
-        seed_conflicts,
+        standings,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
@@ -911,6 +1043,27 @@ pub fn trust(
                 ));
             }
         }
+        // What the acceptance adds from the old id, against this id's records
+        // as they are under the lock, before the vault is recorded.
+        let seeding = match &other {
+            Some((o, Some(old))) => {
+                let now: &pqtrust::PqTrust = txn;
+                let s = Seeding::of(
+                    o,
+                    old,
+                    (!txn.is_fresh()).then_some(now),
+                    &meta.groups,
+                    branch.as_deref(),
+                );
+                if !s.over_cap((!txn.is_fresh()).then_some(now)).is_empty() {
+                    return Err(format!(
+                        "the trust records for vault {id} changed while you were deciding; run the command again"
+                    ));
+                }
+                s
+            }
+            _ => Seeding::default(),
+        };
         record_vault(
             txn,
             me,
@@ -937,9 +1090,7 @@ pub fn trust(
         // deleted, with every member they list for it, so a later revision
         // of the new id that makes the group again is judged as rule 7
         // judges a group made again, by a member of it.
-        if let Some((_, Some(old))) = &other {
-            inherit_groups(txn, inherited(old, &meta.groups));
-        }
+        seeding.apply(txn);
         // This write judged the vault by the records of the id the pin
         // names, so it may replace that pin's marker.
         txn.replace_other_marker();

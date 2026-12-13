@@ -1,7 +1,7 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
 @@ -964,7 +964,7 @@
-         for c in &r.seed_conflicts {
+         for c in &r.standings {
              eprintln!("  {}", murk_cli::terminal_text(c, false).yellow());
          }
 -        if r.at_limit {

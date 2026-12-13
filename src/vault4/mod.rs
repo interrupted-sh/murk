@@ -1141,8 +1141,12 @@ pub(crate) struct GroupRecords {
     /// as removed from the vault or from the group (G5, G5b).
     held: BTreeMap<String, (Held, BTreeSet<String>)>,
     /// G at each mark other than the judged branch's, less the same keys.
-    #[allow(dead_code)] // read by `murk trust`'s review
     others: BTreeMap<String, Vec<(String, BTreeSet<String>)>>,
+    /// For each group, the standings earlier vault ids at a pinned path
+    /// held for it (`inherited_groups`, rule 7, N1 on every id change), each
+    /// less the same keys: a change to the group passes each that is not
+    /// orphaned, whatever record G2 picks.
+    inherited: BTreeMap<String, Vec<BTreeSet<String>>>,
     /// For each group decided by a mark, the recipients whose pair counts
     /// by the vouching rule but not when that record's members hold them
     /// too: a pair held on the word of someone outside the group gives no
@@ -1211,9 +1215,20 @@ impl GroupRecords {
                 unvouched.insert(g.clone(), out);
             }
         }
+        let inherited = r
+            .inherited_groups
+            .iter()
+            .map(|(g, standings)| {
+                (
+                    g.clone(),
+                    standings.iter().map(|s| cut(g, &s.members)).collect(),
+                )
+            })
+            .collect();
         Self {
             held,
             others,
+            inherited,
             unvouched,
         }
     }
@@ -1227,6 +1242,7 @@ impl GroupRecords {
                 .map(|(g, m)| (g.clone(), (Held::Recorded, m.clone())))
                 .collect(),
             others: BTreeMap::new(),
+            inherited: BTreeMap::new(),
             unvouched: registry::GroupMap::new(),
         }
     }
@@ -1254,7 +1270,6 @@ impl GroupRecords {
     /// mark, the recorded groups or the deleted groups, the first that
     /// holds it, after the cuts of G5 and G5b. `None` when only other
     /// branches' marks hold it, or no record does.
-    #[allow(dead_code)] // read by `murk trust`'s review
     pub(crate) fn recorded(&self, g: &str) -> Option<&BTreeSet<String>> {
         self.held
             .get(g)
@@ -1265,7 +1280,6 @@ impl GroupRecords {
     /// Group `g` at each mark other than the judged branch's, by branch,
     /// after the cuts of G5: what the review shows as another group of
     /// that name this machine knows.
-    #[allow(dead_code)] // read by `murk trust`'s review
     pub(crate) fn others(&self, g: &str) -> &[(String, BTreeSet<String>)] {
         self.others.get(g).map_or(&[], Vec::as_slice)
     }
@@ -1279,6 +1293,17 @@ impl GroupRecords {
     /// deleted group the signer may create again, is changed only by a
     /// member of the group it made.
     fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
+        // Every inherited standing that is not orphaned (a member of it is
+        // still a recipient) must list the signer too, whatever G2 picks
+        // (rule 7, N1 on every id change). Two that share no member let
+        // nobody change the group.
+        if self.inherited.get(g).is_some_and(|standings| {
+            standings
+                .iter()
+                .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)))
+        }) {
+            return Some(false);
+        }
         let (how, m) = self.held.get(g)?;
         match how {
             Held::Deleted => {

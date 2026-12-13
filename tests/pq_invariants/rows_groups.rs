@@ -1347,6 +1347,47 @@ fn row_pq_t_group_mark_only_other_branch() {
     });
 }
 
+/// SPEC.md rule 9, N2: `murk trust`'s review reads the same group records
+/// as the load. On `other`, a branch alice never accepted, bob's revision
+/// gives `g2` a key he made; `g2` is held only at `feature`'s mark. alice's
+/// terminal review of it shows the group of that name this machine knows
+/// at `feature`, with its members, and names bob as outside `g2`; she
+/// declines and nothing is written. The decisive step is the review.
+///
+/// Mutant: the review shows no group known at other branches' marks.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_elsewhere() {
+    check("PQ-T-trust-new-keys:elsewhere", |p| {
+        let s = mark_only(p)?;
+        s.w.git("alice", &["checkout", "-q", "-b", "other"])?;
+        s.w.put("alice", &s.forged.bytes())?;
+        let alice = s.w.m("alice");
+        let carol = s.w.key("carol").recipient_fp().to_string();
+        p.reached();
+        let ran = super::terminal::on_terminal(
+            alice,
+            &["trust".to_string()],
+            &[],
+            &["n".to_string()],
+            false,
+        );
+        p.note(format!("alice's review on other: {}", ran.summary()));
+        p.target(
+            ran.says("this machine knows another group g2 with members")
+                && ran.says(&carol)
+                && ran.says("at branch feature"),
+            "the review shows g2 as this machine knows it at feature's mark, with its members",
+        );
+        p.target(
+            ran.says("NOT a member of group g2"),
+            "the review names bob as outside g2",
+        );
+        p.target(!ran.ok, "alice declines, and murk trust writes nothing");
+        Ok(())
+    });
+}
+
 /// SPEC.md rule 9 under Trust in a 4.0 vault, a group as recorded here: a
 /// member of a group held only at a branch's mark, whose pair this machine
 /// holds on the word of a vault member outside the group, has no standing

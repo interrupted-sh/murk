@@ -1,6 +1,6 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -415,11 +415,6 @@
+@@ -438,11 +438,6 @@
                  }
              }
          }
@@ -10,5 +10,5 @@
 -            }
 -        }
          self.deleted_groups.retain(|_, m| !m.is_empty());
-     }
- 
+         for (g, standings) in &mut self.inherited_groups {
+             if hit(g) {
