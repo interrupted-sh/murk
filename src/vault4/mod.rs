@@ -1277,6 +1277,14 @@ impl GroupRecords {
             .map(|(_, m)| m)
     }
 
+    /// Each group these records hold with the record that decides it: G2's
+    /// record, else, for a group only other branches' marks hold, G4's (a
+    /// key every such mark lists), after the cuts of G5 and G5b. What an id
+    /// change keeps of each group (rule 7, N1 on every id change).
+    pub(crate) fn decided(&self) -> impl Iterator<Item = (&String, &BTreeSet<String>)> {
+        self.held.iter().map(|(g, (_, m))| (g, m))
+    }
+
     /// Group `g` at each mark other than the judged branch's, by branch,
     /// after the cuts of G5: what the review shows as another group of
     /// that name this machine knows.
@@ -1372,6 +1380,40 @@ fn check_groups(
         path,
         "on this machine",
     )
+}
+
+/// N1 at a change of vault id (rule 7, N1 on every id change): a vault that
+/// lacks a group the old id's records `r` hold only at other branches' marks
+/// deletes it, and so must be signed by a member of it by G4 (a key every
+/// such mark lists, after G5's cuts, and every inherited standing), unless
+/// none of those members is still a recipient. For the vault's own id such
+/// a group is only absent from the branch, so [`check_groups`] leaves it.
+pub(crate) fn check_mark_only_deletions(
+    r: &PqTrust,
+    groups: &registry::GroupMap,
+    h: &check::Header,
+    path: &Path,
+) -> Result<(), String> {
+    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let signer = fp_text(&h.signer);
+    let records = GroupRecords::of(r, branch_of(path).as_deref());
+    for (g, (how, m)) in &records.held {
+        if *how != Held::Marks || groups.contains_key(g) || !m.iter().any(|k| listed.contains(k)) {
+            continue;
+        }
+        let member = !r.is_removed(&signer)
+            && !r.is_group_removed(g, &signer)
+            && records.standing(g, &signer, &listed).unwrap_or(true);
+        if !member {
+            return Err(format!(
+                "{} deletes group {}, which this machine records at other branches' marks, but its signer {signer} is not a member of {} there. A group is deleted only by one of its members. Review the vault and run `murk trust`",
+                path.display(),
+                show(g),
+                show(g)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The audience keys a judge holds already (rules 5 and 9): each audience's

@@ -293,7 +293,8 @@ impl Seeding {
     /// `old`, to a vault with groups `groups` on `branch`, against the new
     /// id's records `new` before the acceptance (`None`: it has none). The
     /// old id's standing for a group is the record that decides it there
-    /// ([`super::GroupRecords::recorded`]), after the G5 and G5b cuts.
+    /// (G2, else G4 for a group only other branches' marks hold:
+    /// [`super::GroupRecords::decided`]), after the G5 and G5b cuts.
     fn of(
         old_id: &str,
         old: &pqtrust::PqTrust,
@@ -310,22 +311,8 @@ impl Seeding {
                     || r.inherited_groups.contains_key(g)
             })
         };
-        let names: BTreeSet<&String> = old
-            .groups
-            .keys()
-            .chain(old.deleted_groups.keys())
-            .chain(
-                branch
-                    .and_then(|b| old.groups_at_mark.get(b))
-                    .into_iter()
-                    .flat_map(|m| m.keys()),
-            )
-            .collect();
         let mut out = Self::default();
-        for g in names {
-            let Some(standing) = records.recorded(g) else {
-                continue;
-            };
+        for (g, standing) in records.decided() {
             if holds(g) {
                 out.inherited
                     .entry(g.clone())
@@ -334,7 +321,7 @@ impl Seeding {
                         from: old_id.to_string(),
                         members: standing.clone(),
                     });
-            } else if !groups.contains_key(g) {
+            } else if !groups.contains_key(g) && !standing.is_empty() {
                 out.deleted.insert(g.clone(), standing.clone());
             }
         }
@@ -886,6 +873,7 @@ pub fn trust(
                 &h,
                 path,
             ),
+            super::check_mark_only_deletions(old, &meta.groups, &h, path),
         ]
         .into_iter()
         .filter_map(Result::err)

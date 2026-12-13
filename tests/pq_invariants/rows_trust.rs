@@ -3507,3 +3507,108 @@ fn row_pq_t_group_mark_only_groups_other_branch() {
         Ok(())
     });
 }
+
+/// alice's machine with `g2` {carol, alice} only at branch `feature`'s
+/// mark: carol makes it there, `main` moves ahead, and alice's load of
+/// `feature` raises only that mark; alice then goes back to `main`. Returns
+/// the world, bob's new vault id without `g2` (the same members) and bob's
+/// next revision of it, which makes `g2` again with himself in it.
+#[cfg(unix)]
+fn mark_only_new_id() -> Result<(World, Vault4, Vault4), String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
+    w.branch("alice", "feature")?;
+    driver::add(w.m("alice"), "F1", "f", None).need("alice stores F1 on feature")?;
+    w.commit_push("alice", "f1")?;
+    w.fetch("carol")?;
+    w.git(
+        "carol",
+        &["checkout", "-q", "-B", "feature", "origin/feature"],
+    )?;
+    driver::load(w.m("carol")).need("carol loads feature")?;
+    driver::group_create(w.m("carol"), "g2").need("carol creates g2")?;
+    driver::group_add(w.m("carol"), "g2", "alice", &Confirm::Yes).need("carol adds alice")?;
+    driver::add(w.m("carol"), "G2VAL", "x", Some("g2")).need("carol stores a g2 value")?;
+    w.commit_push("carol", "g2")?;
+    w.checkout("alice", "main")?;
+    for i in 0..6 {
+        driver::add(w.m("alice"), &format!("M{i}"), "m", None).need("alice moves main ahead")?;
+    }
+    w.commit_push("alice", "main ahead")?;
+    w.checkout("alice", "feature")?;
+    w.pull("alice")?;
+    driver::load(w.m("alice")).need("alice loads feature, g2 only at its mark")?;
+    w.checkout("alice", "main")?;
+    let z1 = Build::new(&[a, b.clone(), c, d])
+        .shared("PLAIN", "plain")
+        .file(&b);
+    let mut recreated = z1.clone();
+    forge_group(&mut recreated, &b, "g2")?;
+    Ok((w, z1, recreated))
+}
+
+/// SPEC.md rule 7, N1 on every id change: N1 covers every group the old
+/// id's records hold, through G2 and then G4. alice's machine holds `g2`
+/// only at `feature`'s mark; on `main`, bob, outside `g2`, puts a new vault
+/// id without `g2` at the path. That deletes `g2` by a non-member, so
+/// `murk trust --yes` refuses it, names `g2`, and writes nothing. The
+/// decisive step is that `murk trust --yes`.
+///
+/// Mutant: N1's deletion check skips a group only other branches' marks hold.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_mark_only() {
+    check("PQ-T-trust-new-keys:mark-only", |p| {
+        let (w, z1, _) = mark_only_new_id()?;
+        let alice = w.m("alice");
+        w.put("alice", &z1.bytes())?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let yes = driver::trust(alice);
+        refused(
+            p,
+            "murk trust --yes of bob's new id without g2",
+            &yes,
+            alice,
+            &before,
+        );
+        p.target(
+            yes.says("g2"),
+            format!("the refusal names g2: {}", yes.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// As in `PQ-T-trust-new-keys:mark-only`, but alice accepts bob's new id at
+/// her terminal: the acceptance keeps `g2`'s G4 standing {carol, alice}, so
+/// her load of bob's next revision, which makes `g2` again with himself in
+/// it and a key he made, is refused, and no value is sealed under his key.
+/// The decisive step is that load.
+///
+/// Mutant: the seeding skips a group only other branches' marks hold.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_trust_new_keys_mark_only_seeded() {
+    check("PQ-T-trust-new-keys:mark-only-seeded", |p| {
+        let (w, z1, recreated) = mark_only_new_id()?;
+        let alice = w.m("alice");
+        w.put("alice", &z1.bytes())?;
+        trust_tty(&w, &[], &["y", "n"]).need("alice accepts bob's new id at her terminal")?;
+        driver::load(alice).need("alice loads the new id she accepted")?;
+        w.put("alice", &recreated.bytes())?;
+        let before = snapshot(alice);
+
+        p.reached();
+        let load = driver::load(alice);
+        refused(
+            p,
+            "alice's load of g2 made again by bob",
+            &load,
+            alice,
+            &before,
+        );
+        Ok(())
+    });
+}

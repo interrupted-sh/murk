@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1398,7 +1398,7 @@
+     let signer = fp_text(&h.signer);
+     let records = GroupRecords::of(r, branch_of(path).as_deref());
+     for (g, (how, m)) in &records.held {
+-        if *how != Held::Marks || groups.contains_key(g) || !m.iter().any(|k| listed.contains(k)) {
++        if true || *how != Held::Marks || groups.contains_key(g) || !m.iter().any(|k| listed.contains(k)) {
+             continue;
+         }
+         let member = !r.is_removed(&signer)
