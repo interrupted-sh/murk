@@ -622,12 +622,41 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
             "  the new vault keeps these members, groups, the schema, every shared and group value and your own private values, under new keys. Other members' private values, agent grants and their copies are not carried"
         );
         text.push_str("Do these pairs match what the members told you, and give this vault its own id? [y/N]: ");
-        if write!(tty, "{text}").and_then(|()| tty.flush()).is_err() {
-            return false;
+        let mut ask = |text: &str| -> bool {
+            if write!(tty, "{text}").and_then(|()| tty.flush()).is_err() {
+                return false;
+            }
+            // One byte at a time, so that no later answer is read ahead and
+            // lost.
+            let mut line = Vec::new();
+            for b in std::io::Read::bytes(&tty) {
+                match b {
+                    Ok(b'\n') => break,
+                    Ok(c) => line.push(c),
+                    Err(_) => return false,
+                }
+            }
+            matches!(
+                String::from_utf8_lossy(&line).trim().to_ascii_lowercase().as_str(),
+                "y" | "yes"
+            )
+        };
+        if !ask(&text) {
+            return None;
         }
-        let mut line = String::new();
-        std::io::BufReader::new(&tty).read_line(&mut line).is_ok()
-            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        // Each value the old id's records refuse is asked about on its own;
+        // one not kept is left out of the copy.
+        Some(
+            r.values
+                .iter()
+                .map(|l| {
+                    ask(&format!(
+                        "  {}\nCopy this value into the new vault anyway? [y/N]: ",
+                        t(l)
+                    ))
+                })
+                .collect(),
+        )
     }));
     eprintln!(
         "{} {vault_path} is now vault {new_id}, at counter 1. Commit it, and have each member run `murk trust` on it",

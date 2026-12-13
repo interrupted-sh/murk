@@ -999,9 +999,9 @@ pub fn open_repairing(
     // replaced value put back (V3), and a value changed by a key that may
     // not change it (V4).
     if let Some(r) = &records
-        && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place)
+        && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place, repair)
     {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let mut warnings = Vec::new();
@@ -1489,23 +1489,34 @@ fn check_groups(
 /// Rule 14 (V3 and V4) for a vault `me` judges, checked out at `place`,
 /// against this machine's records `r`: [`values::findings`] for the groups
 /// `me` is in and its own private values, every refusal in one message.
-fn check_vault_values(
+/// The private values `repair` names (V2, The way out: `murk add K --group
+/// me` replaces them) are not judged.
+#[allow(clippy::too_many_arguments)] // the records, the judged vault, where it is, the repair
+fn check_vault_values<S: AsRef<str>>(
     r: &PqTrust,
     v: &Vault4,
     h: &check::Header,
     meta: &Meta4,
     me: &Member,
     place: &Place,
+    repair: &[S],
 ) -> Result<(), String> {
-    let found = vault_value_findings(r, v, h, meta, me, place);
+    let own = values::private_label(&fp_text(&me.fp));
+    let found: Vec<String> = vault_value_findings(r, v, h, meta, me, place)
+        .into_iter()
+        .filter(|f| {
+            f.aud != own
+                || !f
+                    .names
+                    .iter()
+                    .all(|n| repair.iter().any(|k| k.as_ref() == n))
+        })
+        .map(|f| f.line)
+        .collect();
     if found.is_empty() {
         return Ok(());
     }
-    Err(found
-        .into_iter()
-        .map(|f| f.line)
-        .collect::<Vec<_>>()
-        .join("; "))
+    Err(found.join("; "))
 }
 
 /// Every line of rule 14 (V3 and V4) for a vault `me` judges at `place`:
@@ -2133,7 +2144,10 @@ fn record_load(
         && known
         && r.pending_removals.is_empty()
         && r.pending_group_removals.is_empty()
-        && !(generation <= r.generation && mark >= generation);
+        && !(generation <= r.generation && mark >= generation)
+        // A load that a repair opened (V2, The way out) records nothing: the
+        // save that replaces the named values records the vault it writes.
+        && o.repair.is_empty();
     // A key this machine recorded with no commitment (a load by a key
     // outside the audience), judged now by a member's load: the load
     // records its commitment even when it records nothing else.
@@ -2176,7 +2190,10 @@ fn record_load(
                     )
                 })
                 .and_then(|()| check_epochs(txn, &epochs))
-                .and_then(|()| check_vault_values(txn, &o.file, &o.header, &o.meta, me, place))
+                .and_then(|()| {
+                    let repair: Vec<&String> = o.repair.iter().collect();
+                    check_vault_values(txn, &o.file, &o.header, &o.meta, me, place, &repair)
+                })
             };
             verdict = Some(judged.clone());
             judged?;
@@ -3474,7 +3491,8 @@ pub fn save_with(
                     &o.header,
                     path,
                 )?;
-                check_vault_values(r, &o.file, &o.header, &o.meta, me, &place)?;
+                let repair: Vec<&String> = o.repair.iter().collect();
+                check_vault_values(r, &o.file, &o.header, &o.meta, me, &place, &repair)?;
             }
             // What the save records must hold against the snapshot too, so a
             // refusal (a pair pinned otherwise, say) comes before anything is
@@ -3505,7 +3523,8 @@ pub fn save_with(
                             &o.header,
                             path,
                         )?;
-                        check_vault_values(txn, &o.file, &o.header, &o.meta, me, &place)?;
+                        let repair: Vec<&String> = o.repair.iter().collect();
+                        check_vault_values(txn, &o.file, &o.header, &o.meta, me, &place, &repair)?;
                     }
                     check_epochs(txn, &old_epochs)?;
                     check_epochs(txn, &epochs)?;

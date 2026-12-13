@@ -55,6 +55,10 @@ pub struct CopyReview {
     pub dropped_grants: Vec<String>,
     /// The removed keys `--re-add` keeps in the new vault.
     pub re_add: Vec<String>,
+    /// Each value the old id's value judgement refuses (rule 14, judged as a
+    /// load of the old id here would judge it): the review asks about each
+    /// on its own, and a value not kept is not copied (rule 7, From a copy).
+    pub values: Vec<String>,
 }
 
 /// Refuse with the place decision's gates: agent context, `MURK_STRICT`,
@@ -110,7 +114,7 @@ pub fn from_copy(
     path: &Path,
     me: &Member,
     re_add: &[String],
-    confirm: impl FnOnce(&CopyReview) -> bool,
+    confirm: impl FnOnce(&CopyReview) -> Option<Vec<bool>>,
 ) -> Result<String, String> {
     let p = path.display().to_string();
     let path_str = path.to_string_lossy().into_owned();
@@ -256,6 +260,11 @@ pub fn from_copy(
             None
         }
     };
+    // The old id's value judgement (rule 14), before anything is re-sealed.
+    let refused_values = records
+        .as_ref()
+        .map(|r| super::vault_value_findings(r, &v, &h, &meta, me, &super::place_of(path)))
+        .unwrap_or_default();
     let review = CopyReview {
         old_id: old_id.clone(),
         generation: v.body.generation,
@@ -305,10 +314,20 @@ pub fn from_copy(
             )
             .collect(),
         re_add: readd.iter().cloned().collect(),
+        values: refused_values.iter().map(|f| f.line.clone()).collect(),
     };
-    if !confirm(&review) {
+    let Some(keep) = confirm(&review) else {
         return Err("not copied; nothing was written".into());
-    }
+    };
+    // A value the old id's judgement refuses is copied only when the review
+    // kept it, each asked on its own (rule 7, From a copy).
+    let skip: BTreeSet<(String, String)> = refused_values
+        .iter()
+        .zip(keep.iter().copied().chain(std::iter::repeat(false)))
+        .filter(|(_, kept)| !kept)
+        .flat_map(|(f, _)| f.names.iter().map(|n| (f.aud.clone(), n.clone())))
+        .collect();
+    let skipped = |aud: String, name: &str| skip.contains(&(aud, name.to_string()));
 
     // The values this key opens.
     let mut group_keys = BTreeMap::new();
@@ -340,6 +359,9 @@ pub fn from_copy(
             shared_values.insert(name.clone(), plain);
         }
         for (g, blob) in &entry.grouped {
+            if skipped(super::values::group_label(g), name) {
+                continue;
+            }
             let plain = group_keys[g]
                 .open(&id, &slot, &b64d(blob))
                 .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?;
@@ -348,7 +370,9 @@ pub fn from_copy(
                 .or_default()
                 .insert(g.clone(), plain);
         }
-        if let Some(blob) = entry.private.get(&me_text) {
+        if let Some(blob) = entry.private.get(&me_text)
+            && !skipped(super::values::private_label(&me_text), name)
+        {
             private.insert(name.clone(), own.open(name, blob)?);
         }
     }
