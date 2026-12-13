@@ -1132,8 +1132,9 @@ enum Held {
 /// What this machine's records say about each group, for a judgement of a
 /// vault checked out on a branch: "a member of the group as recorded here"
 /// (rule 9 under Trust in a 4.0 vault, G1 to G9). Every judgement of group
-/// standing reads it: a load, the locked re-judge, a save, a keyed merge,
-/// and `murk trust`'s review.
+/// standing reads it: a load, the locked re-judge, a save's judgement of the
+/// revision it saves over (a save's own change is not judged by it), a
+/// keyed merge, and `murk trust`'s review.
 pub(crate) struct GroupRecords {
     /// For each group a record holds, the one record that decides it (G2:
     /// the first of the branch's mark, `groups` and `deleted_groups` that
@@ -1287,6 +1288,34 @@ impl GroupRecords {
         self.others.get(g).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether every inherited standing of `g` that is not orphaned (a
+    /// member of it is still in `listed`) lists `signer`, whatever G2 picks
+    /// (rule 7, N1 on every id change). Two that share no member let no one
+    /// pass.
+    fn inherited_allow(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> bool {
+        !self.inherited.get(g).is_some_and(|standings| {
+            standings
+                .iter()
+                .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)))
+        })
+    }
+
+    /// The standings an id change keeps of each group these records hold
+    /// (rule 7, N1 on every id change): the record that decides it by G2,
+    /// or, for a group only other branches' marks hold, one standing per
+    /// such mark (G4 asks for a key every one of them lists), each after
+    /// the cuts of G5 and G5b, so each is orphaned on its own.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = (&String, Vec<&BTreeSet<String>>)> {
+        self.held.iter().map(|(g, (how, m))| {
+            let standings = if *how == Held::Marks {
+                self.others(g).iter().map(|(_, m)| m).collect()
+            } else {
+                vec![m]
+            };
+            (g, standings)
+        })
+    }
+
     /// Whether `signer` may change group `g` by these records alone (G3,
     /// G4 and G7): a member the deciding record lists, whose pair, when it
     /// is held on another signer's word, counts with that record's members;
@@ -1296,15 +1325,7 @@ impl GroupRecords {
     /// deleted group the signer may create again, is changed only by a
     /// member of the group it made.
     fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
-        // Every inherited standing that is not orphaned (a member of it is
-        // still a recipient) must list the signer too, whatever G2 picks
-        // (rule 7, N1 on every id change). Two that share no member let
-        // nobody change the group.
-        if self.inherited.get(g).is_some_and(|standings| {
-            standings
-                .iter()
-                .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)))
-        }) {
+        if !self.inherited_allow(g, signer, listed) {
             return Some(false);
         }
         let (how, m) = self.held.get(g)?;
@@ -1379,10 +1400,14 @@ fn check_groups(
 
 /// N1 at a change of vault id (rule 7, N1 on every id change): a vault that
 /// lacks a group the old id's records `r` hold only at other branches' marks
-/// deletes it, and so must be signed by a member of it by G4 (a key every
-/// such mark lists, after G5's cuts, and every inherited standing), unless
-/// none of those members is still a recipient. For the vault's own id such
-/// a group is only absent from the branch, so [`check_groups`] leaves it.
+/// deletes it. The old id's standing for such a group is one standing per
+/// mark that holds it (G4: a member is a key every such mark lists), each
+/// after G5's cuts and orphaned on its own, as [`GroupRecords::kept`]
+/// keeps them. The deletion passes only when its signer is in every one of
+/// them that is not orphaned, and in every inherited standing; when every
+/// mark is orphaned (none of the members, the union of the marks, is still a
+/// recipient), anyone may. For the vault's own id such a group is only
+/// absent from the branch, so [`check_groups`] leaves it.
 pub(crate) fn check_mark_only_deletions(
     r: &PqTrust,
     groups: &registry::GroupMap,
@@ -1390,15 +1415,45 @@ pub(crate) fn check_mark_only_deletions(
     path: &Path,
 ) -> Result<(), String> {
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
-    let signer = fp_text(&h.signer);
-    let records = GroupRecords::of(r, branch_of(path).as_deref());
-    for (g, (how, m)) in &records.held {
-        if *how != Held::Marks || groups.contains_key(g) || !m.iter().any(|k| listed.contains(k)) {
+    mark_only_deletions(
+        r,
+        groups,
+        &listed,
+        &fp_text(&h.signer),
+        branch_of(path).as_deref(),
+        path,
+    )
+}
+
+/// [`check_mark_only_deletions`] of a vault with recipients `listed` and
+/// signer `signer`, checked out on `branch`.
+pub(crate) fn mark_only_deletions(
+    r: &PqTrust,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+    signer: &str,
+    branch: Option<&str>,
+    path: &Path,
+) -> Result<(), String> {
+    let records = GroupRecords::of(r, branch);
+    for (g, (how, _)) in &records.held {
+        if *how != Held::Marks || groups.contains_key(g) {
             continue;
         }
-        let member = !r.is_removed(&signer)
-            && !r.is_group_removed(g, &signer)
-            && records.standing(g, &signer, &listed).unwrap_or(true);
+        let live: Vec<&BTreeSet<String>> = records
+            .others(g)
+            .iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.iter().any(|k| listed.contains(k)))
+            .collect();
+        if live.is_empty() {
+            continue;
+        }
+        let member = !r.is_removed(signer)
+            && !r.is_group_removed(g, signer)
+            && live.iter().all(|m| m.contains(signer))
+            && records.inherited_allow(g, signer, listed)
+            && !records.unvouched.get(g).is_some_and(|u| u.contains(signer));
         if !member {
             return Err(format!(
                 "{} deletes group {}, which this machine records at other branches' marks, but its signer {signer} is not a member of {} there. A group is deleted only by one of its members. Review the vault and run `murk trust`",

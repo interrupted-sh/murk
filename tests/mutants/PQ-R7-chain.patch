@@ -1,7 +1,7 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -338,7 +338,7 @@
-                 out.deleted.insert(g.clone(), standing.clone());
+@@ -342,7 +342,7 @@
+                 _ => {}
              }
          }
 -        for (g, standings) in &old.inherited_groups {

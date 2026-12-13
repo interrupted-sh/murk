@@ -2027,6 +2027,81 @@ fn row_pq_r6_orphaned() {
     });
 }
 
+/// SPEC.md rule 7, N1 on every id change: "a load of any other signer's
+/// revision that changes G … is refused until a person reviews that
+/// revision with `murk trust` at a terminal, which accepts it; `--yes` never
+/// does … This machine's own saves are not judged by the inherited
+/// standings". The case: A holds `prod` live with {alice}; B, which carol's
+/// machine knows, with {bob, carol}; carol reviews B at A's path. carol's
+/// own `group add` saves; bob's change of `prod` is refused by A's
+/// standing; `murk trust --yes` refuses it and writes nothing; `murk trust`
+/// at a terminal accepts it, and the load then goes through; carol's own
+/// `group add` still saves. The decisive step is the terminal acceptance.
+///
+/// Mutant: the review judges a new key's maker without the inherited
+/// standings, so `--yes` accepts bob's change.
+#[test]
+fn row_pq_r6_review() {
+    check("PQ-R6-review", |p| {
+        let a = Standing {
+            members: &["alice"],
+            deleted: false,
+        };
+        let b = Standing {
+            members: &["bob", "carol"],
+            deleted: false,
+        };
+        let (w, _, review) = r6_scene(p, a, &[], &["alice", "bob"], b)?;
+        r6_reviewed(p, &w, &review);
+        let carol = w.m("carol");
+        let own = driver::group_add(carol, G, "alice", &Confirm::Yes);
+        p.target(
+            own.ok,
+            format!("carol's own group add saves: {}", own.summary()),
+        );
+        let base = carol.vault();
+        let bob = w.key("bob");
+        let keys = [w.key("bob"), w.key("carol")];
+        let refs: Vec<&Member> = keys.iter().collect();
+        let change = forge_bytes(&base, &bob, |v| create_group(v, &bob, &refs))?;
+        w.put("carol", &change)?;
+        let load = driver::load(carol);
+        p.target(
+            !load.ok,
+            format!("bob's change of prod is refused: {}", load.summary()),
+        );
+        let before = driver::trust_files(carol);
+        let yes = driver::trust(carol);
+        p.target(
+            !yes.ok && driver::trust_files(carol) == before,
+            format!(
+                "murk trust --yes refuses bob's change and writes nothing: {}",
+                yes.summary()
+            ),
+        );
+        p.reached();
+        let accepted = driver::trust_interactive(carol, false);
+        p.target(
+            accepted.ok,
+            format!(
+                "murk trust at a terminal accepts bob's change: {}",
+                accepted.summary()
+            ),
+        );
+        let after = driver::load(carol);
+        p.target(
+            after.ok && !after.says("read-only"),
+            format!("then bob's change loads: {}", after.summary()),
+        );
+        let again = driver::group_add(carol, G, "alice", &Confirm::Yes);
+        p.target(
+            again.ok,
+            format!("carol's own group add still saves: {}", again.summary()),
+        );
+        Ok(())
+    });
+}
+
 /// carol's vault at `dir`, outside git, with `others` as recipients and
 /// `prod` = `members`, made by bob's own code; carol loads it there.
 /// Returns its file.

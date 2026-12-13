@@ -1,11 +1,11 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1297,7 +1297,7 @@
-         // still a recipient) must list the signer too, whatever G2 picks
-         // (rule 7, N1 on every id change). Two that share no member let
-         // nobody change the group.
--        if self.inherited.get(g).is_some_and(|standings| {
-+        if false && self.inherited.get(g).is_some_and(|standings| {
-             standings
-                 .iter()
-                 .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)))
+@@ -1325,7 +1325,7 @@
+     /// deleted group the signer may create again, is changed only by a
+     /// member of the group it made.
+     fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
+-        if !self.inherited_allow(g, signer, listed) {
++        if false && !self.inherited_allow(g, signer, listed) {
+             return Some(false);
+         }
+         let (how, m) = self.held.get(g)?;

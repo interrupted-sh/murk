@@ -294,8 +294,9 @@ impl Seeding {
     /// `old`, to a vault with groups `groups` on `branch`, against the new
     /// id's records `new` before the acceptance (`None`: it has none). The
     /// old id's standing for a group is the record that decides it there
-    /// (G2, else G4 for a group only other branches' marks hold:
-    /// [`super::GroupRecords::decided`]), after the G5 and G5b cuts.
+    /// (G2, or, for a group only other branches' marks hold, one standing
+    /// per such mark, G4: [`super::GroupRecords::kept`]), after the G5 and
+    /// G5b cuts.
     fn of(
         old_id: &str,
         old: &pqtrust::PqTrust,
@@ -313,17 +314,32 @@ impl Seeding {
             })
         };
         let mut out = Self::default();
-        for (g, standing) in records.decided() {
-            if holds(g) {
-                out.inherited
-                    .entry(g.clone())
-                    .or_default()
-                    .push(pqtrust::Inherited {
+        for (g, standings) in records.kept() {
+            let carried = |out: &mut Self| {
+                let list = out.inherited.entry(g.clone()).or_default();
+                for s in &standings {
+                    list.push(pqtrust::Inherited {
                         from: old_id.to_string(),
-                        members: standing.clone(),
+                        members: (*s).clone(),
                     });
-            } else if !groups.contains_key(g) && !standing.is_empty() {
-                out.deleted.insert(g.clone(), standing.clone());
+                }
+            };
+            match standings.as_slice() {
+                // A group the new id holds a record of keeps the old standing
+                // beside it.
+                _ if holds(g) => carried(&mut out),
+                // A group the vault lacks, decided by one record: the old
+                // standing becomes the new id's deletion record.
+                [one] if !groups.contains_key(g) => {
+                    if !one.is_empty() {
+                        out.deleted.insert(g.clone(), (*one).clone());
+                    }
+                }
+                // A group only other branches' marks hold, which the vault
+                // lacks: one standing per mark, so that two which share no
+                // recipient still let no one make it again.
+                _ if !groups.contains_key(g) => carried(&mut out),
+                _ => {}
             }
         }
         for (g, standings) in &old.inherited_groups {
@@ -443,7 +459,7 @@ fn id_change_standings(
                 show(g)
             ),
             Some(m) if m.is_empty() => format!(
-                "group {} may be changed by no one: its standings share no member who is a recipient, until a person reviews it with `murk trust` at a terminal",
+                "group {}: its standings share no member who is a recipient, so a revision of it by another signer loads only after a person reviews it with `murk trust` at a terminal",
                 show(g)
             ),
             Some(m) => format!(
@@ -1424,5 +1440,83 @@ mod tests {
                 .any(|l| l.contains("prod") && l.contains("only by") && l.contains(OTHER)),
             "the review shows who may change prod: {lines:?}"
         );
+    }
+
+    /// Old records holding `g2` only at two other branches' marks, with
+    /// members that share no one: {A, B} at `feature`, {C, D} at
+    /// `feature2`. G4 lets no one change it on `main`.
+    fn disjoint_marks() -> pqtrust::PqTrust {
+        let mut old = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        for (b, m) in [
+            ("feature", ["SHA256:a", "SHA256:b"]),
+            ("feature2", ["SHA256:c", "SHA256:d"]),
+        ] {
+            old.groups_at_mark.insert(
+                b.into(),
+                std::collections::BTreeMap::from([(
+                    "g2".to_string(),
+                    m.iter().map(ToString::to_string).collect(),
+                )]),
+            );
+        }
+        old
+    }
+
+    fn fps(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(ToString::to_string).collect()
+    }
+
+    /// Row PQ-T-trust-new-keys:mark-only-disjoint. An id change on `main`
+    /// that drops `g2`, held only at two other marks whose members share no
+    /// one, is refused for every signer: none is in both marks' standings.
+    /// When every member of one mark has left the vault, that mark is
+    /// orphaned on its own, and a member of the other may drop it.
+    #[test]
+    fn row_pq_t_trust_new_keys_mark_only_disjoint() {
+        let old = disjoint_marks();
+        let none = registry::GroupMap::new();
+        let path = std::path::Path::new(".murk");
+        let all = fps(&["SHA256:a", "SHA256:b", "SHA256:c", "SHA256:d"]);
+        eprintln!("ROW PQ-T-trust-new-keys:mark-only-disjoint DECISIVE");
+        for s in ["SHA256:a", "SHA256:c", "SHA256:e"] {
+            assert!(
+                super::super::mark_only_deletions(&old, &none, &all, s, Some("main"), path)
+                    .is_err(),
+                "{s} may not drop g2"
+            );
+        }
+        let left = fps(&["SHA256:a", "SHA256:b"]);
+        assert!(
+            super::super::mark_only_deletions(&old, &none, &left, "SHA256:a", Some("main"), path)
+                .is_ok(),
+            "with feature2's members gone, a member of feature's g2 may drop it"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:mark-only-disjoint-kept. Accepting that id
+    /// change keeps one standing per mark, so in the new id no one may make
+    /// `g2` again while both have a recipient left.
+    #[test]
+    fn row_pq_t_trust_new_keys_mark_only_disjoint_kept() {
+        let old = disjoint_marks();
+        let none = registry::GroupMap::new();
+        let all = fps(&["SHA256:a", "SHA256:b", "SHA256:c", "SHA256:d"]);
+        let seeding = Seeding::of(
+            "00112233445566778899aabbccddeeff",
+            &old,
+            None,
+            &none,
+            Some("main"),
+        );
+        let mut new = pqtrust::PqTrust::fresh("ffeeddccbbaa99887766554433221100");
+        seeding.apply(&mut new);
+        eprintln!("ROW PQ-T-trust-new-keys:mark-only-disjoint-kept DECISIVE");
+        let held = crate::vault4::GroupRecords::of(&new, Some("main"));
+        for s in ["SHA256:a", "SHA256:c", "SHA256:e"] {
+            assert!(
+                !held.is_member(&new, "g2", s, None, &all),
+                "{s} may not make g2 again in the new id"
+            );
+        }
     }
 }
