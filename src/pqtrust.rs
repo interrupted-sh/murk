@@ -129,6 +129,118 @@ pub struct EpochRecord {
     /// Whether this is the audience's current epoch: the one of the vault
     /// this machine accepted last that holds the audience.
     pub current: bool,
+    /// Whether a recording on a branch whose mark held this epoch moved the
+    /// mark to another epoch of the audience, or to a vault without it
+    /// (rule 10, V7). Never set back.
+    pub replaced: bool,
+}
+
+/// How many retired digests one name keeps in one value record (rule 14,
+/// The record).
+pub const MAX_RETIRED: usize = 256;
+
+/// The value record of one audience (rule 14): for each secret name, the
+/// digest of its stored blob ([`value_digest`]) or `""` for a name an
+/// earlier recording held and this one does not; and the digests that
+/// recordings replaced or removed, oldest first, at most [`MAX_RETIRED`]
+/// for each name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ValueRecord {
+    pub values: BTreeMap<String, String>,
+    pub retired: BTreeMap<String, Vec<String>>,
+}
+
+impl ValueRecord {
+    /// Whether `digest` is retired for `name`.
+    pub fn is_retired(&self, name: &str, digest: &str) -> bool {
+        self.retired
+            .get(name)
+            .is_some_and(|d| d.iter().any(|x| x == digest))
+    }
+
+    /// Retire `digest` for `name` as the newest entry (an entry already
+    /// there moves to the newest place), dropping the oldest past
+    /// [`MAX_RETIRED`].
+    pub fn retire(&mut self, name: &str, digest: &str) {
+        if digest.is_empty() {
+            return;
+        }
+        let list = self.retired.entry(name.to_string()).or_default();
+        list.retain(|x| x != digest);
+        list.push(digest.to_string());
+        if list.len() > MAX_RETIRED {
+            let excess = list.len() - MAX_RETIRED;
+            list.drain(..excess);
+        }
+    }
+
+    /// Take `digest` out of `name`'s retired digests (a value accepted).
+    pub fn unretire(&mut self, name: &str, digest: &str) {
+        if let Some(list) = self.retired.get_mut(name) {
+            list.retain(|x| x != digest);
+            if list.is_empty() {
+                self.retired.remove(name);
+            }
+        }
+    }
+
+    /// Record `now` (name → digest of every value the audience holds) as the
+    /// record's values: each digest it displaces or removes is retired here
+    /// and in `also` (the fallback's own retired digests, which hold the
+    /// union of every branch's), each name it held that `now` lacks becomes
+    /// absent, and each digest it records leaves the retired digests.
+    /// `only`, when given, limits the recording to those names.
+    pub fn record(
+        &mut self,
+        now: &BTreeMap<String, String>,
+        only: Option<&BTreeSet<String>>,
+        mut also: Option<&mut ValueRecord>,
+    ) {
+        let names: BTreeSet<String> = self
+            .values
+            .keys()
+            .chain(now.keys())
+            .filter(|n| only.is_none_or(|o| o.contains(*n)))
+            .cloned()
+            .collect();
+        for name in names {
+            let old = self.values.get(&name).cloned().unwrap_or_default();
+            let new = now.get(&name).cloned().unwrap_or_default();
+            if old != new && !old.is_empty() {
+                self.retire(&name, &old);
+                if let Some(a) = also.as_deref_mut() {
+                    a.retire(&name, &old);
+                }
+            }
+            if !new.is_empty() {
+                self.unretire(&name, &new);
+            }
+            if new.is_empty() && !self.values.contains_key(&name) {
+                continue;
+            }
+            self.values.insert(name, new);
+        }
+    }
+}
+
+/// The digest of a stored blob in the value record (rule 14, Encodings):
+/// the first 16 bytes of the SHA-256 of the blob after base64 decoding, as
+/// 32 lowercase hex characters.
+pub fn value_digest(blob: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex_string(&Sha256::digest(blob)[..16])
+}
+
+/// Whether `label` names an audience of the value record: `group:<name>` or
+/// `private:<recipient fingerprint>`.
+fn value_audience(label: &str, field: &str) -> R {
+    if let Some(g) = label.strip_prefix("group:") {
+        return group_name(g, field);
+    }
+    if let Some(fp) = label.strip_prefix("private:") {
+        return fingerprint(fp, field);
+    }
+    Err(format!("{field}: {label:?} is neither group:<name> nor private:<recipient>"))
 }
 
 /// An audience's epoch at a branch's mark, with its key commitment (empty
@@ -278,6 +390,15 @@ pub struct PqTrust {
     /// the keys a load on that branch knows (rule 9).
     pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
+    /// Branch → audience → the value record of the vault accepted at that
+    /// branch's mark (rule 14).
+    pub values_at_mark: BTreeMap<String, BTreeMap<String, ValueRecord>>,
+    /// Audience → the fallback value record (rule 14): the vault of this
+    /// machine's last current load or recording, and every retired digest.
+    pub values: BTreeMap<String, ValueRecord>,
+    /// Group → the generation of the accepted vault that last created it,
+    /// deleted it, or changed its members or key (rule 10, The group bound).
+    pub groups_changed_at: BTreeMap<String, u64>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     /// Group → the standings that earlier vault ids at a pinned path held
     /// for it when the vault id changed (rule 7, N1 on every id change),
@@ -318,6 +439,9 @@ impl PqTrust {
             groups_at_mark: BTreeMap::new(),
             epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
+            values_at_mark: BTreeMap::new(),
+            values: BTreeMap::new(),
+            groups_changed_at: BTreeMap::new(),
             deleted_groups: BTreeMap::new(),
             inherited_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -697,6 +821,9 @@ struct Wire {
     groups_at_mark: StrictMap<StrictMap<Vec<String>>>,
     epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
+    values_at_mark: StrictMap<StrictMap<WireValues>>,
+    values: StrictMap<WireValues>,
+    groups_changed_at: StrictMap<u64>,
     deleted_groups: StrictMap<Vec<String>>,
     #[serde(default = "no_inherited")]
     inherited_groups: StrictMap<Vec<WireInherited>>,
@@ -711,6 +838,58 @@ struct Wire {
 struct WireInherited {
     from: String,
     members: Vec<String>,
+}
+
+/// A value record as it is read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireValues {
+    values: StrictMap<String>,
+    retired: StrictMap<Vec<String>>,
+}
+
+/// Read one value record by the strict grammar.
+fn value_record(w: WireValues, field: &str) -> Result<ValueRecord, String> {
+    for (name, d) in &w.values.0 {
+        text(name, field)?;
+        if !d.is_empty() {
+            hex(d, 32, &format!("{field}.values.{name}"))?;
+        }
+    }
+    for (name, list) in &w.retired.0 {
+        text(name, field)?;
+        let f = format!("{field}.retired.{name}");
+        if list.is_empty() || list.len() > MAX_RETIRED {
+            return Err(format!(
+                "{f}: {} digests, not 1 to {MAX_RETIRED}",
+                list.len()
+            ));
+        }
+        for d in list {
+            hex(d, 32, &f)?;
+        }
+        if list.iter().collect::<BTreeSet<_>>().len() != list.len() {
+            return Err(format!("{f}: two equal digests"));
+        }
+    }
+    Ok(ValueRecord {
+        values: w.values.0,
+        retired: w.retired.0,
+    })
+}
+
+fn value_records(
+    map: StrictMap<WireValues>,
+    field: &str,
+) -> Result<BTreeMap<String, ValueRecord>, String> {
+    map.0
+        .into_iter()
+        .map(|(aud, w)| {
+            let f = format!("{field}.{aud}");
+            value_audience(&aud, &f)?;
+            Ok((aud, value_record(w, &f)?))
+        })
+        .collect()
 }
 
 fn no_inherited() -> StrictMap<Vec<WireInherited>> {
@@ -962,6 +1141,16 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         }
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
+    let mut values_at_mark = BTreeMap::new();
+    for (b, auds) in w.values_at_mark.0 {
+        text(&b, "values_at_mark")?;
+        values_at_mark.insert(b.clone(), value_records(auds, &format!("values_at_mark.{b}"))?);
+    }
+    let values = value_records(w.values, "values")?;
+    for (g, n) in &w.groups_changed_at.0 {
+        group_name(g, "groups_changed_at")?;
+        number(*n, &format!("groups_changed_at.{g}"))?;
+    }
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
     let mut inherited_groups = BTreeMap::new();
     for (g, standings) in w.inherited_groups.0 {
@@ -1022,6 +1211,9 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         groups_at_mark,
         epochs_at_mark,
         epochs: w.epochs,
+        values_at_mark,
+        values,
+        groups_changed_at: w.groups_changed_at.0,
         deleted_groups,
         inherited_groups,
         revoked_grants_seen,
@@ -2852,7 +3044,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 28);
+            assert_eq!(v.as_object().unwrap().len(), 31);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
@@ -3256,6 +3448,7 @@ mod tests {
                         members_sha256: "cd".repeat(32),
                         key_sha256: "ef".repeat(32),
                         current: true,
+                        replaced: false,
                     });
                     t.record_removal(&fp(7), 3);
                     *keep.lock().unwrap() = Some((**t).clone());

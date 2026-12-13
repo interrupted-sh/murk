@@ -257,6 +257,7 @@ fn epoch_records(
             epoch: epoch.to_string(),
             members_sha256: members,
             current: true,
+            replaced: false,
         }
     };
     let mut out = vec![record(

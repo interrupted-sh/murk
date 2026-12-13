@@ -935,6 +935,9 @@ pub struct EpochRecord {
     pub key_hash: String,
     /// Whether it is the audience's current epoch.
     pub current: bool,
+    /// Whether a recording on a branch whose mark held it moved the mark to
+    /// another epoch of the audience (rule 10, V7).
+    pub replaced: bool,
 }
 
 /// What the one 4.0 trust file `<hash>.pq.json` holds (SPEC.md, Encodings,
@@ -1023,6 +1026,7 @@ impl PqRecords {
                     members_hash: s(&e["members_sha256"]),
                     key_hash: s(&e["key_sha256"]),
                     current: e["current"].as_bool().unwrap_or(false),
+                    replaced: e["replaced"].as_bool().unwrap_or(false),
                 })
                 .collect(),
             generation: v["generation"].as_u64().unwrap_or(0),
