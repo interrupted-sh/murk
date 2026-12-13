@@ -392,7 +392,7 @@ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
 /// recorded as removed (committed or pending).
 pub fn signed_by_removed(path: &Path, key: &str) -> String {
     format!(
-        "{} is signed by {key}, which this machine recorded as removed from this vault. A vault its key signed after the removal is never loaded here; re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        "{} is signed by {key}, which this machine recorded as removed from this vault. A vault its key signed after the removal is never loaded here; re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
         path.display()
     )
 }
@@ -618,7 +618,7 @@ pub fn salvage_removed(
 /// which this machine recorded its removal (committed or pending).
 pub fn group_removed_listed(path: &Path, group: &str, key: &str) -> String {
     format!(
-        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
         path.display(),
         show(group),
         show(group),
@@ -720,7 +720,7 @@ fn load_baseline(
 pub fn removed_listed(path: &Path, key: &str, r: &PqTrust) -> String {
     let all = places::all(r);
     format!(
-        "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage`",
+        "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
         path.display(),
         if all.is_empty() {
             path.display().to_string()
