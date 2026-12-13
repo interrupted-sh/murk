@@ -651,6 +651,22 @@ fn legacy_copy(l: &Machine, secret: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Make the vault lock file of each of `vaults` on `m` (the empty
+/// `<vault>.lock` next to the vault file, SPEC.md "Publication and locks")
+/// when it is not there yet. Any command that takes the vault lock leaves it
+/// behind, a refused one included, so a row that compares the working
+/// directory before and after such a command starts from a machine that has
+/// run one at each path.
+fn vault_locks(m: &Machine, vaults: &[&str]) -> Result<(), String> {
+    for vault in vaults {
+        let lock = m.dir.join(format!("{vault}.lock"));
+        if !lock.exists() {
+            put_file(&lock, b"")?;
+        }
+    }
+    Ok(())
+}
+
 /// The inputs of a merge of `legacy.murk`: a side branch saves `T`, `main`
 /// saves `A1`.
 fn legacy_inputs(l: &Machine) -> Result<Inputs, String> {
@@ -4101,6 +4117,7 @@ fn row_pq_t_kinds_order() {
             );
         };
 
+        vault_locks(&l, &[LEGACY])?;
         let before = scene(&pin3, Some(&synthetic_pq(&id)), &vault3)?;
         p.reached();
         downgrade(
@@ -4254,6 +4271,7 @@ fn row_pq_t_kinds_collision_pq_pq() {
         copy.sign(&w.key("alice"));
         put_file(&alice.dir.join(COPY), &copy.bytes())?;
         w.commit("alice", "a copy of the vault under another name")?;
+        vault_locks(alice, &[VAULT, COPY])?;
         let before = Snap::of(alice);
 
         p.reached();
@@ -4290,6 +4308,7 @@ fn row_pq_t_kinds_collision_pq_legacy() {
             &forge::legacy_vault_with_id(&id, generation, COPY)?,
         )?;
         w.commit("alice", "a 3.x vault with the 4.0 vault's id")?;
+        vault_locks(alice, &[VAULT, COPY])?;
         let before = Snap::of(alice);
 
         p.reached();
@@ -4361,6 +4380,7 @@ fn row_pq_t_kinds_collision_legacy_records() {
                     Records4::Marker => put_file(&pin_for(&l, on)?, &marker_pin(&id, &alice_fp))?,
                     Records4::TrustFile => put_file(&pq_for(&l, on)?, &synthetic_pq(&id))?,
                 }
+                vault_locks(&l, &[LEGACY, COPY])?;
                 let before = Snap::of(&l);
                 let words = |vault: &str| {
                     if vault == on {
