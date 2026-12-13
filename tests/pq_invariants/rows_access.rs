@@ -2171,6 +2171,11 @@ fn row_pq_t_add_only_no_ancestor_key() {
             driver::murk(w.m("carol"), &["setup-merge-driver"]),
             "carol sets up the merge driver",
         )?;
+        // dave's entry left the vault with bob's save that confirmed carol:
+        // a save publishes only the pairs its machine confirmed, so dave's
+        // bundle is the source of his verifying key (SPEC.md, Key bytes for a
+        // confirmation).
+        let dave_bundle = w.key("dave").bundle();
         let am = fork(
             w,
             "carol",
@@ -2186,7 +2191,7 @@ fn row_pq_t_add_only_no_ancestor_key() {
                     "bob adds carol to prod",
                 )?;
                 done(
-                    driver::group_add(m, "prod", "dave", &Confirm::Interactive),
+                    driver::group_add(m, "prod", "dave", &Confirm::Bundle(dave_bundle)),
                     "bob adds dave to prod",
                 )
             }),
