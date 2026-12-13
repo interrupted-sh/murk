@@ -1,9 +1,9 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1398,7 +1398,7 @@
-         FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
-         FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
-         FileState::Unreadable { error } => loss(error.clone()),
+@@ -2046,7 +2046,7 @@
+         FileState::TooLarge { bytes } => {
+             Err(too_large_message(vault_id, &o.files.trust_shown(), *bytes))
+         }
 -        FileState::Missing if o.witness != WitnessState::Missing => loss(format!(
 +        FileState::Missing if false && o.witness != WitnessState::Missing => loss(format!(
              "the file is missing, while the loss witness {} records that this machine holds them",

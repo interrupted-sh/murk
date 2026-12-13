@@ -14,6 +14,7 @@
 pub mod bundle;
 pub mod check;
 pub mod copy;
+mod forget;
 pub mod format;
 pub mod json;
 pub mod members;
@@ -24,6 +25,7 @@ mod review;
 pub mod seal;
 mod values;
 
+pub use forget::{Forgetting, forget_branch};
 pub use review::{Review, ReviewMember, Trusted, trust};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -565,6 +567,9 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
     // else is wrong; then the variable's own form.
     let file = format::parse(&bytes)?;
     env_pairs()?;
+    // A vault of another id at a path whose pin names a post-quantum vault
+    // loads only after `murk trust` at a terminal (rule 7).
+    pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
     // Rule 10: a vault signed by a key this machine recorded as removed is
     // refused everywhere, before its other checks (a removed key that signs
@@ -3533,6 +3538,10 @@ pub fn save_with(
                     // rename: step 1 writes the pending removal alone.
                     let mut next = (**txn).clone();
                     record(&mut next)?;
+                    // Before anything is published: a trust file this save
+                    // would grow past the size murk reads is refused here
+                    // (rule 14, The trust file's size).
+                    txn.ensure_fits(&next)?;
                     rename_with_pending(txn, &removals, generation, path, rename)?;
                     **txn = next;
                     Ok(())
@@ -3601,6 +3610,7 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
                     &snap,
                     &values::Fallback::All,
                 )?;
+                txn.ensure_fits(txn)?;
                 rename()
             },
         ))

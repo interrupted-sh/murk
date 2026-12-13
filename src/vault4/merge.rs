@@ -814,6 +814,9 @@ fn keyed(
     let env = super::env_pairs()?;
     let env = env.as_ref();
     let mut conflicts: Vec<String> = Vec::new();
+    // A vault of another id at a pinned path is merged only after `murk
+    // trust` at a terminal (rule 7).
+    pqtrust::identity_gate(vault_path, &id)?;
     // A merge writes at the vault's place as a save does (rule 7): at a new
     // place that failed the lineage check, the place decision first.
     let records = pqtrust::read(vault_path, &id)?;
@@ -1020,6 +1023,10 @@ fn keyed(
                         .or_default()
                         .extend(ids.iter().cloned());
                 }
+                // Before anything is published: a trust file this merge
+                // would grow past the size murk reads is refused here (rule
+                // 14, The trust file's size).
+                txn.ensure_fits(&next)?;
                 rename_with_pending(txn, &removals, generation, path, rename)?;
                 **txn = next;
                 Ok(())

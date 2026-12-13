@@ -144,6 +144,7 @@ pub(crate) fn route(command: &Command) -> bool {
             re_add,
             shares_identity_with,
             unverify,
+            forget_branch,
             vault,
         } if pq_vault(vault) => {
             let path = murk_cli::resolve_vault_path(vault);
@@ -158,6 +159,8 @@ pub(crate) fn route(command: &Command) -> bool {
                     die(&"`murk trust --unverify` takes no other flag", 1);
                 }
                 super::pq_members::unverify(recipient, &path);
+            } else if let Some(branch) = forget_branch {
+                forget_branch_of(*yes, branch, &path);
             } else if *print_key {
                 println!("{}", member(&path).pair_entry());
             } else {
@@ -168,6 +171,13 @@ pub(crate) fn route(command: &Command) -> bool {
             unverify: Some(_), ..
         } => die(
             &"`murk trust --unverify` is for post-quantum vaults (made with `murk init --pq`)",
+            1,
+        ),
+        Command::Trust {
+            forget_branch: Some(_),
+            ..
+        } => die(
+            &"`murk trust --forget-branch` is for post-quantum vaults (made with `murk init --pq`)",
             1,
         ),
         Command::Circle {
@@ -637,7 +647,10 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
                 }
             }
             matches!(
-                String::from_utf8_lossy(&line).trim().to_ascii_lowercase().as_str(),
+                String::from_utf8_lossy(&line)
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
                 "y" | "yes"
             )
         };
@@ -958,6 +971,17 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 )
                 .yellow()
             );
+            eprintln!(
+                "  {}",
+                format!(
+                    "values are not compared across vault ids: no value, digest, absent name or retired digest of vault {old} judges vault {}",
+                    r.vault_id
+                )
+                .yellow()
+            );
+            for line in &r.names {
+                eprintln!("  {}", murk_cli::terminal_text(line, false));
+            }
         }
         eprintln!("  counter    {}", r.generation);
         eprintln!(
@@ -1028,18 +1052,9 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     };
     let places_note = std::cell::RefCell::new(None::<String>);
     // Who cannot answer the outsider question: `murk trust` refuses a key
-    // made outside its audience there before it writes anything (rule 9).
-    let unattended = if yes {
-        Some("--yes")
-    } else if murk_cli::hardening::agent_context() {
-        Some("agent context (MURK_AGENT)")
-    } else if murk_cli::hardening::strict_mode() {
-        Some("MURK_STRICT")
-    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        Some("no terminal")
-    } else {
-        None
-    };
+    // made outside its audience there before it writes anything (rule 9),
+    // and an id change at a pinned path (rule 7).
+    let unattended = cannot_ask(yes);
     let outcome = try_or_die(vault4::trust(
         path,
         &me,
@@ -1108,5 +1123,53 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 eprintln!("  {}", murk_cli::terminal_text(note, false));
             }
         }
+    }
+}
+
+/// `murk trust --forget-branch B` on a post-quantum vault (SPEC.md rule 14,
+/// The trust file's size): after a question that names B and what it
+/// forgets, drop what this machine recorded for that branch. Asks at a
+/// terminal only: never under `--yes`, in agent context or under
+/// `MURK_STRICT`, and not with no terminal.
+fn forget_branch_of(yes: bool, branch: &str, vault_path: &str) {
+    let shown = murk_cli::terminal_text(branch, false);
+    if let Some(cause) = cannot_ask(yes) {
+        die(
+            &format_args!(
+                "refusing to forget branch {shown} under {cause}: nothing was changed. Run `murk trust --forget-branch {shown}` at a terminal"
+            ),
+            1,
+        );
+    }
+    let done = try_or_die(vault4::forget_branch(Path::new(vault_path), branch, |f| {
+        eprintln!("{} {vault_path}", "forget".bold());
+        for line in f.lines() {
+            eprintln!("  {}", murk_cli::terminal_text(&line, false));
+        }
+        confirm(&format!(
+            "Forget what this machine recorded for branch {shown}?"
+        ))
+    }));
+    match done {
+        Some(_) => eprintln!("{} forgot branch {shown}", "◆".magenta()),
+        None => die(&"not forgotten; nothing was changed", 1),
+    }
+}
+
+/// Why no one can answer a question here: `--yes`, agent context,
+/// `MURK_STRICT`, or no terminal on stdin. `murk trust` refuses a key made
+/// outside its audience and an id change at a pinned path then, and
+/// `--forget-branch` refuses outright, before anything is written.
+fn cannot_ask(yes: bool) -> Option<&'static str> {
+    if yes {
+        Some("--yes")
+    } else if murk_cli::hardening::agent_context() {
+        Some("agent context (MURK_AGENT)")
+    } else if murk_cli::hardening::strict_mode() {
+        Some("MURK_STRICT")
+    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        Some("no terminal")
+    } else {
+        None
     }
 }

@@ -228,6 +228,11 @@ pub struct Review {
     /// (V3 and V4): each changed name with its audience and the signer,
     /// never a value (V6).
     pub values: Vec<String>,
+    /// At an id change, for each group of the vault the loading key is in,
+    /// the names it gains and loses against the old id's value record
+    /// (rule 7, Another vault id at a pinned path). Values are not compared
+    /// across vault ids.
+    pub names: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -403,6 +408,72 @@ impl Seeding {
         }
         r.inherited_groups = self.merged(Some(r));
     }
+}
+
+/// The review's lines for an id change about names (rule 7, Another vault id
+/// at a pinned path): for each group of the vault `me` is in, the names it
+/// gains and loses against the old id `old_id`'s record of that group's
+/// values, the one of `branch`'s mark, else the fallback. Only names are
+/// compared, never a value or a digest: values are not compared across
+/// vault ids.
+fn id_change_names(
+    old_id: &str,
+    old: Option<&pqtrust::PqTrust>,
+    branch: Option<&str>,
+    secrets: &std::collections::BTreeMap<String, crate::types::SecretEntry>,
+    groups: &registry::GroupMap,
+    me: &str,
+) -> Vec<String> {
+    let list = |names: Vec<&String>| {
+        if names.is_empty() {
+            "no name".to_string()
+        } else {
+            names
+                .into_iter()
+                .map(|n| show(n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let mut out = Vec::new();
+    for (g, members) in groups {
+        if !members.contains(me) {
+            continue;
+        }
+        let audience = format!("group:{g}");
+        let held = old.and_then(|r| {
+            branch
+                .and_then(|b| r.values_at_mark.get(b))
+                .and_then(|m| m.get(&audience))
+                .or_else(|| r.values.get(&audience))
+        });
+        let before: BTreeSet<&String> = held
+            .map(|r| {
+                r.values
+                    .iter()
+                    .filter(|(_, digest)| !digest.is_empty())
+                    .map(|(n, _)| n)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let now: BTreeSet<&String> = secrets
+            .iter()
+            .filter(|(_, e)| e.grouped.contains_key(g))
+            .map(|(n, _)| n)
+            .collect();
+        let record = if held.is_some() {
+            String::new()
+        } else {
+            format!(" (this machine holds no value record of vault {old_id} for it)")
+        };
+        out.push(format!(
+            "group {} gains {} and loses {}{record}",
+            show(g),
+            list(now.difference(&before).copied().collect()),
+            list(before.difference(&now).copied().collect()),
+        ));
+    }
+    out
 }
 
 /// The review's lines for each group of `after`, the new id's records once
@@ -666,6 +737,16 @@ pub fn trust(
     let replaces = (!lost)
         .then(|| pqtrust::other_pq_id(&path_str, &id))
         .flatten();
+    // At a path whose pin names another post-quantum vault id, a vault of a
+    // different id is reviewed at a terminal only (rule 7, Another vault id
+    // at a pinned path): never under `--yes`, in agent context, under
+    // `MURK_STRICT` or with no terminal, before anything is read or written
+    // for it, whether or not this machine has records of either id.
+    if unattended.is_some()
+        && let Some(old) = pqtrust::pinned_other(&path_str, &id)
+    {
+        return Err(pqtrust::identity_gate_message(&path_str, &id, &old));
+    }
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
@@ -958,32 +1039,41 @@ pub fn trust(
         }
         None => Vec::new(),
     };
+    // At an id change, the names each group the loading key is in gains and
+    // loses against the old id's record (rule 7, Another vault id at a
+    // pinned path): never a value, which is not compared across vault ids.
+    let names: Vec<String> = match &replaces {
+        Some((o, old)) => id_change_names(
+            o,
+            old.as_ref(),
+            branch.as_deref(),
+            &v.body.secrets,
+            &meta.groups,
+            &me_fp,
+        ),
+        None => Vec::new(),
+    };
     // A vault this machine's own records already accept still needs the
     // old id's judgement and seeding when its path's pin names another id.
     let already = already && replaces.is_none();
     // A key that needs a person is refused where no person answers, before
-    // the place decision or anything else is written.
+    // the place decision or anything else is written. (A change of vault id
+    // at a pinned path was refused above: it needs a terminal whatever its
+    // keys are.)
     if let Some(cause) = unattended {
         let refused: Vec<String> = new_keys
             .iter()
             .filter(|k| k.needs_person())
             .map(NewKey::refusal)
-            .chain(old_refusals.iter().cloned())
             .collect();
         if !refused.is_empty() {
-            let id_change = replaces.as_ref().map_or_else(String::new, |(old, _)| {
-                format!(
-                    "{} carries vault id {id}, but this machine knows vault id {old} at this path. ",
-                    path.display()
-                )
-            });
             let written = if decided.is_some() {
                 "nothing was written but the place listing you answered at the terminal"
             } else {
                 "nothing was written"
             };
             return Err(format!(
-                "refusing to trust it under {cause}: {id_change}{}\n{written}. Review it at a terminal and run `murk trust` without --yes, or ask a member of the audience to give it a new key",
+                "refusing to trust it under {cause}: {}\n{written}. Review it at a terminal and run `murk trust` without --yes, or ask a member of the audience to give it a new key",
                 refused.join("; ")
             ));
         }
@@ -1044,6 +1134,7 @@ pub fn trust(
         old_refusals,
         standings,
         values: value_lines,
+        names,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),

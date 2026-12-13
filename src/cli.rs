@@ -534,6 +534,18 @@ pub enum Command {
         /// at a terminal. Takes no other flag
         #[arg(long, value_name = "RECIPIENT_FP")]
         unverify: Option<String>,
+        /// Post-quantum vaults: forget what this machine recorded for this
+        /// branch (its mark, and the groups, epochs, members and value record
+        /// kept at the mark), to make room in a trust file that grew too
+        /// large. Asks at a terminal first; never under --yes, in agent
+        /// context or under MURK_STRICT. The checked-out branch is refused.
+        /// Takes no other flag but --vault
+        #[arg(
+            long,
+            value_name = "BRANCH",
+            conflicts_with_all = ["print_key", "re_add", "shares_identity_with", "unverify"]
+        )]
+        forget_branch: Option<String>,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
