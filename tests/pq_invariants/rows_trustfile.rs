@@ -607,6 +607,22 @@ fn pq_inputs(w: &World) -> Result<Inputs, String> {
     Ok(Inputs { base, ours, theirs })
 }
 
+/// The inputs of a keyed merge on alice's machine that removes carol: the
+/// vault as it stands (the base), bob's revoke of carol (theirs) and alice's
+/// own save of `A1` (ours, which still lists carol).
+fn revoke_inputs(w: &World, c: &str) -> Result<Inputs, String> {
+    let (alice, bob) = (w.m("alice"), w.m("bob"));
+    w.commit_push("alice", "the base of a merge")?;
+    let base = alice.vault();
+    w.pull("bob")?;
+    driver::load(bob).need("bob loads the base")?;
+    driver::revoke(bob, c, &Revoke::default()).need("bob revokes carol")?;
+    let theirs = bob.vault();
+    driver::add(alice, "A1", "ours", None).need("alice saves A1")?;
+    let ours = alice.vault();
+    Ok(Inputs { base, ours, theirs })
+}
+
 /// The `MURK_TRUSTED_SIGNERS` entries of `who`.
 fn entries(w: &World, who: &[&str]) -> Vec<String> {
     who.iter().map(|n| w.key(n).pair_entry()).collect()
@@ -2040,19 +2056,27 @@ fn row_pq_t_trust_file_atomic_load() {
     });
 }
 
-/// One stop of a keyed merge inside its replace (`merge`): alice's merge of
-/// bob's side stops before or after the rename. Old state: the overall mark
-/// is what her own save left. New state: the mark is raised by the merge.
-/// The same merge then runs again, goes through, and numbers its result past
-/// the mark the stop left ("every save is numbered past that mark",
-/// rule 13).
+/// One stop of a keyed merge inside its replace (`merge`): bob revoked carol
+/// on his side and alice, who saved `A1` on hers, merges the two. The merge
+/// removes carol, so it records the removal as a save does (rule 12: a
+/// pending record, the vault's rename, then the removal committed; a keyed
+/// merge records nothing else, SPEC.md line 869, "the next load records the
+/// result"), and the last replace is the merge's own. It stops before or
+/// after the rename of that replace. Old state: carol's removal is pending.
+/// New state: it is committed. The same merge then runs again, goes through,
+/// and numbers its result past the mark the stop left ("every save is
+/// numbered past that mark", rule 13).
 fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
     let at = half.at(Replace::Merge);
     let label = format!("a keyed merge, stop after {}", at.name());
-    let (w, _) = team3()?;
-    let inputs = pq_inputs(&w)?;
+    let (w, c) = team3()?;
+    let inputs = revoke_inputs(&w, &c)?;
     let alice = w.m("alice");
     let held = pq_records_of(alice, VAULT).ok_or("alice has a trust file that reads")?;
+    p.require(
+        !held.counts_removed(&c),
+        "alice's trust file holds no removal of carol before the merge",
+    )?;
     let before = tree(&driver::pin_dir(alice));
     let stop = at.name();
     let ran = merge_by_hand(
@@ -2069,14 +2093,16 @@ fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
     let left = Left::of(alice, before)?;
 
     p.reached();
+    // The merge's replace is the second of the command (the first wrote the
+    // pending removal), so there is no snapshot of the old file to compare.
     replace_targets(
         p,
         &label,
         &left,
         half,
-        true,
-        &|rec| rec.generation == held.generation,
-        &|rec| rec.generation > held.generation,
+        false,
+        &|rec| removal_state(rec, &c) == (true, false),
+        &|rec| removal_state(rec, &c) == (false, true),
     );
     let mark = if half == Half::Tmp {
         held.generation
@@ -2099,15 +2125,22 @@ fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
         result.is_some_and(|v| v.generation() > mark),
         format!("{label}: its result is numbered past the mark the stop left ({mark})"),
     );
+    p.target(
+        pq_records_of(alice, VAULT).is_some_and(|rec| removal_state(&rec, &c) == (false, true)),
+        format!("{label}: after the merge run again carol's removal is committed and nothing is pending"),
+    );
     Ok(())
 }
 
 /// SPEC.md lines 1499 and 1518 (the point `merge`: "a keyed merge's"):
-/// alice's keyed merge of bob's side is stopped inside the replace of her
-/// trust file. The old file stands before the rename and the new one, with a
-/// higher mark, is whole beside it; after the rename the trust file is the
-/// new one; the same merge, run again, goes through and is numbered past the
-/// mark.
+/// alice's keyed merge, which removes the member bob revoked on his side, is
+/// stopped inside the replace of her trust file that commits the removal.
+/// The old file stands before the rename (the removal pending) and the new
+/// one, the removal committed, is whole beside it; after the rename the trust
+/// file is the new one; the same merge, run again, goes through and is
+/// numbered past the mark. (A keyed merge that removes nobody replaces no
+/// trust file, so it has no such stop: SPEC.md line 869, "The next load
+/// records the result as any load does".)
 ///
 /// Mutant: write the trust file in place in a keyed merge.
 #[test]
