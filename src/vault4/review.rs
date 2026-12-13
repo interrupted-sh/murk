@@ -224,6 +224,10 @@ pub struct Review {
     /// this id already holds a record of, each with the id it came from
     /// (rule 7, N1 on every id change).
     pub standings: Vec<String>,
+    /// The values the vault changes that rule 14 refuses on this machine
+    /// (V3 and V4): each changed name with its audience and the signer,
+    /// never a value (V6).
+    pub values: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -836,7 +840,19 @@ pub fn trust(
         && lifted.as_ref().is_some_and(|r| {
             judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
                 && check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path).is_ok()
+                && super::vault_value_findings(r, &v, &h, &meta, me, &place).is_empty()
         });
+    // The values this vault changes that rule 14 refuses on this machine
+    // (V3 and V4): `murk trust` names each before it accepts them (V6).
+    let value_lines = lifted
+        .as_ref()
+        .map(|r| {
+            super::vault_value_findings(r, &v, &h, &meta, me, &place)
+                .into_iter()
+                .map(|f| f.line)
+                .collect()
+        })
+        .unwrap_or_default();
     // A vault at a path whose pin names another post-quantum vault id: that
     // id's records judge it too (rule 9, N1), and judge the makers of its
     // keys when this machine has no records of its own id.
@@ -1017,6 +1033,7 @@ pub fn trust(
         replaces: replaces.map(|(old, _)| old),
         old_refusals,
         standings,
+        values: value_lines,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
@@ -1133,6 +1150,8 @@ pub fn trust(
             }
             _ => Seeding::default(),
         };
+        let snap = super::values::snapshot(&v, &meta.groups, &me_fp);
+        let stamps = super::values::group_changes(txn, &meta.groups, &epochs);
         record_vault(
             txn,
             me,
@@ -1153,7 +1172,10 @@ pub fn trust(
             &place,
             &fork,
             true,
+            &snap,
+            &super::values::Fallback::All,
         )?;
+        super::values::stamp(txn, &stamps, generation);
         // A new vault id accepted over the records of another: every group
         // those records know that the vault does not hold is recorded as
         // deleted, with every member they list for it, so a later revision
@@ -1172,6 +1194,9 @@ pub fn trust(
             Place::Branch(b) => {
                 txn.branches.insert(b.clone(), generation);
                 txn.branch_heads.insert(b.clone(), fork.clone());
+                // A lowered mark replaces the branch's value record the same
+                // way, retiring what it displaces (V6).
+                super::values::record_branch(txn, b, &snap);
             }
             Place::NotARepo => {
                 txn.generation = generation;

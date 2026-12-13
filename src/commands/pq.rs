@@ -964,6 +964,12 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
         for c in &r.standings {
             eprintln!("  {}", murk_cli::terminal_text(c, false).yellow());
         }
+        if !r.values.is_empty() {
+            eprintln!("  changed values (accepting records them as this machine's latest)");
+        }
+        for l in &r.values {
+            eprintln!("    {}", murk_cli::terminal_text(l, false).yellow());
+        }
         if r.at_limit {
             eprintln!(
                 "  {}",

@@ -35,7 +35,7 @@ use super::{
     GroupRecords, Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check,
     check_epochs, check_group_changes, check_groups, check_publish, epoch_records, format, fp_of,
     fp_text, json, judge_in, judge_signer, key_commits, place_for_write_at, publish_locked,
-    registry, rename_with_pending,
+    registry, rename_with_pending, values,
 };
 use crate::pqtrust::{self, PqTrust};
 use crate::types::{SchemaEntry, SecretEntry};
@@ -527,6 +527,9 @@ struct Merged {
     shared: BTreeSet<[u8; 32]>,
     groups: check::Groups,
     dropped: BTreeSet<String>,
+    /// The input (1 ours, 2 theirs) each audience value of the result
+    /// comes from, by audience label and name, before any re-seal.
+    sources: BTreeMap<(String, String), usize>,
 }
 
 /// Judge the inputs against `records` (rules 3, 4 and 10, and the side
@@ -626,6 +629,8 @@ fn judge_side_groups(
                 groups: base_groups,
                 envelopes: &sides[0].0.body.envelopes,
                 commits: &commits[0],
+                generation: None,
+                accepted: false,
             },
             Input::of(
                 "ours",
@@ -694,6 +699,7 @@ fn judge_side_groups(
                     .collect(),
                 Path::new(name),
                 "in the common ancestor",
+                None,
             )
             .err(),
             (None, None) => None,
@@ -724,7 +730,11 @@ fn judge_merge_groups(
     result_listed: &BTreeSet<String>,
     merger: &check::Header,
     branch: Option<&str>,
+    ours_accepted: bool,
 ) -> Result<(), String> {
+    // Each input numbered by its own signed generation (rule 10, The group
+    // bound and V7); ours unchanged from the vault accepted at the branch's
+    // mark is an accepted contribution, not judged by them.
     let inputs = [
         Input {
             name: "the common ancestor",
@@ -732,6 +742,8 @@ fn judge_merge_groups(
             groups: base_groups,
             envelopes: &sides[0].0.body.envelopes,
             commits: &commits[0],
+            generation: Some(sides[0].0.body.generation),
+            accepted: false,
         },
         Input::of(
             "ours",
@@ -739,14 +751,16 @@ fn judge_merge_groups(
             &side_groups[0],
             &sides[1].0.body.envelopes,
             &commits[1],
-        ),
+        )
+        .numbered(sides[1].0.body.generation, ours_accepted),
         Input::of(
             "theirs",
             &sides[2].1,
             &side_groups[1],
             &sides[2].0.body.envelopes,
             &commits[2],
-        ),
+        )
+        .numbered(sides[2].0.body.generation, false),
     ];
     let merged = Input::of(
         "the merge",
@@ -767,6 +781,7 @@ fn judge_merge_groups(
         result_listed,
         Path::new("the merged vault"),
         "on this machine",
+        Some((r, branch)),
     )
 }
 
@@ -846,6 +861,7 @@ fn keyed(
             shared,
             groups,
             dropped,
+            sources,
         } = m;
         body.generation = generation;
         let mut file = Vault4 { body, sig: None };
@@ -878,6 +894,8 @@ fn keyed(
             // with the ancestor.
             let also = [0, 1, 2].map(|i| (&sides[i].0.body.envelopes, &commits_judged[i]));
             let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+            let ours_accepted =
+                records.is_some_and(|r| values::accepted_at_mark(r, &place, &sides[1].0));
             judge_in(&file, &h, me, records, env, &place, path)
                 .and_then(|()| {
                     records.map_or(Ok(()), |r| {
@@ -893,8 +911,42 @@ fn keyed(
                             &listed,
                             &h,
                             branch_judged.as_deref(),
+                            ours_accepted,
                         )
                     })
+                })
+                .and_then(|()| {
+                    // Rule 14, V5: each value the result takes, judged by its
+                    // source blob before any re-seal, against the record.
+                    let Some(r) = records else { return Ok(()) };
+                    let input = |i: usize, groups| values::MergeInput {
+                        v: &sides[i].0,
+                        signer: fp_text(&sides[i].1.signer),
+                        groups,
+                    };
+                    let inputs = [
+                        input(0, base_groups_judged.as_ref()),
+                        input(1, Some(&side_groups_judged[0])),
+                        input(2, Some(&side_groups_judged[1])),
+                    ];
+                    match values::merge_findings(
+                        r,
+                        &GroupRecords::of(r, branch_judged.as_deref()),
+                        &place,
+                        &inputs,
+                        &file.body.secrets,
+                        &result_groups,
+                        &sources,
+                        &fp_text(&me.fp),
+                        &listed,
+                        ours_accepted,
+                    )
+                    .into_iter()
+                    .next()
+                    {
+                        Some(refusal) => Err(refusal),
+                        None => Ok(()),
+                    }
                 })
                 .and_then(|()| {
                     // Every change traced to a member; the result is still
@@ -1174,6 +1226,10 @@ fn merge(
     let mut targets: BTreeMap<Aud, Target> = BTreeMap::new();
     let mut revoked_now: BTreeSet<String> = BTreeSet::new();
     let mut values: BTreeMap<(Aud, String), String> = BTreeMap::new();
+    // Which input each value of the result comes from, before any re-seal:
+    // 1 ours, 2 theirs (rule 14, V5 judges that source blob).
+    let mut sources: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let index = |s: &Side<'_>| if std::ptr::eq(s, o) { 1 } else { 2 };
     let names: BTreeSet<String> = [b.map(|b| b.v), Some(o.v), Some(t.v)]
         .into_iter()
         .flatten()
@@ -1233,6 +1289,7 @@ fn merge(
                     if !other_changed {
                         if let Some(blob) = sb {
                             values.insert((aud.clone(), name.clone()), blob.clone());
+                            sources.insert((aud.label(), name.clone()), index(s));
                         }
                         continue;
                     }
@@ -1241,6 +1298,7 @@ fn merge(
                         if sb == bb {
                             if let Some(blob) = ob {
                                 values.insert((aud.clone(), name.clone()), blob.clone());
+                                sources.insert((aud.label(), name.clone()), index(other));
                             }
                         } else {
                             conflicts.push(format!(
@@ -1287,6 +1345,7 @@ fn merge(
                     if let Some(op) = op {
                         let blob = key.seal(&id, &Slot::Secret(name), &op);
                         values.insert((aud.clone(), name.clone()), STANDARD.encode(blob));
+                        sources.insert((aud.label(), name.clone()), index(other));
                         if removed_from {
                             revoked_now.insert(name.clone());
                         }
@@ -1350,6 +1409,7 @@ fn merge(
                         let blob = key.seal(&id, &Slot::Secret(name), &v);
                         values.insert((aud.clone(), name.clone()), STANDARD.encode(blob));
                         let from_o = op.as_ref() == Some(&v);
+                        sources.insert((aud.label(), name.clone()), if from_o { 1 } else { 2 });
                         if (from_o && held_more(ao.clone())) || (!from_o && held_more(at.clone())) {
                             revoked_now.insert(name.clone());
                         }
@@ -1601,5 +1661,6 @@ fn merge(
         shared: shared_fps,
         groups,
         dropped,
+        sources,
     }))
 }

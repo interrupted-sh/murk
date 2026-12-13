@@ -480,6 +480,7 @@ pub fn from_copy(
         let place = token.place.clone();
         let (nh, epochs, fork, new_meta) = (&nh, &epochs, &fork, &new_meta);
         let (signer, signer_fp, reviewed) = (&signer, &signer_fp, &reviewed);
+        let snap = super::values::snapshot(&next, &new_meta.groups, &fp_text(&me.fp));
         Ok((
             bytes.clone(),
             move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
@@ -506,6 +507,8 @@ pub fn from_copy(
                     &place,
                     fork,
                     true,
+                    &snap,
+                    &super::values::Fallback::All,
                 )?;
                 txn.groups = new_meta.groups.clone();
                 txn.touch_now(std::slice::from_ref(fork));

@@ -240,7 +240,9 @@ fn value_audience(label: &str, field: &str) -> R {
     if let Some(fp) = label.strip_prefix("private:") {
         return fingerprint(fp, field);
     }
-    Err(format!("{field}: {label:?} is neither group:<name> nor private:<recipient>"))
+    Err(format!(
+        "{field}: {label:?} is neither group:<name> nor private:<recipient>"
+    ))
 }
 
 /// An audience's epoch at a branch's mark, with its key commitment (empty
@@ -1144,7 +1146,10 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     let mut values_at_mark = BTreeMap::new();
     for (b, auds) in w.values_at_mark.0 {
         text(&b, "values_at_mark")?;
-        values_at_mark.insert(b.clone(), value_records(auds, &format!("values_at_mark.{b}"))?);
+        values_at_mark.insert(
+            b.clone(),
+            value_records(auds, &format!("values_at_mark.{b}"))?,
+        );
     }
     let values = value_records(w.values, "values")?;
     for (g, n) in &w.groups_changed_at.0 {
