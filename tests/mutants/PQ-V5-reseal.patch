@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -150,7 +150,7 @@
+                     .find(|&i| blob_in(&inputs[i].v.body.secrets, &aud, name) == result),
+             };
+             let Some(src) = src else { continue };
+-            let Some(blob) = blob_in(&inputs[src].v.body.secrets, &aud, name) else {
++            let Some(blob) = blob_in(secrets, &aud, name) else {
+                 continue;
+             };
+             let d = pqtrust::value_digest(&b64d(blob));

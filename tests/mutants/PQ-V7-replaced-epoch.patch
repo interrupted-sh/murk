@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1812,7 +1812,7 @@
+         let epoch = x.envelopes.groups.get(g).map(|e| e.epoch.as_str())?;
+         r.epochs
+             .iter()
+-            .any(|e| e.audience == label && e.epoch == epoch && e.replaced)
++            .any(|e| e.audience == label && e.epoch == epoch && e.replaced && false)
+             .then(|| {
+                 format!(
+                     "the merge would bring back group {} as it was at epoch {epoch}, which this machine saw replaced. Merge the branch that replaced it first, or make the change again on top of it",

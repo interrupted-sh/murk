@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -308,7 +308,7 @@
+     let mut changes = Vec::new();
+     let empty = ValueRecord::default();
+     let signer = j.signer_shown();
+-    for (aud, now) in snap {
++    for (aud, now) in snap.iter().filter(|(a, _)| a.starts_with("group:")) {
+         let (rec, v3) = record_for(r, place, history, aud);
+         let rec = rec.unwrap_or(&empty);
+         let private = aud.starts_with("private:");
