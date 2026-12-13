@@ -1,0 +1,13 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -733,9 +733,7 @@
+     };
+     // The own pair: the one this run's key derives, unless that key is
+     // removed or pending removal here.
+-    let own = fp == me.recipient_fp()
+-        && p.signer == me.signer_fp().to_string()
+-        && !rec.is_removed(recipient);
++    let own = fp == me.recipient_fp() && p.signer == me.signer_fp().to_string();
+     if own {
+         die(
+             &"this is your own current pair: it is derived from your key on each run and never stored as verified, so there is nothing to clear",

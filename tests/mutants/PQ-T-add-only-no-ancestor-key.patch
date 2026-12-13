@@ -1,0 +1,19 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1307,7 +1307,6 @@
+                     s.is_none_or(|s| s.epoch(aud).is_none() || s.keys.contains_key(aud))
+                 };
+                 if !want_fps.contains(&me.fp)
+-                    || !opens(b)
+                     || !opens(Some(o))
+                     || !opens(Some(t))
+                     || b.is_none()
+@@ -1328,7 +1327,7 @@
+                 };
+                 for name in &names {
+                     let plains = (
+-                        b.map_or(Ok(None), |b| b.plain(aud, name)),
++                        b.map_or(Ok::<_, ()>(None), |b| Ok(b.plain(aud, name).unwrap_or(None))),
+                         o.plain(aud, name),
+                         t.plain(aud, name),
+                     );

@@ -1,0 +1,10 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -787,6 +787,7 @@
+             if readd.contains(k)
+                 && let Some(p) = r.pair_of(k)
+                 && p.signer != s
++                && false
+             {
+                 return Err(format!(
+                     "the vault pairs {k}, which --re-add names, with signer {s}, but this machine pins signer {} for it. A pinned pair is never replaced, by `murk trust` or by --re-add: the way out is a new key for that member",
