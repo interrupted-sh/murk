@@ -3938,9 +3938,15 @@ fn row_pq_t_trust_file_retirement_ignored() {
             "vault_id": id,
             "generation": generation,
         });
+        // As the 3.x code writes a sidecar (`pins::Sidecar`): the repository's
+        // common git directory and the path the pin is for, which a reader
+        // needs to count it as this repository's record of `copy.murk`.
+        let common = fs::canonicalize(alice.dir.join(".git")).map_err(|e| e.to_string())?;
         let sidecar = serde_json::json!({
             "v": murk_cli::pins::SIDECAR_VERSION,
             "vault_id": id,
+            "repo_dir": common.to_string_lossy(),
+            "path": COPY,
             "identity_siblings": [VAULT],
         });
         put_file(
