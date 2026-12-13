@@ -829,9 +829,29 @@ impl InspectedVault {
 /// assess it against this machine's trust state without enforcing the verdict.
 pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
     let secret_key = env::resolve_key_for_vault(vault_path).map_err(MurkError::Key)?;
-    let identity = parse_load_identity(secret_key.expose_secret())?;
+    let identity = match parse_load_identity(secret_key.expose_secret()) {
+        Ok(identity) => identity,
+        Err(key_error) => {
+            let vault = read_vault(vault_path).ok();
+            return Err(rule_6_before(vault_path, vault.as_ref(), key_error));
+        }
+    };
     let vault = read_vault(vault_path)?;
     inspect_read(vault_path, vault, identity, secret_key.expose_secret())
+}
+
+/// `key_error`, the error of a key that does not parse, unless rule 6 refuses
+/// the 3.x `vault` first: a key that is no age key opens no grant, so such a
+/// file meets the post-quantum records (a downgrade, a vault id shared with a
+/// 4.0 side) before the key's error.
+fn rule_6_before(
+    vault_path: &str,
+    vault: Option<&types::Vault>,
+    key_error: MurkError,
+) -> MurkError {
+    vault
+        .and_then(|v| crate::pqtrust::check_legacy(vault_path, &trust::header_vault_id(v)).err())
+        .map_or(key_error, MurkError::Trust)
 }
 
 /// Parse the key a load uses, with the same message as a key that is not set.
@@ -915,7 +935,8 @@ pub fn load_parsed_vault(
     vault: types::Vault,
     secret_key: &str,
 ) -> Result<(types::Vault, types::Murk, crypto::MurkIdentity), MurkError> {
-    let identity = parse_load_identity(secret_key)?;
+    let identity = parse_load_identity(secret_key)
+        .map_err(|key_error| rule_6_before(vault_path, Some(&vault), key_error))?;
     inspect_read(vault_path, vault, identity, secret_key)?.into_trusted(vault_path)
 }
 
