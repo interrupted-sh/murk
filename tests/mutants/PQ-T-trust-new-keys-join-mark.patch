@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -520,7 +520,7 @@
+                 Judge::Unreadable => Standing::Unknown,
+             };
+             let joins = match (&held, &aud) {
+-                (Some(held), Aud::Group(g)) => match (held.decides(g), v.groups.get(g)) {
++                (Some(_), Aud::Group(g)) => match (match judge { Judge::Records(r) => r.groups.get(g), _ => None }, v.groups.get(g)) {
+                     (Some(before), Some(after)) => after
+                         .difference(before)
+                         .map(|k| (k.clone(), v.names.get(k).cloned()))

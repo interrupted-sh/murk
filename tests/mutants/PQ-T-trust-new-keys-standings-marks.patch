@@ -1,0 +1,17 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -402,12 +402,12 @@
+     let held = super::GroupRecords::of(after, branch);
+     let names: BTreeSet<&String> = groups
+         .keys()
+-        .chain(held.decided().map(|(g, _)| g))
++        .chain(held.decided().filter(|(g, _)| held.others(g).is_empty()).map(|(g, _)| g))
+         .chain(after.inherited_groups.keys())
+         .collect();
+     let mut out = Vec::new();
+     for g in names {
+-        let own = groups.get(g).or_else(|| held.decides(g));
++        let own = groups.get(g).or_else(|| held.decides(g).filter(|_| held.others(g).is_empty()));
+         let mut all: Vec<(&str, &BTreeSet<String>)> = own.map(|m| (id, m)).into_iter().collect();
+         for s in after.inherited_groups.get(g).into_iter().flatten() {
+             all.push((&s.from, &s.members));

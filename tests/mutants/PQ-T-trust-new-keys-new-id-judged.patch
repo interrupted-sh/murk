@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -689,7 +689,7 @@
+             "this machine's records of vault {o}, which its pin at this path names, cannot be read, so they cannot judge this vault"
+         )]
+     };
+-    let old_refusals = match &replaces {
++    let old_refusals = match &None::<(String, Option<pqtrust::PqTrust>)> {
+         Some((_, Some(old))) => as_old(old),
+         Some((o, None)) if records.is_some() => unread_old(o),
+         _ => Vec::new(),

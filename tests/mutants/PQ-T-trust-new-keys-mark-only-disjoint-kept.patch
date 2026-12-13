@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1307,7 +1307,7 @@
+     /// the cuts of G5 and G5b, so each is orphaned on its own.
+     pub(crate) fn kept(&self) -> impl Iterator<Item = (&String, Vec<&BTreeSet<String>>)> {
+         self.held.iter().map(|(g, (how, m))| {
+-            let standings = if *how == Held::Marks {
++            let standings = if false && *how == Held::Marks {
+                 self.others(g).iter().map(|(_, m)| m).collect()
+             } else {
+                 vec![m]

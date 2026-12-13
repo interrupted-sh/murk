@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1296,7 +1296,7 @@
+         !self.inherited.get(g).is_some_and(|standings| {
+             standings
+                 .iter()
+-                .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)))
++                .any(|s| !s.contains(signer) && s.iter().any(|k| listed.contains(k)) && self.held.get(g).is_none_or(|(_, m)| !s.is_disjoint(m)))
+         })
+     }
+ 

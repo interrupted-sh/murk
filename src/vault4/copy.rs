@@ -489,6 +489,7 @@ pub fn from_copy(
                         txn.vault_id
                     ));
                 }
+                txn.replace_other_marker();
                 txn.trusted = nh.shared.iter().map(fp_text).collect();
                 let trusted = txn.trusted.clone();
                 txn.ever_trusted.extend(trusted);

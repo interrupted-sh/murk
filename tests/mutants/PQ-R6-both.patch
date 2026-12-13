@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1325,7 +1325,7 @@
+     /// deleted group the signer may create again, is changed only by a
+     /// member of the group it made.
+     fn standing(&self, g: &str, signer: &str, listed: &BTreeSet<String>) -> Option<bool> {
+-        if !self.inherited_allow(g, signer, listed) {
++        if false && !self.inherited_allow(g, signer, listed) {
+             return Some(false);
+         }
+         let (how, m) = self.held.get(g)?;

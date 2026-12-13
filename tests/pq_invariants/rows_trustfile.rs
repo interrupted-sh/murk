@@ -313,6 +313,7 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         "epochs_at_mark": {},
         "epochs": [],
         "deleted_groups": {},
+        "inherited_groups": {},
         "revoked_grants_seen": {},
         "readmitted_grants": {},
         "grants_live_on": {},

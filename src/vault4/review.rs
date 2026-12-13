@@ -29,6 +29,162 @@ pub struct ReviewMember {
     pub name: Option<String>,
 }
 
+/// What this machine's records say of the maker of a new audience key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// A member of the audience in the records, as a load judges it.
+    Member,
+    /// Not a member of the audience in the records.
+    Outsider,
+    /// This machine holds no trust records that could judge the maker: a
+    /// first trust on a machine fresh for the vault.
+    NoRecords,
+    /// This machine held records that would judge the maker, but they
+    /// cannot be read (the recovery of rule 7, or the unreadable records of
+    /// the vault id the pin at this path names).
+    Unknown,
+}
+
+/// A recipient fingerprint with the display name the meta gives it.
+pub type Named = (String, Option<String>);
+
+/// An audience key the reviewed vault brings that this machine's records do
+/// not hold yet (rules 5 and 9): another epoch, or another key under an
+/// epoch this machine accepted. Private values and agent grants are direct
+/// seals with no audience key, so only `shared` and the groups have one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewKey {
+    /// The audience as murk names it: `shared` or `group G`.
+    pub audience: String,
+    pub epoch: String,
+    /// Its maker: the recipient fingerprint of the vault's signer.
+    pub maker: String,
+    /// The maker's signer fingerprint: the verifying key that signed the
+    /// vault.
+    pub maker_signer: String,
+    /// The display name the meta gives the maker.
+    pub maker_name: Option<String>,
+    /// What the records judging the vault say of the maker.
+    pub standing: Standing,
+    /// For a group the judging records know (the recorded groups, a
+    /// branch's mark, a deletion, or other branches' marks by G4:
+    /// [`super::GroupRecords::decides`]): the
+    /// keys the vault puts in it that the records do not, each with its
+    /// display name. Accepting the
+    /// vault records them as members of the group here.
+    pub joins: Vec<Named>,
+    /// For a group: the group of that name this machine knows at other
+    /// branches' marks, by branch, with each member's display name (N2).
+    pub elsewhere: Vec<(String, Vec<Named>)>,
+}
+
+impl NewKey {
+    /// Whether accepting it needs a person at a terminal: its maker is not
+    /// a member of the audience in the records, or records that would judge
+    /// the maker cannot be read.
+    pub fn needs_person(&self) -> bool {
+        matches!(self.standing, Standing::Outsider | Standing::Unknown)
+    }
+
+    /// Whether accepting it records its maker as a member of the audience.
+    pub fn maker_joins(&self) -> bool {
+        self.joins.iter().any(|(k, _)| *k == self.maker)
+    }
+
+    /// The maker as the review names them.
+    fn maker_shown(&self) -> String {
+        format!(
+            "{} (recipient {}, signer {})",
+            crate::terminal_text(self.maker_name.as_deref().unwrap_or("(no name)"), false),
+            self.maker,
+            self.maker_signer
+        )
+    }
+
+    /// What the review says of the maker's standing.
+    pub fn standing_shown(&self) -> String {
+        match self.standing {
+            Standing::Member => format!("a member of {} on this machine", self.audience),
+            Standing::Outsider => format!("NOT a member of {} on this machine", self.audience),
+            Standing::NoRecords => {
+                "no trust records on this machine to judge the maker by".to_string()
+            }
+            Standing::Unknown => {
+                "this machine's records that would judge the maker cannot be read".to_string()
+            }
+        }
+    }
+
+    /// The review lines of this key: the audience and epoch, the maker and
+    /// their standing, and who accepting it adds to the audience.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![
+            format!("{} epoch {}", self.audience, self.epoch),
+            format!(
+                "  made by {}: {}",
+                self.maker_shown(),
+                self.standing_shown()
+            ),
+        ];
+        if self.maker_joins() {
+            out.push(format!(
+                "  accepting it makes its maker a member of {} on this machine: their later keys for it load without review",
+                self.audience
+            ));
+        }
+        for (branch, members) in &self.elsewhere {
+            let shown: Vec<String> = members
+                .iter()
+                .map(|(k, name)| {
+                    format!(
+                        "{} ({k})",
+                        crate::terminal_text(name.as_deref().unwrap_or("(no name)"), false)
+                    )
+                })
+                .collect();
+            out.push(format!(
+                "  this machine knows another {} with members {} at branch {}",
+                self.audience,
+                if shown.is_empty() {
+                    "(none left)".to_string()
+                } else {
+                    shown.join(", ")
+                },
+                crate::terminal_text(branch, false)
+            ));
+        }
+        for (k, name) in &self.joins {
+            out.push(format!(
+                "  accepting it adds {} ({k}) to {} on this machine",
+                crate::terminal_text(name.as_deref().unwrap_or("(no name)"), false),
+                self.audience
+            ));
+        }
+        out
+    }
+
+    /// Why accepting it needs a person, in one sentence.
+    pub fn refusal(&self) -> String {
+        match self.standing {
+            Standing::Unknown => format!(
+                "{} epoch {} is a new key made by {}, and the records that would judge whether they are a member of {} cannot be read",
+                self.audience,
+                self.epoch,
+                self.maker_shown(),
+                self.audience
+            ),
+            _ => format!(
+                "{} epoch {} is a new key made by {}, who is not a member of {} on this machine. Whoever made it can read every value stored in {} after it",
+                self.audience,
+                self.epoch,
+                self.maker_shown(),
+                self.audience,
+                self.audience
+            ),
+        }
+    }
+}
+
 /// What `murk trust` shows before it accepts a 4.0 vault.
 #[allow(clippy::struct_excessive_bools)] // each a separate fact the command shows
 pub struct Review {
@@ -54,6 +210,20 @@ pub struct Review {
     /// The keys `--re-add` names, by recipient fingerprint, and whether the
     /// vault lists each.
     pub re_add: Vec<(String, bool)>,
+    /// Every audience key the vault brings that this machine's records do
+    /// not hold, with its maker.
+    pub new_keys: Vec<NewKey>,
+    /// The post-quantum vault id the pin at this path names, when this
+    /// machine has no records of the reviewed vault's id: its records judge
+    /// the new keys.
+    pub replaces: Option<String>,
+    /// What the records of that id refuse in the vault, judged as a vault
+    /// of that id (rule 9, N1): each needs a person.
+    pub old_refusals: Vec<String>,
+    /// The standings of earlier vault ids an acceptance keeps for groups
+    /// this id already holds a record of, each with the id it came from
+    /// (rule 7, N1 on every id change).
+    pub standings: Vec<String>,
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
@@ -82,6 +252,327 @@ fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) 
             r.lift_group_removal(g, key);
         }
     }
+}
+
+/// Whether `signer` may make a new key for `aud` by this machine's records
+/// `r`, as a load judges the vault's signer (rule 9): not recorded as
+/// removed; for `shared` a member of the vault as recorded here; for a group
+/// a member of it in the vault's own groups `groups` and as recorded here
+/// ([`super::GroupRecords`], read as `held` gives them), and not recorded as
+/// removed from it.
+fn records_member(
+    r: &pqtrust::PqTrust,
+    held: &super::GroupRecords,
+    aud: &Aud,
+    signer: &str,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+) -> bool {
+    if r.is_removed(signer) {
+        return false;
+    }
+    match aud {
+        Aud::Group(g) => held.is_member(r, g, signer, Some(groups), listed),
+        _ => r.trusted.contains(signer),
+    }
+}
+
+/// What an accepted vault id change at a pinned path adds to the new id's
+/// records (rule 7, N1 on every id change).
+#[derive(Default)]
+struct Seeding {
+    /// Groups the new id holds no record of and the vault lacks: the old
+    /// id's standing, as the new id's `deleted_groups`.
+    deleted: registry::GroupMap,
+    /// Groups the new id already holds a record of: the old id's standing,
+    /// and every standing the old id itself inherited, kept next to it.
+    inherited: std::collections::BTreeMap<String, Vec<pqtrust::Inherited>>,
+}
+
+impl Seeding {
+    /// The seeding of a change from vault id `old_id`, whose records are
+    /// `old`, to a vault with groups `groups` on `branch`, against the new
+    /// id's records `new` before the acceptance (`None`: it has none). The
+    /// old id's standing for a group is the record that decides it there
+    /// (G2, or, for a group only other branches' marks hold, one standing
+    /// per such mark, G4: [`super::GroupRecords::kept`]), after the G5 and
+    /// G5b cuts.
+    fn of(
+        old_id: &str,
+        old: &pqtrust::PqTrust,
+        new: Option<&pqtrust::PqTrust>,
+        groups: &registry::GroupMap,
+        branch: Option<&str>,
+    ) -> Self {
+        let records = super::GroupRecords::of(old, branch);
+        let holds = |g: &str| {
+            new.is_some_and(|r| {
+                r.groups.contains_key(g)
+                    || r.deleted_groups.contains_key(g)
+                    || r.groups_at_mark.values().any(|m| m.contains_key(g))
+                    || r.inherited_groups.contains_key(g)
+            })
+        };
+        let mut out = Self::default();
+        for (g, standings) in records.kept() {
+            let carried = |out: &mut Self| {
+                let list = out.inherited.entry(g.clone()).or_default();
+                for s in &standings {
+                    list.push(pqtrust::Inherited {
+                        from: old_id.to_string(),
+                        members: (*s).clone(),
+                    });
+                }
+            };
+            match standings.as_slice() {
+                // A group the new id holds a record of keeps the old standing
+                // beside it.
+                _ if holds(g) => carried(&mut out),
+                // A group the vault lacks, decided by one record: the old
+                // standing becomes the new id's deletion record.
+                [one] if !groups.contains_key(g) => {
+                    if !one.is_empty() {
+                        out.deleted.insert(g.clone(), (*one).clone());
+                    }
+                }
+                // A group only other branches' marks hold, which the vault
+                // lacks: one standing per mark, so that two which share no
+                // recipient still let no one make it again.
+                _ if !groups.contains_key(g) => carried(&mut out),
+                _ => {}
+            }
+        }
+        for (g, standings) in &old.inherited_groups {
+            for s in standings {
+                let members = s
+                    .members
+                    .iter()
+                    .filter(|k| !old.is_removed(k) && !old.is_group_removed(g, k))
+                    .cloned()
+                    .collect();
+                out.inherited
+                    .entry(g.clone())
+                    .or_default()
+                    .push(pqtrust::Inherited {
+                        from: s.from.clone(),
+                        members,
+                    });
+            }
+        }
+        out
+    }
+
+    /// The standings each group would hold in `new` after this seeding: its
+    /// own and the added ones, each exactly equal pair (same `from`, same
+    /// members) kept once, before the limit is counted. Different standings
+    /// stay apart; none is merged.
+    fn merged(
+        &self,
+        new: Option<&pqtrust::PqTrust>,
+    ) -> std::collections::BTreeMap<String, Vec<pqtrust::Inherited>> {
+        let mut all = new.map(|r| r.inherited_groups.clone()).unwrap_or_default();
+        for (g, added) in &self.inherited {
+            let list = all.entry(g.clone()).or_default();
+            list.extend(added.iter().cloned());
+            pqtrust::dedup_standings(list);
+        }
+        all
+    }
+
+    /// The groups that would hold more inherited standings than the trust
+    /// file keeps, with their count.
+    fn over_cap(&self, new: Option<&pqtrust::PqTrust>) -> Vec<(String, usize)> {
+        self.merged(new)
+            .into_iter()
+            .filter(|(_, l)| l.len() > pqtrust::MAX_INHERITED)
+            .map(|(g, l)| (g, l.len()))
+            .collect()
+    }
+
+    /// Write this seeding into `r`, the new id's records under the lock:
+    /// nothing `r` holds is cleared.
+    fn apply(&self, r: &mut pqtrust::PqTrust) {
+        for (g, members) in &self.deleted {
+            if !r.groups.contains_key(g) && !r.deleted_groups.contains_key(g) {
+                r.deleted_groups.insert(g.clone(), members.clone());
+            }
+        }
+        r.inherited_groups = self.merged(Some(r));
+    }
+}
+
+/// The review's lines for each group of `after`, the new id's records once
+/// an id change is accepted, and of `groups`, the vault's own: each
+/// standing with the vault id it came from (the vault's group, else the
+/// record that decides it here by G2, or by G4 for a group only other
+/// branches' marks hold, then each inherited one), whether it is
+/// orphaned (no member left who is in `listed`), and who may change the
+/// group: the recipients every standing that is not orphaned lists.
+fn id_change_standings(
+    id: &str,
+    after: &pqtrust::PqTrust,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+    branch: Option<&str>,
+) -> Vec<String> {
+    let held = super::GroupRecords::of(after, branch);
+    let names: BTreeSet<&String> = groups
+        .keys()
+        .chain(held.decided().map(|(g, _)| g))
+        .chain(after.inherited_groups.keys())
+        .collect();
+    let mut out = Vec::new();
+    for g in names {
+        let own = groups.get(g).or_else(|| held.decides(g));
+        let mut all: Vec<(&str, &BTreeSet<String>)> = own.map(|m| (id, m)).into_iter().collect();
+        for s in after.inherited_groups.get(g).into_iter().flatten() {
+            all.push((&s.from, &s.members));
+        }
+        let mut may: Option<BTreeSet<&String>> = None;
+        for (from, members) in &all {
+            let eligible: BTreeSet<&String> =
+                members.iter().filter(|k| listed.contains(*k)).collect();
+            let shown = if members.is_empty() {
+                "no member left".to_string()
+            } else {
+                members.iter().cloned().collect::<Vec<_>>().join(", ")
+            };
+            let orphaned = if eligible.is_empty() {
+                ", orphaned"
+            } else {
+                ""
+            };
+            out.push(format!(
+                "group {} keeps the standing of vault {from} ({shown}{orphaned})",
+                show(g)
+            ));
+            if !eligible.is_empty() {
+                may = Some(match may {
+                    None => eligible,
+                    Some(m) => m.intersection(&eligible).copied().collect(),
+                });
+            }
+        }
+        out.push(match may {
+            None => format!(
+                "group {} may be changed by any recipient: no standing of it has a member left",
+                show(g)
+            ),
+            Some(m) if m.is_empty() => format!(
+                "group {}: its standings share no member who is a recipient, so a revision of it by another signer loads only after a person reviews it with `murk trust` at a terminal",
+                show(g)
+            ),
+            Some(m) => format!(
+                "group {} may be changed only by {}",
+                show(g),
+                m.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        });
+    }
+    out
+}
+
+/// The records that judge the makers of a vault's new keys.
+#[derive(Clone, Copy)]
+enum Judge<'a> {
+    /// The records of the vault's own id, or, for a vault id this machine
+    /// has no records of, those of the post-quantum vault id the pin at
+    /// its path names.
+    Records(&'a pqtrust::PqTrust),
+    /// This machine is fresh for the vault: nothing to judge by.
+    Fresh,
+    /// Records that would judge the maker exist but cannot be read.
+    Unreadable,
+}
+
+/// The reviewed vault, as its new keys are judged.
+struct Reviewed<'a> {
+    envelopes: &'a format::Envelopes,
+    /// The commitments of the keys the reviewer opens.
+    commits: &'a std::collections::BTreeMap<String, String>,
+    /// The signer's recipient and signer fingerprints.
+    signer: &'a str,
+    signer_fp: &'a str,
+    /// The display names the meta gives the recipients.
+    names: &'a std::collections::BTreeMap<String, String>,
+    groups: &'a registry::GroupMap,
+    listed: &'a BTreeSet<String>,
+    /// The reviewer's own recipient fingerprint.
+    me: &'a str,
+    /// The branch the vault is checked out on, for the groups at its mark.
+    branch: Option<&'a str>,
+}
+
+/// The audience keys of `v` that `known` does not hold, each made by `v`'s
+/// signer and judged by `judge`. A key the reviewer cannot open is compared
+/// by its epoch id, as a load compares it. When the records that would
+/// judge the maker cannot be read, a key the reviewer made itself is its
+/// own: it is a member of every audience it makes a key for.
+fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) -> Vec<NewKey> {
+    let held = match judge {
+        Judge::Records(r) => Some(super::GroupRecords::of(r, v.branch)),
+        _ => None,
+    };
+    let shared = (Aud::Shared, &v.envelopes.shared.epoch);
+    let each = v
+        .envelopes
+        .groups
+        .iter()
+        .map(|(g, e)| (Aud::Group(g.clone()), &e.epoch));
+    std::iter::once(shared)
+        .chain(each)
+        .filter(|(aud, epoch)| !known.holds(&aud.label(), epoch, v.commits.get(&aud.label())))
+        .map(|(aud, epoch)| {
+            let standing = match judge {
+                Judge::Records(r)
+                    if held.as_ref().is_some_and(|h| {
+                        records_member(r, h, &aud, v.signer, v.groups, v.listed)
+                    }) =>
+                {
+                    Standing::Member
+                }
+                Judge::Records(_) => Standing::Outsider,
+                Judge::Fresh => Standing::NoRecords,
+                Judge::Unreadable if v.signer == v.me => Standing::Member,
+                Judge::Unreadable => Standing::Unknown,
+            };
+            let joins = match (&held, &aud) {
+                (Some(held), Aud::Group(g)) => match (held.decides(g), v.groups.get(g)) {
+                    (Some(before), Some(after)) => after
+                        .difference(before)
+                        .map(|k| (k.clone(), v.names.get(k).cloned()))
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            let elsewhere = match (&held, &aud) {
+                (Some(held), Aud::Group(g)) => held
+                    .others(g)
+                    .iter()
+                    .map(|(b, m)| {
+                        (
+                            b.clone(),
+                            m.iter()
+                                .map(|k| (k.clone(), v.names.get(k).cloned()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            NewKey {
+                elsewhere,
+                audience: aud.show(),
+                epoch: epoch.clone(),
+                maker: v.signer.to_string(),
+                maker_signer: v.signer_fp.to_string(),
+                maker_name: v.names.get(v.signer).cloned(),
+                standing,
+                joins,
+            }
+        })
+        .collect()
 }
 
 /// The removed key `name` names: a display name in the meta, a full
@@ -148,6 +639,7 @@ pub fn trust(
     path: &Path,
     me: &Member,
     re_add: &[String],
+    unattended: Option<&str>,
     confirm: impl FnOnce(&Review) -> bool,
     verify: impl FnOnce(&Review) -> Option<bool>,
 ) -> Result<Trusted, String> {
@@ -164,6 +656,12 @@ pub fn trust(
         Err(_) if pqtrust::is_lost(&path_str, &id) && re_add.is_empty() => (None, true),
         Err(e) => return Err(e),
     };
+    // The post-quantum vault id the pin at this path names, when it is
+    // another id, with its records: read before anything this command
+    // writes (rule 9, N1).
+    let replaces = (!lost)
+        .then(|| pqtrust::other_pq_id(&path_str, &id))
+        .flatten();
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
@@ -322,19 +820,148 @@ pub fn trust(
     }
 
     let place = place_of(path);
+    // The records with the keys --re-add names no longer removed: what
+    // `murk trust` judges the vault by.
+    let lifted = records.as_ref().map(|r| {
+        let mut r = r.clone();
+        for k in &readd {
+            lift_readd(&mut r, k, &meta.groups);
+        }
+        r
+    });
     // A vault that already loads here, once the keys --re-add names are no
     // longer removed, is left as it is: only their removal records (committed
     // or pending) are cleared, whether or not the vault lists them.
     let already = !lost
-        && records.as_ref().is_some_and(|r| {
-            let mut r = r.clone();
-            for k in &readd {
-                lift_readd(&mut r, k, &meta.groups);
-            }
-            judge_in(&v, &h, me, Some(&r), None, &place, path).is_ok()
-                && check_groups(&r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
-                    .is_ok()
+        && lifted.as_ref().is_some_and(|r| {
+            judge_in(&v, &h, me, Some(r), None, &place, path).is_ok()
+                && check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path).is_ok()
         });
+    // A vault at a path whose pin names another post-quantum vault id: that
+    // id's records judge it too (rule 9, N1), and judge the makers of its
+    // keys when this machine has no records of its own id.
+    let judge = match (&lifted, &replaces) {
+        _ if lost && pqtrust::held_records(&path_str, &id) => Judge::Unreadable,
+        _ if lost => Judge::Fresh,
+        (Some(r), _) | (None, Some((_, Some(r)))) => Judge::Records(r),
+        (None, Some((_, None))) => Judge::Unreadable,
+        (None, None) => Judge::Fresh,
+    };
+    let me_fp = fp_text(&me.fp);
+    let branch = super::branch_of(path);
+    let reviewed = Reviewed {
+        envelopes: &v.body.envelopes,
+        commits: &commits,
+        signer: &signer,
+        signer_fp: &signer_fp,
+        names: &meta.recipients,
+        groups: &meta.groups,
+        listed: &listed,
+        me: &me_fp,
+        branch: branch.as_deref(),
+    };
+    // Every audience key the records do not hold, and whether its maker is a
+    // member of the audience here (rules 5 and 9).
+    let new_keys = judge_new_keys(
+        &reviewed,
+        &super::KnownKeys::of(lifted.as_ref(), &[], branch.as_deref()),
+        judge,
+    );
+    // A vault id with no records here, at a path whose pin names another
+    // post-quantum id with readable records, is judged by those records as
+    // a vault of that id would be (rule 9, N1): the removals and pinned
+    // pairs, and every group change, a group it lacks included. Each
+    // refusal needs a person.
+    let as_old = |old: &pqtrust::PqTrust| -> Vec<String> {
+        [
+            record_checks(old),
+            check_groups(
+                old,
+                &meta.groups,
+                &v.body.envelopes,
+                &commits,
+                &[],
+                &h,
+                path,
+            ),
+            super::check_mark_only_deletions(old, &meta.groups, &h, path),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect()
+    };
+    let unread_old = |o: &str| {
+        vec![format!(
+            "this machine's records of vault {o}, which its pin at this path names, cannot be read, so they cannot judge this vault"
+        )]
+    };
+    let old_refusals = match &replaces {
+        Some((_, Some(old))) => as_old(old),
+        Some((o, None)) if records.is_some() => unread_old(o),
+        _ => Vec::new(),
+    };
+    // What an acceptance adds to this id's records (rule 7, N1 on every id
+    // change): every standing of the old id is kept, and an acceptance that
+    // could not keep them all is refused before anything is written.
+    let seeding = match &replaces {
+        Some((o, Some(old))) => {
+            Seeding::of(o, old, lifted.as_ref(), &meta.groups, branch.as_deref())
+        }
+        _ => Seeding::default(),
+    };
+    if let (Some((o, _)), Some((g, n))) = (&replaces, seeding.over_cap(lifted.as_ref()).first()) {
+        return Err(format!(
+            "changing {} from vault {o} to vault {id} would give group {} {n} inherited standings, more than the {} murk keeps. Nothing was changed. Keep {} on vault {o}, or make {id} a separate vault at another path",
+            path.display(),
+            show(g),
+            pqtrust::MAX_INHERITED,
+            path.display()
+        ));
+    }
+    // At an id change, the review shows each group the new id would hold:
+    // every standing with the vault id it came from, whether it is orphaned,
+    // and the signers who may change the group (rule 7, N1 on every id
+    // change).
+    let standings: Vec<String> = match &replaces {
+        Some(_) => {
+            let mut after = lifted
+                .clone()
+                .unwrap_or_else(|| pqtrust::PqTrust::fresh(&id));
+            seeding.apply(&mut after);
+            id_change_standings(&id, &after, &meta.groups, &listed, branch.as_deref())
+        }
+        None => Vec::new(),
+    };
+    // A vault this machine's own records already accept still needs the
+    // old id's judgement and seeding when its path's pin names another id.
+    let already = already && replaces.is_none();
+    // A key that needs a person is refused where no person answers, before
+    // the place decision or anything else is written.
+    if let Some(cause) = unattended {
+        let refused: Vec<String> = new_keys
+            .iter()
+            .filter(|k| k.needs_person())
+            .map(NewKey::refusal)
+            .chain(old_refusals.iter().cloned())
+            .collect();
+        if !refused.is_empty() {
+            let id_change = replaces.as_ref().map_or_else(String::new, |(old, _)| {
+                format!(
+                    "{} carries vault id {id}, but this machine knows vault id {old} at this path. ",
+                    path.display()
+                )
+            });
+            let written = if decided.is_some() {
+                "nothing was written but the place listing you answered at the terminal"
+            } else {
+                "nothing was written"
+            };
+            return Err(format!(
+                "refusing to trust it under {cause}: {id_change}{}\n{written}. Review it at a terminal and run `murk trust` without --yes, or ask a member of the audience to give it a new key",
+                refused.join("; ")
+            ));
+        }
+    }
     // At a new place, a `murk trust` that would change the records needs the
     // place decision before its review: a trust decision or a `--re-add`.
     let ask = |reason: &str| -> Result<places::Cleared, String> {
@@ -386,6 +1013,10 @@ pub fn trust(
             .iter()
             .map(|k| (k.clone(), listed.contains(k)))
             .collect(),
+        new_keys,
+        replaces: replaces.map(|(old, _)| old),
+        old_refusals,
+        standings,
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
@@ -432,6 +1063,76 @@ pub fn trust(
         for k in &readd {
             lift_readd(txn, k, &meta.groups);
         }
+        // The review judged the new keys on records read before the lock:
+        // judge them again on the records under it, and refuse when what
+        // the review showed no longer holds (rule 9, A new key in `murk
+        // trust`).
+        // The records of the id the pin at the path names judged the vault
+        // (and, with no records of this id, the makers of its keys). The
+        // lock set holds that id's lock too, so they are read as no writer
+        // can change them.
+        let other = review
+            .replaces
+            .as_ref()
+            .map(|o| (o.clone(), pqtrust::records_of(&path_str, o)));
+        let again = match &other {
+            Some((_, Some(old))) => as_old(old),
+            Some((o, None)) if records.is_some() => unread_old(o),
+            _ => Vec::new(),
+        };
+        let other_changed = again != review.old_refusals;
+        if !lost {
+            let changed = if txn.is_fresh() {
+                records.is_some() || {
+                    let judge = match &other {
+                        Some((_, Some(r))) => Judge::Records(r),
+                        Some((_, None)) => Judge::Unreadable,
+                        None => Judge::Fresh,
+                    };
+                    other_changed
+                        || judge_new_keys(
+                            &reviewed,
+                            &super::KnownKeys::of(None, &[], branch.as_deref()),
+                            judge,
+                        ) != review.new_keys
+                }
+            } else {
+                let now: &pqtrust::PqTrust = txn;
+                records.is_none()
+                    || other_changed
+                    || judge_new_keys(
+                        &reviewed,
+                        &super::KnownKeys::of(Some(now), &[], branch.as_deref()),
+                        Judge::Records(now),
+                    ) != review.new_keys
+            };
+            if changed {
+                return Err(format!(
+                    "the trust records for vault {id} changed while you were deciding; run the command again"
+                ));
+            }
+        }
+        // What the acceptance adds from the old id, against this id's records
+        // as they are under the lock, before the vault is recorded.
+        let seeding = match &other {
+            Some((o, Some(old))) => {
+                let now: &pqtrust::PqTrust = txn;
+                let s = Seeding::of(
+                    o,
+                    old,
+                    (!txn.is_fresh()).then_some(now),
+                    &meta.groups,
+                    branch.as_deref(),
+                );
+                if !s.over_cap((!txn.is_fresh()).then_some(now)).is_empty() {
+                    return Err(format!(
+                        "the trust records for vault {id} changed while you were deciding; run the command again"
+                    ));
+                }
+                s
+            }
+            _ => Seeding::default(),
+        };
         record_vault(
             txn,
             me,
@@ -453,6 +1154,15 @@ pub fn trust(
             &fork,
             true,
         )?;
+        // A new vault id accepted over the records of another: every group
+        // those records know that the vault does not hold is recorded as
+        // deleted, with every member they list for it, so a later revision
+        // of the new id that makes the group again is judged as rule 7
+        // judges a group made again, by a member of it.
+        seeding.apply(txn);
+        // This write judged the vault by the records of the id the pin
+        // names, so it may replace that pin's marker.
+        txn.replace_other_marker();
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }
@@ -478,7 +1188,335 @@ pub fn trust(
     if lost {
         pqtrust::recover(&path_str, &id, at, record)?;
     } else {
-        pqtrust::update(&path_str, &id, point, at, record)?;
+        pqtrust::update_also(
+            &path_str,
+            &id,
+            review.replaces.as_deref(),
+            point,
+            at,
+            record,
+        )?;
     }
     Ok(Trusted::Recorded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: &str = "SHA256:signer";
+    const OTHER: &str = "SHA256:other";
+
+    /// Records where `S` is trusted and a member of `prod`.
+    fn records() -> pqtrust::PqTrust {
+        let mut r = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        r.trusted.insert(S.to_string());
+        r.groups.insert(
+            "prod".into(),
+            BTreeSet::from([S.to_string(), OTHER.to_string()]),
+        );
+        r
+    }
+
+    /// The vault's own groups: `prod` holds `S`.
+    fn vault_groups() -> registry::GroupMap {
+        registry::GroupMap::from([(
+            "prod".to_string(),
+            BTreeSet::from([S.to_string(), OTHER.to_string()]),
+        )])
+    }
+
+    fn judged(r: &pqtrust::PqTrust, aud: &Aud) -> bool {
+        let listed = BTreeSet::from([S.to_string(), OTHER.to_string()]);
+        let held = crate::vault4::GroupRecords::of(r, None);
+        records_member(r, &held, aud, S, &vault_groups(), &listed)
+    }
+
+    /// Row PQ-T-trust-new-keys:judge-removed. A maker this machine recorded
+    /// as removed from the vault makes no key as a member, for `shared` and
+    /// for a group whose recorded members still hold them (as while the
+    /// removal is pending).
+    #[test]
+    fn row_pq_t_trust_new_keys_judge_removed() {
+        let mut r = records();
+        r.record_removal(S, 3);
+        r.trusted.insert(S.to_string());
+        eprintln!("ROW PQ-T-trust-new-keys:judge-removed DECISIVE");
+        assert!(
+            !judged(&r, &Aud::Shared),
+            "a removed maker is not a member of shared"
+        );
+        assert!(
+            !judged(&r, &Aud::Group("prod".into())),
+            "a removed maker is not a member of prod"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:judge-group-removed. A maker this machine
+    /// recorded as removed from a group is not a member of it, even where
+    /// the recorded members still hold them; they stay a member of `shared`.
+    #[test]
+    fn row_pq_t_trust_new_keys_judge_group_removed() {
+        let mut r = records();
+        r.record_group_removal("prod", S, 3);
+        eprintln!("ROW PQ-T-trust-new-keys:judge-group-removed DECISIVE");
+        assert!(
+            !judged(&r, &Aud::Group("prod".into())),
+            "a maker removed from prod is not a member of it"
+        );
+        assert!(
+            judged(&r, &Aud::Shared),
+            "control: they are a member of shared"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:judge-shared. A new `shared` key's maker is a
+    /// member only when this machine trusts them as a member of the vault.
+    #[test]
+    fn row_pq_t_trust_new_keys_judge_shared() {
+        let mut r = records();
+        assert!(
+            judged(&r, &Aud::Shared),
+            "control: a trusted maker is a member"
+        );
+        r.trusted.clear();
+        eprintln!("ROW PQ-T-trust-new-keys:judge-shared DECISIVE");
+        assert!(
+            !judged(&r, &Aud::Shared),
+            "a maker this machine does not trust is not a member of shared"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:join-mark. On a branch whose mark is the only
+    /// record of `prod`, a vault that puts its maker in `prod` with a new
+    /// key: the maker is judged outside `prod` and the review says that
+    /// accepting makes them a member, as for a group the recorded groups
+    /// hold.
+    #[test]
+    fn row_pq_t_trust_new_keys_join_mark() {
+        let mut r = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        r.trusted.insert(S.to_string());
+        r.groups_at_mark.insert(
+            "feature".into(),
+            std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                BTreeSet::from([OTHER.to_string()]),
+            )]),
+        );
+        let envelope = |epoch: &str| format::Envelope {
+            epoch: epoch.to_string(),
+            wrap: String::new(),
+        };
+        let envelopes = format::Envelopes {
+            shared: envelope("00000000000000000000000000000001"),
+            groups: std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                envelope("00000000000000000000000000000002"),
+            )]),
+        };
+        let (commits, names) = (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        let (groups, listed) = (
+            vault_groups(),
+            BTreeSet::from([S.to_string(), OTHER.to_string()]),
+        );
+        let v = Reviewed {
+            envelopes: &envelopes,
+            commits: &commits,
+            signer: S,
+            signer_fp: "SHA256:signing",
+            names: &names,
+            groups: &groups,
+            listed: &listed,
+            me: OTHER,
+            branch: Some("feature"),
+        };
+        let known = super::super::KnownKeys::of(Some(&r), &[], Some("feature"));
+        eprintln!("ROW PQ-T-trust-new-keys:join-mark DECISIVE");
+        let keys = judge_new_keys(&v, &known, Judge::Records(&r));
+        let prod = keys
+            .iter()
+            .find(|k| k.audience.contains("prod"))
+            .expect("prod's key is new");
+        assert_eq!(prod.standing, Standing::Outsider);
+        assert!(
+            prod.maker_joins(),
+            "the review says accepting makes the maker a member of prod"
+        );
+    }
+
+    /// Records where `prod` is held only at branch `other`'s mark, by
+    /// `OTHER`: G4 decides it on any other branch.
+    fn marks_only() -> pqtrust::PqTrust {
+        let mut r = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        r.trusted.insert(S.to_string());
+        r.groups_at_mark.insert(
+            "other".into(),
+            std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                BTreeSet::from([OTHER.to_string()]),
+            )]),
+        );
+        r
+    }
+
+    /// Row PQ-T-trust-new-keys:join-marks. On branch `feature`, where only
+    /// another branch's mark holds `prod` (G4), a vault that puts its maker
+    /// in `prod` with a new key: the review says that accepting makes the
+    /// maker a member, as when the branch's own mark holds it.
+    #[test]
+    fn row_pq_t_trust_new_keys_join_marks() {
+        let r = marks_only();
+        let envelope = |epoch: &str| format::Envelope {
+            epoch: epoch.to_string(),
+            wrap: String::new(),
+        };
+        let envelopes = format::Envelopes {
+            shared: envelope("00000000000000000000000000000001"),
+            groups: std::collections::BTreeMap::from([(
+                "prod".to_string(),
+                envelope("00000000000000000000000000000002"),
+            )]),
+        };
+        let (commits, names) = (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        let (groups, listed) = (
+            vault_groups(),
+            BTreeSet::from([S.to_string(), OTHER.to_string()]),
+        );
+        let v = Reviewed {
+            envelopes: &envelopes,
+            commits: &commits,
+            signer: S,
+            signer_fp: "SHA256:signing",
+            names: &names,
+            groups: &groups,
+            listed: &listed,
+            me: OTHER,
+            branch: Some("feature"),
+        };
+        let known = super::super::KnownKeys::of(Some(&r), &[], Some("feature"));
+        eprintln!("ROW PQ-T-trust-new-keys:join-marks DECISIVE");
+        let keys = judge_new_keys(&v, &known, Judge::Records(&r));
+        let prod = keys
+            .iter()
+            .find(|k| k.audience.contains("prod"))
+            .expect("prod's key is new");
+        assert_eq!(prod.standing, Standing::Outsider);
+        assert!(
+            prod.maker_joins(),
+            "the review says accepting makes the maker a member of prod"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:standings-marks. The id change review shows
+    /// a group the new id's records hold only at another branch's mark,
+    /// with its G4 standing and who may change it, as for any other group.
+    #[test]
+    fn row_pq_t_trust_new_keys_standings_marks() {
+        let after = marks_only();
+        let listed = BTreeSet::from([S.to_string(), OTHER.to_string()]);
+        eprintln!("ROW PQ-T-trust-new-keys:standings-marks DECISIVE");
+        let lines = id_change_standings(
+            "00112233445566778899aabbccddeeff",
+            &after,
+            &registry::GroupMap::new(),
+            &listed,
+            Some("feature"),
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("prod")
+                && l.contains("keeps the standing")
+                && l.contains(OTHER)),
+            "the review shows prod's G4 standing: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("prod") && l.contains("only by") && l.contains(OTHER)),
+            "the review shows who may change prod: {lines:?}"
+        );
+    }
+
+    /// Old records holding `g2` only at two other branches' marks, with
+    /// members that share no one: {A, B} at `feature`, {C, D} at
+    /// `feature2`. G4 lets no one change it on `main`.
+    fn disjoint_marks() -> pqtrust::PqTrust {
+        let mut old = pqtrust::PqTrust::fresh("00112233445566778899aabbccddeeff");
+        for (b, m) in [
+            ("feature", ["SHA256:a", "SHA256:b"]),
+            ("feature2", ["SHA256:c", "SHA256:d"]),
+        ] {
+            old.groups_at_mark.insert(
+                b.into(),
+                std::collections::BTreeMap::from([(
+                    "g2".to_string(),
+                    m.iter().map(ToString::to_string).collect(),
+                )]),
+            );
+        }
+        old
+    }
+
+    fn fps(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(ToString::to_string).collect()
+    }
+
+    /// Row PQ-T-trust-new-keys:mark-only-disjoint. An id change on `main`
+    /// that drops `g2`, held only at two other marks whose members share no
+    /// one, is refused for every signer: none is in both marks' standings.
+    /// When every member of one mark has left the vault, that mark is
+    /// orphaned on its own, and a member of the other may drop it.
+    #[test]
+    fn row_pq_t_trust_new_keys_mark_only_disjoint() {
+        let old = disjoint_marks();
+        let none = registry::GroupMap::new();
+        let path = std::path::Path::new(".murk");
+        let all = fps(&["SHA256:a", "SHA256:b", "SHA256:c", "SHA256:d"]);
+        eprintln!("ROW PQ-T-trust-new-keys:mark-only-disjoint DECISIVE");
+        for s in ["SHA256:a", "SHA256:c", "SHA256:e"] {
+            assert!(
+                super::super::mark_only_deletions(&old, &none, &all, s, Some("main"), path)
+                    .is_err(),
+                "{s} may not drop g2"
+            );
+        }
+        let left = fps(&["SHA256:a", "SHA256:b"]);
+        assert!(
+            super::super::mark_only_deletions(&old, &none, &left, "SHA256:a", Some("main"), path)
+                .is_ok(),
+            "with feature2's members gone, a member of feature's g2 may drop it"
+        );
+    }
+
+    /// Row PQ-T-trust-new-keys:mark-only-disjoint-kept. Accepting that id
+    /// change keeps one standing per mark, so in the new id no one may make
+    /// `g2` again while both have a recipient left.
+    #[test]
+    fn row_pq_t_trust_new_keys_mark_only_disjoint_kept() {
+        let old = disjoint_marks();
+        let none = registry::GroupMap::new();
+        let all = fps(&["SHA256:a", "SHA256:b", "SHA256:c", "SHA256:d"]);
+        let seeding = Seeding::of(
+            "00112233445566778899aabbccddeeff",
+            &old,
+            None,
+            &none,
+            Some("main"),
+        );
+        let mut new = pqtrust::PqTrust::fresh("ffeeddccbbaa99887766554433221100");
+        seeding.apply(&mut new);
+        eprintln!("ROW PQ-T-trust-new-keys:mark-only-disjoint-kept DECISIVE");
+        let held = crate::vault4::GroupRecords::of(&new, Some("main"));
+        for s in ["SHA256:a", "SHA256:c", "SHA256:e"] {
+            assert!(
+                !held.is_member(&new, "g2", s, None, &all),
+                "{s} may not make g2 again in the new id"
+            );
+        }
+    }
 }

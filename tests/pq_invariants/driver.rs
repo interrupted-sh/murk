@@ -796,6 +796,15 @@ pub fn trust_interactive(m: &Machine, verify: bool) -> Ran {
     terminal::on_terminal(m, &args, &[], &answers, true)
 }
 
+/// `murk trust` at a terminal where the vault is at a new place for an id
+/// this machine already knows: it answers the place decision "same", then
+/// accepts the review and declines verification.
+pub fn trust_interactive_same_place(m: &Machine) -> Ran {
+    let args = vec!["trust".to_string()];
+    let answers = ["same", "y", "n"].map(String::from);
+    terminal::on_terminal(m, &args, &[], &answers, true)
+}
+
 /// `murk trust --yes --shares-identity-with OTHER`.
 pub fn trust_shares_identity_with(m: &Machine, other: &str) -> Ran {
     murk(m, &["trust", "--yes", "--shares-identity-with", other])
@@ -1122,7 +1131,7 @@ fn names(value: &serde_json::Value, fp: &str) -> bool {
 }
 
 /// `m`'s trust file as JSON, when it parses.
-fn pq_json(m: &Machine) -> Option<serde_json::Value> {
+pub fn pq_json(m: &Machine) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(pq_file(m)?).ok()?).ok()
 }
 

@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -510,7 +510,7 @@
+ /// own: it is a member of every audience it makes a key for.
+ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) -> Vec<NewKey> {
+     let held = match judge {
+-        Judge::Records(r) => Some(super::GroupRecords::of(r, v.branch)),
++        Judge::Records(r) => Some(super::GroupRecords::of(&{ let mut c = r.clone(); c.inherited_groups.clear(); c }, v.branch)),
+         _ => None,
+     };
+     let shared = (Aud::Shared, &v.envelopes.shared.epoch);

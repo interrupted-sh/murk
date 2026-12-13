@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -397,7 +397,6 @@
+         }
+         self.pending_group_removals
+             .retain(|r| !(r.group == group && r.key == key));
+-        self.cut_removed(Some(group), key);
+     }
+ 
+     /// Take `key` out of `group` (every group with `None`) in the groups of

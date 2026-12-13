@@ -212,6 +212,30 @@ impl Place {
     }
 }
 
+/// One standing a group inherited from an earlier vault id (rule 7, N1 on
+/// every id change): the members that id's records gave the group when the
+/// vault id at its path changed, less the keys cut since (G5, G5b).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inherited {
+    /// The vault id the standing came from.
+    pub from: String,
+    pub members: BTreeSet<String>,
+}
+
+/// Keep each standing of `standings` once: two with the same `from` and
+/// the same members are the same constraint, and the file holds no two
+/// equal entries (rule 7, N1 on every id change). Different standings stay
+/// apart.
+pub fn dedup_standings(standings: &mut Vec<Inherited>) {
+    let mut seen = BTreeSet::new();
+    standings.retain(|s| seen.insert(s.clone()));
+}
+
+/// How many inherited standings one group keeps (rule 7, N1 on every id
+/// change). An id change that would give a group more is refused.
+pub const MAX_INHERITED: usize = 16;
+
 /// How many places and accepted heads the file keeps (Encodings, `seq`).
 pub const MAX_PLACES: usize = 64;
 pub const MAX_ACCEPTED_HEADS: usize = 1024;
@@ -255,6 +279,13 @@ pub struct PqTrust {
     pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
+    /// Group → the standings that earlier vault ids at a pinned path held
+    /// for it when the vault id changed (rule 7, N1 on every id change),
+    /// each with the id it came from: at most [`MAX_INHERITED`] per group.
+    /// Each is cut and orphaned on its own, and never merged or cleared by
+    /// a later acceptance; a change to the group passes every standing that
+    /// is not orphaned.
+    pub inherited_groups: BTreeMap<String, Vec<Inherited>>,
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
     pub readmitted_grants: BTreeMap<String, BTreeSet<String>>,
     pub grants_live_on: BTreeMap<String, BTreeMap<String, String>>,
@@ -288,6 +319,7 @@ impl PqTrust {
             epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
             deleted_groups: BTreeMap::new(),
+            inherited_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
             readmitted_grants: BTreeMap::new(),
             grants_live_on: BTreeMap::new(),
@@ -397,18 +429,59 @@ impl PqTrust {
         }
         self.pending_group_removals
             .retain(|r| !(r.group == group && r.key == key));
+        self.cut_removed(Some(group), key);
+    }
+
+    /// Take `key` out of `group` (every group with `None`) in the groups of
+    /// every branch's mark and in `deleted_groups`, as recording or lifting
+    /// its removal does (Trust in a 4.0 vault, rule 9, G5, G5b and G6): a
+    /// removal ends a membership a mark or a deleted group recorded, and a
+    /// re-add does not restore it. A deleted group left with no member is
+    /// dropped: anyone may create it again, as rule 7 says.
+    pub fn cut_removed(&mut self, group: Option<&str>, key: &str) {
+        let hit = |g: &String| group.is_none_or(|x| x == g);
+        for groups in self.groups_at_mark.values_mut() {
+            for (g, members) in groups.iter_mut() {
+                if hit(g) {
+                    members.remove(key);
+                }
+            }
+        }
+        for (g, members) in &mut self.deleted_groups {
+            if hit(g) {
+                members.remove(key);
+            }
+        }
+        self.deleted_groups.retain(|_, m| !m.is_empty());
+        for (g, standings) in &mut self.inherited_groups {
+            if hit(g) {
+                for s in standings.iter_mut() {
+                    s.members.remove(key);
+                }
+                dedup_standings(standings);
+            }
+        }
     }
 
     /// Lift the removal of `key` from the vault, committed and pending: a
     /// deliberate re-add (`murk circle authorize` or `murk trust --re-add`).
+    /// A recorded removal is cut first ([`PqTrust::cut_removed`]), so the
+    /// re-add restores no mark's or deleted group's membership.
     pub fn lift_removal(&mut self, key: &str) {
+        if self.is_removed(key) {
+            self.cut_removed(None, key);
+        }
         self.removed.retain(|r| r.key != key);
         self.pending_removals.retain(|r| r.key != key);
     }
 
     /// Lift the removal of `key` from `group`, committed and pending: a
-    /// deliberate re-add to the group (`murk group add G --member K`).
+    /// deliberate re-add to the group (`murk group add G --member K`). A
+    /// recorded removal is cut first, as in [`PqTrust::lift_removal`].
     pub fn lift_group_removal(&mut self, group: &str, key: &str) {
+        if self.is_group_removed(group, key) {
+            self.cut_removed(Some(group), key);
+        }
         self.group_removals
             .retain(|r| !(r.group == group && r.key == key));
         self.pending_group_removals
@@ -481,6 +554,7 @@ impl PqTrust {
         }
         self.pending_removals.retain(|r| r.key != key);
         self.trusted.remove(key);
+        self.cut_removed(None, key);
     }
 
     /// Write every pending removal as committed (the cleanup of rule 12,
@@ -507,6 +581,9 @@ impl PqTrust {
         sort_canonical(&mut sorted.group_removals)?;
         sort_canonical(&mut sorted.pending_group_removals)?;
         sort_canonical(&mut sorted.epochs)?;
+        for standings in sorted.inherited_groups.values_mut() {
+            sort_canonical(standings)?;
+        }
         let mut bytes = serde_json::to_vec_pretty(&sorted)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
         bytes.push(b'\n');
@@ -621,9 +698,23 @@ struct Wire {
     epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
     deleted_groups: StrictMap<Vec<String>>,
+    #[serde(default = "no_inherited")]
+    inherited_groups: StrictMap<Vec<WireInherited>>,
     revoked_grants_seen: StrictMap<Vec<String>>,
     readmitted_grants: StrictMap<Vec<String>>,
     grants_live_on: StrictMap<StrictMap<String>>,
+}
+
+/// An inherited standing as it is read.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WireInherited {
+    from: String,
+    members: Vec<String>,
+}
+
+fn no_inherited() -> StrictMap<Vec<WireInherited>> {
+    StrictMap(BTreeMap::new())
 }
 
 type R = Result<(), String>;
@@ -872,6 +963,30 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
+    let mut inherited_groups = BTreeMap::new();
+    for (g, standings) in w.inherited_groups.0 {
+        group_name(&g, "inherited_groups")?;
+        if standings.is_empty() || standings.len() > MAX_INHERITED {
+            return Err(format!(
+                "inherited_groups: group {g:?} has {} standings, not 1 to {MAX_INHERITED}",
+                standings.len()
+            ));
+        }
+        let mut out = Vec::new();
+        for s in standings {
+            hex(&s.from, 32, "inherited_groups.from")?;
+            out.push(Inherited {
+                from: s.from,
+                members: fp_list(s.members, "inherited_groups.members")?,
+            });
+        }
+        sorted_unique(
+            &out,
+            |s| (s.from.clone(), s.members.clone()),
+            "inherited_groups",
+        )?;
+        inherited_groups.insert(g, out);
+    }
     let revoked_grants_seen = id_lists(w.revoked_grants_seen, "revoked_grants_seen")?;
     let readmitted_grants = id_lists(w.readmitted_grants, "readmitted_grants")?;
     let mut grants_live_on = BTreeMap::new();
@@ -908,6 +1023,7 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         epochs_at_mark,
         epochs: w.epochs,
         deleted_groups,
+        inherited_groups,
         revoked_grants_seen,
         readmitted_grants,
         grants_live_on,
@@ -1043,9 +1159,15 @@ fn id_lock_pin(id: &str) -> Option<PathBuf> {
 /// its locks, waits as a publish does ([`pins::backoff`]) and starts again,
 /// at most [`LOCK_ATTEMPTS`] times. The verified candidates come back with
 /// the locks ([`Held`]). `files` names the pin directory in a refusal.
-fn lock(vault_path: &str, id: &str, files: &Files) -> Result<Held, String> {
+fn lock(vault_path: &str, id: &str, also: Option<&str>, files: &Files) -> Result<Held, String> {
     let id_pin = id_lock_pin(id)
         .ok_or_else(|| format!("internal error: vault id {id} names no post-quantum trust file"))?;
+    let also_pin = match also {
+        Some(other) => Some(id_lock_pin(other).ok_or_else(|| {
+            format!("internal error: vault id {other} names no post-quantum trust file")
+        })?),
+        None => None,
+    };
     pause("MURK_TEST_PAUSE_BEFORE_LOCK");
     for attempt in 1..=LOCK_ATTEMPTS {
         if attempt > 1 {
@@ -1053,6 +1175,7 @@ fn lock(vault_path: &str, id: &str, files: &Files) -> Result<Held, String> {
         }
         let mut held = pins::pin_paths(vault_path);
         held.push(id_pin.clone());
+        held.extend(also_pin.iter().cloned());
         held.sort();
         held.dedup();
         note_lock_attempt();
@@ -1573,6 +1696,30 @@ pub fn read(vault_path: &str, vault_id: &str) -> Result<Option<PqTrust>, String>
     judge_pq(vault_path, vault_id, &o)
 }
 
+/// The post-quantum vault id other than `vault_id` that the pin at
+/// `vault_path` names with the 4.0 marker, with its records when they read
+/// for it (`None` when its trust file is missing, unreadable or names
+/// another id: records that existed and cannot be read). `None` when the
+/// pin names no other post-quantum id. `murk trust` of a vault id this
+/// machine has no records of judges the makers of its keys by them (rule
+/// 9, A new key in `murk trust`). Reads take no lock and write nothing.
+pub fn other_pq_id(vault_path: &str, vault_id: &str) -> Option<(String, Option<PqTrust>)> {
+    let files = files(vault_path, vault_id)?;
+    let (_, pin) = read_pin(&files.pin).ok()?;
+    let pin = pin.filter(|p| p.marker && p.vault_id != vault_id && names_files(&p.vault_id))?;
+    let records = records_of(vault_path, &pin.vault_id);
+    Some((pin.vault_id, records))
+}
+
+/// The records of vault id `id` as its trust file holds them, `None` when
+/// it is missing, unreadable or names another id. Takes no lock.
+pub fn records_of(vault_path: &str, id: &str) -> Option<PqTrust> {
+    match observe(vault_path, id).ok()??.file {
+        FileState::Valid(t) if t.vault_id == id => Some(*t),
+        _ => None,
+    }
+}
+
 fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqTrust>, String> {
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
@@ -1708,6 +1855,9 @@ pub struct Txn {
     /// The place this write may list: only from a [`places::Cleared`]
     /// proof ([`At`]).
     listing: Option<Place>,
+    /// Whether this write may replace a pin marker that names another
+    /// post-quantum vault id ([`Txn::replace_other_marker`]).
+    replace_other: bool,
 }
 
 impl Txn {
@@ -1735,6 +1885,15 @@ impl std::ops::DerefMut for Txn {
 }
 
 impl Txn {
+    /// Let this write replace a pin marker at the path that names another
+    /// post-quantum vault id. Only a write that judged the vault by that
+    /// id's records, or made the new id from it, does: `murk trust` (rule
+    /// 9, N1) and `murk init --pq --from-copy`. Any other write leaves such
+    /// a marker as it is, so the next `murk trust` still finds the old id.
+    pub fn replace_other_marker(&mut self) {
+        self.replace_other = true;
+    }
+
     /// Whether the machine had no records for this vault when the lock was
     /// taken.
     pub fn is_fresh(&self) -> bool {
@@ -1845,6 +2004,22 @@ pub fn update<T>(
     at: At<'_>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
+    update_also(vault_path, vault_id, None, point, at, f)
+}
+
+/// [`update`], also holding the vault id lock of `also`, so that `f` reads
+/// that id's records as no writer of it can change them: `murk trust` of a
+/// vault id with no records here, whose keys the records of the id the pin
+/// at its path names judge (rule 9, A new key in `murk trust`). The id
+/// locks are taken with the rest of the set, in sorted order.
+pub fn update_also<T>(
+    vault_path: &str,
+    vault_id: &str,
+    also: Option<&str>,
+    point: &str,
+    at: At<'_>,
+    f: impl FnOnce(&mut Txn) -> Result<T, String>,
+) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked};
     write_guard(vault_path).map_err(Unlocked)?;
     if let Some(refusal) = collision(vault_path, vault_id, true) {
@@ -1857,7 +2032,7 @@ pub fn update<T>(
         ))
     })?;
     let place = at.place(vault_path, vault_id).map_err(Refused)?;
-    let out = update_locked(vault_path, vault_id, point, &files, place, f);
+    let out = update_locked(vault_path, vault_id, also, point, &files, place, f);
     pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
     out
 }
@@ -1891,16 +2066,18 @@ impl<'a> At<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the update, and the other id it reads under the lock
 fn update_locked<T>(
     vault_path: &str,
     vault_id: &str,
+    also: Option<&str>,
     point: &str,
     files: &Files,
     place: Option<(&Place, bool)>,
     f: impl FnOnce(&mut Txn) -> Result<T, String>,
 ) -> Result<T, UpdateError> {
     use UpdateError::{Refused, Unlocked, Unwritten};
-    let held = lock(vault_path, vault_id, files).map_err(Unlocked)?;
+    let held = lock(vault_path, vault_id, also, files).map_err(Unlocked)?;
     let o = observe_files(held.read_files()).map_err(Refused)?;
     let current = judge_pq(vault_path, vault_id, &o).map_err(Refused)?;
     let fresh = current.is_none();
@@ -1926,6 +2103,7 @@ fn update_locked<T>(
             .then(|| target.witness.clone())
             .flatten(),
         listing: listed.cloned(),
+        replace_other: false,
     };
     let out = f(&mut txn).map_err(Refused)?;
     // A write that lists no place adds no accepted head either (rule 7):
@@ -1945,7 +2123,7 @@ fn update_locked<T>(
         txn.records.touch(listed, &heads);
     }
     txn.write(point).map_err(Unwritten)?;
-    finish_marker(&o, &target, &txn.records).map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records, txn.replace_other).map_err(Unwritten)?;
     Ok(out)
 }
 
@@ -1964,7 +2142,22 @@ fn lock_refusal(files: &Files, e: pins::LockError) -> String {
 /// Write the pin marker for `records` at `target` when the pin there does
 /// not hold it, then the stop point `pin` (a save's step 4, a copy's last
 /// write).
-fn finish_marker(o: &Observed, target: &Files, records: &PqTrust) -> Result<(), String> {
+fn finish_marker(
+    o: &Observed,
+    target: &Files,
+    records: &PqTrust,
+    replace_other: bool,
+) -> Result<(), String> {
+    // A marker of another post-quantum vault id keeps the link to that id's
+    // records (rule 9, N1) until a write that judged the vault by them.
+    if !replace_other
+        && o.pin
+            .as_ref()
+            .is_some_and(|p| p.marker && p.vault_id != records.vault_id && names_files(&p.vault_id))
+    {
+        stop_after("pin");
+        return Ok(());
+    }
     let marker = marker_bytes(records)?;
     let held = if target.pin == o.files.pin {
         o.pin_bytes.clone()
@@ -2038,7 +2231,7 @@ pub fn recover(
         )
     })?;
     let place = at.place(vault_path, vault_id)?;
-    let held = lock(vault_path, vault_id, &files)?;
+    let held = lock(vault_path, vault_id, None, &files)?;
     let o = observe_files(held.read_files())?;
     if o.kind_of(vault_id) == Some(Kind::Legacy) {
         return Err(other_kind_message(vault_path, vault_id, &o.files.pin));
@@ -2080,12 +2273,26 @@ pub fn recover(
             .then(|| target.witness.clone())
             .flatten(),
         listing: place.map(|(p, _)| p.clone()),
+        replace_other: false,
     };
     f(&mut txn)?;
     let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);
     txn.records.touch(place.map(|(p, _)| p), &heads);
     txn.write("trust")?;
-    finish_marker(&o, &target, &txn.records)
+    finish_marker(&o, &target, &txn.records, false)
+}
+
+/// Whether, in the loss state of `vault_id` at `vault_path`, this machine
+/// evidently held trust records for the id: its trust file exists and does
+/// not read for the id, or the pin at the path carries the marker for it
+/// (written only after a trust file). A witness with no trust file and no
+/// marker is also what a first trust that stopped before its trust file
+/// leaves, so it alone is not such evidence (rule 7, Loss).
+pub fn held_records(vault_path: &str, vault_id: &str) -> bool {
+    observe(vault_path, vault_id)
+        .ok()
+        .flatten()
+        .is_some_and(|o| !matches!(o.file, FileState::Missing) || o.marker_for(vault_id))
 }
 
 /// Whether the trust records of the vault id `vault_id` at `vault_path` are
@@ -2365,6 +2572,58 @@ pub fn stop_after(point: &str) {
 mod tests {
     use super::*;
 
+    /// Inherited standings read back byte for byte, each apart, and the
+    /// reader refuses a group with more than [`MAX_INHERITED`].
+    #[test]
+    fn inherited_groups_round_trip_and_cap() {
+        let fp = |n: u8| crate::pq::Fingerprint::from_bytes([n; 32]).to_string();
+        let mut r = PqTrust::fresh("00112233445566778899aabbccddeeff");
+        let standing = |from: &str, m: &[u8]| Inherited {
+            from: from.to_string(),
+            members: m.iter().map(|n| fp(*n)).collect(),
+        };
+        r.inherited_groups.insert(
+            "prod".into(),
+            vec![
+                standing("ffeeddccbbaa99887766554433221100", &[2]),
+                standing("00112233445566778899aabbccddeeff", &[1, 2]),
+            ],
+        );
+        let bytes = r.to_bytes().unwrap();
+        let back = parse(&bytes).unwrap();
+        assert_eq!(back.to_bytes().unwrap(), bytes);
+        assert_eq!(back.inherited_groups["prod"].len(), 2);
+        let mut cut = back.clone();
+        cut.cut_removed(None, &fp(2));
+        assert_eq!(
+            cut.inherited_groups["prod"].len(),
+            2,
+            "a cut merges nothing"
+        );
+        // Two standings from one id that a cut makes equal are kept once,
+        // so the file still reads back.
+        let mut same = PqTrust::fresh("00112233445566778899aabbccddeeff");
+        same.inherited_groups.insert(
+            "prod".into(),
+            vec![
+                standing("ffeeddccbbaa99887766554433221100", &[1, 2]),
+                standing("ffeeddccbbaa99887766554433221100", &[1, 3]),
+            ],
+        );
+        same.cut_removed(None, &fp(2));
+        same.cut_removed(None, &fp(3));
+        assert_eq!(same.inherited_groups["prod"].len(), 1);
+        assert!(parse(&same.to_bytes().unwrap()).is_ok());
+        let many: Vec<Inherited> = (0..=MAX_INHERITED)
+            .map(|i| standing(&format!("{i:032x}"), &[1]))
+            .collect();
+        r.inherited_groups.insert("prod".into(), many);
+        assert!(
+            r.to_bytes().is_err(),
+            "more than the cap does not read back"
+        );
+    }
+
     /// [`super::update`] with the place of `vault_path` cleared to be
     /// listed: these tests exercise storage, not the place decision.
     fn update<T>(
@@ -2398,7 +2657,7 @@ mod tests {
             let other = home.join("elsewhere").join(".murk");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             let other = other.to_str().unwrap().to_string();
-            let held = lock(vault, ID, &files(vault, ID).unwrap()).unwrap();
+            let held = lock(vault, ID, None, &files(vault, ID).unwrap()).unwrap();
             let writer = std::thread::spawn(move || {
                 super::update(&other, ID, "unverify", At::Unlisted, |t| {
                     t.generation = 5;
@@ -2593,7 +2852,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 27);
+            assert_eq!(v.as_object().unwrap().len(), 28);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),

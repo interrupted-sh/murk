@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1446,7 +1446,7 @@
+             .map(|(_, m)| m)
+             .filter(|m| m.iter().any(|k| listed.contains(k)))
+             .collect();
+-        if live.is_empty() {
++        if live.is_empty() || records.decides(g).is_some_and(|m| !m.iter().any(|k| listed.contains(k))) {
+             continue;
+         }
+         let member = !r.is_removed(signer)

@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1090,7 +1090,7 @@
+         // deleted, with every member they list for it, so a later revision
+         // of the new id that makes the group again is judged as rule 7
+         // judges a group made again, by a member of it.
+-        seeding.apply(txn);
++        let _ = &seeding;
+         // This write judged the vault by the records of the id the pin
+         // names, so it may replace that pin's marker.
+         txn.replace_other_marker();

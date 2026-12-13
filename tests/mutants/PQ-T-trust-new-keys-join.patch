@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -117,7 +117,7 @@
+                 self.standing_shown()
+             ),
+         ];
+-        if self.maker_joins() {
++        if false && self.maker_joins() {
+             out.push(format!(
+                 "  accepting it makes its maker a member of {} on this machine: their later keys for it load without review",
+                 self.audience

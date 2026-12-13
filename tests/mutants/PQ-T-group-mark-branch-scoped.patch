@@ -1,0 +1,28 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1198,6 +1198,13 @@
+             };
+             held.insert(g.clone(), record);
+         }
++        for (g, (how, m)) in &mut held {
++            if matches!(how, Held::Mark | Held::Recorded) {
++                for (_, o) in others.get(g).into_iter().flatten() {
++                    m.extend(o.iter().cloned());
++                }
++            }
++        }
+         let base = registry::believed(r, &registry::GroupMap::new());
+         let mut unvouched = registry::GroupMap::new();
+         for (g, (how, m)) in &held {
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -407,6 +407,9 @@
+     /// re-add does not restore it. A deleted group left with no member is
+     /// dropped: anyone may create it again, as rule 7 says.
+     pub fn cut_removed(&mut self, group: Option<&str>, key: &str) {
++        if true {
++            return;
++        }
+         let hit = |g: &String| group.is_none_or(|x| x == g);
+         for groups in self.groups_at_mark.values_mut() {
+             for (g, members) in groups.iter_mut() {

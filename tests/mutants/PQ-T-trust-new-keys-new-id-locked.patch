@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -872,7 +872,7 @@
+         let other_changed = again != review.old_refusals;
+         if !lost {
+             let changed = if txn.is_fresh() {
+-                records.is_some() || {
++                records.is_some() || false && {
+                     let judge = match &other {
+                         Some((_, Some(r))) => Judge::Records(r),
+                         Some((_, None)) => Judge::Unreadable,
