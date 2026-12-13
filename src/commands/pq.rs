@@ -1,16 +1,20 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The commands that work on a post-quantum (format 4.0) vault so far:
-//! `murk init --pq`, `export`, `get`, `add`, `rm`, `describe` and `trust`.
-//! A 4.0 file is routed here before the 3.x code reads it ([`route`]).
+//! The commands that work on a post-quantum (format 4.0) vault through
+//! their own 4.0 code: `murk init --pq`, `export`, `get`, `add`, `rm`,
+//! `describe` and `trust` here, membership in [`super::pq_members`] and the
+//! read commands in [`super::pq_commands`]. A 4.0 file is routed before the
+//! 3.x code reads it ([`route`]). The write commands `import`, `edit`,
+//! `rotate`, `generate` and `policy set`/`clear` take either kind through
+//! [`super::Session`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use age::secrecy::ExposeSecret;
 use colored::Colorize;
-use murk_cli::cli::{CircleCommand, Command, GroupCommand};
+use murk_cli::cli::{AgentCommand, CircleCommand, Command, GroupCommand, PolicyCommand};
 use murk_cli::vault4::{self, Changes, Member, Opened};
 use murk_cli::{is_valid_key_name, types};
 use zeroize::Zeroizing;
@@ -352,9 +356,99 @@ pub(crate) fn route(command: &Command) -> bool {
             signature_only: true,
             vault,
         } if pq_vault(vault) => verify_signature_only(&murk_cli::resolve_vault_path(vault)),
+        Command::Verify { vault, .. } if pq_vault(vault) => {
+            super::pq_commands::verify(&murk_cli::resolve_vault_path(vault));
+        }
+        Command::Init { vault, .. } if pq_vault(vault) => die(
+            &format_args!(
+                "{vault} is a post-quantum vault: run `murk init --pq --vault {vault}` to use it with a post-quantum key, or to print your key bundle for a member to authorize"
+            ),
+            1,
+        ),
+        Command::Ls { tag, json, vault } if pq_vault(vault) => {
+            super::pq_commands::ls(tag, *json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Info { tag, json, vault } if pq_vault(vault) => {
+            super::pq_commands::info(tag, *json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Skeleton { output, vault } if pq_vault(vault) => {
+            super::pq_commands::skeleton(output.as_deref(), &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Policy {
+            sub: PolicyCommand::Show { json, vault },
+        } if pq_vault(vault) => {
+            super::pq_commands::policy_show(*json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Circle {
+            sub: None,
+            json,
+            vault,
+        } if pq_vault(vault) => {
+            super::pq_commands::circle(*json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Group {
+            sub: GroupCommand::Ls { json, vault },
+        } if pq_vault(vault) => {
+            super::pq_commands::group_ls(*json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Rotate {
+            list: true,
+            json,
+            vault,
+            ..
+        } if pq_vault(vault) => {
+            super::pq_commands::rotate_list(*json, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Exec {
+            only,
+            tag,
+            clean_env,
+            allow_reserved,
+            vault,
+            command,
+        } if pq_vault(vault) => super::pq_commands::exec(
+            command,
+            only,
+            tag,
+            *clean_env,
+            *allow_reserved,
+            &murk_cli::resolve_vault_path(vault),
+        ),
+        Command::Scan { paths, vault } if pq_vault(vault) => {
+            super::pq_commands::scan(paths, &murk_cli::resolve_vault_path(vault));
+        }
+        Command::Doctor { vault } if pq_vault(vault) => {
+            super::pq_commands::doctor(&murk_cli::resolve_vault_path(vault));
+        }
+        Command::Diff { vault, .. } if pq_vault(vault) => die(
+            &"`murk diff` does not support post-quantum vaults yet. To review a revision before `murk trust`, read its changes with `git diff` (the header and schema are plain text)",
+            1,
+        ),
+        Command::Mcp { vault, .. } if pq_vault(vault) => super::pq_commands::refuse_agent("mcp"),
+        Command::Agent { sub } => {
+            let (name, vault) = agent_vault(sub);
+            if !pq_vault(vault) {
+                return false;
+            }
+            super::pq_commands::refuse_agent(&format!("agent {name}"));
+        }
         _ => return false,
     }
     true
+}
+
+/// The subcommand name and the vault of a `murk agent` command.
+fn agent_vault(sub: &AgentCommand) -> (&'static str, &String) {
+    match sub {
+        AgentCommand::Plan { vault, .. } => ("plan", vault),
+        AgentCommand::Exec { vault, .. } => ("exec", vault),
+        AgentCommand::Grant { vault, .. } => ("grant", vault),
+        AgentCommand::Init { vault, .. } => ("init", vault),
+        AgentCommand::Ls { vault, .. } => ("ls", vault),
+        AgentCommand::Revoke { vault, .. } => ("revoke", vault),
+        AgentCommand::Connect { vault, .. } => ("connect", vault),
+        AgentCommand::Disconnect { vault, .. } => ("disconnect", vault),
+    }
 }
 
 /// This machine's post-quantum key for `vault_path`, from `MURK_KEY`,
@@ -426,11 +520,11 @@ pub(crate) fn record_open(vault_path: &str, me: &Member, o: &Opened) {
     try_or_die(vault4::record_open(Path::new(vault_path), o, me));
 }
 
-fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
+pub(crate) fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
     try_or_die(murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault))
 }
 
-fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes) {
+pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes) {
     try_or_die(vault4::save(Path::new(vault_path), o, me, changes));
 }
 
@@ -701,7 +795,7 @@ fn get(key: &str, vault_path: &str) {
 /// The 3.0 secret helpers' view of an opened 4.0 vault: the header with
 /// each private value keyed by its recipient string, and the values this
 /// member reads.
-fn projection(o: &Opened, me: &Member) -> (types::Vault, types::Murk) {
+pub(crate) fn projection(o: &Opened, me: &Member) -> (types::Vault, types::Murk) {
     let to_key = |fp: &str| -> String {
         o.header
             .recipients
@@ -770,23 +864,30 @@ fn projection(o: &Opened, me: &Member) -> (types::Vault, types::Murk) {
     (header, murk)
 }
 
-/// The changes a 3.0 helper made to the projection.
-fn changes_of(o: &Opened, me: &Member, header: types::Vault, murk: types::Murk) -> Changes {
+/// The changes a 3.0 helper made to the projection, the agent policy
+/// included.
+pub(crate) fn changes_of(
+    o: &Opened,
+    me: &Member,
+    header: &types::Vault,
+    murk: &types::Murk,
+) -> Changes {
     let me_key = me.recipient.to_string();
     let mut c = Changes::of(o);
-    c.values = murk.values.into_iter().collect();
+    c.values = murk.values.clone().into_iter().collect();
     c.grouped = murk
         .grouped
-        .into_iter()
-        .map(|(k, g)| (k, g.into_iter().collect()))
-        .filter(|(_, g): &(String, BTreeMap<String, Zeroizing<String>>)| !g.is_empty())
+        .iter()
+        .filter(|(_, g)| !g.is_empty())
+        .map(|(k, g)| (k.clone(), g.clone().into_iter().collect()))
         .collect();
     c.private = murk
         .private
-        .into_iter()
-        .filter_map(|(k, mut m)| Some((k, m.remove(&me_key)?)))
+        .iter()
+        .filter_map(|(k, m)| Some((k.clone(), m.get(&me_key)?.clone())))
         .collect();
-    c.schema = header.schema;
+    c.schema = header.schema.clone();
+    c.policy = header.policy.clone();
     c
 }
 
@@ -824,7 +925,7 @@ fn add(
         tags,
         &me.recipient.to_string(),
     ));
-    let changes = changes_of(&o, &me, header, murk);
+    let changes = changes_of(&o, &me, &header, &murk);
     save(vault_path, &o, &me, &changes);
     let label: String = write.tiers.iter().map(tier_label).collect();
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
@@ -857,7 +958,7 @@ fn rm(key: &str, vault_path: &str) {
         );
     }
     murk_cli::remove_secret(&mut header, &mut murk, key);
-    let changes = changes_of(&o, &me, header, murk);
+    let changes = changes_of(&o, &me, &header, &murk);
     save(vault_path, &o, &me, &changes);
     eprintln!("{} removed {}", "◆".magenta(), key.bold());
 }
@@ -879,7 +980,7 @@ fn describe(
         &me.recipient.to_string(),
     ));
     murk_cli::describe_key(&mut header, key, description, example, tags, None, None);
-    let changes = changes_of(&o, &me, header, murk);
+    let changes = changes_of(&o, &me, &header, &murk);
     save(vault_path, &o, &me, &changes);
     eprintln!("{} described {}", "◆".magenta(), key.bold());
 }

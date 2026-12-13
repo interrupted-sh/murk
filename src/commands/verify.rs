@@ -328,7 +328,7 @@ pub(crate) fn cmd_verify(vault_path: &str) {
     // stored ciphertext's age header carries. Information only: a vault has
     // no post-quantum option yet, so it is not a finding and does not change
     // the exit code.
-    post_quantum_notes(vault);
+    post_quantum_notes(&murk_cli::quantum::vault_exposure(vault));
 
     for entries in murk_cli::duplicate_recipients(vault) {
         findings.push(Finding {
@@ -384,8 +384,7 @@ fn key_with_fingerprint<'a>(
 
 /// The `verify` lines for post-quantum exposure: one per access path that
 /// holds ciphertexts, then a link to the docs when any path is exposed.
-fn post_quantum_notes(vault: &types::Vault) {
-    let exposure = murk_cli::quantum::vault_exposure(vault);
+pub(crate) fn post_quantum_notes(exposure: &murk_cli::quantum::VaultExposure) {
     for (path, p) in exposure.paths() {
         if p.total == 0 {
             continue;
@@ -423,8 +422,7 @@ fn join_and(items: &[&str]) -> String {
 /// vault's stored ciphertexts are encrypted to, when any of them is not
 /// post-quantum. Read from the ciphertext headers, so it needs no key. It is
 /// information, not a finding: it never changes the exit code.
-fn note_post_quantum(vault: &types::Vault) {
-    let exposure = murk_cli::quantum::vault_exposure(vault);
+pub(crate) fn note_post_quantum(exposure: &murk_cli::quantum::VaultExposure) {
     if !exposure.any_exposed() {
         return;
     }
@@ -437,10 +435,60 @@ fn note_post_quantum(vault: &types::Vault) {
 }
 
 pub(crate) fn cmd_doctor(vault_path: &str) {
-    // doctor is repo-level hygiene — most checks are about the working tree:
-    // env files, key files sitting next to the vault, obvious commit-would-be-bad
-    // state. It also reads the vault's plaintext schema (no key needed) to flag
-    // rotation/expiry drift.
+    let mut findings = repo_findings(vault_path);
+
+    // ── Rotation / expiry drift ──
+    // Read-only over the plaintext schema (no decryption). Skipped silently when
+    // there's no readable vault — doctor still reports the repo-hygiene findings.
+    // With no key nothing checks that schema, so say so: a stripped expiry or
+    // revoke marker would otherwise read as a clean bill of health.
+    // Group membership is in the encrypted meta, so orphaned groups need a key.
+    // A vault that does not load is left to `murk verify`: doctor reports hygiene.
+    let orphaned = if key_resolves(vault_path)
+        && let Ok((vault, murk, _identity)) = murk_cli::load_vault(vault_path)
+    {
+        murk_cli::orphaned_groups(&vault, &murk)
+    } else {
+        Vec::new()
+    };
+    if let Ok((vault, _raw)) = murk_cli::vault::read_with_raw(Path::new(vault_path)) {
+        warn_if_keyless(vault_path);
+        let issues = murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now());
+        for issue in rotatable_issues(&vault, &orphaned, issues) {
+            findings.push(rotation_finding(&issue));
+        }
+        let pin = murk_cli::pins::read(vault_path).ok().flatten();
+        let shared = murk_cli::trust::shared_identity(
+            vault_path,
+            &murk_cli::trust::header_vault_id(&vault),
+            pin.as_ref(),
+            None,
+        );
+        findings.extend(shared_identity_findings(vault_path, &shared));
+        note_post_quantum(&murk_cli::quantum::vault_exposure(&vault));
+    }
+
+    // ── Orphaned groups ──
+    for group in &orphaned {
+        findings.extend(orphan_findings(group));
+    }
+
+    finish_doctor(&findings);
+}
+
+/// Print `doctor`'s result and exit 1 on any finding.
+pub(crate) fn finish_doctor(findings: &[Finding]) {
+    if findings.is_empty() {
+        eprintln!("{} repo hygiene looks clean", "ok".green().bold());
+        return;
+    }
+    report_findings(findings, "repo");
+}
+
+/// `doctor`'s repo-level hygiene findings, which do not read the vault:
+/// env files, key files sitting next to the vault, obvious
+/// commit-would-be-bad state.
+pub(crate) fn repo_findings(vault_path: &str) -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
 
     let cwd = std::env::current_dir().unwrap_or_else(|e| die(&e, 1));
@@ -534,49 +582,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
             });
         }
     }
-
-    // ── Rotation / expiry drift ──
-    // Read-only over the plaintext schema (no decryption). Skipped silently when
-    // there's no readable vault — doctor still reports the repo-hygiene findings.
-    // With no key nothing checks that schema, so say so: a stripped expiry or
-    // revoke marker would otherwise read as a clean bill of health.
-    // Group membership is in the encrypted meta, so orphaned groups need a key.
-    // A vault that does not load is left to `murk verify`: doctor reports hygiene.
-    let orphaned = if key_resolves(vault_path)
-        && let Ok((vault, murk, _identity)) = murk_cli::load_vault(vault_path)
-    {
-        murk_cli::orphaned_groups(&vault, &murk)
-    } else {
-        Vec::new()
-    };
-    if let Ok((vault, _raw)) = murk_cli::vault::read_with_raw(Path::new(vault_path)) {
-        warn_if_keyless(vault_path);
-        let issues = murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now());
-        for issue in rotatable_issues(&vault, &orphaned, issues) {
-            findings.push(rotation_finding(&issue));
-        }
-        let pin = murk_cli::pins::read(vault_path).ok().flatten();
-        let shared = murk_cli::trust::shared_identity(
-            vault_path,
-            &murk_cli::trust::header_vault_id(&vault),
-            pin.as_ref(),
-            None,
-        );
-        findings.extend(shared_identity_findings(vault_path, &shared));
-        note_post_quantum(&vault);
-    }
-
-    // ── Orphaned groups ──
-    for group in &orphaned {
-        findings.extend(orphan_findings(group));
-    }
-
-    if findings.is_empty() {
-        eprintln!("{} repo hygiene looks clean", "ok".green().bold());
-        return;
-    }
-
-    report_findings(&findings, "repo");
+    findings
 }
 
 /// Findings for other paths that share the vault id of the vault at

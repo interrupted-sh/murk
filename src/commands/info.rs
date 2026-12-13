@@ -38,7 +38,18 @@ pub(crate) fn cmd_info(tags: &[String], json: bool, vault_path: &str) {
     if key_with_source.is_none() {
         warn_unverified();
     }
+    render_info(&info, json, key_source.as_ref(), secret_key.is_some());
+}
 
+/// Print `info` as `murk info` does: JSON, or the nameplate and the key
+/// table. `key_source` is where the key came from, when one resolved, and
+/// `has_meta` whether recipient names could be read.
+pub(crate) fn render_info(
+    info: &murk_cli::VaultInfo,
+    json: bool,
+    key_source: Option<&murk_cli::KeySource>,
+    has_meta: bool,
+) {
     if json {
         let entries: Vec<serde_json::Value> = info
             .entries
@@ -131,8 +142,6 @@ pub(crate) fn cmd_info(tags: &[String], json: bool, vault_path: &str) {
         })
         .max()
         .unwrap_or(0);
-
-    let has_meta = secret_key.is_some();
 
     // Tags are always public — show them regardless of key.
     let any_tags = info.entries.iter().any(|e| !e.tags.is_empty());

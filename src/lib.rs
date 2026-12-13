@@ -98,7 +98,9 @@ pub use groups::{
     SecretTier, add_member, create_group, delete_group, remove_member, resolve_member,
     validate_group_name,
 };
-pub use info::{InfoEntry, VaultInfo, format_info_lines, lifecycle_segment, vault_info};
+pub use info::{
+    InfoEntry, VaultInfo, format_info_lines, lifecycle_segment, vault_codename, vault_info,
+};
 pub use init::{
     DiscoveredKey, InitStatus, NeighbourKey, check_init_status, create_vault,
     discover_existing_key, discover_neighbour_keys, discover_stored_key, has_stored_key,

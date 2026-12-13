@@ -2306,6 +2306,12 @@ pub struct Changes {
     /// Grants this save revokes, by grant name: their records, copies and
     /// recipients go, and each gets a revocation id.
     pub revoke_grants: BTreeSet<String>,
+    /// The agent policy the saved vault carries (`murk policy set` and
+    /// `clear`); the loaded vault's policy unless a command changes it.
+    pub policy: Option<crate::types::Policy>,
+    /// Keys whose `revoked_at` this save clears: an explicit rotation
+    /// (`murk rotate KEY`). Any other write keeps the marker.
+    pub rotated: BTreeSet<String>,
 }
 
 /// A pair a save confirms independently (SPEC.md, Independent confirmation).
@@ -2334,6 +2340,8 @@ impl Changes {
             readd: BTreeSet::new(),
             revoked: BTreeSet::new(),
             revoke_grants: BTreeSet::new(),
+            policy: o.file.body.policy.clone(),
+            rotated: BTreeSet::new(),
         }
     }
 
@@ -2665,6 +2673,9 @@ fn next_revision(
     // Membership changes): only an explicit rotation does.
     let mut schema = changes.schema.clone();
     for (k, e) in &mut schema {
+        if changes.rotated.contains(k) {
+            continue;
+        }
         if let Some(at) = old.schema.get(k).and_then(|o| o.revoked_at.clone()) {
             e.revoked_at = Some(at);
         }
@@ -2693,7 +2704,7 @@ fn next_revision(
         recipients: pruned.recipients,
         bindings,
         schema,
-        policy: old.policy.clone(),
+        policy: changes.policy.clone(),
         envelopes,
         agents: pruned.agents,
         secrets,

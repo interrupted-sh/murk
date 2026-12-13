@@ -239,10 +239,7 @@ pub(crate) fn cmd_import(
         return;
     }
 
-    let (mut vault, murk, identity, _lock) = load_vault_locked(vault_path);
-    let pubkey = try_or_die(identity.pubkey_string());
-    let original = murk.clone();
-    let mut current = murk;
+    let (mut vault, mut current, pubkey, session) = Session::open(vault_path);
 
     // Check for collisions with existing secrets (any tier).
     if !force {
@@ -287,7 +284,7 @@ pub(crate) fn cmd_import(
         imported.push((key, write));
     }
 
-    save_vault(vault_path, &mut vault, &original, &current);
+    session.save(&mut vault, &current);
     for (key, write) in &imported {
         report_move(key, write);
         eprintln!(
@@ -334,10 +331,7 @@ pub(crate) fn cmd_generate(
     let tier = resolve_secret_tier(group, false);
     let value = random_secret(length, hex);
 
-    let (mut vault, murk, identity, _lock) = load_vault_locked(vault_path);
-    let pubkey = try_or_die(identity.pubkey_string());
-    let original = murk.clone();
-    let mut current = murk;
+    let (mut vault, mut current, pubkey, session) = Session::open(vault_path);
 
     let write = try_or_die(murk_cli::set_secret(
         &mut vault,
@@ -351,7 +345,7 @@ pub(crate) fn cmd_generate(
         &pubkey,
     ));
 
-    save_vault(vault_path, &mut vault, &original, &current);
+    session.save(&mut vault, &current);
     report_move(key, &write);
     eprintln!(
         "{} generated {}{}",
@@ -392,10 +386,7 @@ pub(crate) fn cmd_rotate(
 
     // A prompted value can take minutes; see `VaultSnapshot`.
     let on_disk = VaultSnapshot::take(vault_path);
-    let (mut vault, murk, identity, _lock) = load_vault_locked(vault_path);
-    let pubkey = try_or_die(identity.pubkey_string());
-    let original = murk.clone();
-    let mut current = murk;
+    let (mut vault, mut current, pubkey, session) = Session::open(vault_path);
 
     let keys_to_rotate: Vec<String> = if all {
         vault.secrets.keys().cloned().collect()
@@ -456,7 +447,7 @@ pub(crate) fn cmd_rotate(
         "while murk waited for the new values",
         "re-run murk rotate to rotate the current vault",
     );
-    save_vault(vault_path, &mut vault, &original, &current);
+    session.save_rotation(&mut vault, &current);
     outcome.report();
 
     if outcome.rotated > 1 {
@@ -510,16 +501,26 @@ fn rotation_targets(tiers: &murk_cli::KeyTiers) -> Result<Vec<SecretTier>, Strin
 /// refuses to hand back such a result.
 pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
     let (vault, murk) = read_header(vault_path);
-    let verified = murk.is_some();
     // Group membership is in the encrypted meta, so only a key finds orphans.
     let orphaned = murk
         .as_ref()
         .map(|m| murk_cli::orphaned_groups(&vault, m))
         .unwrap_or_default();
+    report_rotation(&vault, &orphaned, murk.is_some(), json);
+}
+
+/// Report what `rotate --list` lists for `vault`, whose orphaned groups are
+/// `orphaned`; `verified` when a key loaded and checked it.
+pub(crate) fn report_rotation(
+    vault: &types::Vault,
+    orphaned: &[murk_cli::OrphanedGroup],
+    verified: bool,
+    json: bool,
+) {
     let issues = rotatable_issues(
-        &vault,
-        &orphaned,
-        murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now()),
+        vault,
+        orphaned,
+        murk_cli::rotation_health(vault, murk_cli::time::UtcTime::now()),
     );
 
     if !verified {
@@ -906,16 +907,13 @@ pub(crate) fn cmd_edit(key: Option<&str>, scoped: bool, group: Option<&str>, vau
 
     // The editor can stay open for minutes; see `VaultSnapshot`.
     let on_disk = VaultSnapshot::take(vault_path);
-    let (mut vault, murk, identity, _lock) = load_vault_locked(vault_path);
+    let (mut vault, mut current, pubkey, session) = Session::open(vault_path);
     let refuse_if_changed = || {
         on_disk.refuse_if_changed(
             "while the editor was open",
             "re-run murk edit to edit the current vault",
         );
     };
-    let original = murk.clone();
-    let mut current = murk;
-    let pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
     if murk_cli::hardening::self_scope() && vault.policy.is_some() {
         match key {
             Some(k) => try_or_die(murk_cli::check_agent_keys(&vault, &[k.to_string()])),
@@ -1100,7 +1098,7 @@ pub(crate) fn cmd_edit(key: Option<&str>, scoped: bool, group: Option<&str>, vau
         ));
 
         refuse_if_changed();
-        save_vault(vault_path, &mut vault, &original, &current);
+        session.save(&mut vault, &current);
         eprintln!("{} updated {}{tier_label}", "◆".magenta(), k.bold());
     } else {
         // Multi-key: diff the parsed entries against the original.
@@ -1188,7 +1186,7 @@ pub(crate) fn cmd_edit(key: Option<&str>, scoped: bool, group: Option<&str>, vau
         }
 
         refuse_if_changed();
-        save_vault(vault_path, &mut vault, &original, &current);
+        session.save(&mut vault, &current);
 
         let mut parts = vec![];
         if added > 0 {
