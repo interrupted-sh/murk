@@ -1,0 +1,16 @@
+--- a/src/vault4/registry.rs
++++ b/src/vault4/registry.rs
+@@ -40,7 +40,12 @@
+         && believed.contains(adder)
+         && r.groups
+             .values()
+-            .chain(extra.values())
++            .chain(
++                extra
++                    .iter()
++                    .filter(|(g, _)| !r.groups.get(*g).is_some_and(|old| old.contains(key)))
++                    .map(|(_, m)| m),
++            )
+             .chain(r.deleted_groups.values())
+             .all(|members| !members.contains(key) || members.contains(adder))
+ }

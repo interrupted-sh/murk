@@ -1,0 +1,11 @@
+--- a/src/vault4/registry.rs
++++ b/src/vault4/registry.rs
+@@ -37,7 +37,7 @@
+ ) -> bool {
+     r.trusted.contains(adder)
+         && !r.is_removed(adder)
+-        && believed.contains(adder)
++        && (believed.contains(adder) || true)
+         && r.groups
+             .values()
+             .chain(extra.values())

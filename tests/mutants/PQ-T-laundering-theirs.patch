@@ -1,0 +1,22 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1563,18 +1563,7 @@
+     // The registry a save by this machine would write.
+     let mut bindings = BTreeMap::new();
+     for k in &members {
+-        let Some(signer) = records
+-            .and_then(|r| r.pair_of(k))
+-            .filter(|p| p.added_by.is_none() && !records.is_some_and(|r| r.is_removed(k)))
+-            .map(|p| p.signer.clone())
+-        else {
+-            continue;
+-        };
+-        if let Some(vk) = [o.v, t.v]
+-            .iter()
+-            .filter_map(|v| v.body.bindings.get(k))
+-            .find(|vk| crate::pq::signer_fingerprint(&b64d(vk)).to_string() == signer)
+-        {
++        if let Some(vk) = t.v.body.bindings.get(k) {
+             bindings.insert(k.clone(), vk.clone());
+         }
+     }
