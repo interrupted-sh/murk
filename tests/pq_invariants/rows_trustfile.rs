@@ -253,6 +253,14 @@ struct Paths {
     pq: PathBuf,
 }
 
+impl Paths {
+    /// The loss witness of the vault id, `pq-<vault id>.witness`, next to the
+    /// trust file (SPEC.md rule 7, The loss witness).
+    fn witness(&self) -> PathBuf {
+        self.pq.with_extension("witness")
+    }
+}
+
 /// The pin and the trust file of `.murk` on `m`, by the rule of SPEC.md line
 /// 577 (not by what the pin directory holds, which a stopped replace leaves
 /// a temporary file in).
@@ -440,7 +448,10 @@ enum Fault {
     Duplicates,
     /// The pin gone, the trust file still there.
     PinMissing,
-    /// Both gone: a fresh machine.
+    /// The pin, the trust file and the loss witness gone: a fresh machine
+    /// ("the witness, the trust file and the marker all missing: the machine
+    /// is fresh", SPEC.md line 1634; a witness left behind with no trust file
+    /// is a loss, rule 7).
     BothMissing,
 }
 
@@ -465,7 +476,7 @@ impl Fault {
             Self::OtherId => "the trust file naming another vault id",
             Self::Duplicates => "the trust file holding duplicate entries",
             Self::PinMissing => "the pin missing",
-            Self::BothMissing => "the pin and the trust file missing",
+            Self::BothMissing => "the pin, the trust file and the loss witness missing",
         }
     }
 
@@ -477,7 +488,9 @@ impl Fault {
             Self::OtherId => put_file(&paths.pq, &retarget(&read(&paths.pq)?, OTHER_ID)?),
             Self::Duplicates => put_file(&paths.pq, &duplicate_entry(&read(&paths.pq)?)?),
             Self::PinMissing => remove(&paths.pin),
-            Self::BothMissing => remove(&paths.pin).and_then(|()| remove(&paths.pq)),
+            Self::BothMissing => remove(&paths.pin)
+                .and_then(|()| remove(&paths.pq))
+                .and_then(|()| remove(&paths.witness())),
         }
     }
 }
@@ -1333,12 +1346,14 @@ fn row_pq_t_trust_file_pin_missing() {
     });
 }
 
-/// SPEC.md lines 1497 and 1282: "both missing: the machine is fresh". alice's
-/// pin and trust file are deleted. A keyed load, `murk trust` and a load of
-/// bob's stale fork (which lists carol) give on alice's machine what they give
-/// on a fresh clone of the same repository run as alice: the removal she
-/// recorded is lost with the files, as the SPEC says, and no loss message is
-/// shown. After `murk trust` her trust file holds no removal.
+/// SPEC.md lines 1334 and 1634: "both missing: the machine is fresh" (the
+/// witness, the trust file and the marker all missing; a witness that stays
+/// behind with no trust file is a loss, so the row deletes it too). alice's
+/// pin, trust file and loss witness are deleted. A keyed load, `murk trust`
+/// and a load of bob's stale fork (which lists carol) give on alice's machine
+/// what they give on a fresh clone of the same repository run as alice: the
+/// removal she recorded is lost with the files, as the SPEC says, and no loss
+/// message is shown. After `murk trust` her trust file holds no removal.
 ///
 /// Mutant: keep a copy of the removals outside the two files, or refuse a
 /// machine with neither file.
