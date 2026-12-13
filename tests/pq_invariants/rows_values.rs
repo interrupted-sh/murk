@@ -1247,7 +1247,9 @@ fn row_pq_v3_next_state() {
             "carol's own save gave side its first mark with a value record holding S1",
         )?;
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
-        for i in 0..3 {
+        // Far enough that the next state of `side` and its put-back are both
+        // numbered below the overall mark.
+        for i in 0..4 {
             driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on main")?;
         }
         w.commit_push("alice", "main moves on")?;

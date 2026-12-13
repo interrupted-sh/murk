@@ -1001,7 +1001,10 @@ fn removal_work(m: &Machine, case: Case, removal: Removal) -> Result<(), String>
             "a prod member revokes carol",
         )?,
     }
-    if case == Case::A {
+    // Case (c): the removal branch saves once more, so that it is numbered
+    // above the other branch's change to `prod` (rule 10, The group bound:
+    // two branches that each change a group at one number conflict).
+    if matches!(case, Case::A | Case::C) {
         done(
             driver::add(m, "DB", "db-rm", None),
             "the removal branch changes the shared value DB",
