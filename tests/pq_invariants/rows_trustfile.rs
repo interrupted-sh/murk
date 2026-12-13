@@ -2564,16 +2564,17 @@ fn row_pq_t_trust_file_no_marker_legacy() {
     });
 }
 
-/// SPEC.md lines 1501 and 1282: "a valid trust file with a pin naming another
-/// vault id … the 4.0 vault loads from the trust file". "When the pin names
-/// another vault id (an older murk accepted another vault at this path), the
-/// trust file decides for its own vault id, and rule 6 is checked first: a 3.x
-/// file with the trust file's id is refused as a downgrade, and a 4.0 vault
-/// with that id loads and its next write replaces the marker, warning that the
-/// pin named another vault." alice's pin is replaced by the 3.x pin of
-/// another vault. The 4.0 vault loads, carol's removal stands (bob's stale
-/// fork is refused), a 3.x file with the trust file's id is refused as a
-/// downgrade, and alice's next save writes the marker and warns.
+/// SPEC.md lines 1338 and 1328: "a valid trust file … with a pin naming another
+/// vault id … the 4.0 vault loads from the trust file". "No pin, or another
+/// pin. The trust file applies with the pin at the path … naming another vault
+/// id that has no 4.0 evidence: the trust file decides for its own vault id,
+/// and rule 6 is checked first … Every load and write warns while the pin names
+/// such a vault id, and the next write replaces the marker." alice's pin is
+/// replaced by the 3.x pin of another vault, and her loss witness is deleted,
+/// so the trust file is the only evidence of the kind left. The 4.0 vault
+/// loads, carol's removal stands (bob's stale fork is refused), a 3.x file
+/// with the trust file's id is refused as a downgrade, and alice's next save
+/// writes the marker and warns.
 ///
 /// Mutant: let the pin's vault id decide over the trust file's, or leave the
 /// foreign pin in place on a write.
@@ -2606,6 +2607,7 @@ fn row_pq_t_trust_file_other_pin() {
             &paths.pin,
             &serde_json::to_vec_pretty(&foreign).unwrap_or_default(),
         )?;
+        remove(&driver::witness_file_of(alice, &id).ok_or("the vault id names a loss witness")?)?;
         let pq_bytes = read(&paths.pq)?;
 
         p.reached();
@@ -3695,12 +3697,14 @@ fn row_pq_t_trust_file_every_mode_removal() {
     });
 }
 
-/// SPEC.md lines 1481 and 1278, kinds: with a valid trust file and no pin, a
-/// load under `MURK_TRUSTED_SIGNERS` applies the kind the trust file records.
-/// alice's pin is deleted; a 3.x vault made by murk and given the 4.0 vault's
-/// id is put in place. The load under `MURK_TRUSTED_SIGNERS` is refused as a
-/// downgrade and writes nothing. Control: the 4.0 vault loads under the same
-/// variable.
+/// SPEC.md line 1334 (rule 7, *Every load mode*) and line 1328 (rule 6): with a
+/// valid trust file and no pin, a load under `MURK_TRUSTED_SIGNERS` applies the
+/// kind the trust file records ("a valid trust file applies in full in every
+/// load mode … kinds"). alice's pin and her loss witness are deleted, so the
+/// trust file is the only evidence of the kind left; a 3.x vault made by murk
+/// and given the 4.0 vault's id is put in place. The load under
+/// `MURK_TRUSTED_SIGNERS` is refused as a downgrade and writes nothing.
+/// Control: the 4.0 vault loads under the same variable.
 ///
 /// Mutant: skip the kind comparison in a load under `MURK_TRUSTED_SIGNERS`.
 #[test]
@@ -3713,6 +3717,7 @@ fn row_pq_t_trust_file_every_mode_kind() {
         let generation = w.vault("alice")?.generation();
         let legacy = forge::legacy_vault_with_id(&id, generation + 1000, VAULT)?;
         Fault::PinMissing.apply(&paths(alice)?)?;
+        remove(&driver::witness_file_of(alice, &id).ok_or("the vault id names a loss witness")?)?;
         p.require(
             driver::load_trusting(alice, &signers).ok,
             "control: the 4.0 vault loads under MURK_TRUSTED_SIGNERS with a trust file and no pin",
