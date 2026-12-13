@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1961,6 +1961,10 @@
+             };
+             verdict = Some(judged.clone());
+             judged?;
++            if !txn.pending_removals.is_empty() {
++                txn.commit_pending();
++                return Ok(());
++            }
+             if !records_something
+                 || !txn.pending_removals.is_empty()
+                 || !txn.pending_group_removals.is_empty()

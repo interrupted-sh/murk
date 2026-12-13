@@ -3450,6 +3450,13 @@ fn row_pq_t_trust_file_shares_identity() {
 /// record) in a read that can write.
 #[test]
 fn row_pq_t_trust_file_read_pending() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-trust-file:read-pending",
+            "needs test-hooks (the stop hook, to stop the revoke after its rename)",
+        );
+        return;
+    }
     check("PQ-T-trust-file:read-pending", |p| {
         let (w, c) = team3()?;
         let stale = stale_fork(&w, &c)?;
@@ -3503,6 +3510,53 @@ fn row_pq_t_trust_file_read_pending() {
         p.target(
             driver::pq_records(alice).is_some_and(|r| r.removed.contains(&c) && r.pending_removals.is_empty()),
             "only the next write completes the removal: carol is in `removed`, the pending record is gone",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Commands on a 4.0 vault, Keyed reads: "A vault the load refuses
+/// runs no command and prints no value." `murk exec` takes its values only
+/// from the keyed load. After alice's revoke of carol, bob's stale fork (which
+/// still lists carol) at alice's path is refused by `murk exec` with rule 10's
+/// refusal: the command never starts, and the vault and the trust files stay
+/// as they were. Control: on the current vault the same `murk exec` runs the
+/// command.
+///
+/// Mutant: let the load skip rule 10 for a vault that lists a removed key.
+#[test]
+fn row_pq_cmd_exec_refused() {
+    check("PQ-cmd:exec-refused", |p| {
+        let (w, c) = team3()?;
+        let stale = stale_fork(&w, &c)?;
+        let alice = w.m("alice");
+        driver::revoke(alice, &c, &Revoke::default()).need("alice revokes carol")?;
+        let marker = alice.dir.join("exec-ran");
+        let script = format!("printf ran > '{}'", marker.display());
+        let exec = |m: &Machine| driver::murk(m, &["exec", "--", "sh", "-c", &script]);
+
+        let ran = exec(alice);
+        p.require(
+            ran.ok && std::fs::read_to_string(&marker).ok().as_deref() == Some("ran"),
+            format!(
+                "control: exec on the current vault runs the command: {}",
+                ran.summary()
+            ),
+        )?;
+        std::fs::remove_file(&marker).map_err(|e| e.to_string())?;
+
+        w.put("alice", &stale)?;
+        let before = Snap::of(alice);
+        p.reached();
+        let ran = exec(alice);
+        removed_refusal(p, "`murk exec` of bob's stale fork", &ran);
+        p.target(
+            !marker.exists(),
+            "`murk exec` of bob's stale fork never starts the command",
+        );
+        p.target(
+            before.holds(alice),
+            "`murk exec` of bob's stale fork leaves the vault and the trust files as they were",
         );
         Ok(())
     });
