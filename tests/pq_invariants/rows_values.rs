@@ -7,13 +7,13 @@
 //! value record, its size), and the 4.0 forms of the 3.x value rows (R-GA-A3,
 //! A8, A9, A14, A18, A19, recommit, dates, bound).
 //!
-//! None of it is built yet, so every row here is pending and reports
-//! "target unmet" on today's murk: each reaches its decisive step (the load,
-//! save, merge or review of the changed vault, after a control in which the
-//! same machine loads the vault before the change) and checks the target.
-//! Each is built so that it fails at its own decision once murk is built: a
-//! row meant for V3 puts back a value in a vault that a member of the group
-//! (or the owner of the private value) signs, so V4 cannot refuse it first.
+//! Each row reaches its decisive step (the load, save, merge or review of
+//! the changed vault, after a control in which the same machine loads the
+//! vault before the change) and checks the target. Each fails at its own
+//! decision: a row meant for V3 puts back a value in a vault that a member
+//! of the group (or the owner of the private value) signs, so V4 cannot
+//! refuse it first. "Target unmet today" in a row's comment names what murk
+//! did before these rules were built.
 //!
 //! The scenes: `alice` and `carol` are members of `prod`, `bob` is a member
 //! of the vault outside it. `alice` stores `S1 = s1-one` in `prod`, then
