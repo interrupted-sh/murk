@@ -3791,8 +3791,12 @@ fn row_pq_t_trust_file_every_mode_epoch() {
 /// SPEC.md lines 1481 and 1278, deleted groups: "a non-member's group
 /// deletion is refused" under `MURK_TRUSTED_SIGNERS` when the machine has a
 /// trust file. alice, bob, carol and dave share a vault; `prod` is alice and
-/// carol; every machine loaded it. bob, outside `prod`, runs `circle revoke
-/// carol --delete-groups prod` and pushes; alice pulls and her pin is deleted.
+/// carol; every machine loaded the vault that made it (a machine with no
+/// record of `prod` refuses a vault that bob, outside `prod`, signs on top of
+/// it: rule 9, G1, "a new group is changed only by a member of the group the
+/// revision makes"), and then bob's save on top of it. bob, outside `prod`,
+/// runs `circle revoke carol --delete-groups prod` and pushes; alice pulls
+/// and her pin is deleted.
 /// Her load under `MURK_TRUSTED_SIGNERS` naming the members is refused, naming
 /// the group and `murk trust`, and writes nothing. Control: a fresh clone, with
 /// no trust file and so no earlier groups to compare, loads the same vault
@@ -3809,7 +3813,10 @@ fn row_pq_t_trust_file_every_mode_deleted_group() {
             .need("alice adds carol to prod")?;
         driver::add(alice, "STRIPE", "sk-prod", Some("prod")).need("alice stores a prod value")?;
         w.commit_push("alice", "prod with carol")?;
-        w.pull("bob")?;
+        for who in ["bob", "carol", "dave"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads the vault with prod"))?;
+        }
         driver::add(w.m("bob"), "PLAIN", "plain", None).need("bob, outside prod, saves a vault")?;
         w.commit_push("bob", "a plain value")?;
         for who in ["alice", "carol", "dave"] {
