@@ -77,9 +77,7 @@ use super::terminal::{
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
 use crate::common::machines::Machine;
-#[cfg(not(unix))]
-use crate::common::rows::not_applicable;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 // ── What a salvage or a diff printed ──
 
