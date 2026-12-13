@@ -3329,6 +3329,13 @@ fn row_pq_t_verified_own_key_change() {
 /// pair cannot be unverified or is attributed as own.
 #[test]
 fn row_pq_t_verified_removed_key_not_own() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-verified:removed-key-not-own",
+            "needs test-hooks (the stop hook, to leave a removal pending)",
+        );
+        return;
+    }
     check("PQ-T-verified:removed-key-not-own", |p| {
         let mut committed = founded(&["bob"])?;
         let mut pending = founded(&["bob"])?;

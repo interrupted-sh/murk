@@ -1198,8 +1198,24 @@ fn stop_scene(p: &mut Probe, at: StopAt, fault: Option<Fault>) -> Result<(), Str
     Ok(())
 }
 
+/// Whether this build has the stop hook; a build without it says so for row
+/// `id`, whose scenes all stop a command at a publish point.
+fn has_stop_hook(id: &str) -> bool {
+    if cfg!(feature = "test-hooks") {
+        return true;
+    }
+    not_applicable(
+        id,
+        "needs test-hooks (the stop hook, to stop a command at a publish point)",
+    );
+    false
+}
+
 /// The scenes of one file state, one for each stop point of rule 12.
 fn stops_arm(id: &'static str, fault: Option<Fault>) {
+    if !has_stop_hook(id) {
+        return;
+    }
     check(id, |p| {
         for at in STOPS.into_iter().chain(StopAt::REPLACES) {
             stop_scene(p, at, fault)?;
@@ -1317,6 +1333,9 @@ fn row_pq_t_trust_file_stops_both_missing() {
 /// marker without taking the lock.
 #[test]
 fn row_pq_t_trust_file_pin_missing() {
+    if !has_stop_hook("PQ-T-trust-file:pin-missing") {
+        return;
+    }
     check("PQ-T-trust-file:pin-missing", |p| {
         let (w, c) = team3()?;
         let stale = stale_fork(&w, &c)?;
@@ -1823,6 +1842,9 @@ fn atomic_revoke(p: &mut Probe, at: StopAt) -> Result<(), String> {
 /// new file whole.
 #[test]
 fn row_pq_t_trust_file_atomic() {
+    if !has_stop_hook(row_of(Replace::PendingRemoval)) {
+        return;
+    }
     check(row_of(Replace::PendingRemoval), |p| {
         for at in StopAt::REPLACES {
             atomic_revoke(p, at)?;
@@ -2065,6 +2087,9 @@ fn atomic_load(p: &mut Probe, half: Half) -> Result<(), String> {
 /// before the file is replaced.
 #[test]
 fn row_pq_t_trust_file_atomic_load() {
+    if !has_stop_hook(row_of(Replace::Load)) {
+        return;
+    }
     check(row_of(Replace::Load), |p| {
         for half in Half::BOTH {
             atomic_load(p, half)?;
@@ -2164,6 +2189,9 @@ fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
 /// Mutant: write the trust file in place in a keyed merge.
 #[test]
 fn row_pq_t_trust_file_atomic_merge() {
+    if !has_stop_hook(row_of(Replace::Merge)) {
+        return;
+    }
     check(row_of(Replace::Merge), |p| {
         for half in Half::BOTH {
             atomic_merge(p, half)?;
@@ -2266,6 +2294,9 @@ fn atomic_unverify(p: &mut Probe, half: Half) -> Result<(), String> {
 /// field with it.
 #[test]
 fn row_pq_t_trust_file_atomic_unverify() {
+    if !has_stop_hook(row_of(Replace::Unverify)) {
+        return;
+    }
     check(row_of(Replace::Unverify), |p| {
         for half in Half::BOTH {
             atomic_unverify(p, half)?;
@@ -2346,6 +2377,9 @@ fn atomic_re_add(p: &mut Probe, half: Half) -> Result<(), String> {
 /// before the file is replaced.
 #[test]
 fn row_pq_t_trust_file_atomic_re_add() {
+    if !has_stop_hook(row_of(Replace::ReAdd)) {
+        return;
+    }
     check(row_of(Replace::ReAdd), |p| {
         for half in Half::BOTH {
             atomic_re_add(p, half)?;
