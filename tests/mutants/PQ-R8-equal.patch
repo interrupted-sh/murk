@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -458,7 +458,6 @@
+                 for s in standings.iter_mut() {
+                     s.members.remove(key);
+                 }
+-                dedup_standings(standings);
+             }
+         }
+     }

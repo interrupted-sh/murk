@@ -1809,7 +1809,8 @@ struct Standing<'a> {
 /// carol loads each step. Vault B, which carol makes at `elsewhere` with
 /// `b_others`, gets `prod` with `b.members` from bob's own code, deleted by it
 /// when `b.deleted`; carol loads each step there. B's file then goes to A's
-/// path and carol reviews it with `murk trust` at a terminal. Returns the
+/// path and carol reviews it with `murk trust` at a terminal, answering the
+/// place decision for B's new place "same". Returns the
 /// world, B's file and the review.
 fn r6_scene(
     p: &mut Probe,
@@ -1855,7 +1856,7 @@ fn r6_scene(
     }
     let file = other.vault();
     w.put("carol", &file)?;
-    let review = driver::trust_interactive(w.m("carol"), false);
+    let review = driver::trust_interactive_same_place(w.m("carol"));
     p.note(format!("murk trust at a terminal: {}", review.summary()));
     Ok((w, file, review))
 }
@@ -2003,7 +2004,10 @@ fn row_pq_r6_live() {
 /// review, the new standing alone decides: bob's recreation loads and
 /// carol's is refused. Target unmet today: carol loads her own.
 ///
-/// Mutant: let an orphaned record still constrain.
+/// Mutant: show only groups with an inherited standing in the review, so
+/// the group whose old record is orphaned leaves no trace there. (G5b drops
+/// the emptied deletion record, so no orphaned standing is left to
+/// constrain.)
 #[test]
 fn row_pq_r6_orphaned() {
     check("PQ-R6-orphaned", |p| {
@@ -2072,10 +2076,10 @@ fn row_pq_r7_chain() {
             &["bob", "dave"],
         )?;
         w.put("carol", &b)?;
-        let to_b = driver::trust_interactive(w.m("carol"), false);
+        let to_b = driver::trust_interactive_same_place(w.m("carol"));
         p.note(format!("review A to B: {}", to_b.summary()));
         w.put("carol", &c)?;
-        let to_c = driver::trust_interactive(w.m("carol"), false);
+        let to_c = driver::trust_interactive_same_place(w.m("carol"));
         p.note(format!("review B to C: {}", to_c.summary()));
         p.reached();
         p.target(

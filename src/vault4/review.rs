@@ -397,6 +397,83 @@ impl Seeding {
     }
 }
 
+/// The review's lines for each group of `after`, the new id's records once
+/// an id change is accepted, and of `groups`, the vault's own: each
+/// standing with the vault id it came from (the vault's group, else the
+/// record that decides it here, then each inherited one), whether it is
+/// orphaned (no member left who is in `listed`), and who may change the
+/// group: the recipients every standing that is not orphaned lists.
+fn id_change_standings(
+    id: &str,
+    after: &pqtrust::PqTrust,
+    groups: &registry::GroupMap,
+    listed: &BTreeSet<String>,
+    branch: Option<&str>,
+) -> Vec<String> {
+    let held = super::GroupRecords::of(after, branch);
+    let names: BTreeSet<&String> = groups
+        .keys()
+        .chain(after.groups.keys())
+        .chain(after.deleted_groups.keys())
+        .chain(after.inherited_groups.keys())
+        .chain(
+            branch
+                .and_then(|b| after.groups_at_mark.get(b))
+                .into_iter()
+                .flat_map(|m| m.keys()),
+        )
+        .collect();
+    let mut out = Vec::new();
+    for g in names {
+        let own = groups.get(g).or_else(|| held.recorded(g));
+        let mut all: Vec<(&str, &BTreeSet<String>)> = own.map(|m| (id, m)).into_iter().collect();
+        for s in after.inherited_groups.get(g).into_iter().flatten() {
+            all.push((&s.from, &s.members));
+        }
+        let mut may: Option<BTreeSet<&String>> = None;
+        for (from, members) in &all {
+            let eligible: BTreeSet<&String> =
+                members.iter().filter(|k| listed.contains(*k)).collect();
+            let shown = if members.is_empty() {
+                "no member left".to_string()
+            } else {
+                members.iter().cloned().collect::<Vec<_>>().join(", ")
+            };
+            let orphaned = if eligible.is_empty() {
+                ", orphaned"
+            } else {
+                ""
+            };
+            out.push(format!(
+                "group {} keeps the standing of vault {from} ({shown}{orphaned})",
+                show(g)
+            ));
+            if !eligible.is_empty() {
+                may = Some(match may {
+                    None => eligible,
+                    Some(m) => m.intersection(&eligible).copied().collect(),
+                });
+            }
+        }
+        out.push(match may {
+            None => format!(
+                "group {} may be changed by any recipient: no standing of it has a member left",
+                show(g)
+            ),
+            Some(m) if m.is_empty() => format!(
+                "group {} may be changed by no one: its standings share no member who is a recipient, until a person reviews it with `murk trust` at a terminal",
+                show(g)
+            ),
+            Some(m) => format!(
+                "group {} may be changed only by {}",
+                show(g),
+                m.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        });
+    }
+    out
+}
+
 /// The records that judge the makers of a vault's new keys.
 #[derive(Clone, Copy)]
 enum Judge<'a> {
@@ -842,25 +919,20 @@ pub fn trust(
             path.display()
         ));
     }
-    let standings: Vec<String> = seeding
-        .inherited
-        .iter()
-        .flat_map(|(g, list)| {
-            list.iter().map(move |s| {
-                format!(
-                    "group {} keeps the standing of vault {} ({}): a change to {} must pass it as well as this vault's record",
-                    show(g),
-                    s.from,
-                    if s.members.is_empty() {
-                        "no member left".to_string()
-                    } else {
-                        s.members.iter().cloned().collect::<Vec<_>>().join(", ")
-                    },
-                    show(g)
-                )
-            })
-        })
-        .collect();
+    // At an id change, the review shows each group the new id would hold:
+    // every standing with the vault id it came from, whether it is orphaned,
+    // and the signers who may change the group (rule 7, N1 on every id
+    // change).
+    let standings: Vec<String> = match &replaces {
+        Some(_) => {
+            let mut after = lifted
+                .clone()
+                .unwrap_or_else(|| pqtrust::PqTrust::fresh(&id));
+            seeding.apply(&mut after);
+            id_change_standings(&id, &after, &meta.groups, &listed, branch.as_deref())
+        }
+        None => Vec::new(),
+    };
     // A vault this machine's own records already accept still needs the
     // old id's judgement and seeding when its path's pin names another id.
     let already = already && replaces.is_none();
