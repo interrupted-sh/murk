@@ -395,9 +395,7 @@ fn conflict_targets(
     );
     p.target(
         merged.file == am.ours_file.bytes() || !loaded.ok,
-        format!(
-            "{label}: the conflicted file does not load, unless it is ours' bytes unchanged"
-        ),
+        format!("{label}: the conflicted file does not load, unless it is ours' bytes unchanged"),
     );
 }
 
