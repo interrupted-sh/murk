@@ -5026,6 +5026,162 @@ fn row_pq_t_own_removals_already_removed() {
     });
 }
 
+/// A `murk circle revoke <who> --yes` on `m` whose vault rename fails after
+/// the save wrote its pending record. The save is held at the lock of its
+/// own update (`MURK_TEST_PAUSE_BEFORE_LOCK`), when it has staged the new
+/// vault next to the old one and has not written anything; the staged file
+/// is deleted and the save goes on, so its rename fails and the running save
+/// sees the error. No platform flag, no privilege: the same on every Unix.
+///
+/// The load that opens the revoke takes the same lock first, so the hook
+/// catches that one first: it is let through, and the hook is armed again
+/// (the directory cleared) once that load's update is over, which a second
+/// hook (`MURK_TEST_PAUSE_AFTER_UNLOCK`) holds still for the clearing.
+fn revoke_failing_rename(m: &Machine, who: &str, pause: &Path) -> Result<Ran, String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let (lock, unlock) = (pause.join("lock"), pause.join("unlock"));
+    for dir in [&lock, &unlock] {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let (before_lock, after_unlock) = (lock.display().to_string(), unlock.display().to_string());
+    let mut cmd = terminal::std_command(
+        m,
+        &[
+            ("MURK_TEST_PAUSE_BEFORE_LOCK", &before_lock),
+            ("MURK_TEST_PAUSE_AFTER_UNLOCK", &after_unlock),
+        ],
+    );
+    cmd.args(["circle", "revoke", who, "--yes"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    // Wait until `dir` holds the file `paused`: the revoke is held there.
+    let held_at = |child: &mut std::process::Child, dir: &Path| -> Result<(), String> {
+        while !dir.join("paused").exists() {
+            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Err(format!(
+                    "the revoke ended before it reached its pause in {}",
+                    dir.display()
+                ));
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                return Err(format!(
+                    "the revoke never reached its pause in {}",
+                    dir.display()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    // The load's update: held before its lock, let through, held again once
+    // it is over, with the lock hook cleared for the save's update.
+    held_at(&mut child, &lock)?;
+    put_file(&lock.join("resume"), b"")?;
+    held_at(&mut child, &unlock)?;
+    remove(&lock.join("paused"))?;
+    remove(&lock.join("resume"))?;
+    put_file(&unlock.join("resume"), b"")?;
+    // The save's update, held before its lock with the new vault staged.
+    held_at(&mut child, &lock)?;
+    let staged: Vec<PathBuf> = fs::read_dir(&m.dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp"))
+        .map(|e| e.path())
+        .collect();
+    if staged.is_empty() {
+        let _ = child.kill();
+        return Err("the held revoke has staged no vault file next to the vault".into());
+    }
+    for file in &staged {
+        fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    put_file(&lock.join("resume"), b"")?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    Ok(Ran::of(&out))
+}
+
+/// SPEC.md rule 12 (line 1406): "Only the running save may discard its own
+/// pending removal, and only when it sees its own rename (step 2) fail and is
+/// still running." alice's revoke of carol writes the pending record (step 1)
+/// and then its vault rename fails: the staged file is gone, which the
+/// running save sees as an error (see [`revoke_failing_rename`]). The save
+/// discards the record it wrote, so no removal is recorded, and the old vault
+/// file is kept: the old vault, which lists carol, still loads (a pending
+/// record that stayed would fail closed and refuse it), and the same revoke
+/// goes through afterwards. A stop after step 1 is the other case, a save
+/// that never sees the outcome: `PQ-T-own-removals:stop-before-rename`.
+///
+/// Mutant: leave the pending record in the trust file when the running save
+/// sees its own rename fail.
+#[test]
+fn row_pq_t_own_removals_rename_fails() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-own-removals:rename-fails",
+            "needs test-hooks (the pause hook, to hold the save between its staging and its rename)",
+        );
+        return;
+    }
+    check("PQ-T-own-removals:rename-fails", |p| {
+        let (w, c) = team3()?;
+        let alice = w.m("alice");
+        let old = alice.vault();
+        let held = pq_records_of(alice, VAULT).ok_or("alice has a trust file that reads")?;
+        p.require(
+            !held.counts_removed(&c),
+            "alice's trust file holds no removal of carol before the revoke",
+        )?;
+
+        p.reached();
+        let ran = revoke_failing_rename(alice, &c, &w.root.path().join("pause"))?;
+        p.note(format!(
+            "the revoke whose vault rename fails: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.refused() && !ran.stopped(),
+            "the revoke fails: its vault rename failed and the running save saw the error",
+        );
+        p.target(
+            alice.vault() == old,
+            "the old vault file is kept, byte for byte",
+        );
+        let left = pq_records_of(alice, VAULT);
+        p.target(
+            left.as_ref().is_some_and(|r| r.pending_removals.is_empty()),
+            "the pending record the save wrote is discarded",
+        );
+        p.target(
+            left.as_ref().is_some_and(|r| {
+                !r.counts_removed(&c) && held.pairs.iter().all(|pair| r.pairs.contains(pair))
+            }),
+            "no removal of carol is recorded and every pair is kept",
+        );
+        let load = driver::load(alice);
+        p.note(format!("the load of the old vault: {}", load.summary()));
+        p.target(
+            load.ok,
+            "the old vault, which lists carol, loads: nothing fails closed after a rename the running save saw fail",
+        );
+        let again = driver::revoke(alice, &c, &Revoke::default());
+        p.note(format!("the same revoke again: {}", again.summary()));
+        p.target(again.ok, "the same revoke goes through afterwards");
+        p.target(
+            pq_records_of(alice, VAULT)
+                .is_some_and(|r| r.removed.contains(&c) && r.pending_removals.is_empty()),
+            "that revoke records carol's removal as committed",
+        );
+        Ok(())
+    });
+}
+
 // ── Self-checks of this file's fixtures ──
 
 /// The trust files and pins the rows write by hand read as SPEC.md says: the
