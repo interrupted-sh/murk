@@ -2047,23 +2047,30 @@ fn vault_with_prod(
 /// `inherited_groups[G]` … at this and every later id change". The case:
 /// at carol's `.murk`, vault A holds `prod` with {alice}; carol's machine
 /// changes the path's id to B (`prod` = {alice, bob}) and then to C (`prod`
-/// = {bob}), each after a review at a terminal. bob's change of C's `prod` is
-/// refused by A's standing. Positive control: once carol revokes alice from
-/// C, A's standing is orphaned, and bob's change loads. Target unmet today:
-/// the reviews are not accepted and carol loads bob's change.
+/// = {bob, dave}), each after a review at a terminal. bob's change of C's
+/// `prod` is refused by A's standing. Once carol revokes alice from C, A's
+/// standing is orphaned: dave's change is refused by B's standing (now
+/// {bob}), and bob's, the positive control, loads. Target unmet today: the
+/// reviews are not accepted and carol loads bob's change.
 ///
-/// Mutant: carry only the old id's groups and deleted groups, or store one
-/// intersection in place of separate standings.
+/// Mutant: carry only the old id's groups and deleted groups, store one
+/// intersection in place of separate standings, or intersect the inherited
+/// standings into one list (which reads as orphaned and lets dave through).
 #[test]
 fn row_pq_r7_chain() {
     check("PQ-R7-chain", |p| {
-        let mut w = World::team(&["alice", "bob", "carol"])?;
+        let mut w = World::team(&["alice", "bob", "carol", "dave"])?;
         driver::group_create(w.m("alice"), G).need("alice creates prod in A")?;
         w.commit_push("alice", "prod in A")?;
         w.pull("carol")?;
         driver::load(w.m("carol")).need("carol loads A's prod")?;
         let b = vault_with_prod(&mut w, "vault-b", &["alice", "bob"], &["alice", "bob"])?;
-        let c = vault_with_prod(&mut w, "vault-c", &["alice", "bob"], &["bob"])?;
+        let c = vault_with_prod(
+            &mut w,
+            "vault-c",
+            &["alice", "bob", "dave"],
+            &["bob", "dave"],
+        )?;
         w.put("carol", &b)?;
         let to_b = driver::trust_interactive(w.m("carol"), false);
         p.note(format!("review A to B: {}", to_b.summary()));
@@ -2083,7 +2090,119 @@ fn row_pq_r7_chain() {
             format!("carol revokes alice from C: {}", revoke.summary()),
         );
         let after = w.m("carol").vault();
-        r6_attempt(p, &w, &after, "bob", &["bob", "carol"], true)
+        r6_attempt(p, &w, &after, "dave", &["bob", "dave"], false)?;
+        r6_attempt(p, &w, &after, "bob", &["bob", "dave"], true)
+    });
+}
+
+/// Write `standings` (each a `from` and its members) as `inherited_groups`
+/// for `prod` in `m`'s trust file, members and standings sorted by their
+/// canonical JSON, when the file has the field. Returns whether it did.
+fn seed_standings(w: &World, m: &str, standings: &[(&str, &[&str])]) -> Result<bool, String> {
+    let (path, mut trust) = trust_json(w.m(m))?;
+    let Some(held) = trust
+        .get_mut("inherited_groups")
+        .and_then(|v| v.as_object_mut())
+    else {
+        return Ok(false);
+    };
+    let mut list: Vec<(String, serde_json::Value)> = standings
+        .iter()
+        .map(|(from, members)| {
+            let mut fps: Vec<String> = members
+                .iter()
+                .map(|n| w.key(n).recipient_fp().to_string())
+                .collect();
+            fps.sort();
+            let one = serde_json::json!({ "from": from, "members": fps });
+            (one.to_string(), one)
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    let list: Vec<serde_json::Value> = list.into_iter().map(|(_, v)| v).collect();
+    held.insert(G.to_string(), list.into());
+    let bytes = serde_json::to_vec(&trust).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// SPEC.md Encodings, `inherited_groups` (R8): "Two standings that are
+/// exactly equal (the same `from` and the same `members`, after cuts) are
+/// kept once. This is done at every cut and every carry". The case: in
+/// vault A, `prod` holds {alice, carol}, and carol's trust file holds two
+/// standings for `prod` from one earlier id, {alice, bob, dave} and {alice,
+/// bob} (seeded once the field exists). carol revokes dave, which makes
+/// them equal. The revoke records, the file reads back with one standing
+/// {alice, bob}, and that standing still refuses carol's change of `prod`
+/// (carol is in A's own record, so only the standing refuses her); alice's
+/// change, the positive control, loads. Target unmet today: the file has
+/// no standings and carol's change loads.
+///
+/// Mutant: write both copies, or drop the standing.
+#[test]
+fn row_pq_r8_equal() {
+    check("PQ-R8-equal", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod in A")?;
+        driver::group_add(w.m("alice"), G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        w.commit_push("alice", "prod in A")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads A's prod")?;
+        let from = "0123456789abcdef0123456789abcdef";
+        let seeded = seed_standings(
+            &w,
+            "carol",
+            &[(from, &["alice", "bob", "dave"]), (from, &["alice", "bob"])],
+        )?;
+        if seeded {
+            driver::load(w.m("carol")).need("carol loads A with two standings")?;
+        } else {
+            p.note("today's trust file has no inherited_groups; no standings written");
+        }
+        p.reached();
+        let revoke = driver::revoke(w.m("carol"), "dave", &driver::Revoke::default());
+        p.target(
+            revoke.ok,
+            format!("carol's revoke of dave records: {}", revoke.summary()),
+        );
+        let held = trust_json(w.m("carol"))
+            .ok()
+            .and_then(|(_, t)| t.get("inherited_groups")?.get(G)?.as_array().cloned())
+            .unwrap_or_default();
+        let mut alice_bob: Vec<String> = ["alice", "bob"]
+            .iter()
+            .map(|n| w.key(n).recipient_fp().to_string())
+            .collect();
+        alice_bob.sort();
+        p.target(
+            held.len() == 1
+                && held[0]["from"] == from
+                && held[0]["members"] == serde_json::json!(alice_bob),
+            format!("the trust file reads back with one standing {{alice, bob}}: {held:?}"),
+        );
+        // alice's change first, the positive control; carol's builds on it,
+        // so neither is judged as a fork of the other.
+        let base = w.m("carol").vault();
+        r6_attempt(p, &w, &base, "alice", &["alice", "carol"], true)?;
+        let next = w.m("carol").vault();
+        let carol = w.key("carol");
+        let keys = [w.key("alice"), carol.clone()];
+        let refs: Vec<&Member> = keys.iter().collect();
+        let bytes = forge_bytes(&next, &carol, |v| create_group(v, &carol, &refs))?;
+        w.put("carol", &bytes)?;
+        let ran = refused_here(
+            p,
+            w.m("carol"),
+            "carol's change of prod",
+            &[G],
+            "zzz-no-value",
+            &["export", "--json"],
+        );
+        p.target(
+            !ran.says("read-only") && !ran.says("fork"),
+            "carol's change is refused by the standing, not a read-only or fork state",
+        );
+        Ok(())
     });
 }
 
