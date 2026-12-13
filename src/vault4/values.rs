@@ -497,13 +497,11 @@ pub(crate) fn changed_groups(
     out
 }
 
-/// What an own save records of its values and groups: the saved vault's
-/// values, the names it changed against the file it replaced, and the
-/// groups it changed (rule 10, The group bound).
+/// What an own save records of its values: the saved vault's values, and
+/// the names it changed against the file it replaced.
 pub(crate) struct Saved {
     pub snap: Snapshot,
     pub changed: BTreeMap<String, BTreeSet<String>>,
-    pub groups: BTreeSet<String>,
 }
 
 /// Stamp each group of `changed` with `generation` in `groups_changed_at`
