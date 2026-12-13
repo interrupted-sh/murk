@@ -2852,7 +2852,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 27);
+            assert_eq!(v.as_object().unwrap().len(), 28);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
