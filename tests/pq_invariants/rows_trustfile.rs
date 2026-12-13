@@ -351,9 +351,10 @@ fn marker_at(pin: &Path, id: &str) -> bool {
         return false;
     };
     v["vault_id"].as_str() == Some(id)
-        && v["ever_trusted"]
-            .as_array()
-            .is_some_and(|keys| keys.iter().any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:"))))
+        && v["ever_trusted"].as_array().is_some_and(|keys| {
+            keys.iter()
+                .any(|k| k.as_str().is_some_and(|k| k.starts_with("SHA256:")))
+        })
 }
 
 /// Delete every file of `m`'s pin directory: a machine that never loaded.
@@ -2143,7 +2144,9 @@ fn atomic_merge(p: &mut Probe, half: Half) -> Result<(), String> {
     );
     p.target(
         pq_records_of(alice, VAULT).is_some_and(|rec| removal_state(&rec, &c) == (false, true)),
-        format!("{label}: after the merge run again carol's removal is committed and nothing is pending"),
+        format!(
+            "{label}: after the merge run again carol's removal is committed and nothing is pending"
+        ),
     );
     Ok(())
 }
