@@ -1504,12 +1504,8 @@ fn row_pq_t_group_join_merge_yes() {
 fn row_pq_t_ancestor_groups() {
     check("PQ-T-ancestor-groups", |p| {
         let mut w = World::team(&["pat", "alice", "nina"])?;
-        let (pat, alice, nina_key, xena) = (
-            w.key("pat"),
-            w.key("alice"),
-            w.key("nina"),
-            w.key("xena"),
-        );
+        let (pat, alice, nina_key, xena) =
+            (w.key("pat"), w.key("alice"), w.key("nina"), w.key("xena"));
         let second = SigningKey::rogue("alice's second signing key");
         driver::group_create(w.m("pat"), "prod").need("pat creates prod")?;
         driver::group_add(w.m("pat"), "prod", "nina", &Confirm::Yes)
