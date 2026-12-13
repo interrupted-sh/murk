@@ -1568,7 +1568,8 @@ fn row_pq_t_kinds_oldpin() {
 /// `recipients` (a list of strings), `schema`, `secrets` (with a string
 /// `shared` in each entry), `meta` (a string) and `sig` (`signer`, `v`,
 /// `sig`). alice and bob make a vault with a shared, a group and a private
-/// value and a grant. The decisive step is the parse of the file murk wrote
+/// value; the 3.x types need only the fields above, so it holds no grant.
+/// The decisive step is the parse of the file murk wrote
 /// with `murk_cli::types::Vault` through serde_json (it must parse, say 4.0,
 /// and keep the fields above), and alice's load of the same file with its
 /// `version` changed to `5.0` and signed again, which fails with "written by a
@@ -1588,8 +1589,6 @@ fn row_pq_t_kinds_versions() {
         driver::add(alice, "DB", "db-shared", None).need("alice stores a shared value")?;
         driver::add(alice, "MINE", "alice-only", Some("me"))
             .need("alice stores a private value")?;
-        driver::grant(alice, "ci", &["DB"], &w.grant_file("ci"), false)
-            .need("alice mints a grant")?;
         w.commit_push("alice", "a rich vault")?;
         w.pull("bob")?;
         driver::load(bob).need("bob loads it")?;
