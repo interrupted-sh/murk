@@ -2087,6 +2087,62 @@ fn row_pq_r7_chain() {
     });
 }
 
+/// SPEC.md rule 7, N1 on every id change, The bound: "An id change after
+/// which some group of the new id would hold more than 16 is refused by
+/// `murk trust`, before the pin marker moves and before anything is
+/// written". The case: carol's trust file for A holds 16 inherited
+/// standings for `prod` (written into it once the field exists; today's
+/// file has no such field), A holds `prod` with {alice}, and the path
+/// changes to B, which holds `prod` with {alice, bob}: A's own record would
+/// be the 17th. The review is refused, names the bound, and leaves every
+/// trust file and the pin as they were. Target unmet today: the review
+/// does not name the bound.
+///
+/// Mutant: drop the oldest standing to make room.
+#[test]
+fn row_pq_r7_cap() {
+    check("PQ-R7-cap", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        driver::group_create(w.m("alice"), G).need("alice creates prod in A")?;
+        w.commit_push("alice", "prod in A")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads A's prod")?;
+        let (path, mut trust) = trust_json(w.m("carol"))?;
+        if let Some(held) = trust
+            .get_mut("inherited_groups")
+            .and_then(|v| v.as_object_mut())
+        {
+            let alice = w.key("alice").recipient_fp().to_string();
+            let standings: Vec<serde_json::Value> = (0..16)
+                .map(|i| serde_json::json!({ "from": format!("{i:032x}"), "members": [alice] }))
+                .collect();
+            held.insert(G.to_string(), standings.into());
+            let bytes = serde_json::to_vec(&trust).map_err(|e| e.to_string())?;
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            driver::load(w.m("carol")).need("carol loads A with 16 inherited standings")?;
+        } else {
+            p.note("today's trust file has no inherited_groups; no standings written");
+        }
+        let b = vault_with_prod(&mut w, "vault-b", &["alice", "bob"], &["alice", "bob"])?;
+        w.put("carol", &b)?;
+        let before = driver::trust_files(w.m("carol"));
+        p.reached();
+        let review = driver::trust_interactive(w.m("carol"), false);
+        p.target(
+            !review.ok && review.says("more than the 16"),
+            format!(
+                "the change to B is refused at the bound: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            driver::trust_files(w.m("carol")) == before,
+            "the refused review changes no trust file and leaves the pin marker",
+        );
+        Ok(())
+    });
+}
+
 // ── The trust file's size ──
 
 /// SPEC.md rule 14, The trust file's size, with the `MURK_TEST_TRUST_FILE_LIMIT`
