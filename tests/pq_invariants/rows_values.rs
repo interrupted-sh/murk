@@ -1304,7 +1304,17 @@ fn row_pq_v3_outside_git() {
             forge::set_place(v, &grouped("S1"), &s.one)
         })?;
         std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
-        let review = driver::murk(w.m("carol"), &["trust", "--yes", "--vault", path.as_str()]);
+        // The place is new and this file matches no vault this machine
+        // accepted, so `murk trust` needs the place decision at a terminal
+        // (rule 7, First use at a place): the earlier load recorded nothing,
+        // so it did not list the place.
+        let review = super::terminal::on_terminal(
+            w.m("carol"),
+            &["trust", "--vault", path.as_str()].map(String::from),
+            &[],
+            &["same", "y", "n"].map(String::from),
+            true,
+        );
         p.target(
             review.ok,
             format!("murk trust outside git accepts it: {}", review.summary()),
@@ -2653,6 +2663,16 @@ fn row_pq_ga_a19() {
         let rm = driver::rm(w.m("carol"), "K2");
         p.target(rm.ok, format!("carol's murk rm K2 saves: {}", rm.summary()));
         w.commit_push("carol", "no K2")?;
+        // alice accepts carol's removal before bob's revoke lands on top of
+        // it: a vault that a non-member signed on top of a member's change to
+        // a group value is refused on a machine that has not accepted the
+        // change (rule 14, The cost).
+        w.pull("alice")?;
+        let after_rm = driver::load(w.m("alice"));
+        p.target(
+            after_rm.ok,
+            format!("alice loads carol's removal: {}", after_rm.summary()),
+        );
         w.pull("bob")?;
         let revoke = driver::revoke(w.m("bob"), "dave", &driver::Revoke::default());
         p.target(
