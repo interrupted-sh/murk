@@ -74,6 +74,8 @@ mod rows_format;
 mod rows_grid;
 #[path = "pq_invariants/rows_groups.rs"]
 mod rows_groups;
+#[path = "pq_invariants/rows_migration.rs"]
+mod rows_migration;
 #[path = "pq_invariants/rows_places.rs"]
 mod rows_places;
 #[path = "pq_invariants/rows_properties.rs"]
