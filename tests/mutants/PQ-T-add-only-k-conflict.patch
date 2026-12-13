@@ -9,12 +9,3 @@
                          conflicts.push(format!(
                              "secrets.{} ({label}): changed on both sides; {RECOVER}",
                              show(name)
-@@ -1474,7 +1474,7 @@
-             o.v.body.schema.get(k),
-             t.v.body.schema.get(k),
-         );
--        match pick(&bare(x), &bare(y), &bare(z)) {
-+        match pick(&bare(x), &bare(y), &bare(z)).or_else(|| Some(bare(y))) {
-             Some(Some(mut e)) => {
-                 e.revoked_at = y
-                     .and_then(|e| e.revoked_at.clone())

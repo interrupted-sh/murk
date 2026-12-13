@@ -2096,8 +2096,8 @@ fn row_pq_t_epochs_merge() {
 /// `prod`; the adder adds dave to `prod`. Control: when the adding branch
 /// does not touch `DBPASS`, the merge is clean (the value changed on one side
 /// is re-sealed). The decisive step is the keyed merge in each orientation:
-/// a conflict that names `DBPASS`, with no fresh signature, ours' envelope
-/// kept, and a file that does not load unless it is ours' bytes unchanged
+/// a three-way value conflict for `secrets.DBPASS`, with no fresh signature,
+/// ours' envelope kept, and a file that does not load unless it is ours' bytes unchanged
 /// (nothing of theirs fits ours' envelopes: SPEC.md, Conflicted files, "When
 /// nothing of theirs got through, its signed view is ours', and the driver
 /// writes ours' bytes unchanged, so it loads as ours").
@@ -2130,8 +2130,10 @@ fn row_pq_t_add_only_k_conflict() {
             let loaded = driver::load(am.machine());
             conflict_targets(p, label, am, &merged, &loaded, &prod());
             p.target(
-                merged.git.says("DBPASS"),
-                format!("{label}: the conflict names DBPASS"),
+                merged
+                    .git
+                    .says("secrets.DBPASS (group:prod): changed on both sides"),
+                format!("{label}: DBPASS has a three-way value conflict"),
             );
             am.undo()?;
         }
