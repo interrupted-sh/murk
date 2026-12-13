@@ -2489,17 +2489,18 @@ fn new_id_vault(w: &World, by: &Member) -> Vault4 {
         .file(by)
 }
 
-/// SPEC.md rule 9, A new key in `murk trust`: "For a vault id this machine
-/// has no records of, at a path whose pin names another post-quantum vault
-/// id, the records of that id judge the makers". bob, a vault member
-/// outside `prod`, writes a whole new vault (a new vault id) with the same
-/// members and `prod`, whose key he made, at alice's path. Her load
-/// refuses it; `murk trust --yes` and `murk trust` in agent context refuse,
-/// name bob as outside `prod` and the id change, and write nothing; her
-/// terminal review shows the id change and bob's standing. A new id made by
-/// alice, a member of every audience (as `murk init --pq --from-copy` makes
-/// it), is taken by dave's `murk trust --yes`. The decisive step is alice's
-/// `murk trust --yes`.
+/// SPEC.md rule 9, A new key in `murk trust`, and rule 7, Another vault id at
+/// a pinned path: "For a vault id this machine has no records of, at a path
+/// whose pin names another post-quantum vault id, the records of that id
+/// judge the makers". bob, a vault member outside `prod`, writes a whole new
+/// vault (a new vault id) with the same members and `prod`, whose key he
+/// made, at alice's path. Her load refuses it; `murk trust --yes` and `murk
+/// trust` in agent context are refused at the identity gate, naming both
+/// ids, and write nothing; her terminal review shows the id change and
+/// bob's standing. A new id made by alice, a member of every audience (as
+/// `murk init --pq --from-copy` makes it), is refused under `--yes` as
+/// well, and taken by dave's terminal review. The decisive step is alice's
+/// terminal review.
 ///
 /// Mutant: judge a vault id with no records here as on a fresh machine.
 #[cfg(unix)]
@@ -2520,27 +2521,25 @@ fn row_pq_t_trust_new_keys_new_id() {
             "control: alice's load refuses bob's new vault",
         )?;
         let before = snapshot(alice);
-
         p.reached();
         let yes = driver::trust(alice);
         refused(p, "murk trust --yes of bob's new id", &yes, alice, &before);
         p.target(
-            yes.says("group prod")
-                && yes.says(&format!(
-                    "(recipient {}, signer {})",
-                    rfp(&w.key("bob")),
-                    w.key("bob").signer_fp()
-                ))
-                && yes.says("not a member")
-                && yes.says(&old)
-                && yes.says(&new),
+            yes.says(&old) && yes.says(&new) && yes.says("names vault"),
             format!(
-                "the refusal names prod, bob as a non-member and the id change: {}",
+                "the refusal is the identity gate's, naming both vault ids: {}",
                 yes.summary()
             ),
         );
         let agent = trust_tty(&w, &[("MURK_AGENT", "1")], &["y", "n"]);
         refused(p, "murk trust in agent context", &agent, alice, &before);
+        p.target(
+            agent.says(&old) && agent.says("names vault"),
+            format!(
+                "agent context is refused at the identity gate: {}",
+                agent.summary()
+            ),
+        );
         let review = trust_tty(&w, &[], &["n"]);
         refused(p, "alice's declined review", &review, alice, &before);
         p.target(
@@ -2559,11 +2558,27 @@ fn row_pq_t_trust_new_keys_new_id() {
         let honest = new_id_vault(&w, &w.key("alice"));
         let dave = w.m("dave");
         w.put("dave", &honest.bytes())?;
+        let before = snapshot(dave);
         let ran = driver::trust(dave);
+        refused(
+            p,
+            "dave's murk trust --yes of alice's new id, made by a member of every audience",
+            &ran,
+            dave,
+            &before,
+        );
+        p.target(
+            ran.says(&old) && ran.says("names vault"),
+            format!(
+                "an honest id change is refused under --yes at the identity gate too: {}",
+                ran.summary()
+            ),
+        );
+        let ran = driver::trust_interactive(dave, false);
         p.target(
             ran.ok,
             format!(
-                "dave's murk trust --yes takes a new id made by alice, a member of every audience: {}",
+                "dave's terminal review takes a new id made by alice, a member of every audience: {}",
                 ran.summary()
             ),
         );
@@ -2577,13 +2592,14 @@ fn row_pq_t_trust_new_keys_new_id() {
 /// of that id; a group it lacks is a deletion by its maker; once accepted,
 /// its records take the groups it lacks as deleted. bob, a vault member
 /// outside `prod`, writes a new vault id at alice's path with the same
-/// members and no `prod`: `murk trust --yes` refuses it (bob deletes `prod`,
-/// which he is not in) and writes nothing. alice accepts it at her
-/// terminal. bob's next revision of the new id makes `prod` again with
+/// members and no `prod`: `murk trust --yes` refuses it at the identity gate
+/// and writes nothing, and alice's declined review shows what the old id's
+/// records refuse (bob deletes `prod`, which he is not in). alice accepts it
+/// at her terminal. bob's next revision of the new id makes `prod` again with
 /// himself in it and a key he made: alice's load, on the records that
 /// acceptance wrote, refuses it, and so do `murk trust --yes` and her save.
 /// A group neither id knew, made the same way, loads. The decisive step is
-/// `murk trust --yes` of the first revision.
+/// alice's declined review.
 ///
 /// Mutants: the new-id judgement checks only the makers of new keys; the
 /// accepted new id takes no group from the old id's records.
@@ -2603,7 +2619,9 @@ fn row_pq_t_trust_new_keys_new_id_recreate() {
         forge_group(&mut fresh_group, &b, "ops")?;
         w.put("alice", &z1.bytes())?;
         let before = snapshot(alice);
-
+        let old = driver::pin_marker(alice)
+            .map(|(id, _)| id)
+            .ok_or("control: alice's pin holds the marker")?;
         p.reached();
         let yes = driver::trust(alice);
         refused(
@@ -2614,8 +2632,20 @@ fn row_pq_t_trust_new_keys_new_id_recreate() {
             &before,
         );
         p.target(
-            yes.says("prod"),
-            format!("the refusal names prod: {}", yes.summary()),
+            yes.says(&old) && yes.says("names vault"),
+            format!("the refusal is the identity gate's: {}", yes.summary()),
+        );
+        let review = trust_tty(&w, &[], &["n"]);
+        refused(
+            p,
+            "alice's declined review of bob's new id without prod",
+            &review,
+            alice,
+            &before,
+        );
+        p.target(
+            review.says("prod"),
+            format!("the review names prod: {}", review.summary()),
         );
         trust_tty(&w, &[], &["y", "n"]).need("alice accepts bob's new id at her terminal")?;
         driver::load(alice).need("alice loads the new id she accepted")?;
@@ -2700,11 +2730,15 @@ fn row_pq_t_trust_new_keys_new_id_seeded() {
 /// bob's new vault id without `prod`, trusted on alice's machine at a path
 /// outside git first, so the new id has records there that lack `prod`, and
 /// then put at alice's checkout, whose pin names the old id. Returns the
-/// world and bob's next revision of the new id, which makes `prod` again
-/// with himself in it.
-fn known_new_id() -> Result<(World, Vault4), String> {
+/// world, bob's next revision of the new id, which makes `prod` again with
+/// himself in it, and the old vault id.
+fn known_new_id() -> Result<(World, Vault4, String), String> {
     let w = prod_world()?;
     let alice = w.m("alice");
+    // Read before the new id has a pin of its own at another path.
+    let old = driver::pin_marker(alice)
+        .map(|(id, _)| id)
+        .ok_or("control: alice's pin holds the marker")?;
     let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
     let z1 = Build::new(&[a, b.clone(), c, d])
         .shared("PLAIN", "plain")
@@ -2721,7 +2755,7 @@ fn known_new_id() -> Result<(World, Vault4), String> {
     driver::murk(alice, &["export", "--json", "--vault", &other])
         .need("control: the new id has records on alice's machine")?;
     w.put("alice", &z1.bytes())?;
-    Ok((w, recreated))
+    Ok((w, recreated, old))
 }
 
 /// SPEC.md rule 9, N1, for a new vault id this machine already holds
@@ -2731,9 +2765,10 @@ fn known_new_id() -> Result<(World, Vault4), String> {
 /// new vault id without `prod`; alice's machine first trusts it at another
 /// path outside git, where nothing judges it, so the new id's records lack
 /// `prod`. At her checkout, whose pin names the old id, `murk trust --yes`
-/// refuses it and writes nothing; she accepts it at her terminal; then her
-/// load of bob's revision of the new id that makes `prod` again is refused.
-/// The decisive step is `murk trust --yes` at the checkout.
+/// is refused at the identity gate and writes nothing; she accepts it at her
+/// terminal; then her load of bob's revision of the new id that makes `prod`
+/// again is refused. The decisive step is `murk trust --yes` at the
+/// checkout.
 ///
 /// Mutant: only a vault id with no records here is judged by the old id's
 /// records.
@@ -2741,7 +2776,7 @@ fn known_new_id() -> Result<(World, Vault4), String> {
 #[test]
 fn row_pq_t_trust_new_keys_known_id() {
     check("PQ-T-trust-new-keys:known-id", |p| {
-        let (w, recreated) = known_new_id()?;
+        let (w, recreated, old) = known_new_id()?;
         let alice = w.m("alice");
         let before = snapshot(alice);
 
@@ -2755,8 +2790,8 @@ fn row_pq_t_trust_new_keys_known_id() {
             &before,
         );
         p.target(
-            yes.says("prod"),
-            format!("the refusal names prod: {}", yes.summary()),
+            yes.says(&old) && yes.says("names vault"),
+            format!("the refusal is the identity gate's: {}", yes.summary()),
         );
         trust_tty(&w, &[], &["same", "y", "n"]).need("alice accepts the new id at her terminal")?;
         w.put("alice", &recreated.bytes())?;
@@ -2773,20 +2808,22 @@ fn row_pq_t_trust_new_keys_known_id() {
     });
 }
 
-/// SPEC.md rule 9, N1: only a write that judged the vault by the old id's
-/// records replaces the pin's marker of that id. With bob's known new id at
-/// alice's checkout (as in `PQ-T-trust-new-keys:known-id`), alice answers
-/// the place decision "same" and then declines the trust: the place is
-/// listed, and a load there goes through on the new id's own records. Then
-/// `murk trust --yes` still finds the old id's marker and refuses, naming
-/// `prod`. The decisive step is that `murk trust --yes`.
+/// SPEC.md rule 9, N1, and rule 7, The marker: only a write that judged the
+/// vault by the old id's records replaces the pin's marker of that id. With
+/// bob's known new id at alice's checkout (as in
+/// `PQ-T-trust-new-keys:known-id`), alice answers the place decision "same"
+/// and then declines the trust: the place is listed, and a load there is
+/// still refused at the identity gate, which names the old id, because the
+/// declined review never moved the marker. `murk trust --yes` finds the
+/// marker of the old id and refuses at the gate. The decisive step is that
+/// load.
 ///
 /// Mutant: every write replaces a marker of another post-quantum id.
 #[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_marker_kept() {
     check("PQ-T-trust-new-keys:marker-kept", |p| {
-        let (w, _) = known_new_id()?;
+        let (w, _, old) = known_new_id()?;
         let alice = w.m("alice");
         let declined = trust_tty(&w, &[], &["same", "n"]);
         p.require(
@@ -2796,15 +2833,21 @@ fn row_pq_t_trust_new_keys_marker_kept() {
                 declined.summary()
             ),
         )?;
-        let load = driver::load(alice);
-        p.note(format!("a load at the listed place: {}", load.summary()));
 
         p.reached();
+        let load = driver::load(alice);
+        p.target(
+            !load.ok && load.says(&old) && load.says("names vault"),
+            format!(
+                "after a declined review a load at the listed place is still refused at the identity gate: {}",
+                load.summary()
+            ),
+        );
         let again = driver::trust(alice);
         p.target(
-            !again.ok && again.says("prod"),
+            !again.ok && again.says(&old) && again.says("names vault"),
             format!(
-                "after a declined review and a load, murk trust --yes still judges the vault by the old id's records: {}",
+                "after a declined review and a load, murk trust --yes still finds the old id's marker: {}",
                 again.summary()
             ),
         );
@@ -2815,11 +2858,11 @@ fn row_pq_t_trust_new_keys_marker_kept() {
 /// SPEC.md rule 9, A new key in `murk trust`: "Under the lock set the
 /// records are read again and the new keys judged again", for a new vault
 /// id judged by the records of the id the pin at its path names. dave's
-/// `murk trust --yes` of alice's new id passes its review on those records,
-/// then waits before the lock set; meanwhile the old id's trust file stops
-/// reading. Under the lock the judgement differs, so the trust is refused
-/// as changed while deciding, and nothing is written for the new id. The
-/// decisive step is the trust's write under the lock.
+/// terminal review of alice's new id passes on those records, then waits
+/// before the lock set; meanwhile the old id's trust file stops reading.
+/// Under the lock the judgement differs, so the trust is refused as changed
+/// while deciding, and nothing is written for the new id. The decisive step
+/// is the trust's write under the lock.
 ///
 /// Mutant: under the lock, judge again only a vault id's own records.
 #[test]
@@ -2848,10 +2891,12 @@ fn row_pq_t_trust_new_keys_new_id_locked() {
         let pause_s = pause.display().to_string();
         let at = dave.clone();
         let trusting = std::thread::spawn(move || {
-            driver::murk_env(
+            super::terminal::on_terminal(
                 &at,
-                &["trust", "--yes"],
+                &["trust".to_string()],
                 &[("MURK_TEST_PAUSE_BEFORE_LOCK", &pause_s)],
+                &["y".to_string(), "n".to_string()],
+                false,
             )
         });
         let t = Instant::now();
@@ -3550,9 +3595,9 @@ fn mark_only_new_id() -> Result<(World, Vault4, Vault4), String> {
 /// SPEC.md rule 7, N1 on every id change: N1 covers every group the old
 /// id's records hold, through G2 and then G4. alice's machine holds `g2`
 /// only at `feature`'s mark; on `main`, bob, outside `g2`, puts a new vault
-/// id without `g2` at the path. That deletes `g2` by a non-member, so
-/// `murk trust --yes` refuses it, names `g2`, and writes nothing. The
-/// decisive step is that `murk trust --yes`.
+/// id without `g2` at the path. `murk trust --yes` is refused at the
+/// identity gate and writes nothing; alice's declined review names `g2`,
+/// which bob, outside it, deletes. The decisive step is that review.
 ///
 /// Mutant: N1's deletion check skips a group only other branches' marks hold.
 #[cfg(unix)]
@@ -3563,7 +3608,6 @@ fn row_pq_t_trust_new_keys_mark_only() {
         let alice = w.m("alice");
         w.put("alice", &z1.bytes())?;
         let before = snapshot(alice);
-
         p.reached();
         let yes = driver::trust(alice);
         refused(
@@ -3574,8 +3618,20 @@ fn row_pq_t_trust_new_keys_mark_only() {
             &before,
         );
         p.target(
-            yes.says("g2"),
-            format!("the refusal names g2: {}", yes.summary()),
+            yes.says("names vault"),
+            format!("the refusal is the identity gate's: {}", yes.summary()),
+        );
+        let review = trust_tty(&w, &[], &["n"]);
+        refused(
+            p,
+            "alice's declined review of bob's new id without g2",
+            &review,
+            alice,
+            &before,
+        );
+        p.target(
+            review.says("g2"),
+            format!("the review names g2: {}", review.summary()),
         );
         Ok(())
     });

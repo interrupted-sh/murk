@@ -1746,10 +1746,11 @@ fn pinned_a() -> Result<World, String> {
 }
 
 /// B at A's path on carol's machine: refused at the identity gate by a load
-/// and by `murk trust --yes`; accepted by `murk trust` at a terminal, after
-/// which it loads cleanly; then a vault of B in which bob, not in A's
+/// and by `murk trust --yes`; accepted by `murk trust` at a terminal (for an
+/// id `known` here from another place, after the place decision "same"),
+/// after which it loads cleanly; then a vault of B in which bob, not in A's
 /// `prod`, creates `prod` is refused by N1's seeded standing.
-fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
+fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8], known: bool) -> Result<(), String> {
     w.put("carol", b)?;
     let carol = w.m("carol");
     refused_here(
@@ -1768,7 +1769,14 @@ fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
         ONE,
         &["trust", "--yes"],
     );
-    let review = driver::trust_interactive(carol, false);
+    // A vault id this machine knows from another place is at a new place
+    // here, so the review of it asks the place decision first (rule 7, First
+    // use at a place); an id with no records here has no places to decide on.
+    let review = if known {
+        driver::trust_interactive_same_place(carol)
+    } else {
+        driver::trust_interactive(carol, false)
+    };
     p.note(format!("murk trust at a terminal: {}", review.summary()));
     p.target(review.ok, "murk trust at a terminal accepts B at A's path");
     let read = driver::load(carol);
@@ -1819,7 +1827,7 @@ fn row_pq_e7_new_id() {
             Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
-        gate_then_n1(p, &w, &b)?;
+        gate_then_n1(p, &w, &b, true)?;
         let back = forge_bytes(&b, &ck, |v| forge::set_place(v, &private(&ck, "P"), &p_one))?;
         std::fs::write(other.dir.join(".murk"), &back).map_err(|e| e.to_string())?;
         refused_here(
@@ -1849,7 +1857,7 @@ fn row_pq_e7_fresh_id() {
             Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
-        gate_then_n1(p, &w, &b)
+        gate_then_n1(p, &w, &b, false)
     });
 }
 
