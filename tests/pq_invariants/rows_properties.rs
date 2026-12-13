@@ -1723,11 +1723,29 @@ fn row_pq_p4_pairs() {
             .need("alice authorizes carol again")?;
         w.commit_push("alice", "carol again")?;
         everyone(p, &mut rec, "main", "after carol is authorized again")?;
+        // `murk trust --re-add` is the step of a machine that recorded the
+        // removal (SPEC.md, Liveness: "after `murk trust --re-add` on a
+        // machine that recorded the removal"). dave refused bob's revoke
+        // (alice, who vouched for bob, left the group that holds him, so
+        // bob's pair no longer counts on dave's machine), recorded no
+        // removal, so there is nothing to re-add (`--re-add` refuses there:
+        // "not recorded as removed"). His load of the vault that lists carol
+        // again may still refuse (his group records are as stale as his
+        // pairs, so a vault that changes `prod` needs `murk trust`), and a
+        // refused load changes no record.
         for m in ["bob", "dave"] {
-            driver::trust_re_add(w.m(m), "carol").need(&format!("{m} re-adds carol"))?;
-            driver::load(w.m(m)).need(&format!("{m} loads the vault after re-adding carol"))?;
+            if rec.of(m).is_some_and(|r| r.counts_removed(&carol_fp)) {
+                driver::trust_re_add(w.m(m), "carol").need(&format!("{m} re-adds carol"))?;
+                driver::load(w.m(m)).need(&format!("{m} loads the vault after re-adding carol"))?;
+            } else {
+                let ran = driver::load(w.m(m));
+                p.note(format!(
+                    "{m}, who recorded no removal of carol, loads the vault that lists her again: {}",
+                    ran.summary()
+                ));
+            }
         }
-        rec.step(p, &w, "after bob and dave re-add carol");
+        rec.step(p, &w, "after bob re-adds carol and dave loads");
         // 6. bob pairs carol with his key once more
         forge_branch(&w, "bob", "forge4", |v| {
             forge::plant_entry(v, &carol.recipient_fp(), &carol_rogue, &bob);
