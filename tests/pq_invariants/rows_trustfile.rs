@@ -2403,20 +2403,24 @@ fn row_pq_t_trust_file_no_marker() {
     });
 }
 
-/// SPEC.md lines 1500 and 1281: "for a 3.x vault the other-id file is ignored
-/// with a warning and the corrupt one refused until `murk trust`, which keeps
-/// its bytes aside". "For a 3.x vault, a trust file that names another vault
-/// id is ignored with a warning. One that does not parse is refused as above,
-/// because it may hold a 4.0 record of this id. `murk trust` on the 3.x vault
-/// keeps its bytes aside as above and removes it, and records the vault as
-/// 3.x." A 3.x machine (the pin has no marker) first finds a trust file for
-/// another id beside its pin: the load goes on, with a warning, and leaves
-/// the file. Then the file is corrupt: the load is refused with the loss
-/// message, and `murk trust` keeps the bytes at `<hash>.pq.json.bad-<unix
-/// time>`, removes the file, and leaves a pin with no marker; the vault loads.
+/// SPEC.md line 1337, rule 7, *A 3.x vault and a trust file*: "A trust file or
+/// a witness for its id that does not parse or names another id is ignored
+/// with a warning naming it. No 3.x path (`check_legacy`, the 3.x `murk trust`
+/// and its discard of old records, a keyed 3.x merge) reads a trust fact from
+/// a 4.0 file, or moves or removes one", and line 1637: "a corrupt trust file
+/// … and each naming another id, with no marker in the pin: refused for a 4.0
+/// vault; a 3.x vault with that id loads with a warning naming the file, and
+/// its `murk trust` and keyed merge leave the file in place". A 3.x machine
+/// (the pin has no marker) finds a trust file for another id beside its pin:
+/// the load goes on, with a warning, and leaves the file. Then the file is
+/// corrupt: the load still goes on, warning and naming the file, which is not
+/// the loss message and not a downgrade (the kind is 3.x, rule 6, *Order of
+/// checks*), and `murk trust` goes through, leaves the unreadable file in
+/// place with its bytes (none are kept at `.bad-<unix time>`) and leaves a pin
+/// with no marker; the vault loads.
 ///
-/// Mutant: refuse a 3.x vault for a trust file that names another id, or
-/// delete the corrupt file in `murk trust` without keeping its bytes.
+/// Mutant: refuse a 3.x vault for a trust file that names another id or does
+/// not read, or let `murk trust` on the 3.x vault move or delete the file.
 #[test]
 fn row_pq_t_trust_file_no_marker_legacy() {
     check("PQ-T-trust-file:no-marker-legacy", |p| {
@@ -2427,6 +2431,10 @@ fn row_pq_t_trust_file_no_marker_legacy() {
             vault: LEGACY,
         };
         let pq = pq_for(&l, LEGACY)?;
+        let pq_name = pq
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the trust file has a name")?;
         put_file(&pq, &synthetic_pq(OTHER_ID))?;
         let ignored = read(&pq)?;
 
@@ -2441,8 +2449,8 @@ fn row_pq_t_trust_file_no_marker_legacy() {
             "a trust file for another vault id is ignored: the 3.x vault loads",
         );
         p.target(
-            load.says("warn"),
-            "the load warns about the ignored trust file",
+            load.says("warn") && load.says(&pq_name),
+            "the load warns about the ignored trust file, naming it",
         );
         p.target(
             read(&pq).ok().as_deref() == Some(ignored.as_slice()),
@@ -2451,30 +2459,37 @@ fn row_pq_t_trust_file_no_marker_legacy() {
 
         put_file(&pq, b"{\"v\":1,")?;
         let broken = read(&pq)?;
-        let before = Snap::of(&l);
-        let refused = at.load();
-        loss_refusal(
-            p,
-            "a load of the 3.x vault beside a corrupt trust file",
-            &refused,
-            &before,
-            &l,
+        let load = at.load();
+        p.note(format!(
+            "the load beside a corrupt trust file: {}",
+            load.summary()
+        ));
+        p.target(
+            load.ok,
+            "a trust file that does not read is ignored for a 3.x vault: it loads",
         );
         p.target(
-            !says_downgrade(&refused),
-            "that refusal is the loss rule's, not a kind refusal: the pin names the id without a marker, so rule 6 sees a 3.x vault (line 1273, Order of checks)",
+            load.says("warn") && load.says(&pq_name),
+            "the load warns about the ignored trust file, naming it",
+        );
+        p.target(
+            !says_loss(&load) && !says_downgrade(&load),
+            "that load gives neither the loss message nor a downgrade: the pin names the id without a marker, so rule 6 sees a 3.x vault (rule 6, Order of checks)",
+        );
+        p.target(
+            read(&pq).ok().as_deref() == Some(broken.as_slice()),
+            "the load leaves the unreadable file as it is",
         );
         let trust = at.trust();
         p.note(format!("murk trust: {}", trust.summary()));
         p.target(trust.ok, "`murk trust` on the 3.x vault goes through");
-        let bad = driver::bad_files(&l);
         p.target(
-            bad.len() == 1 && read(&bad[0]).ok().as_deref() == Some(broken.as_slice()),
-            "`murk trust` keeps the unreadable bytes at <hash>.pq.json.bad-<unix time>",
+            read(&pq).ok().as_deref() == Some(broken.as_slice()),
+            "`murk trust` leaves the unreadable trust file in place, bytes as they were",
         );
         p.target(
-            !pq.exists(),
-            "`murk trust` removes the unreadable trust file",
+            driver::bad_files(&l).is_empty(),
+            "`murk trust` keeps no copy of the unreadable bytes at <hash>.pq.json.bad-<unix time>: it did not move them",
         );
         p.target(
             driver::pin_marker(&l).is_none(),
@@ -4047,29 +4062,32 @@ fn pq_at_legacy_path(w: &World, id: &str) -> Result<Vec<u8>, String> {
     Ok(v.bytes())
 }
 
-/// SPEC.md lines 1273 and 1494, rule 6, *Order of checks*: "Rule 6 runs before
-/// the loss rule of rule 7, on the kind that the readable records give: a
-/// trust file that names the id, else the pin's marker, else the pin without a
-/// marker (3.x). So a 3.x file at a pin with the 4.0 marker and a lost trust
-/// file is refused as a downgrade, which `murk trust` never accepts. With a
-/// pin without the marker and an unreadable trust file, the kind is 3.x: a 4.0
-/// file is refused by rule 6, and a 3.x file meets the loss rule, whose
-/// recovery is the 3.x `murk trust` of rule 7." A 3.x machine's vault path,
-/// in four states, each refused without a change: (1) the pin names no marker
-/// but a readable trust file names the id: a 3.x file is a downgrade; (2) the
-/// pin carries the marker and the trust file is missing: a 3.x file is a
-/// downgrade, not a loss; (3) the pin has no marker and the trust file is
-/// corrupt, or names another id: alice's 4.0 file at the id is refused by rule
-/// 6 with the whole message that names `murk init --pq`, the records showing
-/// the id as 3.x and the pin to delete, and so does `murk trust`; (4) the pin
-/// has no marker and the trust file is corrupt: the 3.x file meets the loss
-/// message, not a downgrade, and `murk trust` recovers as on a 3.x vault: the
-/// bytes are kept at `.bad-…`, the file is removed, the pin keeps no marker
-/// and the vault loads.
+/// SPEC.md line 1328, rule 6, *Order of checks*: "Rule 6 runs before the loss
+/// rule of rule 7, on the kind the evidence gives, 4.0 evidence before a 3.x
+/// pin. So a 3.x file at an id with a witness, or at a pin with the marker,
+/// and a lost trust file is refused as a downgrade, which `murk trust` never
+/// accepts. With no 4.0 evidence and a pin without the marker, the kind is
+/// 3.x: a 4.0 file is refused by rule 6, and a 3.x file follows the 3.x rules
+/// (rule 7, A 3.x vault and a trust file)", and line 1337: "A trust file or a
+/// witness for its id that does not parse or names another id is ignored with
+/// a warning naming it. No 3.x path … moves or removes one". A 3.x machine's
+/// vault path, in four states: (1) the pin names no marker but a readable
+/// trust file names the id: a 3.x file is a downgrade; (2) the pin carries the
+/// marker and the trust file is missing: a 3.x file is a downgrade, not a
+/// loss; each refused without a change, by the load and by `murk trust`; (3)
+/// the pin has no marker and the trust file is corrupt, or names another id:
+/// alice's 4.0 file at the id is refused by rule 6 with the whole message that
+/// names `murk init --pq`, the records showing the id as 3.x and the pin to
+/// delete, and so does `murk trust`, without a change; (4) the pin has no
+/// marker and the trust file is corrupt: the 3.x file loads with a warning
+/// naming the trust file (neither the loss message nor a downgrade), and `murk
+/// trust` goes through, leaves the trust file in place (no `.bad-…` file),
+/// leaves the pin without a marker, and the vault loads.
 ///
 /// Mutant: run the loss rule before rule 6 (a 3.x file at a marker meets the
-/// loss message, a 4.0 file at a pin with no marker meets it too), or let
-/// `murk trust` recover a 3.x file at a 4.0 marker.
+/// loss message, a 4.0 file at a pin with no marker meets it too), let `murk
+/// trust` recover a 3.x file at a 4.0 marker, or refuse a 3.x file at a pin
+/// without a marker for a trust file that does not read.
 #[test]
 fn row_pq_t_kinds_order() {
     check("PQ-T-kinds:order", |p| {
@@ -4089,6 +4107,11 @@ fn row_pq_t_kinds_order() {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or("the pin has a name")?;
+        let pq_name = paths
+            .pq
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the trust file has a name")?;
         let file = l.dir.join(LEGACY);
         let vault3 = read(&file)?;
         let pin3 = read(&paths.pin)?;
@@ -4170,32 +4193,34 @@ fn row_pq_t_kinds_order() {
 
         let before = scene(&pin3, Some(corrupt), &vault3)?;
         let load = at.load();
-        loss_refusal(
-            p,
-            "a load of a 3.x file with the pin without a marker and a corrupt trust file",
-            &load,
-            &before,
-            &l,
+        p.note(format!(
+            "a load of a 3.x file with the pin without a marker and a corrupt trust file: {}",
+            load.summary()
+        ));
+        p.target(
+            load.ok,
+            "a 3.x file with the pin without a marker and a corrupt trust file loads: the kind is 3.x, so the trust file is ignored",
         );
         p.target(
-            !says_downgrade(&load),
-            "that refusal is the loss rule's, not a kind refusal: the kind is 3.x",
-        );
-        let recovery = at.trust();
-        p.note(format!("the 3.x `murk trust`: {}", recovery.summary()));
-        p.target(
-            recovery.ok,
-            "`murk trust` recovers: the 3.x recovery of rule 7",
+            load.says("warn") && load.says(&pq_name),
+            "that load warns, naming the ignored trust file",
         );
         p.target(
-            driver::bad_files(&l)
-                .iter()
-                .any(|f| read(f).ok().as_deref() == Some(corrupt)),
-            "`murk trust` keeps the unreadable bytes at `.bad-…`",
+            !says_loss(&load) && !says_downgrade(&load),
+            "it gives neither the loss message nor a downgrade: a 3.x file follows the 3.x rules",
+        );
+        let kept = before.holds_trust_file(&l);
+        p.target(kept, "the load leaves the trust file as it was");
+        let trust = at.trust();
+        p.note(format!("the 3.x `murk trust`: {}", trust.summary()));
+        p.target(trust.ok, "`murk trust` of the 3.x vault goes through");
+        p.target(
+            read(&paths.pq).ok().as_deref() == Some(corrupt) && driver::bad_files(&l).is_empty(),
+            "`murk trust` leaves the trust file in place: its bytes are as they were and none are kept aside",
         );
         p.target(
-            !paths.pq.exists() && driver::pin_marker(&l).is_none(),
-            "it removes the trust file and records the vault as 3.x: no marker",
+            driver::pin_marker(&l).is_none(),
+            "the vault stays 3.x: the pin carries no marker",
         );
         p.target(at.load().ok, "the 3.x vault then loads");
         Ok(())
