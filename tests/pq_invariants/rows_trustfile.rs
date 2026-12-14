@@ -3714,9 +3714,9 @@ fn row_pq_cmd_group_order() {
         let mut w = World::new()?;
         let alice = w.person("alice")?;
         w.machine("alice", "alice")?;
-        let file = forge::Build::new(&[alice.clone()])
-            .group("group-a", &[alice.clone()])
-            .group("group-b", &[alice.clone()])
+        let file = forge::Build::new(std::slice::from_ref(&alice))
+            .group("group-a", std::slice::from_ref(&alice))
+            .group("group-b", std::slice::from_ref(&alice))
             .grouped("group-a", "K", "group-a-secret")
             .grouped("group-b", "K", "group-b-secret")
             .file(&alice);
