@@ -1948,6 +1948,48 @@ fn row_pq_v5_first_mark() {
     });
 }
 
+/// SPEC.md, Merges in a 4.0 vault, case (b): "The re-seal never credits a
+/// writer: the old-epoch side's change must still pass V5 (rule 14), so a
+/// value whose only maker is the member the rotation removed … is a
+/// conflict on a machine that recorded the removal". The case: alice, bob
+/// and carol, `prod` held by alice and bob. On `l` alice takes bob out of
+/// `prod`; on `r`, cut before that, bob adds a `prod` value `P`. alice's
+/// keyed merge of `r` into `l` is a conflict that names `P` and the missing
+/// maker, and the working file stays ours. 3.x refuses the same shape: it
+/// drops the value as a conflict. It holds today.
+///
+/// Mutant: credit a value written under the old epoch by the member the
+/// rotation removed, because he held the group on that branch.
+#[test]
+fn row_pq_v5_removed_writer() {
+    check("PQ-V5-removed-writer", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, G).need("alice creates prod")?;
+        driver::group_add(alice, G, "bob", &Confirm::Yes).need("alice adds bob")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads prod")?;
+        w.branch("bob", "r")?;
+        driver::add(w.m("bob"), "P", "p-bob", Some(G)).need("bob adds P on r")?;
+        w.commit_push("bob", "P on r")?;
+        w.branch("alice", "l")?;
+        driver::group_rm_member(alice, G, "bob").need("alice takes bob out of prod")?;
+        w.commit_push("alice", "bob leaves prod on l")?;
+        let ours = alice.vault();
+        w.fetch("alice")?;
+        p.reached();
+        let merged = w.merge("alice", "origin/r");
+        p.note(format!("alice's merge of r: {}", merged.git.summary()));
+        p.target(
+            merged.conflicted && merged.git.says("P") && merged.git.says(MERGE_UNMADE),
+            "alice's merge of r is a conflict that names P and its missing maker",
+        );
+        p.target(merged.file == ours, "the working file stays ours");
+        Ok(())
+    });
+}
+
 // ── The group bound and V7 ──
 
 /// alice, carol and dave; `prod` holds all three. alice takes dave out of
