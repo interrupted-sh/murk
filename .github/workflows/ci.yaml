@@ -1,11 +1,13 @@
 name: CI
 
 on:
+  # The post-quantum format is built on an integration branch that lands in
+  # main as a whole, so PRs into it and pushes to it run the same checks.
   push:
-    branches: [main]
+    branches: [main, feat/post-quantum-vaults]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, feat/post-quantum-vaults]
   workflow_dispatch:
     inputs:
       render_demos:
