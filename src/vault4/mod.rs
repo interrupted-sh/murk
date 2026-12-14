@@ -2948,6 +2948,17 @@ fn next_revision(
     // A write never clears `revoked_at` by replacing a value (SPEC.md,
     // Membership changes): only an explicit rotation does.
     let mut schema = changes.schema.clone();
+    // A secret that keeps a value this save carries without opening it
+    // (another member's private value, a group the saver is not in) keeps
+    // its schema entry, with its lifecycle marks: the save cannot delete
+    // that value, so it does not drop what the entry says about it.
+    for name in secrets.keys() {
+        if !schema.contains_key(name)
+            && let Some(e) = old.schema.get(name)
+        {
+            schema.insert(name.clone(), e.clone());
+        }
+    }
     for (k, e) in &mut schema {
         if changes.rotated.contains(k) {
             continue;
