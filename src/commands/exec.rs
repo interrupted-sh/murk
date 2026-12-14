@@ -22,7 +22,35 @@ pub(crate) fn cmd_exec(
 ) {
     let (vault, murk, identity) = load_vault(vault_path);
     let pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
-    if agent_mode && !murk_cli::is_agent_identity(&murk, &pubkey) {
+    run_exec(
+        &vault,
+        &murk,
+        &pubkey,
+        command,
+        only,
+        tags,
+        clean_env,
+        agent_mode,
+        allow_reserved,
+        operator_key_ok,
+    );
+}
+
+/// [`cmd_exec`] on a loaded vault: `vault` and `murk` as loaded, `pubkey`
+/// the loading key's recipient string.
+pub(crate) fn run_exec(
+    vault: &murk_cli::types::Vault,
+    murk: &murk_cli::types::Murk,
+    pubkey: &str,
+    command: &[String],
+    only: &[String],
+    tags: &[String],
+    clean_env: bool,
+    agent_mode: bool,
+    allow_reserved: bool,
+    operator_key_ok: bool,
+) {
+    if agent_mode && !murk_cli::is_agent_identity(murk, pubkey) {
         if !operator_key_ok {
             die(
                 &"agent exec needs an agent grant key, and this key is a full recipient of the vault\n\
@@ -36,7 +64,7 @@ pub(crate) fn cmd_exec(
             "warn".yellow().bold()
         );
     }
-    let mut secrets = murk_cli::resolve_secrets(&vault, &murk, &pubkey, tags);
+    let mut secrets = murk_cli::resolve_secrets(vault, murk, pubkey, tags);
 
     // Filter to specific keys if --only is provided.
     if !only.is_empty() {
@@ -51,9 +79,9 @@ pub(crate) fn cmd_exec(
     // In agent mode, for an agent grant (whatever the environment says), or
     // under self-scope, the vault's policy decides which keys may be injected.
     // Fails closed before any secret reaches the child environment.
-    if agent_mode || murk_cli::agent_policy_applies(&murk, &pubkey) {
+    if agent_mode || murk_cli::agent_policy_applies(murk, pubkey) {
         let keys: Vec<String> = secrets.keys().cloned().collect();
-        try_or_die(murk_cli::check_agent_keys(&vault, &keys));
+        try_or_die(murk_cli::check_agent_keys(vault, &keys));
     }
 
     // A vault-chosen PATH, LD_PRELOAD, GIT_SSH_COMMAND or MURK_STRICT would run

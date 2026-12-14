@@ -98,7 +98,12 @@ fn write_new_output(path: &str, contents: &str, vault_path: &str) -> Result<(), 
 pub(crate) fn cmd_skeleton(output: Option<&str>, vault_path: &str) {
     let vault = murk_cli::vault::read(Path::new(vault_path)).unwrap_or_else(|e| die(&e, 1));
     warn_if_keyless(vault_path);
+    emit_skeleton(vault, output, vault_path);
+}
 
+/// Print or write the skeleton of `vault`: its shape with recipients,
+/// secrets and meta blanked.
+pub(crate) fn emit_skeleton(vault: murk_cli::types::Vault, output: Option<&str>, vault_path: &str) {
     let skeleton = murk_cli::types::Vault {
         version: vault.version,
         created: vault.created,

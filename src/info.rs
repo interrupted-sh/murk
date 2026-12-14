@@ -95,6 +95,12 @@ impl VaultInfo {
     }
 }
 
+/// The codename `murk info` shows for a vault file's raw bytes.
+#[must_use]
+pub fn vault_codename(raw_bytes: &[u8]) -> String {
+    codename::from_bytes(raw_bytes)
+}
+
 /// Compute vault info from raw vault bytes.
 ///
 /// `raw_bytes` is the full file contents (for codename computation).

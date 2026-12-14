@@ -17,6 +17,7 @@ pub(crate) mod grants;
 pub(crate) mod info;
 pub(crate) mod init;
 pub(crate) mod pq;
+pub(crate) mod pq_commands;
 pub(crate) mod pq_members;
 pub(crate) mod recipients;
 pub(crate) mod recover;
@@ -255,6 +256,120 @@ pub(crate) fn save_vault(
     current: &types::Murk,
 ) {
     try_or_die(murk_cli::save_vault(vault_path, vault, original, current));
+}
+
+/// A write command's hold on a vault of either kind: the vault lock, and
+/// what [`Session::save`] needs to write the changed state back. A 3.x vault
+/// loads through [`load_vault_locked`] and saves through [`save_vault`],
+/// exactly as before; a post-quantum (4.0) vault loads through the 4.0 keyed
+/// load and saves through the 4.0 save path with all its checks, with the
+/// command working on the 3.0 view of it ([`pq::projection`]).
+pub(crate) struct Session {
+    path: String,
+    kind: SessionKind,
+    _lock: murk_cli::vault::VaultLock,
+}
+
+enum SessionKind {
+    Legacy {
+        original: Box<types::Murk>,
+    },
+    Pq {
+        me: murk_cli::vault4::Member,
+        opened: Box<murk_cli::vault4::Opened>,
+    },
+}
+
+impl Session {
+    /// Lock and load the vault at `vault_path`: its header, its decrypted
+    /// state and the loading key's recipient string.
+    pub(crate) fn open(vault_path: &str) -> (types::Vault, types::Murk, String, Self) {
+        let (vault, current, identity, session) = Self::load(vault_path);
+        let pubkey = match identity {
+            Ok(pubkey) => pubkey,
+            Err(identity) => identity.pubkey_string().unwrap_or_else(|e| die(&e, 1)),
+        };
+        (vault, current, pubkey, session)
+    }
+
+    /// [`Session::open`] for a command that changes only the header and
+    /// needs no recipient string (`murk policy`).
+    pub(crate) fn open_header(vault_path: &str) -> (types::Vault, types::Murk, Self) {
+        let (vault, current, _, session) = Self::load(vault_path);
+        (vault, current, session)
+    }
+
+    /// The loaded state with the 4.0 key's recipient string, or the 3.x
+    /// identity, whose recipient string is derived only when asked for.
+    #[allow(clippy::type_complexity)]
+    fn load(
+        vault_path: &str,
+    ) -> (
+        types::Vault,
+        types::Murk,
+        Result<String, MurkIdentity>,
+        Self,
+    ) {
+        if murk_cli::vault4::is_pq_file(std::path::Path::new(vault_path)) {
+            let lock = pq::lock(vault_path);
+            let (me, opened) = pq::open_vault(vault_path);
+            let (vault, current) = pq::projection(&opened, &me);
+            let pubkey = me.recipient.to_string();
+            let session = Self {
+                path: vault_path.to_string(),
+                kind: SessionKind::Pq {
+                    me,
+                    opened: Box::new(opened),
+                },
+                _lock: lock,
+            };
+            return (vault, current, Ok(pubkey), session);
+        }
+        let (vault, murk, identity, lock) = load_vault_locked(vault_path);
+        let session = Self {
+            path: vault_path.to_string(),
+            kind: SessionKind::Legacy {
+                original: Box::new(murk.clone()),
+            },
+            _lock: lock,
+        };
+        (vault, murk, Err(identity), session)
+    }
+
+    /// Write `vault` and `current` back.
+    pub(crate) fn save(self, vault: &mut types::Vault, current: &types::Murk) {
+        self.save_as(vault, current, false);
+    }
+
+    /// [`Session::save`] for `murk rotate`, the explicit rotation that
+    /// clears `revoked_at`: in a 4.0 vault only this save clears it, for each
+    /// key the rotation cleared it on (SPEC.md, Adding values again).
+    pub(crate) fn save_rotation(self, vault: &mut types::Vault, current: &types::Murk) {
+        self.save_as(vault, current, true);
+    }
+
+    fn save_as(self, vault: &mut types::Vault, current: &types::Murk, rotation: bool) {
+        match &self.kind {
+            SessionKind::Legacy { original } => save_vault(&self.path, vault, original, current),
+            SessionKind::Pq { me, opened } => {
+                let mut changes = pq::changes_of(opened, me, vault, current);
+                if rotation {
+                    changes.rotated = opened
+                        .file
+                        .body
+                        .schema
+                        .iter()
+                        .filter(|(k, e)| {
+                            e.revoked_at.is_some()
+                                && vault.schema.get(*k).is_some_and(|n| n.revoked_at.is_none())
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                }
+                pq::save(&self.path, opened, me, &changes);
+            }
+        }
+    }
 }
 
 /// Read one secret value: a hidden prompt on a terminal, or all of piped

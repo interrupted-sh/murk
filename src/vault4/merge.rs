@@ -562,7 +562,7 @@ fn pick<T: PartialEq + Clone>(b: &T, o: &T, t: &T) -> Option<T> {
 }
 
 /// The recovery a conflict names (SPEC.md, Conflicted files).
-const RECOVER: &str = "check out that side, read the value, and `murk add` it again after the merge; when that side lists or was signed by a key this machine recorded as removed, read it with `murk salvage` instead";
+const RECOVER: &str = "check out that side, read the value, and `murk add` it again after the merge; when that side lists or was signed by a key this machine recorded as removed, read it with `murk salvage` once it is available (it is not in this release yet); until then, re-add that key on purpose to read it";
 
 /// What the merge works out before it signs: the body and meta of the
 /// result, the members it removes, and the conflicts.
@@ -607,7 +607,7 @@ fn judge_inputs(
     let (bv, bh) = &sides[0];
     judge_signer(bv, bh, me, records, env, Path::new("base"), &registry::GroupMap::new()).map_err(|e| {
         format!(
-            "the common ancestor is not an authority on what changed ({e}). Keep the branch that holds the revoke, `murk salvage` the other revision, and add its values again"
+            "the common ancestor is not an authority on what changed ({e}). Keep the branch that holds the revoke, `murk salvage` the other revision once it is available (it is not in this release yet; until then, re-add the removed key on purpose to read it), and add its values again"
         )
     })?;
     if let Some(r) = records {
