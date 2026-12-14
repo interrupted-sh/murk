@@ -1,0 +1,3445 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Rows for moving a 3.x vault to 4.0 (SPEC.md, Post-quantum vaults,
+//! "Moving a 3.x vault to 4.0", M1 to M15, and the variants their refusals
+//! need).
+//!
+//! Every row starts from a 3.x team that murk builds and loads today: a
+//! founder runs `murk init` with a legacy age key and authorizes the others,
+//! each member saves once, and each machine accepts every member's signed
+//! save, so no handover is a member's first signed save ([`Team::new`]). A
+//! row that needs a pair held on another member's word, or a key a machine
+//! never confirmed, builds its team step by step on purpose. Each person
+//! also has the post-quantum key the harness made for them
+//! (`World::person`), which the rows hand over to with
+//! `murk circle migrate --to-key FILE`. So every row reaches its decisive
+//! step on today's murk, and its target fails there, because
+//! `murk circle migrate` does not exist yet (PQ-M11 and PQ-M11-alt-place
+//! fail on what `murk trust --yes` accepts today).
+//!
+//! The move is the change under test, so it runs after `reached()`: a step of
+//! the move that fails is a target that fails, never a broken setup, and the
+//! row stops there.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use age::secrecy::ExposeSecret;
+
+use super::driver::{self, Ran};
+use super::forge::{self, Build};
+use super::json::Json;
+use super::keys;
+use super::terminal;
+use super::vault4::{self, Aud, Place, Slot, Vault4};
+use super::world::{World, write_key};
+use crate::common::machines::Machine;
+use crate::common::rows::{Probe, check, not_applicable};
+
+/// The handover statement's tag and context string (M3).
+const HANDOVER: &str = "murk.handover.v1";
+/// Where a later command finds the legacy key for the comparison of M7.
+const RETIRING_VAR: &str = "MURK_RETIRING_KEY_FILE";
+
+/// A legacy key: its secret and its recipient string.
+#[derive(Clone)]
+struct Legacy {
+    secret: String,
+    pubkey: String,
+}
+
+impl Legacy {
+    fn generate() -> Self {
+        let id = murk_cli::crypto::generate_age_identity();
+        Self {
+            secret: id.to_string().expose_secret().to_string(),
+            pubkey: id.to_public().to_string(),
+        }
+    }
+
+    /// The Ed25519 verifying key this legacy key signs 3.x saves with.
+    fn verifying_key_b64(&self) -> Option<String> {
+        murk_cli::crypto::parse_identity(&self.secret)
+            .ok()?
+            .signing_key()
+            .map(|k| k.verifying_key())
+    }
+
+    /// A `MURK_TRUSTED_SIGNERS` entry for this key, as 3.x reads it.
+    fn trusted_signer_entry(&self) -> Option<String> {
+        Some(format!("{}:{}", self.pubkey, self.verifying_key_b64()?))
+    }
+}
+
+/// A 3.x team on a shared remote, each person with a legacy key on their
+/// machine and a post-quantum key on file.
+struct Team {
+    w: World,
+    legacy: BTreeMap<String, Legacy>,
+    /// Machines that run with their post-quantum key now.
+    moved: BTreeSet<String>,
+}
+
+impl Team {
+    /// People and legacy keys, no machine yet.
+    fn empty(names: &[&str]) -> Result<Self, String> {
+        let mut w = World::new()?;
+        let mut legacy = BTreeMap::new();
+        for name in names {
+            w.person(name)?;
+            let key = Legacy::generate();
+            write_key(&legacy_path(&w, name), &key.secret)?;
+            legacy.insert(name.to_string(), key);
+        }
+        Ok(Self {
+            w,
+            legacy,
+            moved: BTreeSet::new(),
+        })
+    }
+
+    /// `name` makes a 3.x vault with `murk init`, sets up the merge driver
+    /// and pushes `main`.
+    fn found(&mut self, name: &str) -> Result<(), String> {
+        legacy_machine(&mut self.w, name)?;
+        driver::murk_in(self.m(name), &["init"], &format!("{name}\n"))
+            .need(&format!("{name}: murk init"))?;
+        let _ = std::fs::remove_file(self.m(name).dir.join(".env"));
+        driver::murk(self.m(name), &["setup-merge-driver"]).need("setup-merge-driver")?;
+        self.w.git(name, &["checkout", "-q", "-B", "main"])?;
+        self.w.commit(name, "init")?;
+        self.w.git(name, &["push", "-q", "-u", "origin", "main"])?;
+        Ok(())
+    }
+
+    /// `by` authorizes `name`'s legacy key and pushes; `name` clones and
+    /// accepts the vault with `murk trust --yes`.
+    fn join(&mut self, by: &str, name: &str) -> Result<(), String> {
+        self.join_with(by, name, &[])
+    }
+
+    /// [`Self::join`], with `extra` flags for `circle authorize`.
+    fn join_with(&mut self, by: &str, name: &str, extra: &[&str]) -> Result<(), String> {
+        self.w.pull(by)?;
+        let pubkey = self.legacy[name].pubkey.clone();
+        let mut args = vec!["circle", "authorize", &pubkey, "--name", name];
+        args.extend_from_slice(extra);
+        driver::murk(self.m(by), &args).need(&format!("{by} authorizes {name}"))?;
+        self.w.commit_push(by, &format!("authorize {name}"))?;
+        legacy_machine(&mut self.w, name)?;
+        self.w.pull(name)?;
+        driver::murk(self.m(name), &["trust", "--yes"]).need(&format!("{name}: murk trust"))?;
+        Ok(())
+    }
+
+    /// `name` loads what it has checked out; a signer this machine has not
+    /// confirmed yet is accepted with `murk trust --yes`, or, where `--yes`
+    /// does not confirm a key, with `murk trust` answered at a terminal.
+    fn accept(&self, name: &str) -> Result<(), String> {
+        if !driver::load(self.m(name)).ok {
+            driver::murk(self.m(name), &["trust", "--yes"])
+                .need(&format!("{name} accepts the latest signer"))?;
+        }
+        if !driver::load(self.m(name)).ok {
+            driver::trust_interactive(self.m(name), false)
+                .need(&format!("{name} confirms the latest signer at a terminal"))?;
+        }
+        driver::load(self.m(name)).need(&format!("{name} loads the 3.x vault"))?;
+        Ok(())
+    }
+
+    /// `name` pulls and [accepts](Self::accept) the result.
+    fn settle(&self, name: &str) -> Result<(), String> {
+        self.w.pull(name)?;
+        self.accept(name)
+    }
+
+    /// `name` settles, saves once and pushes.
+    fn seed(&self, name: &str) -> Result<(), String> {
+        self.settle(name)?;
+        let key = format!("SEED_{}", name.to_uppercase());
+        driver::add(self.m(name), &key, name, None).need(&format!("{name} saves once"))?;
+        self.w.commit_push(name, &format!("{name} saves"))
+    }
+
+    /// `names[0]` makes the vault and authorizes the others; each member
+    /// saves once, the founder last, so the last member's machine holds the
+    /// other members' pairs on the founder's word; every machine then loads
+    /// the result.
+    fn new(names: &[&str]) -> Result<Self, String> {
+        let mut t = Self::empty(names)?;
+        let founder = names.first().ok_or("a team needs a founder")?;
+        t.found(founder)?;
+        for name in &names[1..] {
+            t.join(founder, name)?;
+        }
+        for name in names[1..].iter().rev() {
+            t.seed(name)?;
+        }
+        t.seed(founder)?;
+        for name in names {
+            t.settle(name)?;
+        }
+        Ok(t)
+    }
+
+    fn m(&self, name: &str) -> &Machine {
+        self.w.m(name)
+    }
+
+    /// The file of `name`'s post-quantum key, which the harness made.
+    fn pq_file(&self, name: &str) -> PathBuf {
+        self.w.key_file(name).expect("every team member has a key")
+    }
+
+    fn pq(&self, name: &str) -> keys::Member {
+        self.w.key(name)
+    }
+
+    /// `murk circle migrate --to-key FILE --yes` with `extra`.
+    fn hand_over_with(&self, name: &str, extra: &[&str]) -> Ran {
+        let file = self.pq_file(name).display().to_string();
+        let mut args = vec!["circle", "migrate", "--to-key", &file, "--yes"];
+        args.extend_from_slice(extra);
+        driver::murk(self.m(name), &args)
+    }
+
+    /// `murk circle migrate --to-key FILE --yes`: hand over and stage.
+    fn hand_over(&self, name: &str) -> Ran {
+        self.hand_over_with(name, &[])
+    }
+
+    /// `name` pulls, hands over, commits and pushes. Returns the run.
+    fn hand_over_and_push(&self, name: &str) -> Ran {
+        if let Err(e) = self.w.pull(name) {
+            return failed(e);
+        }
+        let ran = self.hand_over(name);
+        if ran.ok
+            && let Err(e) = self.w.commit_push(name, &format!("{name} hands over"))
+        {
+            return failed(e);
+        }
+        ran
+    }
+
+    /// `murk circle migrate --finish --to-key FILE --yes` with `extra`.
+    fn finish(&self, name: &str, extra: &[&str]) -> Ran {
+        let file = self.pq_file(name).display().to_string();
+        let mut args = vec!["circle", "migrate", "--finish", "--to-key", &file, "--yes"];
+        args.extend_from_slice(extra);
+        driver::murk(self.m(name), &args)
+    }
+
+    /// Every member in `names` hands over, then each runs the command again
+    /// to stage what the others' handovers made stageable. Every step is a
+    /// target; returns whether all ran.
+    fn prepare(&self, p: &mut Probe, names: &[&str]) -> bool {
+        for round in ["hands over", "stages"] {
+            for name in names {
+                let ran = self.hand_over_and_push(name);
+                p.target(ran.ok, format!("{name} {round}: {}", ran.summary()));
+                if !ran.ok {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// `by` pulls and switches; the switch is committed, not pushed.
+    fn switch(&self, p: &mut Probe, by: &str) -> bool {
+        if let Err(e) = self.w.pull(by) {
+            p.target(false, format!("{by} pulls before the switch: {e}"));
+            return false;
+        }
+        let ran = self.finish(by, &[]);
+        p.target(
+            ran.ok,
+            format!("{by} switches the vault: {}", ran.summary()),
+        );
+        ran.ok && self.w.commit(by, "move to post-quantum keys").is_ok()
+    }
+
+    /// The whole move: [`Self::prepare`], then `by` switches and pushes.
+    fn move_all(&self, p: &mut Probe, names: &[&str], by: &str) -> bool {
+        if !self.prepare(p, names) || !self.switch(p, by) {
+            return false;
+        }
+        let pushed = self.w.push(by);
+        p.target(pushed.is_ok(), format!("{by} pushes the switch"));
+        pushed.is_ok()
+    }
+
+    /// From now on `name` runs murk with their post-quantum key, as M8 asks,
+    /// and passes the legacy key for the comparison of M7.
+    fn use_pq(&mut self, name: &str) {
+        let mut m = self.m(name).clone();
+        m.key_file = self.pq_file(name);
+        self.w.adopt(name, m);
+        self.moved.insert(name.to_string());
+    }
+
+    /// `murk` on `name`'s machine, with the retiring key once moved.
+    fn murk(&self, name: &str, args: &[&str]) -> Ran {
+        let legacy = legacy_path(&self.w, name).display().to_string();
+        let env: Vec<(&str, &str)> = if self.moved.contains(name) {
+            vec![(RETIRING_VAR, legacy.as_str())]
+        } else {
+            Vec::new()
+        };
+        driver::murk_env(self.m(name), args, &env)
+    }
+
+    /// A keyed load on `name`'s machine, with the retiring key once moved.
+    fn load(&self, name: &str) -> Ran {
+        self.murk(name, &["export", "--json"])
+    }
+
+    fn vault(&self, name: &str) -> Result<Vault4, String> {
+        Vault4::parse(&self.m(name).vault())
+    }
+
+    fn files(&self, name: &str) -> BTreeMap<String, Vec<u8>> {
+        driver::trust_files(self.m(name))
+    }
+
+    /// Whether `name`'s pin directory holds a post-quantum trust file.
+    fn has_pq_records(&self, name: &str) -> bool {
+        self.files(name).keys().any(|k| k.starts_with("pq-"))
+    }
+
+    /// Put `bytes` on branch `branch`, made from the parent of `by`'s HEAD
+    /// (the switch `by` committed), and push it; `by` goes back to `main`.
+    fn publish_variant(&self, by: &str, branch: &str, bytes: &[u8]) -> Result<(), String> {
+        self.w
+            .git(by, &["checkout", "-q", "-B", branch, "HEAD~1"])?;
+        self.w.put(by, bytes)?;
+        self.w.commit(by, "a variant of the switch")?;
+        self.w.git(by, &["push", "-q", "-f", "origin", branch])?;
+        self.w.git(by, &["checkout", "-q", "main"])?;
+        Ok(())
+    }
+
+    /// `name` fetches and checks out `branch` as the remote has it.
+    fn checkout(&self, name: &str, branch: &str) -> Result<(), String> {
+        self.w.fetch(name)?;
+        self.w
+            .git(
+                name,
+                &["checkout", "-q", "-B", branch, &format!("origin/{branch}")],
+            )
+            .map(|_| ())
+    }
+
+    /// `name` checks out `branch` as the remote has it, then loads. Returns
+    /// the load and whether the trust files stayed the same.
+    fn judge(&self, name: &str, branch: &str) -> Result<(Ran, bool), String> {
+        self.checkout(name, branch)?;
+        let before = self.files(name);
+        let ran = self.load(name);
+        Ok((ran, self.files(name) == before))
+    }
+}
+
+/// A clone named `name` run with `name`'s legacy key, with the merge driver
+/// configured as `murk setup-merge-driver` configures it.
+fn legacy_machine(w: &mut World, name: &str) -> Result<(), String> {
+    legacy_machine_as(w, name, name)
+}
+
+/// A clone named `name`, with its own home directory, run with `person`'s
+/// legacy key: a second machine of the same person.
+fn legacy_machine_as(w: &mut World, name: &str, person: &str) -> Result<(), String> {
+    let m = Machine::clone(w.root.path(), name, &legacy_path(w, person));
+    w.adopt(name, m);
+    w.git(name, &["config", "merge.murk.name", "murk vault merge"])?;
+    w.git(
+        name,
+        &[
+            "config",
+            "merge.murk.driver",
+            "murk merge-driver -- %O %A %B %P",
+        ],
+    )
+    .map(|_| ())
+}
+
+fn legacy_path(w: &World, name: &str) -> PathBuf {
+    w.root
+        .path()
+        .join("keys")
+        .join(format!("{name}.legacy.key"))
+}
+
+fn failed(stderr: String) -> Ran {
+    Ran {
+        ok: false,
+        code: None,
+        stdout: String::new(),
+        stderr,
+    }
+}
+
+fn header_str(v: &Vault4, field: &str) -> Option<String> {
+    v.json.get(field)?.as_str().map(str::to_string)
+}
+
+/// The fields of a handover statement (M3), parsed from its bytes.
+struct Statement {
+    vault_id: [u8; 16],
+    scheme: String,
+    old_recipient: String,
+    old_vk: Vec<u8>,
+    new_recipient: String,
+    new_vk: Vec<u8>,
+}
+
+fn take_prefixed<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (len, rest) = bytes.split_at_checked(8)?;
+    let n = usize::try_from(u64::from_be_bytes(len.try_into().ok()?)).ok()?;
+    let (field, rest) = rest.split_at_checked(n)?;
+    *bytes = rest;
+    Some(field)
+}
+
+fn parse_statement(bytes: &[u8]) -> Option<Statement> {
+    let mut rest = bytes
+        .strip_prefix(HANDOVER.as_bytes())?
+        .strip_prefix(&[0u8])?;
+    let (id, after) = rest.split_at_checked(16)?;
+    rest = after;
+    let scheme = String::from_utf8(take_prefixed(&mut rest)?.to_vec()).ok()?;
+    let old_recipient = String::from_utf8(take_prefixed(&mut rest)?.to_vec()).ok()?;
+    let old_vk = take_prefixed(&mut rest)?.to_vec();
+    let new_recipient = String::from_utf8(take_prefixed(&mut rest)?.to_vec()).ok()?;
+    let new_vk = take_prefixed(&mut rest)?.to_vec();
+    (rest.len() == 8).then_some(Statement {
+        vault_id: id.try_into().ok()?,
+        scheme,
+        old_recipient,
+        old_vk,
+        new_recipient,
+        new_vk,
+    })
+}
+
+/// The handovers of a 4.0 vault's `migrated` field: (statement, old_sig,
+/// new_sig) bytes.
+fn handovers(v: &Vault4) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let Some(list) = v
+        .json
+        .at(&["migrated", "handovers"])
+        .and_then(|h| h.as_array())
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|h| {
+            let field = |k: &str| h.get(k)?.as_str().and_then(vault4::unb64);
+            Some((field("statement")?, field("old_sig")?, field("new_sig")?))
+        })
+        .collect()
+}
+
+/// Flip a bit of the `old_sig` of the statement that hands `old` over, in
+/// `migrated`. Returns whether it found one.
+fn corrupt_old_sig(v: &mut Vault4, old: &str) -> bool {
+    let Some(Json::Arr(list)) = v.json.at_mut(&["migrated", "handovers"]) else {
+        return false;
+    };
+    for h in list.iter_mut() {
+        let names_old = h
+            .get("statement")
+            .and_then(|s| s.as_str())
+            .and_then(vault4::unb64)
+            .and_then(|s| parse_statement(&s))
+            .is_some_and(|s| s.old_recipient == old);
+        let sig = h
+            .get("old_sig")
+            .and_then(|s| s.as_str())
+            .and_then(vault4::unb64);
+        if let (true, Some(mut sig)) = (names_old, sig)
+            && !sig.is_empty()
+        {
+            sig[0] ^= 1;
+            h.set("old_sig", Json::str(vault4::b64(&sig)));
+            return true;
+        }
+    }
+    false
+}
+
+/// M1: `murk circle migrate` is the one way to 4.0, it keeps the vault id
+/// and continues the counter, and `--from-copy` refuses a 3.x vault naming
+/// it.
+#[test]
+fn row_pq_m1_one_way_same_id() {
+    check("PQ-M1", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+        t.w.commit_push("alice", "DB")?;
+        t.w.pull("bob")?;
+        let before = t.vault("bob")?;
+        let id = header_str(&before, "vault_id").ok_or("the 3.x vault has an id")?;
+        let generation = before.generation();
+        p.require(
+            driver::load(t.m("bob"))
+                .values()
+                .get("DB")
+                .map(String::as_str)
+                == Some("postgres://one"),
+            "bob reads DB from the 3.x vault",
+        )?;
+        p.reached();
+        let copy = driver::murk(t.m("bob"), &["init", "--pq", "--from-copy"]);
+        p.note(format!("--from-copy on 3.x: {}", copy.summary()));
+        p.target(
+            copy.refused() && copy.says("murk circle migrate"),
+            "`murk init --pq --from-copy` refuses a 3.x vault and names `murk circle migrate`",
+        );
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        let after = t.vault("alice")?;
+        p.target(after.is_pq(), "the vault at the path is a 4.0 vault");
+        p.target(
+            header_str(&after, "vault_id").as_deref() == Some(id.as_str()),
+            "the 4.0 vault keeps the 3.x vault id",
+        );
+        p.target(
+            after.generation() == generation + 1,
+            format!(
+                "the switch is numbered {} (base + 1), not {}",
+                generation + 1,
+                after.generation()
+            ),
+        );
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let loaded = t.load("bob");
+        p.target(
+            loaded.ok && loaded.values().get("DB").map(String::as_str) == Some("postgres://one"),
+            format!(
+                "bob reads DB with his post-quantum key: {}",
+                loaded.summary()
+            ),
+        );
+        t.use_pq("alice");
+        let again = t.hand_over("alice");
+        p.target(
+            again.refused() && again.says("already a post-quantum vault"),
+            "`murk circle migrate` on a 4.0 vault is refused",
+        );
+        Ok(())
+    });
+}
+
+/// M2: any member starts, nothing switches until every member took part, a
+/// second run is idempotent, and agent context is refused.
+#[test]
+fn row_pq_m2_who_takes_part() {
+    check("PQ-M2", |p| {
+        let t = Team::new(&["alice", "bob"])?;
+        let bytes = t.m("alice").vault();
+        p.reached();
+        let file = t.pq_file("alice").display().to_string();
+        let agent = driver::murk_env(
+            t.m("alice"),
+            &["circle", "migrate", "--to-key", &file, "--yes"],
+            &[("MURK_AGENT", "1")],
+        );
+        p.target(
+            agent.refused() && agent.says("binds your identity to a new key"),
+            format!("agent context is refused: {}", agent.summary()),
+        );
+        p.target(
+            t.m("alice").vault() == bytes,
+            "the refusal leaves the vault byte for byte",
+        );
+        let started = t.hand_over_and_push("alice");
+        p.target(
+            started.ok,
+            format!("alice starts the move: {}", started.summary()),
+        );
+        let after = t.m("alice").vault();
+        let again = t.hand_over("alice");
+        p.target(
+            again.ok && t.m("alice").vault() == after,
+            format!(
+                "a second run with nothing to do writes nothing: {}",
+                again.summary()
+            ),
+        );
+        t.w.pull("bob")?;
+        let seen = driver::load(t.m("bob"));
+        p.target(
+            seen.ok && seen.says("1 of 2 members have handed over"),
+            format!(
+                "bob still loads the 3.x vault and is told the move is under way: {}",
+                seen.summary()
+            ),
+        );
+        p.target(
+            !t.has_pq_records("bob"),
+            "starting writes no post-quantum trust file on bob's machine",
+        );
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let early = t.finish("alice", &[]);
+        p.target(
+            early.refused() && early.says("have not handed over") && early.says("bob"),
+            format!("the switch waits for bob: {}", early.summary()),
+        );
+        p.target(
+            t.m("alice").vault() == before,
+            "the refused switch writes nothing",
+        );
+        Ok(())
+    });
+}
+
+/// M3: a judging machine checks each statement in `migrated` (the
+/// validator, not the producer): a statement whose legacy signature fails is
+/// refused and records nothing, the untouched switch loads; the produced
+/// statements follow the encoding; one post-quantum key per legacy key, and
+/// `--replace`.
+#[test]
+fn row_pq_m3_handover_statement() {
+    check("PQ-M3", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        p.reached();
+        let first = t.hand_over_and_push("alice");
+        p.target(first.ok, format!("alice hands over: {}", first.summary()));
+        t.w.pull("bob")?;
+        let alices = t.pq_file("alice").display().to_string();
+        let taken = driver::murk(
+            t.m("bob"),
+            &["circle", "migrate", "--to-key", &alices, "--yes"],
+        );
+        p.target(
+            taken.refused() && taken.says("already alice's post-quantum key"),
+            format!(
+                "bob cannot hand over to alice's new key: {}",
+                taken.summary()
+            ),
+        );
+        let other = t.w.root.path().join("keys").join("alice-second.key");
+        let other = other.display().to_string();
+        let replace = driver::murk(
+            t.m("alice"),
+            &["circle", "migrate", "--to-key", &other, "--yes"],
+        );
+        p.target(
+            replace.refused() && replace.says("--replace"),
+            format!("a second handover needs --replace: {}", replace.summary()),
+        );
+        if !t.prepare(p, &["alice", "bob", "carol"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let honest = t.m("alice").vault();
+        let v = Vault4::parse(&honest)?;
+        let id = v.vault_id().ok_or("the 4.0 vault has an id")?;
+        let list = handovers(&v);
+        p.target(
+            list.len() == 3,
+            format!("`migrated` holds 3 statements, not {}", list.len()),
+        );
+        for (statement, old_sig, new_sig) in &list {
+            let Some(s) = parse_statement(statement) else {
+                p.target(false, "a statement parses by the encoding of M3");
+                continue;
+            };
+            let who = t
+                .legacy
+                .iter()
+                .find(|(_, k)| k.pubkey == s.old_recipient)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default();
+            p.target(
+                !who.is_empty(),
+                format!("{} is a member's legacy key", s.old_recipient),
+            );
+            p.target(
+                s.vault_id == id,
+                format!("{who}'s statement names the vault id"),
+            );
+            p.target(
+                s.scheme == "ed25519-mldsa44.v1",
+                format!("{who}'s scheme is ed25519-mldsa44.v1"),
+            );
+            if who.is_empty() {
+                continue;
+            }
+            let pq = t.pq(&who);
+            p.target(
+                s.new_recipient == pq.recipient_str() && s.new_vk == pq.verifying_key(),
+                format!("{who}'s statement names their post-quantum key and its verifying key"),
+            );
+            p.target(
+                keys::verify(&s.new_vk, HANDOVER, statement, new_sig),
+                format!("{who}'s new key signed the statement with context {HANDOVER}"),
+            );
+            let old_vk = vault4::b64(&s.old_vk);
+            p.target(
+                murk_cli::signing::verify(&old_vk, &vault4::b64(old_sig), statement),
+                format!("{who}'s legacy key signed the statement"),
+            );
+        }
+        // alice's own code breaks bob's legacy signature in `migrated` and
+        // signs the result with her new key.
+        let mut forged = v.clone();
+        let bobs = t.legacy["bob"].pubkey.clone();
+        p.target(
+            corrupt_old_sig(&mut forged, &bobs),
+            "the switch carries bob's statement",
+        );
+        forged.sign(&t.pq("alice"));
+        t.publish_variant("alice", "forged", &forged.bytes())?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "forged")?;
+        p.target(
+            ran.refused() && ran.says("hands bob") && ran.says(&bobs),
+            format!(
+                "carol's machine refuses a statement whose legacy signature fails: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("carol", "main")?;
+        p.target(
+            ran.ok,
+            format!(
+                "the untouched switch loads on carol's machine: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M3, current statements: a statement that `--replace` superseded, carried
+/// by a switch made on a branch that never saw the replacement, is refused
+/// on a machine that saw it.
+#[test]
+fn row_pq_m3_replay() {
+    check("PQ-M3-replay", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol"]) {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
+        t.w.pull("bob")?;
+        let second = t.w.root.path().join("keys").join("bob-second.key");
+        let second = second.display().to_string();
+        let replaced = driver::murk(
+            t.m("bob"),
+            &[
+                "circle",
+                "migrate",
+                "--to-key",
+                &second,
+                "--replace",
+                "--yes",
+            ],
+        );
+        p.target(
+            replaced.ok,
+            format!("bob replaces his statement: {}", replaced.summary()),
+        );
+        if !replaced.ok {
+            return Ok(());
+        }
+        t.w.commit_push("bob", "bob replaces his handover")?;
+        t.settle("carol")?;
+        // alice never pulled the replacement: she switches `old`.
+        t.w.git("alice", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        let stale = t.finish("alice", &[]);
+        p.target(
+            stale.ok,
+            format!("alice switches `old`: {}", stale.summary()),
+        );
+        if !stale.ok {
+            return Ok(());
+        }
+        t.w.commit("alice", "switch old")?;
+        t.w.git("alice", &["push", "-q", "-f", "origin", "old"])?;
+        let main = t.w.head("carol")?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "old")?;
+        p.target(
+            ran.refused() && ran.says("not current"),
+            format!(
+                "carol's machine refuses bob's superseded statement: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.git("carol", &["checkout", "-q", "-B", "main", &main])?;
+        let done = t.finish("carol", &[]);
+        p.target(
+            done.ok,
+            format!(
+                "carol switches main with bob's current statement: {}",
+                done.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M3, current statements: a statement made before its key's removal is
+/// refused after the key is re-added, also on a branch that still carries
+/// it.
+#[test]
+fn row_pq_m3_readd() {
+    check("PQ-M3-readd", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        // dave keeps the state with bob's first statement and pulls no more.
+        t.w.pull("dave")?;
+        t.w.pull("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "bob"]).need("alice revokes bob")?;
+        t.w.commit_push("alice", "revoke bob")?;
+        t.settle("carol")?;
+        let bobs = t.legacy["bob"].pubkey.clone();
+        driver::murk(
+            t.m("alice"),
+            &["circle", "authorize", &bobs, "--name", "bob"],
+        )
+        .need("alice authorizes bob again")?;
+        t.w.commit_push("alice", "re-add bob")?;
+        t.w.pull("carol")?;
+        if !driver::load(t.m("carol")).ok {
+            driver::murk(t.m("carol"), &["trust", "--re-add", &bobs])
+                .need("carol re-adds bob on purpose")?;
+        }
+        driver::load(t.m("carol")).need("carol loads the re-add")?;
+        t.w.git("dave", &["checkout", "-q", "-B", "stale"])?;
+        let stale = t.finish("dave", &[]);
+        p.target(
+            stale.ok,
+            format!("dave switches his stale branch: {}", stale.summary()),
+        );
+        if !stale.ok {
+            return Ok(());
+        }
+        t.w.commit("dave", "switch stale")?;
+        t.w.git("dave", &["push", "-q", "-f", "origin", "stale"])?;
+        let main = t.w.head("carol")?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "stale")?;
+        p.target(
+            ran.refused() && ran.says("not current"),
+            format!(
+                "carol's machine refuses bob's statement from before his removal: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        let bob = t.hand_over_and_push("bob");
+        p.target(
+            bob.ok,
+            format!("bob hands over again after his re-add: {}", bob.summary()),
+        );
+        t.w.git("carol", &["checkout", "-q", "-B", "main", &main])?;
+        t.w.pull("carol")?;
+        let done = t.finish("carol", &[]);
+        p.target(
+            done.ok,
+            format!(
+                "carol switches main with bob's new statement: {}",
+                done.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M4: a group is staged by its member once its members handed over, a
+/// staging goes stale when the group changes, and the switch refuses a stale
+/// one.
+#[test]
+fn row_pq_m4_staging() {
+    check("PQ-M4", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+        driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
+            .need("alice adds bob to prod")?;
+        driver::add(t.m("alice"), "P1", "one", Some("prod")).need("alice adds P1 to prod")?;
+        t.w.commit_push("alice", "prod")?;
+        for who in ["bob", "carol"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        for who in ["alice", "bob"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+        }
+        t.w.pull("alice")?;
+        let changed = driver::add(t.m("alice"), "P1", "two", Some("prod"));
+        p.require(
+            changed.ok,
+            format!("alice changes P1 in 3.x: {}", changed.summary()),
+        )?;
+        t.w.commit_push("alice", "P1 two")?;
+        let carol = t.hand_over_and_push("carol");
+        p.target(carol.ok, format!("carol hands over: {}", carol.summary()));
+        t.w.pull("carol")?;
+        let stale = t.finish("carol", &[]);
+        p.target(
+            stale.refused() && stale.says("group prod"),
+            format!(
+                "the switch refuses prod's stale staging: {}",
+                stale.summary()
+            ),
+        );
+        let restage = t.hand_over_and_push("bob");
+        p.target(
+            restage.ok,
+            format!("bob stages prod again: {}", restage.summary()),
+        );
+        t.w.pull("carol")?;
+        let done = t.finish("carol", &[]);
+        p.target(
+            done.ok,
+            format!(
+                "carol, outside prod, switches the vault: {}",
+                done.summary()
+            ),
+        );
+        if !done.ok {
+            return Ok(());
+        }
+        t.w.commit_push("carol", "switch")?;
+        let v = t.vault("carol")?;
+        let by = v
+            .json
+            .at(&["migrated", "groups", "prod", "by"])
+            .and_then(|b| b.as_str())
+            .map(str::to_string);
+        p.target(
+            by.as_deref() == Some(t.legacy["bob"].pubkey.as_str()),
+            "`migrated` names bob, a member of prod, as its stager",
+        );
+        let pq_carol = t.pq("carol");
+        p.target(
+            v.audience_key(&Aud::Group("prod".into()), &pq_carol)
+                .is_none(),
+            "carol's new key cannot open prod",
+        );
+        t.use_pq("alice");
+        t.w.pull("alice")?;
+        let read = t.load("alice");
+        p.target(
+            read.values().get("P1").map(String::as_str) == Some("two"),
+            format!(
+                "alice reads P1's latest value in the 4.0 vault: {}",
+                read.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// C1 (M4, M6 steps 3 and 4): a stager proves a statement before it wraps a
+/// group to the new key. alice holds bob's legacy key only on mallory's word
+/// (mallory is outside prod), so her staging of prod under `--yes` is
+/// refused, naming bob's pair, and `--pair` lets her go on. carol holds
+/// alice's pair only on mallory's word, so the switch, whose prod wrap alice
+/// made, is refused on carol's machine until `murk trust` at a terminal.
+#[test]
+fn row_pq_m4_forged() {
+    check("PQ-M4-forged", |p| {
+        let mut t = Team::empty(&["alice", "bob", "mallory", "carol"])?;
+        t.found("alice")?;
+        t.join("alice", "bob")?;
+        t.join("alice", "mallory")?;
+        t.seed("bob")?;
+        t.seed("mallory")?;
+        // alice accepts mallory's save: bob's entry reaches her on
+        // mallory's word only.
+        t.settle("alice")?;
+        driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+        driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
+            .need("alice adds bob to prod")?;
+        driver::add(t.m("alice"), "P1", "one", Some("prod")).need("alice adds P1")?;
+        t.w.commit_push("alice", "prod")?;
+        t.settle("bob")?;
+        t.settle("mallory")?;
+        // carol joins through mallory: alice and bob reach her on
+        // mallory's word.
+        t.join("mallory", "carol")?;
+        t.seed("carol")?;
+        for who in ["alice", "bob", "mallory"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        for who in ["carol", "alice", "bob", "mallory"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let unproven = t.hand_over("alice");
+        p.target(
+            unproven.refused() && unproven.says("bob") && unproven.says("--pair"),
+            format!(
+                "alice's staging of prod waits for bob's pair: {}",
+                unproven.summary()
+            ),
+        );
+        p.target(t.m("alice").vault() == before, "the refusal writes nothing");
+        let bob = t.pq("bob");
+        let (r, s) = (bob.recipient_fp().to_string(), bob.signer_fp().to_string());
+        let paired = t.hand_over_with("alice", &["--pair", &r, &s]);
+        p.target(
+            paired.ok,
+            format!("with --pair alice stages prod: {}", paired.summary()),
+        );
+        if !paired.ok {
+            return Ok(());
+        }
+        t.w.commit_push("alice", "alice stages prod")?;
+        if !t.move_all(p, &[], "mallory") {
+            return Ok(());
+        }
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "main")?;
+        p.target(
+            ran.refused() && ran.says("group prod"),
+            format!(
+                "carol's machine refuses prod's wrap by a stager with no standing in prod here: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!("`murk trust` at a terminal takes it: {}", review.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M5: the switch waits for every member, carries private values its owner
+/// staged, drops grants and is signed by the switcher's new key.
+#[test]
+fn row_pq_m5_switch() {
+    check("PQ-M5", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        driver::add(t.m("alice"), "K", "shared", None).need("alice adds K")?;
+        t.w.commit_push("alice", "K")?;
+        t.w.pull("bob")?;
+        driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob adds his own K")?;
+        t.w.commit_push("bob", "bob's K")?;
+        for who in ["alice", "carol"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        for who in ["alice", "carol"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+        }
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let early = t.finish("alice", &[]);
+        p.target(
+            early.refused() && early.says("bob") && early.says("have not handed over"),
+            format!("the switch names bob: {}", early.summary()),
+        );
+        p.target(
+            t.m("alice").vault() == before,
+            "the refused switch writes nothing",
+        );
+        let bob = t.hand_over_and_push("bob");
+        p.target(
+            bob.ok,
+            format!(
+                "bob hands over and stages his private value: {}",
+                bob.summary()
+            ),
+        );
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        let v = t.vault("alice")?;
+        let want: BTreeSet<String> = ["alice", "bob", "carol"]
+            .iter()
+            .map(|n| t.pq(n).recipient_str())
+            .collect();
+        let got: BTreeSet<String> = v.recipients().into_iter().collect();
+        p.target(got == want, "the recipients are exactly the three new keys");
+        p.target(
+            v.sig().map(|(s, _, _)| s) == Some(t.pq("alice").recipient_fp().to_string()),
+            "the switch is signed by alice's new key",
+        );
+        p.target(
+            v.json.get("agents").is_none(),
+            "the switch carries no agent grant",
+        );
+        p.target(
+            v.json.get("migrated").is_some(),
+            "the switch has `migrated`",
+        );
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let read = t.load("bob");
+        p.target(
+            read.values().get("K").map(String::as_str) == Some("bob-own"),
+            format!("bob reads his own K: {}", read.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M6: a machine with 3.x records takes the switch without a review, and
+/// each new key gets exactly its legacy key's standing: carol confirmed
+/// alice's key herself and holds bob's on alice's word ([`Team::new`]).
+#[test]
+fn row_pq_m6_continuity() {
+    check("PQ-M6", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        let pin = driver::pin_json(t.m("carol")).ok_or("carol has a 3.x pin")?;
+        p.note(format!("carol's 3.x added_by: {}", pin["added_by"]));
+        p.reached();
+        if !t.move_all(p, &["alice", "bob", "carol"], "alice") {
+            return Ok(());
+        }
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!(
+                "carol's machine takes the switch with no review: {}",
+                loaded.summary()
+            ),
+        );
+        let Some(records) = driver::pq_json(t.m("carol")) else {
+            p.target(false, "carol's machine has a post-quantum trust file");
+            return Ok(());
+        };
+        let trusted: Vec<String> = records["trusted"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for who in ["alice", "bob", "carol"] {
+            let fp = t.pq(who).recipient_fp().to_string();
+            p.target(
+                trusted.contains(&fp),
+                format!("{who}'s new key is trusted on carol's machine"),
+            );
+        }
+        let added_by = |who: &str| {
+            let fp = t.pq(who).recipient_fp().to_string();
+            records["pairs"]
+                .as_array()
+                .and_then(|a| a.iter().find(|e| e["recipient"] == fp.as_str()))
+                .map(|e| e["added_by"].as_str().map(str::to_string))
+        };
+        p.target(
+            added_by("alice") == Some(None),
+            "alice's pair is independent on carol's machine, as her legacy entry was",
+        );
+        p.target(
+            added_by("bob") == Some(Some(t.pq("alice").recipient_fp().to_string())),
+            "bob's pair is held on alice's new key's word, as his legacy entry was on alice's",
+        );
+        p.target(
+            !records["migration"].is_null(),
+            "carol's trust file records the move",
+        );
+        Ok(())
+    });
+}
+
+/// Build the team of PQ-M6-unproven and PQ-M6-tombstone: carol joins
+/// through mallory and never holds any verifying key of bob's legacy key,
+/// and the last 3.x save before the switch is mallory's, which carries no
+/// entry for bob. `before_carol` runs after mallory settles and before
+/// carol joins.
+fn unproven_team(before_carol: impl FnOnce(&Team) -> Result<(), String>) -> Result<Team, String> {
+    let mut t = Team::empty(&["alice", "bob", "mallory", "carol"])?;
+    t.found("alice")?;
+    t.join("alice", "bob")?;
+    t.join("alice", "mallory")?;
+    t.seed("bob")?;
+    t.seed("alice")?;
+    t.settle("mallory")?;
+    before_carol(&t)?;
+    t.join("mallory", "carol")?;
+    t.seed("carol")?;
+    for who in ["alice", "bob", "mallory"] {
+        t.settle(who)?;
+    }
+    Ok(t)
+}
+
+/// The order of PQ-M6-unproven's move: carol first, so that she never loads
+/// a vault bob signed; alice after bob, so that mallory, who never confirmed
+/// bob's key, loads alice's save; mallory last, so that the base is hers.
+const UNPROVEN_ORDER: [&str; 4] = ["carol", "bob", "alice", "mallory"];
+
+/// S4 and C1 (M6 steps 3 and 4): a statement that no key on carol's machine
+/// proves gives its new key no standing: the switch loads, bob's new key is
+/// not trusted, and bob's first signed 4.0 save waits for `murk trust`.
+#[test]
+fn row_pq_m6_unproven() {
+    check("PQ-M6-unproven", |p| {
+        let mut t = unproven_team(|_| Ok(()))?;
+        p.reached();
+        for who in UNPROVEN_ORDER {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        if !t.move_all(p, &[], "alice") {
+            return Ok(());
+        }
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!("carol's machine takes the switch: {}", loaded.summary()),
+        );
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        let trusted = driver::pq_json(t.m("carol"))
+            .and_then(|r| r["trusted"].as_array().cloned())
+            .unwrap_or_default();
+        p.target(
+            !trusted.iter().any(|x| x.as_str() == Some(bob_fp.as_str())),
+            "bob's new key is not trusted on carol's machine",
+        );
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let saved = t.murk("bob", &["describe", "SEED_BOB", "bob writes"]);
+        p.target(
+            saved.ok,
+            format!("bob saves with his new key: {}", saved.summary()),
+        );
+        t.w.commit_push("bob", "bob's first 4.0 save")?;
+        t.w.pull("carol")?;
+        let before = t.files("carol");
+        let refused = t.load("carol");
+        p.target(
+            refused.refused() && refused.says("murk trust"),
+            format!(
+                "bob's signature waits for `murk trust` on carol's machine: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        let accepted = t.murk("carol", &["trust", "--yes"]);
+        p.target(
+            accepted.ok,
+            format!("`murk trust` accepts bob's save: {}", accepted.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// S4: an unproven key stays in a deleted group as an unresolved member: bob
+/// is the only former member of `ops` on carol's machine, and his statement
+/// is unproven there, so alice's re-creation of `ops` after the move is
+/// refused; once alice revokes bob's new key on purpose, it loads.
+#[test]
+fn row_pq_m6_tombstone() {
+    check("PQ-M6-tombstone", |p| {
+        let mut t = unproven_team(|t| {
+            // bob makes ops; mallory's save carries it to carol.
+            t.settle("bob")?;
+            driver::murk(t.m("bob"), &["group", "create", "ops"]).need("bob creates ops")?;
+            t.w.commit_push("bob", "ops")?;
+            t.settle("mallory")?;
+            driver::describe(t.m("mallory"), "SEED_MALLORY", "carries ops")
+                .need("mallory saves")?;
+            t.w.commit_push("mallory", "mallory saves")
+        })?;
+        // bob deletes ops; mallory's save carries the deletion to carol.
+        t.settle("bob")?;
+        driver::murk(t.m("bob"), &["group", "rm", "ops"]).need("bob deletes ops")?;
+        t.w.commit_push("bob", "ops deleted")?;
+        t.settle("mallory")?;
+        driver::describe(t.m("mallory"), "SEED_MALLORY", "carries the deletion")
+            .need("mallory saves")?;
+        t.w.commit_push("mallory", "mallory saves")?;
+        t.w.pull("carol")?;
+        if !driver::load(t.m("carol")).ok {
+            driver::murk(t.m("carol"), &["trust", "--yes"]).need("carol accepts the deletion")?;
+        }
+        p.require(
+            driver::deleted_group_held(t.m("carol"), "ops"),
+            "carol's records hold ops as deleted",
+        )?;
+        for who in ["alice", "bob"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        for who in UNPROVEN_ORDER {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        if !t.move_all(p, &[], "alice") {
+            return Ok(());
+        }
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!("carol's machine takes the switch: {}", loaded.summary()),
+        );
+        t.use_pq("alice");
+        let made = t.murk("alice", &["group", "create", "ops"]);
+        p.target(
+            made.ok,
+            format!("alice creates ops again: {}", made.summary()),
+        );
+        t.w.commit_push("alice", "ops again")?;
+        t.w.pull("carol")?;
+        let before = t.files("carol");
+        let refused = t.load("carol");
+        p.target(
+            refused.refused() && refused.says("ops"),
+            format!(
+                "carol's machine refuses the re-creation of ops: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        let revoked = t.murk("alice", &["circle", "revoke", "bob"]);
+        p.target(
+            revoked.ok,
+            format!("alice revokes bob's new key: {}", revoked.summary()),
+        );
+        t.w.commit_push("alice", "revoke bob")?;
+        t.w.pull("carol")?;
+        let after = t.load("carol");
+        p.target(
+            after.ok,
+            format!("after the deliberate revoke ops loads: {}", after.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M7: a switch whose value differs from its base is refused by a member
+/// who opens it, and records nothing.
+#[test]
+fn row_pq_m7_keys_only() {
+    check("PQ-M7", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+        t.w.commit_push("alice", "DB")?;
+        t.settle("bob")?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let mut v = t.vault("alice")?;
+        if !reseal_shared(p, &mut v, &t.pq("alice"), "DB", b"postgres://evil")? {
+            return Ok(());
+        }
+        t.publish_variant("alice", "forged", &v.bytes())?;
+        t.use_pq("bob");
+        let (loaded, same) = t.judge("bob", "forged")?;
+        p.target(
+            loaded.refused() && loaded.says("a move changes keys only"),
+            format!("bob's machine refuses the changed DB: {}", loaded.summary()),
+        );
+        p.target(
+            !loaded.stdout.contains("postgres://evil"),
+            "the refusal shows no value",
+        );
+        p.target(same, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// Seal `value` as the shared value `key` of `v`, as a member who opens
+/// `shared` can, and sign `v` with `who`'s key.
+fn reseal_shared(
+    p: &mut Probe,
+    v: &mut Vault4,
+    who: &keys::Member,
+    key: &str,
+    value: &[u8],
+) -> Result<bool, String> {
+    let place = Place::Sealed(Aud::Shared, Slot::Secret(key.into()));
+    let (Some(k), Some((epoch, _)), Some(binding)) = (
+        v.audience_key(&Aud::Shared, who),
+        v.envelope(&Aud::Shared),
+        v.binding_at(&place),
+    ) else {
+        p.target(false, "the switch has a shared envelope its signer opens");
+        return Ok(false);
+    };
+    forge::set_place(v, &place, &vault4::seal(&k, &epoch, &binding, value))?;
+    v.sign(who);
+    Ok(true)
+}
+
+/// S5: the first load of a move compares it with its base, which only the
+/// legacy key opens. With the post-quantum key alone, before anything was
+/// recorded, the load is refused and names `--retiring-key`, for a changed
+/// switch and an honest one alike; with the legacy key the changed switch
+/// is refused; `murk trust` at a terminal with no legacy key takes the
+/// honest one.
+#[test]
+fn row_pq_m7_pq_only() {
+    check("PQ-M7-pq-only", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+        t.w.commit_push("alice", "DB")?;
+        t.settle("bob")?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let mut v = t.vault("alice")?;
+        if !reseal_shared(p, &mut v, &t.pq("alice"), "DB", b"postgres://evil")? {
+            return Ok(());
+        }
+        t.publish_variant("alice", "forged", &v.bytes())?;
+        t.w.push("alice")?;
+        t.use_pq("bob");
+        for branch in ["forged", "main"] {
+            t.checkout("bob", branch)?;
+            p.target(
+                !t.has_pq_records("bob"),
+                format!("{branch}: bob's machine has recorded nothing of the move yet"),
+            );
+            let before = t.files("bob");
+            let alone = driver::load(t.m("bob"));
+            p.target(
+                alone.refused() && alone.says("--retiring-key"),
+                format!(
+                    "{branch}: the post-quantum key alone is refused, naming --retiring-key: {}",
+                    alone.summary()
+                ),
+            );
+            p.target(
+                !alone.stdout.contains("postgres://"),
+                format!("{branch}: the refusal shows no value"),
+            );
+            p.target(
+                t.files("bob") == before,
+                format!("{branch}: it records nothing"),
+            );
+        }
+        let (forged, same) = t.judge("bob", "forged")?;
+        p.target(
+            forged.refused() && forged.says("a move changes keys only"),
+            format!(
+                "with the legacy key the changed DB is refused: {}",
+                forged.summary()
+            ),
+        );
+        p.target(same, "and records nothing");
+        t.checkout("bob", "main")?;
+        let review = driver::trust_interactive(t.m("bob"), false);
+        p.target(
+            review.ok && review.says("could not compare"),
+            format!(
+                "`murk trust` at a terminal with no legacy key takes the honest switch, naming what it could not compare: {}",
+                review.summary()
+            ),
+        );
+        let after = driver::load(t.m("bob"));
+        p.target(
+            after.ok && after.values().get("DB").map(String::as_str) == Some("postgres://one"),
+            format!("the honest switch then loads: {}", after.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// S5: each staged private value is signed by its owner over the base
+/// digest of the value it encrypts again. A switch that carries bob's
+/// earlier staging of K, from before he changed K, is refused on carol's
+/// machine, which cannot open bob's private value.
+#[test]
+fn row_pq_m7_private() {
+    check("PQ-M7-private", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        t.w.pull("bob")?;
+        driver::add(t.m("bob"), "K", "one", Some("me")).need("bob adds his own K")?;
+        t.w.commit_push("bob", "bob's K")?;
+        for who in ["alice", "carol", "dave"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) || !t.switch(p, "dave") {
+            return Ok(());
+        }
+        let early = t.vault("dave")?;
+        t.w.git("dave", &["reset", "-q", "--hard", "HEAD~1"])?;
+        t.w.pull("bob")?;
+        driver::add(t.m("bob"), "K", "two", Some("me")).need("bob changes his own K")?;
+        t.w.commit_push("bob", "bob's K two")?;
+        let restage = t.hand_over_and_push("bob");
+        p.target(
+            restage.ok,
+            format!("bob stages K again: {}", restage.summary()),
+        );
+        if !restage.ok || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let mut v = t.vault("alice")?;
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        let old_blob = early.json.at(&["secrets", "K", "scoped", &bob_fp]).cloned();
+        let old_staging = early.json.at(&["migrated", "private", &bob_fp]).cloned();
+        let (Some(old_blob), Some(old_staging)) = (old_blob, old_staging) else {
+            p.target(false, "the earlier switch carries bob's staged K");
+            return Ok(());
+        };
+        if let Some(scoped) = v.json.at_mut(&["secrets", "K", "scoped"]) {
+            scoped.set(&bob_fp, old_blob);
+        }
+        if let Some(private) = v.json.at_mut(&["migrated", "private"]) {
+            private.set(&bob_fp, old_staging);
+        }
+        v.sign(&t.pq("alice"));
+        t.publish_variant("alice", "forged", &v.bytes())?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "forged")?;
+        p.target(
+            ran.refused() && ran.says("K"),
+            format!(
+                "carol's machine refuses bob's replayed staging of K: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("carol", "main")?;
+        p.target(
+            ran.ok,
+            format!(
+                "the honest switch loads on carol's machine: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// R-M5 (M7): the switch keeps each member's display name. A switch with
+/// the same recipients and bob renamed is refused.
+#[test]
+fn row_pq_m7_names() {
+    check("PQ-M7-names", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let mut v = t.vault("alice")?;
+        let alice = t.pq("alice");
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        forge::edit_meta(&mut v, &alice, |meta| {
+            meta["recipients"][bob_fp.as_str()] = serde_json::Value::String("mallory".into());
+        })?;
+        v.sign(&alice);
+        t.publish_variant("alice", "forged", &v.bytes())?;
+        t.use_pq("bob");
+        let (ran, same) = t.judge("bob", "forged")?;
+        p.target(
+            ran.refused() && ran.says("changes bob's name"),
+            format!(
+                "bob's machine refuses the renamed member: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("bob", "main")?;
+        p.target(
+            ran.ok,
+            format!("the honest switch loads: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M8: retired keys sign and read nothing in 4.0, are not recorded as
+/// removed, and no handover is taken after the switch.
+#[test]
+fn row_pq_m8_retiring_keys() {
+    check("PQ-M8", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        t.w.pull("bob")?;
+        let old = driver::load(t.m("bob"));
+        p.target(
+            old.refused() && old.says("handed over to recipient") && old.says("MURK_KEY_FILE"),
+            format!(
+                "bob's legacy key is refused with a pointer to his new key: {}",
+                old.summary()
+            ),
+        );
+        let late = t.hand_over("bob");
+        p.target(
+            late.refused(),
+            format!("no handover after the switch: {}", late.summary()),
+        );
+        t.use_pq("bob");
+        t.load("bob").need("bob loads with his new key")?;
+        let removed = driver::pq_json(t.m("bob"))
+            .and_then(|r| r["removed"].as_array().map(Vec::len))
+            .unwrap_or(usize::MAX);
+        p.target(removed == 0, "no retired key is recorded as removed");
+        let v = t.vault("bob")?;
+        let legacy: Vec<&String> = t.legacy.values().map(|k| &k.pubkey).collect();
+        p.target(
+            v.recipients().iter().all(|r| !legacy.contains(&r)),
+            "no legacy key is a recipient of the 4.0 vault",
+        );
+        Ok(())
+    });
+}
+
+/// H1 (M6 step 3, M9): carol accepted and saved branch R before alice
+/// revoked dave on main, so a 3.x load of R still passes on carol's machine
+/// (rule 8). A switch of R that hands dave over is refused there all the
+/// same; the switch of main, without dave, loads.
+#[test]
+fn row_pq_m9_exempt() {
+    check("PQ-M9-exempt", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        t.w.pull("bob")?;
+        t.w.pull("carol")?;
+        t.w.git("carol", &["checkout", "-q", "-B", "R"])?;
+        driver::add(t.m("carol"), "ON_R", "r", None).need("carol saves on R")?;
+        t.w.commit("carol", "carol on R")?;
+        t.w.git("carol", &["push", "-q", "origin", "R"])?;
+        t.w.pull("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"]).need("alice revokes dave")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        t.w.git("carol", &["checkout", "-q", "main"])?;
+        t.settle("carol")?;
+        t.w.git("carol", &["checkout", "-q", "R"])?;
+        p.require(
+            driver::load(t.m("carol")).ok,
+            "control: carol's machine still loads R in 3.x",
+        )?;
+        // bob never pulled the revoke: he switches R.
+        t.w.fetch("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "R", "origin/R"])?;
+        let stale = t.finish("bob", &[]);
+        p.target(stale.ok, format!("bob switches R: {}", stale.summary()));
+        if !stale.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "switch R")?;
+        t.w.git("bob", &["push", "-q", "origin", "R"])?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "R")?;
+        p.target(
+            ran.refused() && ran.says("dave"),
+            format!(
+                "carol's machine refuses the handover of removed dave: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.git("alice", &["checkout", "-q", "main"])?;
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("carol", "main")?;
+        p.target(
+            ran.ok,
+            format!("the switch of main without dave loads: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// The world of PQ-M9-group and PQ-M14-hard: `prod` holds alice, bob and
+/// carol; everyone hands over and stages; carol saves on branch R; alice
+/// takes bob out of prod on main and carol's machine records it; bob, who
+/// never pulled that, switches R and pushes it. Returns the team and carol's
+/// head on main, or `None` when a step of the move failed (a target).
+fn group_leave_world(p: &mut Probe) -> Result<Option<(Team, String)>, String> {
+    let t = Team::new(&["alice", "bob", "carol"])?;
+    driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+    for who in ["bob", "carol"] {
+        driver::murk(t.m("alice"), &["group", "add", "prod", "--member", who])
+            .need(&format!("alice adds {who} to prod"))?;
+    }
+    driver::add(t.m("alice"), "P1", "one", Some("prod")).need("alice adds P1")?;
+    t.w.commit_push("alice", "prod")?;
+    for who in ["bob", "carol"] {
+        t.settle(who)?;
+    }
+    p.reached();
+    if !t.prepare(p, &["alice", "bob", "carol"]) {
+        return Ok(None);
+    }
+    t.w.pull("bob")?;
+    t.w.pull("carol")?;
+    t.w.git("carol", &["checkout", "-q", "-B", "R"])?;
+    driver::add(t.m("carol"), "ON_R", "r", None).need("carol saves on R")?;
+    t.w.commit("carol", "carol on R")?;
+    t.w.git("carol", &["push", "-q", "origin", "R"])?;
+    t.w.pull("alice")?;
+    driver::murk(t.m("alice"), &["group", "rm", "prod", "--member", "bob"])
+        .need("alice takes bob out of prod")?;
+    t.w.commit_push("alice", "bob leaves prod")?;
+    t.w.git("carol", &["checkout", "-q", "main"])?;
+    t.settle("carol")?;
+    t.w.fetch("bob")?;
+    t.w.git("bob", &["checkout", "-q", "-B", "R", "origin/R"])?;
+    let stale = t.finish("bob", &[]);
+    p.target(stale.ok, format!("bob switches R: {}", stale.summary()));
+    if !stale.ok {
+        return Ok(None);
+    }
+    t.w.commit("bob", "switch R")?;
+    t.w.git("bob", &["push", "-q", "origin", "R"])?;
+    let main = t.w.head("carol")?;
+    Ok(Some((t, main)))
+}
+
+/// H2 (M6 step 3): carol's machine recorded bob leaving prod on main. A
+/// switch of R, whose prod still holds bob, is refused there; after alice
+/// adds bob to prod again on purpose, the switch of main is accepted.
+#[test]
+fn row_pq_m9_group() {
+    check("PQ-M9-group", |p| {
+        let Some((mut t, main)) = group_leave_world(p)? else {
+            return Ok(());
+        };
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "R")?;
+        p.target(
+            ran.refused() && ran.says("prod") && ran.says("bob"),
+            format!(
+                "carol's machine refuses bob's key in prod: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
+            .need("alice adds bob to prod again")?;
+        t.w.commit_push("alice", "bob back in prod")?;
+        let restage = t.hand_over_and_push("alice");
+        p.target(
+            restage.ok,
+            format!("alice stages prod again: {}", restage.summary()),
+        );
+        let mut carol = t.m("carol").clone();
+        carol.key_file = legacy_path(&t.w, "carol");
+        t.w.adopt("carol", carol);
+        t.moved.remove("carol");
+        t.w.git("carol", &["checkout", "-q", "-B", "main", &main])?;
+        t.settle("carol")?;
+        let done = t.finish("carol", &[]);
+        p.target(
+            done.ok,
+            format!(
+                "after bob's deliberate return carol switches main: {}",
+                done.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// RH3 (M14): a recorded group leave is a hard refusal. `murk trust` at a
+/// terminal on carol's machine does not take bob's switch of R, whose prod
+/// still holds bob, and records nothing.
+#[test]
+fn row_pq_m14_hard() {
+    check("PQ-M14-hard", |p| {
+        let Some((mut t, _)) = group_leave_world(p)? else {
+            return Ok(());
+        };
+        t.use_pq("carol");
+        t.checkout("carol", "R")?;
+        let before = t.files("carol");
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.refused() && review.says("prod") && review.says("bob"),
+            format!(
+                "the terminal review refuses bob's key in prod: {}",
+                review.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the review records nothing");
+        Ok(())
+    });
+}
+
+/// H3 (M6 step 3): dave's revoke is recorded only at carol's second clone.
+/// A switch that hands dave over is refused at her first clone, which never
+/// saw the revoke.
+#[test]
+fn row_pq_m9_clone() {
+    check("PQ-M9-clone", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        t.w.clone_on("carol", "carol2")?;
+        if !driver::load(t.m("carol2")).ok {
+            driver::murk(t.m("carol2"), &["trust", "--yes"]).need("carol2 accepts the vault")?;
+        }
+        driver::load(t.m("carol2")).need("carol2 loads")?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        t.w.pull("bob")?;
+        t.w.pull("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"]).need("alice revokes dave")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        t.w.pull("carol2")?;
+        driver::load(t.m("carol2")).need("carol2 records dave's removal")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "stale"])?;
+        let stale = t.finish("bob", &[]);
+        p.target(
+            stale.ok,
+            format!(
+                "bob switches the state before the revoke: {}",
+                stale.summary()
+            ),
+        );
+        if !stale.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "switch stale")?;
+        t.w.git("bob", &["push", "-q", "origin", "stale"])?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "stale")?;
+        p.target(
+            ran.refused() && ran.says("dave"),
+            format!(
+                "carol's first clone refuses removed dave: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("carol", "main")?;
+        p.target(
+            ran.ok,
+            format!("the switch of main without dave loads: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M10: after the switch a 3.x branch neither loads nor merges (the side
+/// diverges, so the merge driver runs), and a second switch on another
+/// branch is refused: one from the same prepared base (the same `migrated`,
+/// another switch) and one from another base.
+#[test]
+fn row_pq_m10_branches() {
+    check("PQ-M10", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol"]) {
+            return Ok(());
+        }
+        t.w.pull("bob")?;
+        t.w.pull("carol")?;
+        for branch in ["side", "other", "other2"] {
+            t.w.git("bob", &["push", "-q", "origin", &format!("HEAD:{branch}")])?;
+        }
+        // side diverges in 3.x, so a later merge runs the driver.
+        t.w.git("bob", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::add(t.m("bob"), "SIDE", "s", None).need("bob saves on side")?;
+        t.w.commit("bob", "side")?;
+        t.w.git("bob", &["push", "-q", "origin", "side"])?;
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        // bob switches `other`, from the same base as main.
+        t.w.git("bob", &["checkout", "-q", "-B", "other", "origin/other"])?;
+        let same_base = t.finish("bob", &[]);
+        p.target(
+            same_base.ok,
+            format!(
+                "bob switches `other` from main's base: {}",
+                same_base.summary()
+            ),
+        );
+        if same_base.ok {
+            t.w.commit("bob", "same-base switch")?;
+            t.w.git("bob", &["push", "-q", "origin", "other"])?;
+        }
+        // carol saves on `other2` in 3.x, then switches it: another base.
+        t.w.git(
+            "carol",
+            &["checkout", "-q", "-B", "other2", "origin/other2"],
+        )?;
+        driver::add(t.m("carol"), "OTHER2", "o", None).need("carol saves on other2")?;
+        t.w.commit("carol", "other2")?;
+        let other_base = t.finish("carol", &[]);
+        p.target(
+            other_base.ok,
+            format!(
+                "carol switches `other2` from another base: {}",
+                other_base.summary()
+            ),
+        );
+        if other_base.ok {
+            t.w.commit("carol", "other-base switch")?;
+            t.w.git("carol", &["push", "-q", "origin", "other2"])?;
+        }
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        let (side, _) = t.judge("alice", "side")?;
+        p.target(
+            side.refused() && side.says("moved to post-quantum keys") && side.says("salvage"),
+            format!("a 3.x branch is refused after the move: {}", side.summary()),
+        );
+        for branch in ["other", "other2"] {
+            let (twice, same) = t.judge("alice", branch)?;
+            p.target(
+                twice.refused() && twice.says("twice"),
+                format!("{branch}: a second switch is refused: {}", twice.summary()),
+            );
+            p.target(same, format!("{branch}: the refusal records nothing"));
+        }
+        t.w.git("alice", &["checkout", "-q", "main"])?;
+        let merged = t.w.merge("alice", "origin/side");
+        p.target(
+            merged.conflicted && merged.git.says("3.x") && merged.git.says("4.0"),
+            format!(
+                "a merge of the 3.x branch into the 4.0 branch is a conflict naming both kinds: {}",
+                merged.git.summary()
+            ),
+        );
+        p.target(
+            Vault4::parse(&t.m("alice").vault()).is_ok_and(|v| v.is_pq()),
+            "the working vault stays the 4.0 vault",
+        );
+        Ok(())
+    });
+}
+
+/// H4 (M10): carol's machine recorded the switch of `other`, which the team
+/// dropped, and dave's removal under it. The switch of main is refused as a
+/// second move, `murk trust --yes` refuses it, and `murk trust` at a
+/// terminal takes it and keeps dave's removal.
+#[test]
+fn row_pq_m10_recover() {
+    check("PQ-M10-recover", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
+        let lost = t.finish("bob", &[]);
+        p.target(lost.ok, format!("bob switches `other`: {}", lost.summary()));
+        if !lost.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "switch other")?;
+        t.w.git("bob", &["push", "-q", "origin", "other"])?;
+        t.use_pq("carol");
+        let (first, _) = t.judge("carol", "other")?;
+        p.target(
+            first.ok,
+            format!(
+                "carol's machine records `other`'s switch: {}",
+                first.summary()
+            ),
+        );
+        t.use_pq("bob");
+        let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
+        p.target(
+            revoked.ok,
+            format!("bob revokes dave on `other`: {}", revoked.summary()),
+        );
+        t.w.commit("bob", "revoke dave")?;
+        t.w.git("bob", &["push", "-q", "origin", "other"])?;
+        let (removal, _) = t.judge("carol", "other")?;
+        p.target(
+            removal.ok,
+            format!(
+                "carol's machine records dave's removal: {}",
+                removal.summary()
+            ),
+        );
+        let dave_fp = t.pq("dave").recipient_fp().to_string();
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
+            .need("alice revokes dave in 3.x")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        let (twice, same) = t.judge("carol", "main")?;
+        p.target(
+            twice.refused() && twice.says("twice"),
+            format!(
+                "carol's machine refuses the kept switch as a second move: {}",
+                twice.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        let before = t.files("carol");
+        let yes = t.murk("carol", &["trust", "--yes"]);
+        p.target(
+            yes.refused(),
+            format!("`murk trust --yes` does not take it: {}", yes.summary()),
+        );
+        p.target(t.files("carol") == before, "and records nothing");
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the kept switch: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            driver::pq_records(t.m("carol")).is_some_and(|r| r.counts_removed(&dave_fp)),
+            "dave's removal recorded under the dropped move stays",
+        );
+        Ok(())
+    });
+}
+
+/// M11: at a path pinned to a 3.x vault, a post-quantum vault of another
+/// id needs `murk trust` at a terminal.
+#[test]
+fn row_pq_m11_other_id_at_a_3x_path() {
+    check("PQ-M11", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        let alice = t.pq("alice");
+        let other = Build::new(std::slice::from_ref(&alice))
+            .shared("DB", "planted")
+            .file(&alice);
+        t.w.put("alice", &other.bytes())?;
+        t.use_pq("alice");
+        let files = t.files("alice");
+        p.reached();
+        let taken = driver::trust(t.m("alice"));
+        p.target(
+            taken.refused() && taken.says("names 3.x vault"),
+            format!(
+                "`murk trust --yes` refuses another post-quantum vault at a 3.x path: {}",
+                taken.summary()
+            ),
+        );
+        let loaded = driver::load(t.m("alice"));
+        p.target(loaded.refused(), "a load refuses it too");
+        p.target(!loaded.stdout.contains("planted"), "and shows no value");
+        p.target(t.files("alice") == files, "nothing is recorded");
+        Ok(())
+    });
+}
+
+/// H3 ("Which 3.x records judge a move"): a post-quantum vault with the id
+/// of the 3.x vault, planted at a second clone of alice's machine that has
+/// no pin, is refused by `murk trust --yes`, because alice's first clone
+/// holds a 3.x pin for the id.
+#[test]
+fn row_pq_m11_alt_place() {
+    check("PQ-M11-alt-place", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        let base = t.vault("alice")?;
+        let id = base
+            .vault_id()
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        t.w.clone_on("alice", "alice2")?;
+        let alice = t.pq("alice");
+        let mut planted = Build::new(std::slice::from_ref(&alice)).shared("DB", "planted");
+        planted.vault_id = id;
+        planted.generation = base.generation() + 1;
+        t.w.put("alice2", &planted.file(&alice).bytes())?;
+        let mut m = t.m("alice2").clone();
+        m.key_file = t.pq_file("alice");
+        t.w.adopt("alice2", m);
+        let files = t.files("alice2");
+        p.reached();
+        let taken = driver::trust(t.m("alice2"));
+        p.target(
+            taken.refused() && taken.says("3.x trust records"),
+            format!(
+                "`murk trust --yes` at a place with no pin refuses the planted vault: {}",
+                taken.summary()
+            ),
+        );
+        let loaded = driver::load(t.m("alice2"));
+        p.target(
+            loaded.refused() && !loaded.stdout.contains("planted"),
+            "a load refuses it and shows no value",
+        );
+        p.target(t.files("alice2") == files, "nothing is recorded");
+        Ok(())
+    });
+}
+
+/// M12: CI with legacy `MURK_TRUSTED_SIGNERS` entries is refused after the
+/// switch, and a fresh machine's review shows the handovers.
+#[test]
+fn row_pq_m12_what_others_see() {
+    check("PQ-M12", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        let entries: Vec<String> = ["alice", "bob"]
+            .iter()
+            .filter_map(|n| t.legacy[*n].trusted_signer_entry())
+            .collect();
+        t.w.machine("ci", "bob")?;
+        let legacy_bob = legacy_path(&t.w, "bob").display().to_string();
+        let before = driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[
+                ("MURK_TRUSTED_SIGNERS", &entries.join("\n")),
+                ("MURK_KEY_FILE", &legacy_bob),
+            ],
+        );
+        p.require(
+            before.ok,
+            format!(
+                "CI loads the 3.x vault under legacy entries: {}",
+                before.summary()
+            ),
+        )?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        t.w.pull("ci")?;
+        t.w.wipe_trust("ci")?;
+        let after = driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[("MURK_TRUSTED_SIGNERS", &entries.join("\n"))],
+        );
+        p.target(
+            after.refused()
+                && after.says("names no post-quantum signer")
+                && after.says("pair entries"),
+            format!(
+                "CI with legacy entries is refused after the move: {}",
+                after.summary()
+            ),
+        );
+        p.target(t.files("ci").is_empty(), "the CI load writes nothing");
+        t.w.machine("fresh", "bob")?;
+        let review = driver::trust(t.m("fresh"));
+        p.target(
+            review.ok && review.says(&t.legacy["alice"].pubkey),
+            format!(
+                "a fresh machine's review shows alice's legacy key in the handovers: {}",
+                review.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// S7 (M12): a CI runner that holds a 3.x pin for the vault id, loading
+/// under pair entries after the move, is refused with the named sequence
+/// and no advice to delete the pin; after `murk trust --retiring-key` at a
+/// terminal on that runner, the same load passes.
+#[test]
+fn row_pq_m12_persistent() {
+    check("PQ-M12-persistent", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        let legacy_entries: Vec<String> = ["alice", "bob"]
+            .iter()
+            .filter_map(|n| t.legacy[*n].trusted_signer_entry())
+            .collect();
+        t.w.machine("ci", "bob")?;
+        let legacy_bob = legacy_path(&t.w, "bob").display().to_string();
+        driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[
+                ("MURK_TRUSTED_SIGNERS", &legacy_entries.join("\n")),
+                ("MURK_KEY_FILE", &legacy_bob),
+            ],
+        )
+        .need("CI loads the 3.x vault under legacy entries")?;
+        p.require(driver::pin_file(t.m("ci")).is_some(), "CI holds a 3.x pin")?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        t.w.pull("ci")?;
+        let pairs = [t.pq("alice").pair_entry(), t.pq("bob").pair_entry()].join("\n");
+        let before = t.files("ci");
+        let refused = driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[("MURK_TRUSTED_SIGNERS", &pairs)],
+        );
+        p.target(
+            refused.refused()
+                && refused.says("murk trust --retiring-key")
+                && refused.says("holds no trust records"),
+            format!(
+                "CI with a 3.x pin is refused with the sequence: {}",
+                refused.summary()
+            ),
+        );
+        p.target(
+            !refused.says("delete"),
+            "the refusal never advises deleting the pin",
+        );
+        p.target(t.files("ci") == before, "the refusal writes nothing");
+        let args: Vec<String> = ["trust", "--retiring-key", &legacy_bob]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answers = ["y", "n"].map(String::from);
+        let review = terminal::on_terminal(t.m("ci"), &args, &[], &answers, true);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust --retiring-key` at a terminal: {}",
+                review.summary()
+            ),
+        );
+        let after = driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[("MURK_TRUSTED_SIGNERS", &pairs)],
+        );
+        p.target(
+            after.ok,
+            format!("the CI load then passes: {}", after.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M13: a switch stopped before its rename leaves the 3.x state; one
+/// stopped after it leaves a 4.0 vault that the next load records, with the
+/// witness and the marker.
+#[test]
+fn row_pq_m13_stops() {
+    const ID: &str = "PQ-M13";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            ID,
+            "needs test-hooks (the stop hook, to stop the switch at each step)",
+        );
+        return;
+    }
+    check(ID, |p| {
+        let mut worlds = Vec::new();
+        for _ in 0..2 {
+            worlds.push(Team::new(&["alice", "bob"])?);
+        }
+        p.reached();
+        for (t, point) in worlds.iter_mut().zip(["migrate-before-rename", "rename"]) {
+            if !t.prepare(p, &["alice", "bob"]) {
+                return Ok(());
+            }
+            t.w.pull("alice")?;
+            let base = t.m("alice").vault();
+            let id = Vault4::parse(&base)
+                .ok()
+                .and_then(|v| v.vault_id())
+                .map(|i| vault4::to_hex(&i))
+                .unwrap_or_default();
+            let file = t.pq_file("alice").display().to_string();
+            let stopped = driver::murk_env(
+                t.m("alice"),
+                &["circle", "migrate", "--finish", "--to-key", &file, "--yes"],
+                &[(driver::STOP_VAR, point)],
+            );
+            p.target(
+                stopped.stopped(),
+                format!("the switch stops at {point}: {}", stopped.summary()),
+            );
+            p.target(
+                !t.has_pq_records("alice"),
+                format!("{point}: no post-quantum trust file yet"),
+            );
+            if point == "migrate-before-rename" {
+                p.target(
+                    t.m("alice").vault() == base,
+                    "before the rename the 3.x vault is unchanged",
+                );
+                p.target(
+                    driver::load(t.m("alice")).ok,
+                    "and still loads with the legacy key",
+                );
+            } else {
+                p.target(
+                    Vault4::parse(&t.m("alice").vault()).is_ok_and(|v| v.is_pq()),
+                    "after the rename the path holds the 4.0 vault",
+                );
+                t.use_pq("alice");
+                let next = t.load("alice");
+                p.target(
+                    next.ok,
+                    format!(
+                        "the next load runs the migration judgement: {}",
+                        next.summary()
+                    ),
+                );
+                p.target(t.has_pq_records("alice"), "and records the move");
+                p.target(
+                    driver::witness_file_of(t.m("alice"), &id).is_some_and(|f| f.is_file()),
+                    "with the witness",
+                );
+                p.target(
+                    driver::pin_marker(t.m("alice")).is_some_and(|(v, _)| v == id),
+                    "and the marker in the pin",
+                );
+            }
+        }
+        Ok(())
+    });
+}
+
+/// R-M3 (M5, M13): the switch is made from a committed vault. With alice's
+/// staging of her private value saved but not committed, `--finish` is
+/// refused before it writes anything; once committed, it switches.
+#[test]
+fn row_pq_m13_uncommitted() {
+    check("PQ-M13-uncommitted", |p| {
+        let t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "K", "alice-own", Some("me")).need("alice adds her own K")?;
+        t.w.commit_push("alice", "alice's K")?;
+        t.settle("bob")?;
+        p.reached();
+        for who in ["alice", "bob"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        t.w.pull("alice")?;
+        let staged = t.hand_over("alice");
+        p.target(
+            staged.ok,
+            format!("alice stages K without committing: {}", staged.summary()),
+        );
+        let before = t.m("alice").vault();
+        p.target(
+            before != t.m("alice").vault_at("HEAD"),
+            "alice's working vault differs from the one committed at HEAD",
+        );
+        let refused = t.finish("alice", &[]);
+        p.target(
+            refused.refused() && refused.says("commit"),
+            format!(
+                "the switch of an uncommitted vault is refused: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.m("alice").vault() == before, "the refusal writes nothing");
+        p.target(!t.has_pq_records("alice"), "and records nothing");
+        // The same vault outside git.
+        let outside = t.w.root.path().join("outside");
+        std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        std::fs::write(outside.join(".murk"), &before).map_err(|e| e.to_string())?;
+        let nogit = Machine {
+            name: "outside".into(),
+            dir: outside.clone(),
+            ..t.m("alice").clone()
+        };
+        let file = t.pq_file("alice").display().to_string();
+        let out = driver::murk(
+            &nogit,
+            &["circle", "migrate", "--finish", "--to-key", &file, "--yes"],
+        );
+        p.target(
+            out.refused() && out.says("git repository") && out.says("murk trust"),
+            format!(
+                "outside git the switch is refused, naming the whole sequence: {}",
+                out.summary()
+            ),
+        );
+        p.target(
+            std::fs::read(outside.join(".murk")).ok().as_deref() == Some(before.as_slice()),
+            "and writes nothing there",
+        );
+        p.target(!t.has_pq_records("alice"), "nor records anything");
+        t.w.commit("alice", "alice stages K")?;
+        let done = t.finish("alice", &[]);
+        p.target(
+            done.ok,
+            format!("the committed vault switches: {}", done.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M14: a switch whose base this machine cannot find needs `murk trust` at
+/// a terminal.
+#[test]
+fn row_pq_m14_review() {
+    check("PQ-M14", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        // The switch is published on a branch with no 3.x history.
+        t.w.git("alice", &["checkout", "-q", "--orphan", "moved"])?;
+        t.w.commit("alice", "moved")?;
+        t.w.git("alice", &["push", "-q", "origin", "moved"])?;
+        t.use_pq("bob");
+        let (load, same) = t.judge("bob", "moved")?;
+        p.target(
+            load.refused() && load.says("cannot judge"),
+            format!("bob's machine cannot find the base: {}", load.summary()),
+        );
+        let yes = t.murk("bob", &["trust", "--yes"]);
+        p.target(
+            yes.refused(),
+            format!("`murk trust --yes` does not take it: {}", yes.summary()),
+        );
+        p.target(same, "the refusals record nothing");
+        let review = driver::trust_interactive(t.m("bob"), false);
+        p.target(
+            review.ok,
+            format!("`murk trust` at a terminal takes it: {}", review.summary()),
+        );
+        p.target(t.load("bob").ok, "and the vault then loads");
+        Ok(())
+    });
+}
+
+/// M15: the switch marks every carried value as owed a rotation, and only
+/// a rotation clears it.
+#[test]
+fn row_pq_m15_history_exposed() {
+    check("PQ-M15", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        for k in ["DB", "API"] {
+            driver::add(t.m("alice"), k, "v", None).need(&format!("alice adds {k}"))?;
+        }
+        t.w.commit_push("alice", "values")?;
+        t.settle("bob")?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        let v = t.vault("alice")?;
+        for k in ["DB", "API"] {
+            p.target(
+                v.revoked_at(k).is_some(),
+                format!("{k} is owed a rotation after the move"),
+            );
+        }
+        t.use_pq("alice");
+        let doctor = t.murk("alice", &["doctor"]);
+        p.target(
+            doctor.says("DB"),
+            format!("`murk doctor` reports DB: {}", doctor.summary()),
+        );
+        driver::add(t.m("alice"), "DB", "w", None).need("alice writes DB again")?;
+        p.target(
+            t.vault("alice")?.revoked_at("DB").is_some(),
+            "a plain write does not clear the mark",
+        );
+        driver::add_rotated(t.m("alice"), "DB", "x").need("alice rotates DB")?;
+        let after = t.vault("alice")?;
+        p.target(
+            after.revoked_at("DB").is_none(),
+            "`murk add --rotated` clears DB's mark",
+        );
+        p.target(after.revoked_at("API").is_some(), "API stays owed");
+        Ok(())
+    });
+}
+
+/// RH6 (M3, Current, not merely valid): bob hands over from one revision on
+/// two sibling branches, on two of his machines (one home directory cannot
+/// save twice at one generation), to two keys, so both statements have one
+/// generation and different digests. carol's machine accepted the first; a
+/// switch that carries the second is refused there until bob hands over
+/// again with `--replace`.
+#[test]
+fn row_pq_m3_tie() {
+    check("PQ-M3-tie", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        legacy_machine_as(&mut t.w, "bob2", "bob")?;
+        t.settle("bob2")?;
+        p.reached();
+        for who in ["alice", "carol"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        t.w.pull("bob")?;
+        let base = t.w.head("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "b1"])?;
+        let first = t.hand_over("bob");
+        p.target(
+            first.ok,
+            format!("bob hands over on b1: {}", first.summary()),
+        );
+        if !first.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "bob on b1")?;
+        t.w.git("bob", &["push", "-q", "origin", "b1"])?;
+        t.w.fetch("bob2")?;
+        t.w.git("bob2", &["checkout", "-q", "-B", "b2", &base])?;
+        let second = t.w.root.path().join("keys").join("bob-second.key");
+        let second = second.display().to_string();
+        let other = driver::murk(
+            t.m("bob2"),
+            &["circle", "migrate", "--to-key", &second, "--yes"],
+        );
+        p.target(
+            other.ok,
+            format!(
+                "bob's second machine hands over on b2 to another key: {}",
+                other.summary()
+            ),
+        );
+        t.w.commit("bob2", "bob on b2")?;
+        t.w.git("bob2", &["push", "-q", "origin", "b2"])?;
+        let (b1, b2) = (t.m("bob").vault(), t.m("bob2").vault());
+        let generation = |b: &[u8]| Vault4::parse(b).map(|v| v.generation()).unwrap_or(0);
+        p.target(
+            generation(&b1) == generation(&b2) && b1 != b2,
+            "the two handovers are saves of one generation with different contents",
+        );
+        t.checkout("carol", "b1")?;
+        t.accept("carol")?;
+        t.checkout("alice", "b2")?;
+        let done = t.finish("alice", &[]);
+        p.target(done.ok, format!("alice switches b2: {}", done.summary()));
+        if !done.ok {
+            return Ok(());
+        }
+        t.w.commit("alice", "switch b2")?;
+        t.w.git("alice", &["push", "-q", "-f", "origin", "b2"])?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "b2")?;
+        p.target(
+            ran.refused() && ran.says("same generation") && ran.says("--replace"),
+            format!(
+                "carol's machine refuses bob's tied statement: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// RH7 (M3, M5): a member whose legacy key cannot sign (erin, ssh-rsa)
+/// takes no part. Her handover is refused, the switch names her and the
+/// revoke-then-authorize way, and after alice revokes her in 3.x the switch
+/// runs with the other members only.
+#[test]
+fn row_pq_m5_nonsigning() {
+    check("PQ-M5-nonsigning", |p| {
+        let mut t = Team::empty(&["alice", "bob", "erin"])?;
+        let path = legacy_path(&t.w, "erin");
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "rsa", "-b", "3072", "-N", "", "-f"])
+            .arg(&path)
+            .output()
+            .map_err(|e| format!("ssh-keygen: {e}"))?;
+        p.require(made.status.success(), "ssh-keygen makes erin's ssh-rsa key")?;
+        let secret = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let pubkey = murk_cli::crypto::parse_identity(&secret)
+            .map_err(|e| e.to_string())?
+            .pubkey_string()
+            .map_err(|e| e.to_string())?;
+        t.legacy.insert("erin".into(), Legacy { secret, pubkey });
+        t.found("alice")?;
+        t.join("alice", "bob")?;
+        t.join_with("alice", "erin", &["--allow-ssh-rsa"])?;
+        t.seed("bob")?;
+        t.seed("alice")?;
+        for who in ["bob", "erin"] {
+            t.settle(who)?;
+        }
+        // erin keeps a private value; her key cannot sign, so alice accepts
+        // and re-signs her save.
+        driver::add(t.m("erin"), "SEED_ALICE", "erin-own", Some("me"))
+            .need("erin adds her own SEED_ALICE")?;
+        t.w.commit_push("erin", "erin's private value")?;
+        t.settle("alice")?;
+        t.w.commit_push("alice", "alice accepts erin's save")?;
+        t.settle("bob")?;
+        p.reached();
+        for who in ["alice", "bob"] {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        t.w.pull("erin")?;
+        let erin = t.hand_over("erin");
+        p.target(
+            erin.refused() && erin.says("cannot sign"),
+            format!("erin's key cannot hand over: {}", erin.summary()),
+        );
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let early = t.finish("alice", &[]);
+        p.target(
+            early.refused() && early.says("erin") && early.says("revoke"),
+            format!("the switch names erin and the revoke: {}", early.summary()),
+        );
+        p.target(t.m("alice").vault() == before, "the refusal writes nothing");
+        let revoke = driver::murk(t.m("alice"), &["circle", "revoke", "erin", "--yes"]);
+        p.target(
+            revoke.ok && revoke.says("SEED_ALICE") && revoke.says("cannot move"),
+            format!(
+                "the revoke names erin's private value it deletes before it writes: {}",
+                revoke.summary()
+            ),
+        );
+        if !revoke.ok {
+            return Ok(());
+        }
+        let erins = t.legacy["erin"].pubkey.clone();
+        p.target(
+            !String::from_utf8_lossy(&t.m("alice").vault()).contains(&erins),
+            "erin's private value is gone after the 3.x revoke",
+        );
+        t.w.commit_push("alice", "revoke erin")?;
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let v = t.vault("alice")?;
+        let want: BTreeSet<String> = ["alice", "bob"]
+            .iter()
+            .map(|n| t.pq(n).recipient_str())
+            .collect();
+        let got: BTreeSet<String> = v.recipients().into_iter().collect();
+        p.target(
+            got == want,
+            "the switch lists alice's and bob's new keys only",
+        );
+        Ok(())
+    });
+}
+
+/// RH5 ("Which 3.x records judge a move", Deleted groups): only carol's
+/// second clone saw bob create and delete `ops`; her first clone never
+/// loaded a revision that held it. After the move at her first clone,
+/// alice's re-creation of `ops` is refused there; after alice revokes bob on
+/// purpose, it loads.
+#[test]
+fn row_pq_m9_tombstone_clone() {
+    check("PQ-M9-tombstone-clone", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.w.clone_on("carol", "carol2")?;
+        t.accept("carol2")?;
+        t.w.pull("bob")?;
+        driver::murk(t.m("bob"), &["group", "create", "ops"]).need("bob creates ops")?;
+        t.w.commit_push("bob", "ops")?;
+        t.settle("carol2")?;
+        t.w.pull("bob")?;
+        driver::murk(t.m("bob"), &["group", "rm", "ops"]).need("bob deletes ops")?;
+        t.w.commit_push("bob", "ops deleted")?;
+        t.settle("carol2")?;
+        // carol's two clones share her pin directory, one pin (and sidecar)
+        // for each place: exactly one of those files holds ops as deleted.
+        let holders = std::fs::read_dir(driver::pin_dir(t.m("carol")))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            .filter_map(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .filter(|v| v["deleted_groups"].get("ops").is_some())
+            .count();
+        p.require(
+            holders == 1,
+            format!("one place on carol's machine holds ops as deleted, not {holders}"),
+        )?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob", "carol"], "alice") {
+            return Ok(());
+        }
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!("carol's first clone takes the switch: {}", loaded.summary()),
+        );
+        t.use_pq("alice");
+        let made = t.murk("alice", &["group", "create", "ops"]);
+        p.target(made.ok, format!("alice creates ops: {}", made.summary()));
+        t.w.commit_push("alice", "ops again")?;
+        t.w.pull("carol")?;
+        let before = t.files("carol");
+        let refused = t.load("carol");
+        p.target(
+            refused.refused() && refused.says("ops"),
+            format!(
+                "carol's first clone refuses the re-creation of ops: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        let revoked = t.murk("alice", &["circle", "revoke", "bob"]);
+        p.target(
+            revoked.ok,
+            format!("alice revokes bob's new key: {}", revoked.summary()),
+        );
+        t.w.commit_push("alice", "revoke bob")?;
+        t.w.pull("carol")?;
+        let after = t.load("carol");
+        p.target(
+            after.ok,
+            format!("after the deliberate revoke ops loads: {}", after.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// RH2 (M10): as PQ-M10-recover, but the kept move maps dave to a new key
+/// Q (dave handed over again with `--replace` on main). carol's machine
+/// keeps dave's removal under the dropped move on Q, so the terminal review
+/// of the kept switch, which lists Q, is refused and records nothing.
+#[test]
+fn row_pq_m10_recover_mapped() {
+    check("PQ-M10-recover-mapped", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
+        let lost = t.finish("bob", &[]);
+        p.target(lost.ok, format!("bob switches `other`: {}", lost.summary()));
+        if !lost.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "switch other")?;
+        t.w.git("bob", &["push", "-q", "origin", "other"])?;
+        t.use_pq("carol");
+        let (first, _) = t.judge("carol", "other")?;
+        p.target(
+            first.ok,
+            format!(
+                "carol's machine records `other`'s switch: {}",
+                first.summary()
+            ),
+        );
+        t.use_pq("bob");
+        let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
+        p.target(
+            revoked.ok,
+            format!("bob revokes dave on `other`: {}", revoked.summary()),
+        );
+        t.w.commit("bob", "revoke dave")?;
+        t.w.git("bob", &["push", "-q", "origin", "other"])?;
+        let (removal, _) = t.judge("carol", "other")?;
+        p.target(
+            removal.ok,
+            format!(
+                "carol's machine records dave's removal: {}",
+                removal.summary()
+            ),
+        );
+        t.w.pull("dave")?;
+        let q = t.w.root.path().join("keys").join("dave-q.key");
+        let q = q.display().to_string();
+        let again = driver::murk(
+            t.m("dave"),
+            &["circle", "migrate", "--to-key", &q, "--replace", "--yes"],
+        );
+        p.target(
+            again.ok,
+            format!("dave hands over to Q on main: {}", again.summary()),
+        );
+        t.w.commit_push("dave", "dave hands over to Q")?;
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        t.w.push("alice")?;
+        t.checkout("carol", "main")?;
+        // The dropped move's branch is gone before the review.
+        t.w.git("bob", &["push", "-q", "origin", "--delete", "other"])?;
+        t.w.git("carol", &["branch", "-q", "-D", "other"])?;
+        t.w.git("carol", &["fetch", "-q", "--prune", "origin"])?;
+        let before = t.files("carol");
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.refused() && review.says("dave"),
+            format!(
+                "the review of the kept switch refuses dave's key Q: {}",
+                review.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the review records nothing");
+        Ok(())
+    });
+}
+
+/// RH1 ("Which 3.x records judge a move", A place with no anchor): the
+/// checkout that holds alice's 3.x pin is deleted. At a new clone on her
+/// machine, which has no pin, `murk trust --yes` refuses the move;
+/// `murk trust` at a terminal takes it with the pin she chooses and keeps
+/// that pin's records.
+#[test]
+fn row_pq_m11_gone_place() {
+    check("PQ-M11-gone-place", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "bob") {
+            return Ok(());
+        }
+        t.w.clone_on("alice", "alice2")?;
+        std::fs::remove_dir_all(&t.m("alice").dir).map_err(|e| e.to_string())?;
+        let mut m = t.m("alice2").clone();
+        m.key_file = t.pq_file("alice");
+        t.w.adopt("alice2", m);
+        let id = t
+            .vault("alice2")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .unwrap_or_default();
+        let before = t.files("alice2");
+        let yes = driver::trust(t.m("alice2"));
+        p.target(
+            yes.refused() && yes.says("3.x trust records") && yes.says("murk trust"),
+            format!(
+                "`murk trust --yes` refuses at the place with no pin: {}",
+                yes.summary()
+            ),
+        );
+        p.target(t.files("alice2") == before, "the refusal records nothing");
+        let legacy = legacy_path(&t.w, "alice").display().to_string();
+        let args: Vec<String> = ["trust", "--retiring-key", &legacy]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answers = ["1", "y", "n"].map(String::from);
+        let review = terminal::on_terminal(t.m("alice2"), &args, &[], &answers, true);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the move with the chosen pin: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            driver::pin_dir(t.m("alice2"))
+                .join(format!("pq-{id}.legacy"))
+                .is_file(),
+            "the 3.x records it judged by are kept",
+        );
+        Ok(())
+    });
+}
+
+/// RH4 (M10, M13): a switch recorded and then lost before its commit is
+/// written back byte for byte by `--resume`, which makes no new switch; once
+/// a later 4.0 revision was accepted, `--resume` is refused, naming it.
+#[test]
+fn row_pq_m13_resume() {
+    const ID: &str = "PQ-M13-resume";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            ID,
+            "needs test-hooks (the stop hook, to stop the switch after its trust file)",
+        );
+        return;
+    }
+    check(ID, |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        let file = t.pq_file("alice").display().to_string();
+        let stopped = driver::murk_env(
+            t.m("alice"),
+            &["circle", "migrate", "--finish", "--to-key", &file, "--yes"],
+            &[(driver::STOP_VAR, "pq-json")],
+        );
+        p.target(
+            stopped.stopped(),
+            format!(
+                "the switch stops after its trust file: {}",
+                stopped.summary()
+            ),
+        );
+        let switch = t.m("alice").vault();
+        p.target(t.has_pq_records("alice"), "the move is recorded");
+        t.w.git("alice", &["checkout", "--", ".murk"])?;
+        t.use_pq("alice");
+        let fresh = t.finish("alice", &[]);
+        p.target(
+            fresh.refused(),
+            format!(
+                "a new --finish after the recorded move is refused: {}",
+                fresh.summary()
+            ),
+        );
+        let resume = [
+            "circle", "migrate", "--finish", "--resume", "--to-key", &file, "--yes",
+        ];
+        // Another place of alice's machine: a second clone at the base.
+        t.w.clone_on("alice", "alice2")?;
+        let elsewhere_before = t.m("alice2").vault();
+        let legacy = legacy_path(&t.w, "alice").display().to_string();
+        let mut elsewhere = t.m("alice2").clone();
+        elsewhere.key_file = t.pq_file("alice");
+        let wrong_place = driver::murk_env(&elsewhere, &resume, &[(RETIRING_VAR, legacy.as_str())]);
+        p.target(
+            wrong_place.refused() && wrong_place.says("made at"),
+            format!(
+                "--resume at another place is refused: {}",
+                wrong_place.summary()
+            ),
+        );
+        p.target(
+            t.m("alice2").vault() == elsewhere_before,
+            "and leaves that place's file byte for byte",
+        );
+        // The same place with HEAD moved on.
+        let base = t.m("alice").vault();
+        t.w.git(
+            "alice",
+            &["commit", "-q", "--allow-empty", "-m", "moved on"],
+        )?;
+        let moved = t.murk("alice", &resume);
+        p.target(
+            moved.refused(),
+            format!(
+                "--resume with HEAD past the base commit is refused: {}",
+                moved.summary()
+            ),
+        );
+        p.target(
+            t.m("alice").vault() == base,
+            "and leaves the file byte for byte",
+        );
+        t.w.git("alice", &["reset", "-q", "--hard", "HEAD~1"])?;
+        let resumed = t.murk("alice", &resume);
+        p.target(
+            resumed.ok,
+            format!("--resume writes the switch back: {}", resumed.summary()),
+        );
+        p.target(
+            t.m("alice").vault() == switch,
+            "byte for byte the switch that was recorded",
+        );
+        t.w.commit("alice", "the switch")?;
+        let later = t.murk("alice", &["describe", "SEED_ALICE", "later"]);
+        p.target(later.ok, format!("a later 4.0 save: {}", later.summary()));
+        t.w.commit("alice", "later")?;
+        t.w.git("alice", &["checkout", "HEAD~2", "--", ".murk"])?;
+        let refused = t.murk("alice", &resume);
+        p.target(
+            refused.refused() && refused.says("restore"),
+            format!(
+                "--resume after a later accepted revision is refused, naming it: {}",
+                refused.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// T1 (M10): cuts by legacy identity survive a chain of recoveries. carol's
+/// machine records move A (dave mapped to P) and P's removal; then accepts,
+/// at a terminal, move B, which omits dave; then the branch of A is deleted;
+/// move C maps dave to Q, and the terminal review of C is refused.
+#[test]
+fn row_pq_m10_recover_chain() {
+    check("PQ-M10-recover-chain", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        for who in ["alice", "bob", "dave"] {
+            t.w.pull(who)?;
+        }
+        let base = t.w.head("alice")?;
+        // Move A, by bob, maps dave to P; bob then revokes P.
+        t.w.git("bob", &["checkout", "-q", "-B", "a"])?;
+        let a = t.finish("bob", &[]);
+        p.target(a.ok, format!("bob makes move A: {}", a.summary()));
+        if !a.ok {
+            return Ok(());
+        }
+        t.w.commit("bob", "move A")?;
+        t.w.git("bob", &["push", "-q", "origin", "a"])?;
+        t.use_pq("carol");
+        let (seen, _) = t.judge("carol", "a")?;
+        p.target(
+            seen.ok,
+            format!("carol's machine records move A: {}", seen.summary()),
+        );
+        t.use_pq("bob");
+        let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
+        p.target(
+            revoked.ok,
+            format!("bob revokes dave's key P: {}", revoked.summary()),
+        );
+        t.w.commit("bob", "revoke P")?;
+        t.w.git("bob", &["push", "-q", "origin", "a"])?;
+        let (cut, _) = t.judge("carol", "a")?;
+        p.target(
+            cut.ok,
+            format!("carol's machine records P's removal: {}", cut.summary()),
+        );
+        // Move B, by alice, omits dave (revoked in 3.x first).
+        t.w.git("alice", &["checkout", "-q", "-B", "b", &base])?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
+            .need("alice revokes dave in 3.x")?;
+        t.w.commit("alice", "revoke dave")?;
+        let b = t.finish("alice", &[]);
+        p.target(
+            b.ok,
+            format!("alice makes move B without dave: {}", b.summary()),
+        );
+        if !b.ok {
+            return Ok(());
+        }
+        t.w.commit("alice", "move B")?;
+        t.w.git("alice", &["push", "-q", "origin", "b"])?;
+        t.checkout("carol", "b")?;
+        let took_b = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            took_b.ok,
+            format!(
+                "carol's machine takes move B at a terminal: {}",
+                took_b.summary()
+            ),
+        );
+        // A's branch is gone.
+        t.w.git("bob", &["push", "-q", "origin", "--delete", "a"])?;
+        t.w.git("carol", &["branch", "-q", "-D", "a"])?;
+        t.w.git("carol", &["fetch", "-q", "--prune", "origin"])?;
+        // Move C, by dave, maps dave to Q.
+        t.w.git("dave", &["checkout", "-q", "-B", "c", &base])?;
+        let q = t.w.root.path().join("keys").join("dave-q.key");
+        let q = q.display().to_string();
+        let again = driver::murk(
+            t.m("dave"),
+            &["circle", "migrate", "--to-key", &q, "--replace", "--yes"],
+        );
+        p.target(
+            again.ok,
+            format!("dave hands over to Q on c: {}", again.summary()),
+        );
+        t.w.commit("dave", "dave hands over to Q")?;
+        let c = driver::murk(
+            t.m("dave"),
+            &["circle", "migrate", "--finish", "--to-key", &q, "--yes"],
+        );
+        p.target(c.ok, format!("dave makes move C: {}", c.summary()));
+        if !c.ok {
+            return Ok(());
+        }
+        t.w.commit("dave", "move C")?;
+        t.w.git("dave", &["push", "-q", "origin", "c"])?;
+        t.checkout("carol", "c")?;
+        let before = t.files("carol");
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.refused() && review.says("dave"),
+            format!(
+                "the review of move C refuses dave's key Q: {}",
+                review.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the review records nothing");
+        Ok(())
+    });
+}
+
+/// The handover record of `m`'s machine for vault id `id`.
+fn handover_record(m: &Machine, id: &str) -> Option<serde_json::Value> {
+    let path = driver::pin_dir(m).join(format!("pq-{id}.handovers"));
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// T3 (M3, The record is serialized and fails closed): carol's two clones
+/// share her machine. At once, one records bob's replacement statement and
+/// the other the deliberate re-add of dave; the handover record keeps both.
+#[test]
+fn row_pq_m3_race() {
+    check("PQ-M3-race", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        t.w.clone_on("carol", "carol2")?;
+        t.accept("carol2")?;
+        let id = t
+            .vault("carol")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        p.reached();
+        let bob = t.hand_over_and_push("bob");
+        p.target(bob.ok, format!("bob hands over: {}", bob.summary()));
+        if !bob.ok {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"]).need("alice revokes dave")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        t.settle("carol")?;
+        t.settle("carol2")?;
+        let base = t.w.head("alice")?;
+        // x: bob replaces his statement. y: alice re-adds dave.
+        t.w.pull("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "x"])?;
+        let second = t.w.root.path().join("keys").join("bob-second.key");
+        let second = second.display().to_string();
+        let replaced = driver::murk(
+            t.m("bob"),
+            &[
+                "circle",
+                "migrate",
+                "--to-key",
+                &second,
+                "--replace",
+                "--yes",
+            ],
+        );
+        p.target(
+            replaced.ok,
+            format!("bob replaces his statement on x: {}", replaced.summary()),
+        );
+        t.w.commit("bob", "replace")?;
+        t.w.git("bob", &["push", "-q", "origin", "x"])?;
+        let replaced_at = t.vault("bob")?.generation();
+        t.w.git("alice", &["checkout", "-q", "-B", "y", &base])?;
+        let daves = t.legacy["dave"].pubkey.clone();
+        driver::murk(
+            t.m("alice"),
+            &["circle", "authorize", &daves, "--name", "dave"],
+        )
+        .need("alice re-adds dave on y")?;
+        t.w.commit("alice", "re-add dave")?;
+        t.w.git("alice", &["push", "-q", "origin", "y"])?;
+        let readded_at = t.vault("alice")?.generation();
+        t.checkout("carol", "x")?;
+        t.checkout("carol2", "y")?;
+        let (c1, c2) = (t.m("carol").clone(), t.m("carol2").clone());
+        let one = std::thread::spawn(move || driver::murk(&c1, &["trust", "--yes"]));
+        let two = std::thread::spawn(move || driver::murk(&c2, &["trust", "--re-add", &daves]));
+        let (one, two) = (
+            one.join().map_err(|_| "a thread panicked")?,
+            two.join().map_err(|_| "a thread panicked")?,
+        );
+        p.target(one.ok, format!("carol accepts x: {}", one.summary()));
+        p.target(
+            two.ok,
+            format!("carol2 re-adds dave from y: {}", two.summary()),
+        );
+        let record = handover_record(t.m("carol"), &id);
+        let bobs = t.legacy["bob"].pubkey.clone();
+        let dave_key = t.legacy["dave"].pubkey.clone();
+        let has = |who: &str, field: &str, g: u64| {
+            record.as_ref().is_some_and(|r| {
+                r["keys"][who][field].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|e| e.as_u64() == Some(g) || e["generation"].as_u64() == Some(g))
+                })
+            })
+        };
+        p.target(
+            has(&bobs, "statements", replaced_at),
+            "the handover record keeps bob's replacement",
+        );
+        p.target(has(&dave_key, "readded", readded_at), "and dave's re-add");
+        Ok(())
+    });
+}
+
+/// T3 (M3, The record is serialized and fails closed): carol's handover
+/// record cannot be written while her machine accepts bob's replacement
+/// statement. The 3.x load still succeeds and moves the pin. With the
+/// record back as it was, a switch that carries bob's superseded statement
+/// is refused on carol's machine as not covered, naming `--replace`.
+#[test]
+fn row_pq_m3_gap() {
+    check("PQ-M3-gap", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        let id = t
+            .vault("carol")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+            return Ok(());
+        }
+        // alice keeps the state with bob's first statement and pulls no more.
+        t.w.pull("alice")?;
+        t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
+        t.settle("carol")?;
+        let record = driver::pin_dir(t.m("carol")).join(format!("pq-{id}.handovers"));
+        let saved = std::fs::read(&record);
+        p.target(saved.is_ok(), "carol's machine holds a handover record");
+        let Ok(saved) = saved else {
+            return Ok(());
+        };
+        // The record cannot be replaced: a directory stands at its name.
+        std::fs::remove_file(&record).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&record).map_err(|e| e.to_string())?;
+        t.w.pull("bob")?;
+        let second = t.w.root.path().join("keys").join("bob-second.key");
+        let second = second.display().to_string();
+        let replaced = driver::murk(
+            t.m("bob"),
+            &[
+                "circle",
+                "migrate",
+                "--to-key",
+                &second,
+                "--replace",
+                "--yes",
+            ],
+        );
+        p.target(
+            replaced.ok,
+            format!("bob replaces his statement: {}", replaced.summary()),
+        );
+        t.w.commit_push("bob", "replace")?;
+        t.w.pull("carol")?;
+        let loaded = driver::load(t.m("carol"));
+        p.target(
+            loaded.ok,
+            format!(
+                "the 3.x load succeeds although the record cannot be written: {}",
+                loaded.summary()
+            ),
+        );
+        std::fs::remove_dir(&record).map_err(|e| e.to_string())?;
+        std::fs::write(&record, &saved).map_err(|e| e.to_string())?;
+        t.w.git("alice", &["checkout", "-q", "-B", "old", "origin/old"])?;
+        let stale = t.finish("alice", &[]);
+        p.target(
+            stale.ok,
+            format!("alice switches `old`: {}", stale.summary()),
+        );
+        if !stale.ok {
+            return Ok(());
+        }
+        t.w.commit("alice", "switch old")?;
+        t.w.git("alice", &["push", "-q", "-f", "origin", "old"])?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "old")?;
+        p.target(
+            ran.refused() && ran.says("does not cover") && ran.says("--replace"),
+            format!(
+                "carol's machine refuses the statement its record cannot decide: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// One arm of PQ-M3-gap-sticky. carol's handover record cannot be written
+/// while her machine records bob's replacement statement: with
+/// `branch_only`, on a branch below the highest mark (a recording that moves
+/// only that branch's mark), else on main. With the record back as it was,
+/// her next successful recording is of another branch whose vault carries
+/// no `migration`. alice's switch carrying bob's superseded statement is
+/// still refused on carol's machine, naming `--replace`; after bob hands
+/// over again with `--replace`, carol's own switch runs.
+fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
+    let arm = if branch_only { "branch" } else { "main" };
+    let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+    let id = t
+        .vault("carol")?
+        .vault_id()
+        .map(|i| vault4::to_hex(&i))
+        .ok_or("the 3.x vault id is 32 hex characters")?;
+    let before_move = t.w.head("dave")?;
+    p.reached();
+    if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+        return Ok(());
+    }
+    t.w.pull("alice")?;
+    t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
+    t.settle("carol")?;
+    let record = driver::pin_dir(t.m("carol")).join(format!("pq-{id}.handovers"));
+    let saved = std::fs::read(&record);
+    p.target(
+        saved.is_ok(),
+        format!("{arm}: carol's machine holds a handover record"),
+    );
+    let Ok(saved) = saved else {
+        return Ok(());
+    };
+    std::fs::remove_file(&record).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&record).map_err(|e| e.to_string())?;
+    t.w.pull("bob")?;
+    if branch_only {
+        t.w.git("bob", &["checkout", "-q", "-B", "r", "HEAD~1"])?;
+    }
+    let second = t.w.root.path().join("keys").join("bob-second.key");
+    let second = second.display().to_string();
+    let replaced = driver::murk(
+        t.m("bob"),
+        &[
+            "circle",
+            "migrate",
+            "--to-key",
+            &second,
+            "--replace",
+            "--yes",
+        ],
+    );
+    p.target(
+        replaced.ok,
+        format!("{arm}: bob replaces his statement: {}", replaced.summary()),
+    );
+    t.w.commit("bob", "replace")?;
+    if branch_only {
+        t.w.git("bob", &["push", "-q", "origin", "r"])?;
+        t.checkout("carol", "r")?;
+        let marked = driver::murk(t.m("carol"), &["trust", "--yes"]);
+        p.target(
+            marked.ok,
+            format!(
+                "{arm}: carol records r below the highest mark: {}",
+                marked.summary()
+            ),
+        );
+        t.w.git("carol", &["checkout", "-q", "main"])?;
+    } else {
+        t.w.push("bob")?;
+        t.w.pull("carol")?;
+        let loaded = driver::load(t.m("carol"));
+        p.target(
+            loaded.ok,
+            format!(
+                "{arm}: carol's load succeeds although the record cannot be written: {}",
+                loaded.summary()
+            ),
+        );
+    }
+    std::fs::remove_dir(&record).map_err(|e| e.to_string())?;
+    std::fs::write(&record, &saved).map_err(|e| e.to_string())?;
+    // A successful recording that does not see bob's replacement: dave's
+    // save on a branch from before the move, which carries no `migration`.
+    t.w.git("dave", &["checkout", "-q", "-B", "side", &before_move])?;
+    driver::add(t.m("dave"), "SIDE", "s", None).need("dave saves on side")?;
+    t.w.commit("dave", "side")?;
+    t.w.git("dave", &["push", "-q", "origin", "side"])?;
+    t.w.git("dave", &["checkout", "-q", "main"])?;
+    t.checkout("carol", "side")?;
+    t.accept("carol")?;
+    t.w.git("carol", &["checkout", "-q", "main"])?;
+    t.w.git("alice", &["checkout", "-q", "-B", "old", "origin/old"])?;
+    let stale = t.finish("alice", &[]);
+    p.target(
+        stale.ok,
+        format!("{arm}: alice switches `old`: {}", stale.summary()),
+    );
+    if !stale.ok {
+        return Ok(());
+    }
+    t.w.commit("alice", "switch old")?;
+    t.w.git("alice", &["push", "-q", "-f", "origin", "old"])?;
+    t.use_pq("carol");
+    let (ran, same) = t.judge("carol", "old")?;
+    p.target(
+        ran.refused() && ran.says("does not cover") && ran.says("--replace"),
+        format!(
+            "{arm}: after an intervening recording carol's machine still refuses bob's superseded statement: {}",
+            ran.summary()
+        ),
+    );
+    p.target(same, format!("{arm}: the refusal records nothing"));
+    // bob hands over again on main; carol, with her legacy key, switches.
+    t.w.git("bob", &["checkout", "-q", "main"])?;
+    t.w.pull("bob")?;
+    let third = t.w.root.path().join("keys").join("bob-third.key");
+    let third = third.display().to_string();
+    let fresh = driver::murk(
+        t.m("bob"),
+        &[
+            "circle",
+            "migrate",
+            "--to-key",
+            &third,
+            "--replace",
+            "--yes",
+        ],
+    );
+    p.target(
+        fresh.ok,
+        format!("{arm}: bob hands over again: {}", fresh.summary()),
+    );
+    t.w.commit_push("bob", "fresh handover")?;
+    let mut carol = t.m("carol").clone();
+    carol.key_file = legacy_path(&t.w, "carol");
+    t.w.adopt("carol", carol);
+    t.moved.remove("carol");
+    t.w.git("carol", &["checkout", "-q", "main"])?;
+    t.settle("carol")?;
+    let done = t.finish("carol", &[]);
+    p.target(
+        done.ok,
+        format!(
+            "{arm}: after bob's fresh handover carol's switch runs: {}",
+            done.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// T3 (M3, A gap stays): a gap in carol's handover record is not erased by
+/// her next successful recording. Two arms: the missed recording is a load
+/// on main, or a recording that moves only a branch's mark.
+#[test]
+fn row_pq_m3_gap_sticky() {
+    check("PQ-M3-gap-sticky", |p| {
+        for branch_only in [false, true] {
+            gap_sticky_arm(p, branch_only)?;
+        }
+        Ok(())
+    });
+}
