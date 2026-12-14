@@ -947,6 +947,15 @@ fn describe(
 /// the vault are lost. Shows the vault id, the counter, the signer's full
 /// pair and every recipient's full pair, and asks (or takes `--yes`).
 fn trust(yes: bool, re_add: &[String], vault_path: &str) {
+    // Rule 6 and the collision rule are checked from the header before the
+    // key is read, so a key of the other kind gets their refusal. The loss
+    // state goes on to `murk trust`'s recovery.
+    if let Some((_, id)) = murk_cli::pqtrust::vault_header(Path::new(vault_path))
+        && let Err(refusal) = murk_cli::pqtrust::read(vault_path, &id)
+        && !murk_cli::pqtrust::is_lost(vault_path, &id)
+    {
+        die(&refusal, 1);
+    }
     let me = member(vault_path);
     let path = Path::new(vault_path);
     // The vault lock, as for 3.x: a save between the review and the
