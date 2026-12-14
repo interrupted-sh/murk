@@ -400,11 +400,23 @@ pub struct PqTrust {
     /// branch's mark (rule 14).
     pub values_at_mark: BTreeMap<String, BTreeMap<String, ValueRecord>>,
     /// Audience → the fallback value record (rule 14): the vault of this
-    /// machine's last current load or recording, and every retired digest.
+    /// machine's last current load or recording, and its effective retired
+    /// set, newest last. An entry's source is derived: every branch whose
+    /// record (`values_at_mark`, or `retired_forgotten` once forgotten)
+    /// retires the digest, else the fallback itself.
     pub values: BTreeMap<String, ValueRecord>,
+    /// Branch → audience → name → the retired digests of a branch whose
+    /// record `murk trust --forget-branch` dropped (rule 14, What takes a
+    /// digest out): they keep their source, so no recording at another
+    /// place takes them out of the fallback's effective retired set.
+    pub retired_forgotten: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>,
     /// Group → the generation of the accepted vault that last created it,
     /// deleted it, or changed its members or key (rule 10, The group bound).
     pub groups_changed_at: BTreeMap<String, u64>,
+    /// Group → the fork fingerprint of its fence revision: the vault whose
+    /// recording set `groups_changed_at` to its value (rule 10, The group
+    /// bound). A group with no fence revision has no entry.
+    pub groups_changed_by: BTreeMap<String, String>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     /// Group → the standings that earlier vault ids at a pinned path held
     /// for it when the vault id changed (rule 7, N1 on every id change),
@@ -447,7 +459,9 @@ impl PqTrust {
             epochs: Vec::new(),
             values_at_mark: BTreeMap::new(),
             values: BTreeMap::new(),
+            retired_forgotten: BTreeMap::new(),
             groups_changed_at: BTreeMap::new(),
+            groups_changed_by: BTreeMap::new(),
             deleted_groups: BTreeMap::new(),
             inherited_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -744,6 +758,13 @@ impl PqTrust {
             values += r.values.len();
             retired += r.retired.values().map(Vec::len).sum::<usize>();
         }
+        retired += self
+            .retired_forgotten
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(BTreeMap::values)
+            .map(Vec::len)
+            .sum::<usize>();
         (self.branches.len(), values, retired)
     }
 }
@@ -851,7 +872,12 @@ struct Wire {
     epochs: Vec<EpochRecord>,
     values_at_mark: StrictMap<StrictMap<WireValues>>,
     values: StrictMap<WireValues>,
+    // Read as empty in a file written before they existed (Encodings).
+    #[serde(default = "no_forgotten")]
+    retired_forgotten: StrictMap<StrictMap<StrictMap<Vec<String>>>>,
     groups_changed_at: StrictMap<u64>,
+    #[serde(default = "no_fences")]
+    groups_changed_by: StrictMap<String>,
     deleted_groups: StrictMap<Vec<String>>,
     #[serde(default = "no_inherited")]
     inherited_groups: StrictMap<Vec<WireInherited>>,
@@ -886,24 +912,30 @@ fn value_record(w: WireValues, field: &str) -> Result<ValueRecord, String> {
     }
     for (name, list) in &w.retired.0 {
         text(name, field)?;
-        let f = format!("{field}.retired.{name}");
-        if list.is_empty() || list.len() > MAX_RETIRED {
-            return Err(format!(
-                "{f}: {} digests, not 1 to {MAX_RETIRED}",
-                list.len()
-            ));
-        }
-        for d in list {
-            hex(d, 32, &f)?;
-        }
-        if list.iter().collect::<BTreeSet<_>>().len() != list.len() {
-            return Err(format!("{f}: two equal digests"));
-        }
+        retired_list(list, &format!("{field}.retired.{name}"))?;
     }
     Ok(ValueRecord {
         values: w.values.0,
         retired: w.retired.0,
     })
+}
+
+/// Read one list of retired digests: 1 to [`MAX_RETIRED`] digests, each 32
+/// lowercase hex characters, no two equal.
+fn retired_list(list: &[String], f: &str) -> R {
+    if list.is_empty() || list.len() > MAX_RETIRED {
+        return Err(format!(
+            "{f}: {} digests, not 1 to {MAX_RETIRED}",
+            list.len()
+        ));
+    }
+    for d in list {
+        hex(d, 32, f)?;
+    }
+    if list.iter().collect::<BTreeSet<_>>().len() != list.len() {
+        return Err(format!("{f}: two equal digests"));
+    }
+    Ok(())
 }
 
 fn value_records(
@@ -921,6 +953,14 @@ fn value_records(
 }
 
 fn no_inherited() -> StrictMap<Vec<WireInherited>> {
+    StrictMap(BTreeMap::new())
+}
+
+fn no_forgotten() -> StrictMap<StrictMap<StrictMap<Vec<String>>>> {
+    StrictMap(BTreeMap::new())
+}
+
+fn no_fences() -> StrictMap<String> {
     StrictMap(BTreeMap::new())
 }
 
@@ -1178,9 +1218,39 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         );
     }
     let values = value_records(w.values, "values")?;
+    let mut retired_forgotten = BTreeMap::new();
+    for (b, auds) in w.retired_forgotten.0 {
+        text(&b, "retired_forgotten")?;
+        let mut out = BTreeMap::new();
+        for (aud, names) in auds.0 {
+            let f = format!("retired_forgotten.{b}.{aud}");
+            value_audience(&aud, &f)?;
+            if names.0.is_empty() {
+                return Err(format!("{f}: no names"));
+            }
+            for (name, list) in &names.0 {
+                text(name, &f)?;
+                retired_list(list, &format!("{f}.{name}"))?;
+            }
+            out.insert(aud, names.0);
+        }
+        if out.is_empty() {
+            return Err(format!("retired_forgotten.{b}: no audiences"));
+        }
+        retired_forgotten.insert(b, out);
+    }
     for (g, n) in &w.groups_changed_at.0 {
         group_name(g, "groups_changed_at")?;
         number(*n, &format!("groups_changed_at.{g}"))?;
+    }
+    for (g, fork) in &w.groups_changed_by.0 {
+        group_name(g, "groups_changed_by")?;
+        hex(fork, 32, &format!("groups_changed_by.{g}"))?;
+        if !w.groups_changed_at.0.contains_key(g) {
+            return Err(format!(
+                "groups_changed_by.{g}: a fence revision for a group groups_changed_at does not hold"
+            ));
+        }
     }
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
     let mut inherited_groups = BTreeMap::new();
@@ -1244,7 +1314,9 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         epochs: w.epochs,
         values_at_mark,
         values,
+        retired_forgotten,
         groups_changed_at: w.groups_changed_at.0,
+        groups_changed_by: w.groups_changed_by.0,
         deleted_groups,
         inherited_groups,
         revoked_grants_seen,
@@ -3267,7 +3339,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 31);
+            assert_eq!(v.as_object().unwrap().len(), 33);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
@@ -3322,6 +3394,37 @@ mod tests {
             good.replacen("\"verified\": false", "\"verified\": 0", 1),
             // two pairs for one recipient
             good.replacen(&format!("\"recipient\": \"{}\"", fp(3)), &pair1, 1),
+            // a fence revision for a group with no stamp
+            good.replacen(
+                "\"groups_changed_by\": {}",
+                &format!(
+                    "\"groups_changed_by\": {{\"prod\": \"{}\"}}",
+                    "a".repeat(32)
+                ),
+                1,
+            ),
+            // a fence revision that is not a fork fingerprint
+            good.replacen(
+                "\"groups_changed_at\": {}",
+                "\"groups_changed_at\": {\"prod\": 3}",
+                1,
+            )
+            .replacen(
+                "\"groups_changed_by\": {}",
+                "\"groups_changed_by\": {\"prod\": \"A\"}",
+                1,
+            ),
+            // a forgotten branch with an empty list, and with none
+            good.replacen(
+                "\"retired_forgotten\": {}",
+                "\"retired_forgotten\": {\"old\": {\"group:prod\": {\"K\": []}}}",
+                1,
+            ),
+            good.replacen(
+                "\"retired_forgotten\": {}",
+                "\"retired_forgotten\": {\"old\": {}}",
+                1,
+            ),
         ];
         for (i, bytes) in refused.iter().enumerate() {
             assert_ne!(bytes, &good, "vector {i} changed nothing");

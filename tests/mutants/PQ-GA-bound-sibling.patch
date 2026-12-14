@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -671,7 +671,7 @@
+             } else {
+                 r.groups_changed_by.remove(g);
+             }
+-        } else if generation == *at && r.groups_changed_by.get(g).is_some_and(|f| f != fork) {
++        } else if false && generation == *at && r.groups_changed_by.get(g).is_some_and(|f| f != fork) {
+             r.groups_changed_by.remove(g);
+         }
+     }

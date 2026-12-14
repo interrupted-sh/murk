@@ -1,0 +1,14 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -137,7 +137,10 @@
+             None => format!("{} (your private value)", show(name)),
+         };
+         let may = |x: &MergeInput<'_>| match group {
+-            Some(g) => records.is_member(r, g, &x.signer, x.groups, listed),
++            Some(g) => {
++                records.is_member(r, g, &x.signer, x.groups, listed)
++                    || x.groups.is_some_and(|m| m.get(g).is_some_and(|s| s.contains(&x.signer)))
++            }
+             None => x.signer == me,
+         };
+         let base = |name: &str| blob_in(&inputs[0].v.body.secrets, &aud, name);

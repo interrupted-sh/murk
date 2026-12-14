@@ -276,7 +276,8 @@ fn pq_file() -> String {
 "epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true,"replaced":false}}],
 "values_at_mark":{{"main":{{"group:prod":{{"values":{{"DB":"{hex32}","OLD":""}},"retired":{{"DB":["{hex32}"],"OLD":["{d2}"]}}}}}}}},
 "values":{{"private:{r}":{{"values":{{"DB":"{hex32}"}},"retired":{{"DB":["{d2}","{hex32b}"]}}}}}},
-"groups_changed_at":{{"prod":12}},
+"retired_forgotten":{{"old":{{"group:prod":{{"DB":["{d2}"]}}}}}},
+"groups_changed_at":{{"prod":12}},"groups_changed_by":{{"prod":"{hex32}"}},
 "deleted_groups":{{"ops":["{r}"]}},"inherited_groups":{{"prod":[{{"from":"{hex32}","members":["{r}"]}}]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
 "readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
         h = "ab".repeat(32),
@@ -323,6 +324,16 @@ fn pq_file_reads_strictly() {
         good.replace("\"kind\"", "\"x\":1,\"kind\""),
         good.replace("\"grants_live_on\"", "\"grants_live_onx\""),
         good.replace("\"v\":1", "\"v\":2"),
+        // a fence revision for a group with no stamp
+        good.replace(
+            "\"groups_changed_at\":{\"prod\":12}",
+            "\"groups_changed_at\":{}",
+        ),
+        // a forgotten branch with an empty list
+        good.replace(
+            &format!(r#"{{"DB":["{}"]}}"#, "fe".repeat(16)),
+            r#"{"DB":[]}"#,
+        ),
         good.replace(&pair, &format!("{pair},{pair}")),
         good.replace(
             "\"trusted\":[\"",

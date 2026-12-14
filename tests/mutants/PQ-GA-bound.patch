@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1796,7 +1796,7 @@
+@@ -1895,7 +1895,7 @@
              .unwrap_or(r.generation);
          let last = match r.groups_changed_at.get(g) {
              Some(n) => *n,
@@ -8,4 +8,4 @@
 +            None if known => 0,
              None => 0,
          };
-         if generation <= last {
+         let fence = r.groups_changed_at.get(g) == Some(&generation)

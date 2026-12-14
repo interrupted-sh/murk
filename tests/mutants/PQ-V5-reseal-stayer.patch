@@ -1,0 +1,12 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1661,7 +1661,8 @@
+         if let Some(e) = schema.get_mut(k)
+             && e.revoked_at.is_none()
+         {
+-            e.revoked_at = Some(now.clone());
++            let _ = e;
++            conflicts.push(format!("{}: written under an epoch the merge removed a member from", show(k)));
+         }
+     }
+     let policy = match pick(&base.0.body.policy, &o.v.body.policy, &t.v.body.policy) {

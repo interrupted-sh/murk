@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -479,7 +479,7 @@
+                 .iter()
+                 .filter(|n| {
+                     now.get(*n)
+-                        .is_some_and(|d| !d.is_empty() && !branch_retired(r, aud, n, d))
++                        .is_some_and(|d| !d.is_empty())
+                 })
+                 .cloned()
+                 .collect(),

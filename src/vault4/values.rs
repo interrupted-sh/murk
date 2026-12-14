@@ -420,9 +420,10 @@ pub(crate) enum Fallback<'a> {
 }
 
 /// Record `snap` into branch `b`'s value record: each digest it displaces
-/// or removes is retired there and in the fallback (whose retired digests
-/// hold every branch's). Audiences `snap` does not hold are left as they
-/// are, so two operator keys on one machine keep their own.
+/// or removes is retired there and in the fallback's effective retired set,
+/// with the branch as its source (rule 14, Whose line). Audiences `snap`
+/// does not hold are left as they are, so two operator keys on one machine
+/// keep their own.
 pub(crate) fn record_branch(r: &mut PqTrust, b: &str, snap: &Snapshot) {
     let (at_mark, fallback) = (&mut r.values_at_mark, &mut r.values);
     let records = at_mark.entry(b.to_string()).or_default();
@@ -430,10 +431,34 @@ pub(crate) fn record_branch(r: &mut PqTrust, b: &str, snap: &Snapshot) {
         let rec = records.entry(aud.clone()).or_default();
         rec.record(now, None, Some(fallback.entry(aud.clone()).or_default()));
     }
+    prune_forgotten(r);
 }
 
-/// Record `snap` into the fallback as `how` says.
-pub(crate) fn record_fallback(r: &mut PqTrust, snap: &Snapshot, how: &Fallback<'_>) {
+/// Whether a branch's record retires `digest` for `name` in audience `aud`:
+/// a branch with a mark, or one `murk trust --forget-branch` dropped. Such
+/// an entry of the fallback's effective retired set has a branch as its
+/// source, and only that branch's own acceptance takes it out (rule 14,
+/// What takes a digest out).
+fn branch_retired(r: &PqTrust, aud: &str, name: &str, digest: &str) -> bool {
+    r.values_at_mark
+        .values()
+        .filter_map(|m| m.get(aud))
+        .any(|rec| rec.is_retired(name, digest))
+        || r.retired_forgotten
+            .values()
+            .filter_map(|m| m.get(aud)?.get(name))
+            .any(|list| list.iter().any(|x| x == digest))
+}
+
+/// Record `snap` into the fallback as `how` says, at a place that had a
+/// mark before this recording when `marked` (rule 14, The fallback). On a
+/// branch with a mark the update is a snapshot move: the branch's own line
+/// retired what it replaced through [`record_branch`], and the move retires
+/// nothing more. At any other place it retires each digest it displaces or
+/// removes. A current load or `murk trust` takes out of the retired set each
+/// digest it records whose only source is the fallback; an entry a branch's
+/// record holds stays.
+pub(crate) fn record_fallback(r: &mut PqTrust, snap: &Snapshot, how: &Fallback<'_>, marked: bool) {
     for (aud, now) in snap {
         let only = match how {
             Fallback::All => None,
@@ -442,22 +467,151 @@ pub(crate) fn record_fallback(r: &mut PqTrust, snap: &Snapshot, how: &Fallback<'
                 _ => continue,
             },
         };
-        r.values
-            .entry(aud.clone())
-            .or_default()
-            .record(now, only, None);
+        let held = r.values.get(aud).map(|x| &x.values);
+        let names: BTreeSet<String> = held
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .chain(now.keys())
+            .filter(|n| only.is_none_or(|o| o.contains(*n)))
+            .cloned()
+            .collect();
+        let cleared: BTreeSet<String> = match how {
+            Fallback::All => names
+                .iter()
+                .filter(|n| {
+                    now.get(*n)
+                        .is_some_and(|d| !d.is_empty() && !branch_retired(r, aud, n, d))
+                })
+                .cloned()
+                .collect(),
+            Fallback::Only(_) => BTreeSet::new(),
+        };
+        let fb = r.values.entry(aud.clone()).or_default();
+        for name in names {
+            let old = fb.values.get(&name).cloned().unwrap_or_default();
+            let new = now.get(&name).cloned().unwrap_or_default();
+            if !marked && old != new && !old.is_empty() {
+                fb.retire(&name, &old);
+            }
+            if cleared.contains(&name) {
+                fb.unretire(&name, &new);
+            }
+            if new.is_empty() && !fb.values.contains_key(&name) {
+                continue;
+            }
+            fb.values.insert(name, new);
+        }
     }
+    prune_forgotten(r);
+}
+
+/// `murk trust` on branch `b` takes each digest of `snap` it accepts out of
+/// the retirements `b`'s forgotten record kept (rule 14, What takes a digest
+/// out: the same branch's line accepts it again).
+pub(crate) fn accept_forgotten(r: &mut PqTrust, b: &str, snap: &Snapshot) {
+    let Some(auds) = r.retired_forgotten.get_mut(b) else {
+        return;
+    };
+    for (aud, now) in snap {
+        let Some(names) = auds.get_mut(aud) else {
+            continue;
+        };
+        for (name, d) in now {
+            if let Some(list) = names.get_mut(name) {
+                list.retain(|x| x != d);
+            }
+        }
+    }
+    prune_forgotten(r);
+}
+
+/// `murk trust --forget-branch b`: keep the retirements of `b`'s record,
+/// with their source and their order, in `retired_forgotten` (rule 14, What
+/// takes a digest out), joined after those an earlier forget of `b` kept.
+/// Only digests the fallback's effective retired set still holds are kept.
+pub(crate) fn keep_forgotten(r: &mut PqTrust, b: &str) {
+    let Some(records) = r.values_at_mark.get(b) else {
+        return;
+    };
+    for (aud, rec) in records {
+        for (name, list) in &rec.retired {
+            let kept = r
+                .retired_forgotten
+                .entry(b.to_string())
+                .or_default()
+                .entry(aud.clone())
+                .or_default()
+                .entry(name.clone())
+                .or_default();
+            for d in list {
+                kept.retain(|x| x != d);
+                kept.push(d.clone());
+            }
+        }
+    }
+    prune_forgotten(r);
+}
+
+/// Drop from `retired_forgotten` every digest the fallback's effective
+/// retired set no longer holds (the newest-256 bound dropped it, or its
+/// branch accepted it again), and every list, audience and branch left
+/// empty. A kept entry only gives a digest of the effective set its source,
+/// so this bounds each forgotten branch's list by the 256 of a name.
+fn prune_forgotten(r: &mut PqTrust) {
+    if r.retired_forgotten.is_empty() {
+        return;
+    }
+    let fallback = &r.values;
+    r.retired_forgotten.retain(|_, auds| {
+        auds.retain(|aud, names| {
+            names.retain(|name, list| {
+                let held = fallback.get(aud).and_then(|x| x.retired.get(name));
+                list.retain(|d| held.is_some_and(|h| h.contains(d)));
+                !list.is_empty()
+            });
+            !names.is_empty()
+        });
+        !auds.is_empty()
+    });
 }
 
 /// The groups whose creation, deletion, members or key the accepted vault
-/// with `groups` and `epochs` changes against the records `r` (the recorded
-/// groups and each group's current epoch with its key commitment): what
-/// moves rule 10's group bound. A value-only change moves none.
+/// with `groups` and `epochs` changes against the records of its place `r`
+/// (rule 10, The group bound): on a branch with a mark, the groups and
+/// epochs at that mark; elsewhere, the recorded groups and each group's
+/// current epoch with its key commitment. What moves rule 10's group bound.
+/// A value-only change moves none, and so does a checkout that moved.
 pub(crate) fn group_changes(
     r: &PqTrust,
+    place: &Place,
     groups: &registry::GroupMap,
     epochs: &[pqtrust::EpochRecord],
 ) -> BTreeSet<String> {
+    if let Place::Branch(b) = place
+        && r.branches.contains_key(b)
+    {
+        let empty = registry::GroupMap::new();
+        let at_mark: Vec<pqtrust::EpochRecord> = r
+            .epochs_at_mark
+            .get(b)
+            .into_iter()
+            .flatten()
+            .map(|(aud, e)| pqtrust::EpochRecord {
+                audience: aud.clone(),
+                epoch: e.epoch.clone(),
+                members_sha256: String::new(),
+                key_sha256: e.key_sha256.clone(),
+                current: true,
+                replaced: false,
+            })
+            .collect();
+        return changed_groups(
+            r.groups_at_mark.get(b).unwrap_or(&empty),
+            &at_mark,
+            groups,
+            epochs,
+        );
+    }
     let current: Vec<pqtrust::EpochRecord> =
         r.epochs.iter().filter(|e| e.current).cloned().collect();
     changed_groups(&r.groups, &current, groups, epochs)
@@ -499,22 +653,41 @@ pub(crate) fn changed_groups(
 
 /// What an own save records of its values and groups: the saved vault's
 /// values, the names it changed against the file it replaced, the groups it
-/// changed against that file, and that file's generation (rule 10, The
-/// group bound: a group the save records for the first time without
-/// changing it is stamped with the generation of the vault it saved over).
+/// changed against that file, and that file's generation and fork
+/// fingerprint (rule 10, The group bound: a group the save carried is
+/// stamped with the generation of the vault it saved over).
 pub(crate) struct Saved {
     pub snap: Snapshot,
     pub changed: BTreeMap<String, BTreeSet<String>>,
     pub groups: BTreeSet<String>,
     pub over: u64,
+    pub over_fork: String,
 }
 
-/// Stamp each group of `changed` with `generation` in `groups_changed_at`
-/// (rule 10, The group bound). A stamp never goes down.
-pub(crate) fn stamp(r: &mut PqTrust, changed: &BTreeSet<String>, generation: u64) {
+/// Stamp each group of `changed` with `generation`, the generation of the
+/// vault with fork fingerprint `fork`, in `groups_changed_at` (rule 10, The
+/// group bound). A stamp never goes down. A rise names `fork` as the fence
+/// revision when `names`, else none; a tie with another vault leaves the
+/// group with no fence revision.
+pub(crate) fn stamp(
+    r: &mut PqTrust,
+    changed: &BTreeSet<String>,
+    generation: u64,
+    fork: &str,
+    names: bool,
+) {
     for g in changed {
         let at = r.groups_changed_at.entry(g.clone()).or_insert(0);
-        *at = (*at).max(generation);
+        if generation > *at {
+            *at = generation;
+            if names {
+                r.groups_changed_by.insert(g.clone(), fork.to_string());
+            } else {
+                r.groups_changed_by.remove(g);
+            }
+        } else if generation == *at && r.groups_changed_by.get(g).is_some_and(|f| f != fork) {
+            r.groups_changed_by.remove(g);
+        }
     }
 }
 

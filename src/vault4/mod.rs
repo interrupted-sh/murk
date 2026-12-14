@@ -1711,6 +1711,9 @@ pub(crate) struct Input<'a> {
     /// Its signed generation, for rule 10's group bound in a keyed merge
     /// (`None`: not judged by the bound, as a load's vault is not).
     pub generation: Option<u64>,
+    /// Its fork fingerprint, for the fence revision of rule 10's group
+    /// bound (`None` with no number).
+    pub fork: Option<String>,
     /// Whether it is the vault this machine accepted at the branch's mark
     /// (ours, unchanged): an accepted contribution the bound and V7 do not
     /// judge.
@@ -1733,14 +1736,16 @@ impl<'a> Input<'a> {
             envelopes,
             commits,
             generation: None,
+            fork: None,
             accepted: false,
         }
     }
 
-    /// This input judged by rule 10's group bound and V7 at `generation`,
-    /// unless `accepted`.
-    pub(crate) fn numbered(mut self, generation: u64, accepted: bool) -> Self {
+    /// This input judged by rule 10's group bound and V7 as the vault with
+    /// `generation` and fork fingerprint `fork`, unless `accepted`.
+    pub(crate) fn numbered(mut self, generation: u64, fork: String, accepted: bool) -> Self {
         self.generation = Some(generation);
+        self.fork = Some(fork);
         self.accepted = accepted;
         self
     }
@@ -1874,10 +1879,11 @@ pub(crate) fn check_group_changes(
     };
     // Rule 10's group bound and V7, in a keyed merge: an input's change to
     // `g` counts only when the input is numbered above this machine's last
-    // change to `g`, and its epoch of `g` is not one this machine saw
-    // replaced. An accepted, unchanged ours, and an input with no number
-    // (the merging key's own fresh key), are not judged. `None` when it
-    // counts; else why not.
+    // change to `g`, or is `g`'s fence revision (its fork fingerprint and
+    // generation are the stamp's), and its epoch of `g` is not one this
+    // machine saw replaced. An accepted, unchanged ours, and an input with
+    // no number (the merging key's own fresh key), are not judged. `None`
+    // when it counts; else why not.
     let numbered = |x: &Input<'_>, g: &str| -> Option<String> {
         let (r, branch) = bound?;
         let generation = x.generation.filter(|_| !x.accepted)?;
@@ -1892,7 +1898,10 @@ pub(crate) fn check_group_changes(
             None if known => mark,
             None => 0,
         };
-        if generation <= last {
+        let fence = r.groups_changed_at.get(g) == Some(&generation)
+            && x.fork.is_some()
+            && r.groups_changed_by.get(g) == x.fork.as_ref();
+        if generation <= last && !fence {
             return Some(format!(
                 "the merge changes group {} from what this machine accepted, and no side that holds the change is numbered after this machine's last change to {} ({}, signed by {}, is at generation {generation}, not above {last}). Make the change again on top of the current state",
                 show(g),
@@ -2219,7 +2228,7 @@ fn record_load(
             }
             let snap = values::snapshot(&o.file, &o.meta.groups, &fp_text(&me.fp));
             if generation > txn.generation {
-                let stamps = values::group_changes(txn, &o.meta.groups, &epochs);
+                let stamps = values::group_changes(txn, place, &o.meta.groups, &epochs);
                 record_vault(
                     txn,
                     me,
@@ -2243,7 +2252,7 @@ fn record_load(
                     &snap,
                     &values::Fallback::All,
                 )?;
-                values::stamp(txn, &stamps, generation);
+                values::stamp(txn, &stamps, generation, &fork, true);
                 Ok(())
             } else {
                 // The branch's next state, though not current: it still
@@ -2264,6 +2273,15 @@ fn record_load(
                     let (before_members, before_groups) = load_baseline(txn, place, false);
                     Removals::between(&before_members, &before_groups, &listed, &o.meta.groups)
                         .record(txn, generation);
+                }
+                // A next-state load that changes a group against the
+                // branch's mark raises its stamp and names no fence
+                // revision (rule 10, The group bound).
+                if let Place::Branch(b) = place
+                    && generation > txn.branches.get(b).copied().unwrap_or(0)
+                {
+                    let stamps = values::group_changes(txn, place, &o.meta.groups, &epochs);
+                    values::stamp(txn, &stamps, generation, &fork, false);
                 }
                 advance_branch(
                     txn,
@@ -2417,10 +2435,13 @@ fn accept(
         r.generation = generation;
         r.head = fork.to_string();
     }
+    // Whose line (rule 14, The fallback): decided by the mark before this
+    // recording, so a first mark follows the rule of a place with no mark.
+    let marked = matches!(place, Place::Branch(b) if r.branches.contains_key(b));
     advance_branch(
         r, members, groups, epochs, generation, place, fork, own, snap,
     );
-    values::record_fallback(r, snap, fallback);
+    values::record_fallback(r, snap, fallback, marked);
     Ok(())
 }
 
@@ -3253,11 +3274,12 @@ fn record_own_save(
     removals: &Removals,
     saved: &values::Saved,
 ) -> Result<(), String> {
-    // The groups this save changes against this machine's records (rule 10,
-    // The group bound): one it changes against the file it saved over is
-    // stamped with this save's generation; one it records for the first
-    // time without changing it, with the generation of that file.
-    let stamps = values::group_changes(r, &changes.groups, epochs);
+    // The groups this save changes against the records of its place (rule
+    // 10, The group bound): one it changes against the file it saved over
+    // is stamped with this save's generation and names it as the fence
+    // revision; one it only carried, with the generation of that file and
+    // no fence revision.
+    let stamps = values::group_changes(r, place, &changes.groups, epochs);
     accept(
         r,
         me,
@@ -3273,8 +3295,8 @@ fn record_own_save(
     )?;
     let (made, carried): (BTreeSet<String>, BTreeSet<String>) =
         stamps.into_iter().partition(|g| saved.groups.contains(g));
-    values::stamp(r, &made, generation);
-    values::stamp(r, &carried, saved.over);
+    values::stamp(r, &made, generation, fork, true);
+    values::stamp(r, &carried, saved.over, &saved.over_fork, false);
     // A key this save puts in a group from which this machine recorded its
     // removal is a deliberate re-add to that group (`group add --member`):
     // a save of a vault that already gave it the group's key was refused
@@ -3486,6 +3508,7 @@ pub fn save_with(
                     &epochs,
                 ),
                 over: o.file.body.generation,
+                over_fork: o.file.fork_fingerprint(),
             };
             let record = {
                 let (epochs, place, removals) = (epochs.clone(), place.clone(), removals.clone());
@@ -3775,6 +3798,7 @@ mod tests {
             envelopes: &envelopes,
             commits: &commits,
             generation: None,
+            fork: None,
             accepted: false,
         };
         check_group_changes(

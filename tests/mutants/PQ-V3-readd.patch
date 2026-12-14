@@ -1,6 +1,6 @@
 --- a/src/vault4/values.rs
 +++ b/src/vault4/values.rs
-@@ -428,6 +428,10 @@
+@@ -429,6 +429,10 @@
      let records = at_mark.entry(b.to_string()).or_default();
      for (aud, now) in snap {
          let rec = records.entry(aud.clone()).or_default();
@@ -10,4 +10,4 @@
 +        }
          rec.record(now, None, Some(fallback.entry(aud.clone()).or_default()));
      }
- }
+     prune_forgotten(r);

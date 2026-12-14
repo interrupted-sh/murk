@@ -98,7 +98,8 @@ impl Forgetting {
 /// Forget `branch` of the vault at `path` after `confirm` says yes to what
 /// it shows (rule 14, The trust file's size). Drops only the branch's mark
 /// (`branches`, `branch_heads`), `groups_at_mark`, `epochs_at_mark`,
-/// `members_at_mark` and `values_at_mark`, and nothing else, under the lock
+/// `members_at_mark` and `values_at_mark`, keeping that record's retired
+/// digests in `retired_forgotten`, and nothing else, under the lock
 /// set, on the records read again under it: when they no longer hold what
 /// was shown, nothing is changed. The checked-out branch is never forgotten
 /// (it is in use: its next load would run without the mark that protects
@@ -141,6 +142,9 @@ pub fn forget_branch(
                 "the trust records for vault {id} changed while you were deciding; run the command again"
             ));
         }
+        // The branch's retirements keep their source in the fallback's
+        // effective retired set (rule 14, What takes a digest out).
+        super::values::keep_forgotten(txn, branch);
         txn.branches.remove(branch);
         txn.branch_heads.remove(branch);
         txn.groups_at_mark.remove(branch);

@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1145,8 +1145,7 @@
+@@ -2271,8 +2271,7 @@
                          .map(|(_, f)| fp_text(f))
                          .collect();
                      let (before_members, before_groups) = load_baseline(txn, place, false);
@@ -8,5 +8,5 @@
 -                        .record(txn, generation);
 +                    let _ = (before_members, before_groups, listed);
                  }
-                 advance_branch(
-                     txn,
+                 // A next-state load that changes a group against the
+                 // branch's mark raises its stamp and names no fence
