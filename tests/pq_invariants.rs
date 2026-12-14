@@ -54,6 +54,8 @@ mod common;
 mod driver;
 #[path = "pq_invariants/forge.rs"]
 mod forge;
+#[path = "pq_invariants/forget.rs"]
+mod forget;
 #[path = "pq_invariants/json.rs"]
 mod json;
 #[path = "pq_invariants/keys.rs"]

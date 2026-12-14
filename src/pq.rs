@@ -34,6 +34,10 @@ pub const SEED_LEN: usize = 32;
 /// (FIPS 204 `xi`) from a member seed.
 pub const SIGNING_KDF_CONTEXT: &str = "murk.vault.signing.mldsa44.v1";
 
+/// Domain-separation context that derives the key of owner tags (SPEC.md,
+/// Value encryption, V2) from a member seed.
+pub const OWNER_KDF_CONTEXT: &str = "murk.vault.private.owner.v1";
+
 /// Domain tag of recipient fingerprints.
 pub const RECIPIENT_FP_TAG: &str = "murk.recipient.fp.v1";
 
@@ -128,6 +132,13 @@ impl MemberSeed {
     /// The age post-quantum recipient (`age1pq1…`) of this seed.
     pub fn recipient(&self) -> age::pq::Recipient {
         self.identity().to_public()
+    }
+
+    /// The key of this member's owner tags (SPEC.md, Value encryption, V2):
+    /// `blake3::derive_key("murk.vault.private.owner.v1", seed)`. Only the
+    /// holder of the seed makes an owner tag.
+    pub fn owner_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(blake3::derive_key(OWNER_KDF_CONTEXT, self.as_bytes()))
     }
 
     /// The ML-DSA-44 vault signing key of this seed.

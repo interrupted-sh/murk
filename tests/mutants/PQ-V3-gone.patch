@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -206,7 +206,7 @@
+         for name in names {
+             let old = self.values.get(&name).cloned().unwrap_or_default();
+             let new = now.get(&name).cloned().unwrap_or_default();
+-            if old != new && !old.is_empty() {
++            if old != new && !old.is_empty() && !new.is_empty() {
+                 self.retire(&name, &old);
+                 if let Some(a) = also.as_deref_mut() {
+                     a.retire(&name, &old);

@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1998,7 +1998,7 @@
+ /// another post-quantum vault id. Only `murk trust` at a terminal, which
+ /// reviews the vault as another vault at the path, passes it.
+ pub fn identity_gate(vault_path: &str, vault_id: &str) -> Result<(), String> {
+-    match pinned_other(vault_path, vault_id) {
++    match pinned_other(vault_path, vault_id).filter(|_| records_of(vault_path, vault_id).is_some()) {
+         Some(old) => Err(identity_gate_message(vault_path, vault_id, &old)),
+         None => Ok(()),
+     }

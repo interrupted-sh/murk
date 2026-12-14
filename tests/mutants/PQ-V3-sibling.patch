@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -228,7 +228,7 @@
+ /// 32 lowercase hex characters.
+ pub fn value_digest(blob: &[u8]) -> String {
+     use sha2::{Digest, Sha256};
+-    hex_string(&Sha256::digest(blob)[..16])
++    hex_string(&Sha256::digest(&blob[..blob.len().min(17)])[..16])
+ }
+ 
+ /// Whether `label` names an audience of the value record: `group:<name>` or

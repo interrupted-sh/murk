@@ -2729,7 +2729,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__trust)
-            opts="-h --yes --print-key --re-add --shares-identity-with --unverify --vault --help"
+            opts="-h --yes --print-key --re-add --shares-identity-with --unverify --forget-branch --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2744,6 +2744,10 @@ _murk() {
                     return 0
                     ;;
                 --unverify)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --forget-branch)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

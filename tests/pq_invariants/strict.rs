@@ -22,7 +22,8 @@ pub const MAX_NUMBER: u64 = (1 << 53) - 1;
 /// The fields that may hold a number (SPEC.md, Encodings): `generation`,
 /// `sig.v`, `rotation_interval_days`, and the trust file's `v`,
 /// `generation`, `seq` (the file's and each place's and head's), removal
-/// `at` and branch marks (the values of `branches`).
+/// `at`, branch marks (the values of `branches`) and the values of
+/// `groups_changed_at` (rule 10, The group bound).
 const NUMBER_FIELDS: [&str; 5] = ["generation", "v", "rotation_interval_days", "at", "seq"];
 
 type R = Result<(), String>;
@@ -54,7 +55,10 @@ fn walk(v: &Json, path: &str) -> R {
             let mut segments = path.rsplit('.');
             let last = segments.next().unwrap_or_default();
             let parent = segments.next().unwrap_or_default();
-            if !NUMBER_FIELDS.contains(&last) && parent != "branches" {
+            if !NUMBER_FIELDS.contains(&last)
+                && parent != "branches"
+                && parent != "groups_changed_at"
+            {
                 return Err(format!("{path}: a number where none is allowed"));
             }
             match n.as_u64() {
@@ -433,12 +437,56 @@ fn hex_list(v: &Json, path: &str, len: usize) -> R {
     sorted_unique(items, None, path)
 }
 
+/// One value record of rule 14 under audience `label` (`group:<name>` or
+/// `private:<recipient fingerprint>`): `values` (name → 32 hex, or `""` for
+/// an absent name) and `retired` (name → 1 to 256 distinct 32-hex digests,
+/// oldest first: the one list kept in the order written).
+fn value_record(label: &str, v: &Json, path: &str) -> R {
+    match (label.strip_prefix("group:"), label.strip_prefix("private:")) {
+        (Some(g), _) if !g.is_empty() && !g.contains(':') => {}
+        (_, Some(fp)) => fingerprint(fp, path)?,
+        _ => {
+            return Err(format!(
+                "{path}: {label:?} is neither group:<name> nor private:<recipient>"
+            ));
+        }
+    }
+    fixed(v, path, &["values", "retired"], &[])?;
+    map_of(
+        v.get("values").expect("checked"),
+        &format!("{path}.values"),
+        |_, d, p| {
+            let d = string(d, p)?;
+            if d.is_empty() { Ok(()) } else { hex(d, 32, p) }
+        },
+    )?;
+    map_of(
+        v.get("retired").expect("checked"),
+        &format!("{path}.retired"),
+        |_, l, p| {
+            let items = list(l, p)?;
+            if items.is_empty() || items.len() > 256 {
+                return Err(format!("{p}: {} digests, not 1 to 256", items.len()));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for x in items {
+                let d = string(x, p)?;
+                hex(d, 32, p)?;
+                if !seen.insert(d.to_string()) {
+                    return Err(format!("{p}: two equal digests"));
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 /// The one 4.0 trust file, `pq-<vault id>.json` (SPEC.md, Encodings): every
 /// field present, unknown fields refused, lists sorted by canonical JSON
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 28] = [
+    const FIELDS: [&str; 31] = [
         "v",
         "vault_id",
         "kind",
@@ -462,6 +510,9 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "groups_at_mark",
         "epochs_at_mark",
         "epochs",
+        "values_at_mark",
+        "values",
+        "groups_changed_at",
         "deleted_groups",
         "inherited_groups",
         "revoked_grants_seen",
@@ -643,6 +694,7 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
                 "members_sha256",
                 "key_sha256",
                 "current",
+                "replaced",
             ],
             &[],
         )?;
@@ -673,6 +725,9 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         if !matches!(e.get("current"), Some(Json::Bool(_))) {
             return Err(format!("{p}.current: not a boolean"));
         }
+        if !matches!(e.get("replaced"), Some(Json::Bool(_))) {
+            return Err(format!("{p}.replaced: not a boolean"));
+        }
     }
     sorted_unique(epochs, Some("epoch"), "pq.json.epochs")?;
     let mut current = std::collections::BTreeSet::new();
@@ -686,6 +741,22 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             return Err("pq.json.epochs: two current epochs for one audience".into());
         }
     }
+    // The value record of rule 14: branch → audience → record, and the
+    // fallback, audience → record (Encodings, `values_at_mark`, `values`).
+    map_of(at("values_at_mark"), "pq.json.values_at_mark", |_, x, p| {
+        map_of(x, p, value_record)
+    })?;
+    map_of(at("values"), "pq.json.values", value_record)?;
+    map_of(
+        at("groups_changed_at"),
+        "pq.json.groups_changed_at",
+        |g, x, p| {
+            if g.is_empty() || g.contains(':') {
+                return Err(format!("{p}: {g:?} is not a group name"));
+            }
+            number(x, p)
+        },
+    )?;
     for k in ["revoked_grants_seen", "readmitted_grants"] {
         map_of(at(k), &format!("pq.json.{k}"), |key, x, p| {
             fingerprint(key, p)?;

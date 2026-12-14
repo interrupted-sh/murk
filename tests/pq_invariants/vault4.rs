@@ -88,12 +88,20 @@ impl Aud {
     }
 }
 
-/// The slot of a ciphertext (SPEC.md line 1052).
+/// The slot of a ciphertext (SPEC.md, Value encryption, binding field 5).
+///
+/// `Secret` is a secret value (kind `0x01`); `Own` is a member's own private
+/// value (kind `0x04`, V2). A `scoped` entry holds one or the other, and the
+/// file says which: a grant's copy is `Secret`, a member's private value is
+/// `Own`. A [`Place::Direct`] names a `scoped` entry as `Secret` for both,
+/// and [`Vault4::binding_at`] reads the kind from the file (see
+/// [`Vault4::scoped_slot`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Slot {
     Secret(String),
     Meta,
     GrantRecord,
+    Own(String),
 }
 
 impl Slot {
@@ -102,12 +110,13 @@ impl Slot {
             Self::Secret(_) => 0x01,
             Self::Meta => 0x02,
             Self::GrantRecord => 0x03,
+            Self::Own(_) => 0x04,
         }
     }
 
     fn name(&self) -> &[u8] {
         match self {
-            Self::Secret(n) => n.as_bytes(),
+            Self::Secret(n) | Self::Own(n) => n.as_bytes(),
             Self::Meta | Self::GrantRecord => &[],
         }
     }
@@ -244,6 +253,25 @@ pub fn open_direct(id: &age::pq::Identity, file: &[u8]) -> Option<(Vec<u8>, Vec<
     Some((plain[..n].to_vec(), plain[n..].to_vec()))
 }
 
+/// The owner tag of V2 (SPEC.md, Value encryption, Encodings): the 32-byte
+/// BLAKE3 keyed hash, with `owner`'s owner key, of the binding of a member's
+/// own private value followed by its value.
+pub fn owner_tag(owner: &Member, binding: &[u8], value: &[u8]) -> [u8; 32] {
+    let mut tagged = binding.to_vec();
+    tagged.extend_from_slice(value);
+    *blake3::keyed_hash(&owner.owner_key(), &tagged).as_bytes()
+}
+
+/// A member's own private value as `owner`'s own code writes it (V2): a
+/// direct seal to `owner` whose plaintext is the binding (slot kind `0x04`),
+/// the owner tag and the value.
+pub fn own_seal(owner: &Member, binding: &[u8], value: &[u8]) -> Vec<u8> {
+    let mut plain = binding.to_vec();
+    plain.extend_from_slice(&owner_tag(owner, binding, value));
+    plain.extend_from_slice(value);
+    age_encrypt(std::slice::from_ref(&owner.recipient()), &plain)
+}
+
 /// A wrap's plaintext (SPEC.md line 1012).
 pub fn envelope_plaintext(
     vault_id: &[u8; 16],
@@ -377,7 +405,9 @@ impl Place {
             Self::Wrap(a) => format!("wrap {}", a.label()),
             Self::Sealed(a, Slot::Secret(n)) => format!("{n} ({})", a.label()),
             Self::Sealed(a, s) => format!("{s:?} ({})", a.label()),
-            Self::Direct(fp, Slot::Secret(n)) => format!("{n} (private {})", fp.short()),
+            Self::Direct(fp, Slot::Secret(n) | Slot::Own(n)) => {
+                format!("{n} (private {})", fp.short())
+            }
             Self::Direct(fp, s) => format!("{s:?} (private {})", fp.short()),
         }
     }
@@ -622,6 +652,22 @@ impl Vault4 {
         out
     }
 
+    /// The slot a `scoped` entry of secret `name` for `fp` has in this
+    /// file: a grant's copy (a key of `agents`) is a secret value, kind
+    /// `0x01`; every other recipient's is that member's own private value,
+    /// kind `0x04` with the owner tag (V2).
+    pub fn scoped_slot(&self, fp: &Fp, name: &str) -> Slot {
+        let grant = self
+            .json
+            .get("agents")
+            .is_some_and(|a| a.get(&fp.to_string()).is_some());
+        if grant {
+            Slot::Secret(name.to_string())
+        } else {
+            Slot::Own(name.to_string())
+        }
+    }
+
     /// The binding a ciphertext at `place` must carry in this file.
     pub fn binding_at(&self, place: &Place) -> Option<Vec<u8>> {
         let id = self.vault_id()?;
@@ -631,6 +677,13 @@ impl Vault4 {
                 let (epoch, _) = self.envelope(aud)?;
                 binding(FORMAT_SEALED, &id, aud, Some(&epoch), slot)
             }
+            Place::Direct(fp, Slot::Secret(n) | Slot::Own(n)) => binding(
+                FORMAT_DIRECT,
+                &id,
+                &Aud::Private(*fp),
+                None,
+                &self.scoped_slot(fp, n),
+            ),
             Place::Direct(fp, slot) => binding(FORMAT_DIRECT, &id, &Aud::Private(*fp), None, slot),
         })
     }
@@ -655,9 +708,20 @@ impl Vault4 {
                 (blob_epoch(blob)? == epoch).then_some(())?;
                 open(&key, &self.binding_at(place)?, blob)
             }
-            Place::Direct(..) => {
+            Place::Direct(fp, slot) => {
                 let (bound, value) = open_direct(&who.identity(), blob)?;
-                (bound == self.binding_at(place)?).then_some(value)
+                (bound == self.binding_at(place)?).then_some(())?;
+                match slot {
+                    Slot::Secret(n) | Slot::Own(n)
+                        if matches!(self.scoped_slot(fp, n), Slot::Own(_)) =>
+                    {
+                        // A member's own private value: the owner tag of V2
+                        // follows the binding, made with the owner's key.
+                        let (tag, value) = value.split_at_checked(32)?;
+                        (owner_tag(who, &bound, value) == tag).then(|| value.to_vec())
+                    }
+                    _ => Some(value),
+                }
             }
         }
     }

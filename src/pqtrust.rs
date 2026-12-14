@@ -53,6 +53,10 @@ pub const NO_HEAD: &str = "00000000000000000000000000000000";
 pub const STOP_VAR: &str = "MURK_TEST_STOP_AFTER";
 /// The exit status of a command the stop hook stopped.
 pub const STOP_STATUS: i32 = 86;
+/// The environment variable that replaces the trust file's read and write
+/// limit (SPEC.md, Test hook for interrupted saves). Read only in builds
+/// with the `test-hooks` feature.
+pub const LIMIT_VAR: &str = "MURK_TEST_TRUST_FILE_LIMIT";
 
 /// One pair as the trust file records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +133,120 @@ pub struct EpochRecord {
     /// Whether this is the audience's current epoch: the one of the vault
     /// this machine accepted last that holds the audience.
     pub current: bool,
+    /// Whether a recording on a branch whose mark held this epoch moved the
+    /// mark to another epoch of the audience, or to a vault without it
+    /// (rule 10, V7). Never set back.
+    pub replaced: bool,
+}
+
+/// How many retired digests one name keeps in one value record (rule 14,
+/// The record).
+pub const MAX_RETIRED: usize = 256;
+
+/// The value record of one audience (rule 14): for each secret name, the
+/// digest of its stored blob ([`value_digest`]) or `""` for a name an
+/// earlier recording held and this one does not; and the digests that
+/// recordings replaced or removed, oldest first, at most [`MAX_RETIRED`]
+/// for each name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ValueRecord {
+    pub values: BTreeMap<String, String>,
+    pub retired: BTreeMap<String, Vec<String>>,
+}
+
+impl ValueRecord {
+    /// Whether `digest` is retired for `name`.
+    pub fn is_retired(&self, name: &str, digest: &str) -> bool {
+        self.retired
+            .get(name)
+            .is_some_and(|d| d.iter().any(|x| x == digest))
+    }
+
+    /// Retire `digest` for `name` as the newest entry (an entry already
+    /// there moves to the newest place), dropping the oldest past
+    /// [`MAX_RETIRED`].
+    pub fn retire(&mut self, name: &str, digest: &str) {
+        if digest.is_empty() {
+            return;
+        }
+        let list = self.retired.entry(name.to_string()).or_default();
+        list.retain(|x| x != digest);
+        list.push(digest.to_string());
+        if list.len() > MAX_RETIRED {
+            let excess = list.len() - MAX_RETIRED;
+            list.drain(..excess);
+        }
+    }
+
+    /// Take `digest` out of `name`'s retired digests (a value accepted).
+    pub fn unretire(&mut self, name: &str, digest: &str) {
+        if let Some(list) = self.retired.get_mut(name) {
+            list.retain(|x| x != digest);
+            if list.is_empty() {
+                self.retired.remove(name);
+            }
+        }
+    }
+
+    /// Record `now` (name → digest of every value the audience holds) as the
+    /// record's values: each digest it displaces or removes is retired here
+    /// and in `also` (the fallback's own retired digests, which hold the
+    /// union of every branch's), each name it held that `now` lacks becomes
+    /// absent, and each digest it records leaves the retired digests.
+    /// `only`, when given, limits the recording to those names.
+    pub fn record(
+        &mut self,
+        now: &BTreeMap<String, String>,
+        only: Option<&BTreeSet<String>>,
+        mut also: Option<&mut ValueRecord>,
+    ) {
+        let names: BTreeSet<String> = self
+            .values
+            .keys()
+            .chain(now.keys())
+            .filter(|n| only.is_none_or(|o| o.contains(*n)))
+            .cloned()
+            .collect();
+        for name in names {
+            let old = self.values.get(&name).cloned().unwrap_or_default();
+            let new = now.get(&name).cloned().unwrap_or_default();
+            if old != new && !old.is_empty() {
+                self.retire(&name, &old);
+                if let Some(a) = also.as_deref_mut() {
+                    a.retire(&name, &old);
+                }
+            }
+            if !new.is_empty() {
+                self.unretire(&name, &new);
+            }
+            if new.is_empty() && !self.values.contains_key(&name) {
+                continue;
+            }
+            self.values.insert(name, new);
+        }
+    }
+}
+
+/// The digest of a stored blob in the value record (rule 14, Encodings):
+/// the first 16 bytes of the SHA-256 of the blob after base64 decoding, as
+/// 32 lowercase hex characters.
+pub fn value_digest(blob: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex_string(&Sha256::digest(blob)[..16])
+}
+
+/// Whether `label` names an audience of the value record: `group:<name>` or
+/// `private:<recipient fingerprint>`.
+fn value_audience(label: &str, field: &str) -> R {
+    if let Some(g) = label.strip_prefix("group:") {
+        return group_name(g, field);
+    }
+    if let Some(fp) = label.strip_prefix("private:") {
+        return fingerprint(fp, field);
+    }
+    Err(format!(
+        "{field}: {label:?} is neither group:<name> nor private:<recipient>"
+    ))
 }
 
 /// An audience's epoch at a branch's mark, with its key commitment (empty
@@ -278,6 +396,15 @@ pub struct PqTrust {
     /// the keys a load on that branch knows (rule 9).
     pub epochs_at_mark: BTreeMap<String, BTreeMap<String, MarkEpoch>>,
     pub epochs: Vec<EpochRecord>,
+    /// Branch → audience → the value record of the vault accepted at that
+    /// branch's mark (rule 14).
+    pub values_at_mark: BTreeMap<String, BTreeMap<String, ValueRecord>>,
+    /// Audience → the fallback value record (rule 14): the vault of this
+    /// machine's last current load or recording, and every retired digest.
+    pub values: BTreeMap<String, ValueRecord>,
+    /// Group → the generation of the accepted vault that last created it,
+    /// deleted it, or changed its members or key (rule 10, The group bound).
+    pub groups_changed_at: BTreeMap<String, u64>,
     pub deleted_groups: BTreeMap<String, BTreeSet<String>>,
     /// Group → the standings that earlier vault ids at a pinned path held
     /// for it when the vault id changed (rule 7, N1 on every id change),
@@ -318,6 +445,9 @@ impl PqTrust {
             groups_at_mark: BTreeMap::new(),
             epochs_at_mark: BTreeMap::new(),
             epochs: Vec::new(),
+            values_at_mark: BTreeMap::new(),
+            values: BTreeMap::new(),
+            groups_changed_at: BTreeMap::new(),
             deleted_groups: BTreeMap::new(),
             inherited_groups: BTreeMap::new(),
             revoked_grants_seen: BTreeMap::new(),
@@ -572,27 +702,49 @@ impl PqTrust {
     /// by the canonical JSON of their elements, and a final newline. Errors
     /// when the records would not read back by the strict grammar.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
-        let mut sorted = self.clone();
-        sort_canonical(&mut sorted.places)?;
-        sort_canonical(&mut sorted.accepted_heads)?;
-        sort_canonical(&mut sorted.pairs)?;
-        sort_canonical(&mut sorted.removed)?;
-        sort_canonical(&mut sorted.pending_removals)?;
-        sort_canonical(&mut sorted.group_removals)?;
-        sort_canonical(&mut sorted.pending_group_removals)?;
-        sort_canonical(&mut sorted.epochs)?;
-        for standings in sorted.inherited_groups.values_mut() {
-            sort_canonical(standings)?;
-        }
-        let mut bytes = serde_json::to_vec_pretty(&sorted)
-            .map_err(|e| format!("internal error: trust file: {e}"))?;
-        bytes.push(b'\n');
+        let bytes = self.clone().canonical_in_place()?;
         parse(&bytes).map_err(|e| {
             format!(
                 "internal error: murk would write a post-quantum trust file it cannot read: {e}"
             )
         })?;
         Ok(bytes)
+    }
+
+    /// [`PqTrust::to_bytes`] for records the caller keeps only for their
+    /// size, sorting them in place and without the check that the bytes
+    /// read back.
+    fn canonical_in_place(&mut self) -> Result<Vec<u8>, String> {
+        sort_canonical(&mut self.places)?;
+        sort_canonical(&mut self.accepted_heads)?;
+        sort_canonical(&mut self.pairs)?;
+        sort_canonical(&mut self.removed)?;
+        sort_canonical(&mut self.pending_removals)?;
+        sort_canonical(&mut self.group_removals)?;
+        sort_canonical(&mut self.pending_group_removals)?;
+        sort_canonical(&mut self.epochs)?;
+        for standings in self.inherited_groups.values_mut() {
+            sort_canonical(standings)?;
+        }
+        let mut bytes = serde_json::to_vec_pretty(&*self)
+            .map_err(|e| format!("internal error: trust file: {e}"))?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    /// What fills the file, for the message of a write the size limit
+    /// refuses (rule 14, The trust file's size): the branches with a mark,
+    /// the judged values and the retired digests, in each branch's value
+    /// record and in the fallback.
+    fn fill(&self) -> (usize, usize, usize) {
+        let records = self.values_at_mark.values().flat_map(BTreeMap::values);
+        let records = records.chain(self.values.values());
+        let (mut values, mut retired) = (0, 0);
+        for r in records {
+            values += r.values.len();
+            retired += r.retired.values().map(Vec::len).sum::<usize>();
+        }
+        (self.branches.len(), values, retired)
     }
 }
 
@@ -697,6 +849,9 @@ struct Wire {
     groups_at_mark: StrictMap<StrictMap<Vec<String>>>,
     epochs_at_mark: StrictMap<StrictMap<MarkEpoch>>,
     epochs: Vec<EpochRecord>,
+    values_at_mark: StrictMap<StrictMap<WireValues>>,
+    values: StrictMap<WireValues>,
+    groups_changed_at: StrictMap<u64>,
     deleted_groups: StrictMap<Vec<String>>,
     #[serde(default = "no_inherited")]
     inherited_groups: StrictMap<Vec<WireInherited>>,
@@ -711,6 +866,58 @@ struct Wire {
 struct WireInherited {
     from: String,
     members: Vec<String>,
+}
+
+/// A value record as it is read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireValues {
+    values: StrictMap<String>,
+    retired: StrictMap<Vec<String>>,
+}
+
+/// Read one value record by the strict grammar.
+fn value_record(w: WireValues, field: &str) -> Result<ValueRecord, String> {
+    for (name, d) in &w.values.0 {
+        text(name, field)?;
+        if !d.is_empty() {
+            hex(d, 32, &format!("{field}.values.{name}"))?;
+        }
+    }
+    for (name, list) in &w.retired.0 {
+        text(name, field)?;
+        let f = format!("{field}.retired.{name}");
+        if list.is_empty() || list.len() > MAX_RETIRED {
+            return Err(format!(
+                "{f}: {} digests, not 1 to {MAX_RETIRED}",
+                list.len()
+            ));
+        }
+        for d in list {
+            hex(d, 32, &f)?;
+        }
+        if list.iter().collect::<BTreeSet<_>>().len() != list.len() {
+            return Err(format!("{f}: two equal digests"));
+        }
+    }
+    Ok(ValueRecord {
+        values: w.values.0,
+        retired: w.retired.0,
+    })
+}
+
+fn value_records(
+    map: StrictMap<WireValues>,
+    field: &str,
+) -> Result<BTreeMap<String, ValueRecord>, String> {
+    map.0
+        .into_iter()
+        .map(|(aud, w)| {
+            let f = format!("{field}.{aud}");
+            value_audience(&aud, &f)?;
+            Ok((aud, value_record(w, &f)?))
+        })
+        .collect()
 }
 
 fn no_inherited() -> StrictMap<Vec<WireInherited>> {
@@ -962,6 +1169,19 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         }
     }
     sorted_unique(&w.epochs, |e| e.epoch.clone(), "epochs")?;
+    let mut values_at_mark = BTreeMap::new();
+    for (b, auds) in w.values_at_mark.0 {
+        text(&b, "values_at_mark")?;
+        values_at_mark.insert(
+            b.clone(),
+            value_records(auds, &format!("values_at_mark.{b}"))?,
+        );
+    }
+    let values = value_records(w.values, "values")?;
+    for (g, n) in &w.groups_changed_at.0 {
+        group_name(g, "groups_changed_at")?;
+        number(*n, &format!("groups_changed_at.{g}"))?;
+    }
     let deleted_groups = fp_lists(w.deleted_groups, "deleted_groups")?;
     let mut inherited_groups = BTreeMap::new();
     for (g, standings) in w.inherited_groups.0 {
@@ -1022,6 +1242,9 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         groups_at_mark,
         epochs_at_mark,
         epochs: w.epochs,
+        values_at_mark,
+        values,
+        groups_changed_at: w.groups_changed_at.0,
         deleted_groups,
         inherited_groups,
         revoked_grants_seen,
@@ -1265,6 +1488,28 @@ fn pause(var: &str) {
 /// The largest trust file, pin or vault header murk reads here.
 const READ_LIMIT: u64 = crate::validate::MAX_VAULT_BYTES as u64;
 
+/// The largest trust file murk reads or writes: [`READ_LIMIT`], or, in a
+/// `test-hooks` build with `MURK_TEST_TRUST_FILE_LIMIT=<bytes>` set, that
+/// many bytes (SPEC.md, Test hook for interrupted saves). No other build
+/// reads the variable.
+fn trust_limit() -> u64 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(v) = std::env::var_os(LIMIT_VAR).and_then(|v| v.to_str()?.parse().ok()) {
+        return v;
+    }
+    READ_LIMIT
+}
+
+/// A size for a message: whole MiB, rounded up, or bytes below one MiB
+/// (only an injected limit is that small).
+fn size_text(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MiB", bytes.div_ceil(1 << 20))
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
 /// Read the regular file at `path`, at most `limit` bytes: `Ok(None)` when
 /// it does not exist. It is opened without following a symlink and without
 /// blocking on a FIFO (`O_NOFOLLOW | O_NONBLOCK` on Unix), and the opened
@@ -1308,8 +1553,8 @@ pub fn read_regular(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>>
     }
     let oversized = || {
         Error::new(
-            ErrorKind::InvalidData,
-            format!("it is larger than the {} MiB murk reads", limit >> 20),
+            ErrorKind::FileTooLarge,
+            format!("it is larger than the {} murk reads", size_text(limit)),
         )
     };
     if meta.len() > limit {
@@ -1338,6 +1583,11 @@ enum FileState {
     /// It exists and does not read by the grammar.
     Unreadable {
         error: String,
+    },
+    /// It is larger than the limit murk reads (rule 14, The trust file's
+    /// size): refused at every read, never treated as lost.
+    TooLarge {
+        bytes: u64,
     },
     Valid(Box<PqTrust>),
 }
@@ -1420,8 +1670,9 @@ fn observe_id(files: Files, pin: Option<PinView>, pin_bytes: Option<Vec<u8>>) ->
 /// The trust file at `path`, as bytes and state. A file that exists but
 /// cannot be read (a directory, no permission) is unreadable, as one that
 /// does not parse: the records it may hold are not this machine's to forget.
+/// One larger than the limit ([`trust_limit`]) is too large, never lost.
 fn read_trust(path: &Path) -> (Option<Vec<u8>>, FileState) {
-    match read_opt(path) {
+    match read_regular(path, trust_limit()) {
         Ok(None) => (None, FileState::Missing),
         Ok(Some(bytes)) => {
             let state = match parse(&bytes) {
@@ -1430,7 +1681,17 @@ fn read_trust(path: &Path) -> (Option<Vec<u8>>, FileState) {
             };
             (Some(bytes), state)
         }
-        Err(error) => (None, FileState::Unreadable { error }),
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            let bytes =
+                std::fs::metadata(path).map_or(trust_limit().saturating_add(1), |m| m.len());
+            (None, FileState::TooLarge { bytes })
+        }
+        Err(e) => (
+            None,
+            FileState::Unreadable {
+                error: format!("cannot read {}: {e}", path.display()),
+            },
+        ),
     }
 }
 
@@ -1538,6 +1799,37 @@ pub fn other_kind_message(vault_path: &str, id: &str, pin: &Path) -> String {
 pub fn loss_message(vault_id: &str, trust_file: &str, why: &str) -> String {
     format!(
         "this machine's post-quantum trust records for vault {vault_id} ({trust_file}) are missing or cannot be read: {why}. Nothing was changed. Review the vault and run `murk trust`, which trusts it again from scratch: the removals, confirmations and marks this machine recorded are gone, at every place of this vault"
+    )
+}
+
+/// Rule 7, Another vault id at a pinned path: the refusal of every load,
+/// save, keyed merge and `murk trust` that cannot be answered at a terminal.
+pub fn identity_gate_message(vault_path: &str, new: &str, old: &str) -> String {
+    format!(
+        "{vault_path} holds vault {new}, but this machine's pin for {vault_path} names vault {old}. Nothing was changed. Run `murk trust` at a terminal to review it as another vault at {vault_path}"
+    )
+}
+
+/// Rule 14, The trust file's size: a trust file larger than the limit murk
+/// reads, refused at every read, never treated as lost. murk cannot read it,
+/// so `murk trust --forget-branch` cannot shrink it either.
+pub fn too_large_message(vault_id: &str, trust_file: &str, bytes: u64) -> String {
+    format!(
+        "this machine's trust records for vault {vault_id} ({trust_file}) are {}, larger than the {} murk reads. Nothing was changed. murk cannot read them, so it cannot forget branches from them either: restore a smaller copy of the file, or move it away and run `murk trust`, which trusts the vault again from scratch and loses what the file recorded",
+        size_text(bytes),
+        size_text(trust_limit())
+    )
+}
+
+/// Rule 14, The trust file's size: a write whose trust file would be `bytes`
+/// long, more than the limit, is refused before anything is published.
+fn too_large_write_message(records: &PqTrust, bytes: u64) -> String {
+    let (branches, values, retired) = records.fill();
+    format!(
+        "this machine's trust records for vault {} would be {}, larger than the {} murk reads (branches with a mark: {branches}, judged values: {values}, retired digests: {retired}). Nothing was written. Run `murk trust --forget-branch <branch>` at a terminal for branches you no longer use",
+        records.vault_id,
+        size_text(bytes),
+        size_text(trust_limit())
     )
 }
 
@@ -1697,6 +1989,28 @@ pub fn read(vault_path: &str, vault_id: &str) -> Result<Option<PqTrust>, String>
 }
 
 /// The post-quantum vault id other than `vault_id` that the pin at
+/// `vault_path` names with the 4.0 marker (rule 7, Another vault id at a
+/// pinned path), when there is one. Reads the pin only.
+pub fn pinned_other(vault_path: &str, vault_id: &str) -> Option<String> {
+    let files = files(vault_path, vault_id)?;
+    let (_, pin) = read_pin(&files.pin).ok()?;
+    pin.filter(|p| p.marker && p.vault_id != vault_id && names_files(&p.vault_id))
+        .map(|p| p.vault_id)
+}
+
+/// The identity gate (rule 7, Another vault id at a pinned path) for every
+/// load, save and keyed merge of the vault `vault_id` at `vault_path`:
+/// refused, before anything is read or written, when the pin there names
+/// another post-quantum vault id. Only `murk trust` at a terminal, which
+/// reviews the vault as another vault at the path, passes it.
+pub fn identity_gate(vault_path: &str, vault_id: &str) -> Result<(), String> {
+    match pinned_other(vault_path, vault_id) {
+        Some(old) => Err(identity_gate_message(vault_path, vault_id, &old)),
+        None => Ok(()),
+    }
+}
+
+/// The post-quantum vault id other than `vault_id` that the pin at
 /// `vault_path` names with the 4.0 marker, with its records when they read
 /// for it (`None` when its trust file is missing, unreadable or names
 /// another id: records that existed and cannot be read). `None` when the
@@ -1704,11 +2018,9 @@ pub fn read(vault_path: &str, vault_id: &str) -> Result<Option<PqTrust>, String>
 /// machine has no records of judges the makers of its keys by them (rule
 /// 9, A new key in `murk trust`). Reads take no lock and write nothing.
 pub fn other_pq_id(vault_path: &str, vault_id: &str) -> Option<(String, Option<PqTrust>)> {
-    let files = files(vault_path, vault_id)?;
-    let (_, pin) = read_pin(&files.pin).ok()?;
-    let pin = pin.filter(|p| p.marker && p.vault_id != vault_id && names_files(&p.vault_id))?;
-    let records = records_of(vault_path, &pin.vault_id);
-    Some((pin.vault_id, records))
+    let old = pinned_other(vault_path, vault_id)?;
+    let records = records_of(vault_path, &old);
+    Some((old, records))
 }
 
 /// The records of vault id `id` as its trust file holds them, `None` when
@@ -1729,6 +2041,11 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
         FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
         FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
         FileState::Unreadable { error } => loss(error.clone()),
+        // Never the loss state: murk cannot read the file, and does not
+        // take it for gone (rule 14, The trust file's size).
+        FileState::TooLarge { bytes } => {
+            Err(too_large_message(vault_id, &o.files.trust_shown(), *bytes))
+        }
         FileState::Missing if o.witness != WitnessState::Missing => loss(format!(
             "the file is missing, while the loss witness {} records that this machine holds them",
             o.files
@@ -1769,6 +2086,18 @@ fn observe_tolerant(vault_path: &str, id: &str) -> Option<Observed> {
     Some(observe_id(files, None, None))
 }
 
+/// Why a 3.x vault's path ignores an oversized trust file: the text the 3.x
+/// path gave before the trust file had a size refusal of its own, kept byte
+/// for byte (a 3.x vault's output does not change); the 4.0 refusal names
+/// the file's size instead.
+fn legacy_too_large(trust: &Path) -> String {
+    format!(
+        "cannot read {}: it is larger than the {} murk reads",
+        trust.display(),
+        size_text(trust_limit())
+    )
+}
+
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
     if o.kind_of(vault_id) == Some(Kind::Pq) {
         return Err(downgrade_message(vault_path, vault_id));
@@ -1776,6 +2105,11 @@ fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), St
     match &o.file {
         FileState::Unreadable { error } => {
             warn_ignored(vault_path, o.files.trust.as_deref(), error);
+        }
+        FileState::TooLarge { .. } => {
+            if let Some(trust) = o.files.trust.as_deref() {
+                warn_ignored(vault_path, Some(trust), &legacy_too_large(trust));
+            }
         }
         FileState::Valid(t) => warn_ignored(
             vault_path,
@@ -1846,6 +2180,9 @@ pub fn write_guard(vault_path: &str) -> Result<(), String> {
 /// 12's pending removal before the vault rename).
 pub struct Txn {
     records: PqTrust,
+    /// The records as the lock set found them (pending removals completed):
+    /// what the write's own marks are measured against.
+    before: PqTrust,
     fresh: bool,
     trust: PathBuf,
     on_disk: Option<Vec<u8>>,
@@ -1903,12 +2240,14 @@ impl Txn {
     /// Replace the trust file with the records as they are now, one atomic
     /// replace with the stop points `<point>.tmp-written` and
     /// `<point>.renamed`, then the stop point `<point>` itself. Writes
-    /// nothing when the file already holds these bytes. The first write
-    /// writes the witness first when it is missing (rule 7, The loss
-    /// witness), durable before the trust file, with the stop point
-    /// `witness` in a first trust.
+    /// nothing when the file already holds these bytes, and nothing, the
+    /// witness included, when the file would be larger than the limit
+    /// (rule 14, The trust file's size). The first write writes the witness
+    /// first when it is missing (rule 7, The loss witness), durable before
+    /// the trust file, with the stop point `witness` in a first trust.
     pub fn write(&mut self, point: &str) -> Result<(), String> {
         let bytes = self.records.to_bytes()?;
+        check_size(&self.records, bytes.len())?;
         if let Some(w) = self.witness.take() {
             atomic_replace(&w, &witness_bytes(&self.records.vault_id)?, "witness")?;
             if self.fresh {
@@ -1922,6 +2261,52 @@ impl Txn {
         stop_after(point);
         Ok(())
     }
+
+    /// Refuse, before anything is published (rule 14, The trust file's
+    /// size), when the trust file would be larger than the limit with
+    /// `records`, the records a publish is about to hold, and what every
+    /// write adds to them (its place and its new heads). A publish calls it
+    /// before it renames the vault into place: its trust file is written
+    /// after.
+    pub fn ensure_fits(&self, records: &PqTrust) -> Result<(), String> {
+        let mut settled = records.clone();
+        self.settle(&mut settled);
+        let bytes = settled.canonical_in_place()?;
+        check_size(&settled, bytes.len())
+    }
+
+    /// What every write ends with, when `records` (the ones `f` changed)
+    /// differ from the ones it found or list a new place: the place and the
+    /// heads that are new are marked as touched. A write that lists no place
+    /// adds no accepted head either (rule 7): a head is accepted only
+    /// through a place that passed the lineage check or the place decision,
+    /// so an unlisted write (`--unverify`, a write at a place this machine
+    /// has not cleared) cannot widen the lineage check. Fresh records list
+    /// nothing yet and keep their heads. A write touches its place when it
+    /// records anything or lists the place for the first time (Encodings,
+    /// `seq`): a keyed merge at a listed place that removes nobody leaves
+    /// the file as it was.
+    fn settle(&self, records: &mut PqTrust) {
+        let listed = self.listing.as_ref();
+        let heads = if listed.is_none() && !self.fresh {
+            Vec::new()
+        } else {
+            new_heads(&self.before, records)
+        };
+        if *records != self.before || listed.is_some_and(|p| !self.before.lists(p)) {
+            records.touch(listed, &heads);
+        }
+    }
+}
+
+/// Refuse the write of `records` as a file of `len` bytes when `len` is more
+/// than the limit (rule 14, The trust file's size).
+fn check_size(records: &PqTrust, len: usize) -> Result<(), String> {
+    let len = len as u64;
+    if len > trust_limit() {
+        return Err(too_large_write_message(records, len));
+    }
+    Ok(())
 }
 
 /// Why [`update`] changed nothing.
@@ -2088,9 +2473,9 @@ fn update_locked<T>(
         records.commit_pending();
     }
     let target = held.write_files();
-    let before = records.clone();
     let listed = place.and_then(|(p, fresh_only)| (!fresh_only || fresh).then_some(p));
     let mut txn = Txn {
+        before: records.clone(),
         records,
         fresh,
         trust: target.trust.clone().ok_or_else(|| {
@@ -2106,22 +2491,9 @@ fn update_locked<T>(
         replace_other: false,
     };
     let out = f(&mut txn).map_err(Refused)?;
-    // A write that lists no place adds no accepted head either (rule 7):
-    // a head is accepted only through a place that passed the lineage
-    // check or the place decision, so an unlisted write (`--unverify`, a
-    // write at a place this machine has not cleared) cannot widen the
-    // lineage check. Fresh records list nothing yet and keep their heads.
-    let heads = if listed.is_none() && !fresh {
-        Vec::new()
-    } else {
-        new_heads(&before, &txn.records)
-    };
-    // A write touches its place when it records anything or lists the
-    // place for the first time (Encodings, `seq`): a keyed merge at a listed
-    // place that removes nobody leaves the file as it was.
-    if txn.records != before || listed.is_some_and(|p| !before.lists(p)) {
-        txn.records.touch(listed, &heads);
-    }
+    let mut records = std::mem::replace(&mut txn.records, PqTrust::fresh(vault_id));
+    txn.settle(&mut records);
+    txn.records = records;
     txn.write(point).map_err(Unwritten)?;
     finish_marker(&o, &target, &txn.records, txn.replace_other).map_err(Unwritten)?;
     Ok(out)
@@ -2255,6 +2627,13 @@ pub fn recover(
         }
         // It exists but its bytes cannot be read (no permission, a
         // directory): they cannot be kept aside, so nothing replaces them.
+        (None, FileState::TooLarge { bytes }) => {
+            return Err(too_large_message(
+                vault_id,
+                &trust.display().to_string(),
+                *bytes,
+            ));
+        }
         (None, FileState::Unreadable { error }) => {
             return Err(format!(
                 "the post-quantum trust file {} cannot be read ({error}), so murk cannot keep its bytes before it writes a new one. Nothing was changed. Make the file readable, or move it out of the way yourself, then run `murk trust` again",
@@ -2266,6 +2645,7 @@ pub fn recover(
     let target = held.write_files();
     let mut txn = Txn {
         records: PqTrust::fresh(vault_id),
+        before: PqTrust::fresh(vault_id),
         fresh: true,
         trust,
         on_disk: None,
@@ -2296,13 +2676,16 @@ pub fn held_records(vault_path: &str, vault_id: &str) -> bool {
 }
 
 /// Whether the trust records of the vault id `vault_id` at `vault_path` are
-/// in the loss state (what [`recover`] is for).
+/// in the loss state (what [`recover`] is for). A trust file that is too
+/// large is never in it (rule 14, The trust file's size).
 pub fn is_lost(vault_path: &str, vault_id: &str) -> bool {
     observe(vault_path, vault_id)
         .ok()
         .flatten()
         .is_some_and(|o| {
-            o.kind_of(vault_id) != Some(Kind::Legacy) && judge_pq(vault_path, vault_id, &o).is_err()
+            o.kind_of(vault_id) != Some(Kind::Legacy)
+                && !matches!(o.file, FileState::TooLarge { .. })
+                && judge_pq(vault_path, vault_id, &o).is_err()
         })
 }
 
@@ -2544,14 +2927,25 @@ pub fn stop_points() -> Vec<String> {
     out
 }
 
-/// In a `test-hooks` build, an unknown `MURK_TEST_STOP_AFTER` point is an
-/// error. Elsewhere the variable is ignored.
-pub fn check_stop_var() -> Result<(), String> {
+/// In a `test-hooks` build, an unknown `MURK_TEST_STOP_AFTER` point, or a
+/// `MURK_TEST_TRUST_FILE_LIMIT` that is not a number of bytes, is an error.
+/// Elsewhere the variables are ignored.
+pub fn check_hook_vars() -> Result<(), String> {
     #[cfg(feature = "test-hooks")]
-    if let Some(v) = std::env::var_os(STOP_VAR) {
-        let v = v.to_string_lossy();
-        if !stop_points().iter().any(|p| *p == v) {
-            return Err(format!("{STOP_VAR}: unknown stop point {v:?}"));
+    {
+        if let Some(v) = std::env::var_os(STOP_VAR) {
+            let v = v.to_string_lossy();
+            if !stop_points().iter().any(|p| *p == v) {
+                return Err(format!("{STOP_VAR}: unknown stop point {v:?}"));
+            }
+        }
+        if let Some(v) = std::env::var_os(LIMIT_VAR)
+            && v.to_str().and_then(|v| v.parse::<u64>().ok()).is_none()
+        {
+            return Err(format!(
+                "{LIMIT_VAR}: not a number of bytes: {}",
+                v.to_string_lossy()
+            ));
         }
     }
     Ok(())
@@ -2571,6 +2965,27 @@ pub fn stop_after(point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 3.x vault keeps its warning text for an oversized trust file at its
+    /// id: "cannot read <path>: it is larger than the 64 MiB murk reads", as
+    /// the 3.x path gave it before the 4.0 size refusal (which names the
+    /// file's size).
+    #[test]
+    fn legacy_warning_for_an_oversized_trust_file_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pq-00112233445566778899aabbccddeeff.json");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(READ_LIMIT + 1).unwrap();
+        drop(f);
+        assert!(matches!(read_trust(&path).1, FileState::TooLarge { .. }));
+        let want = format!(
+            "cannot read {}: it is larger than the 64 MiB murk reads",
+            path.display()
+        );
+        assert_eq!(legacy_too_large(&path), want);
+        let opener = read_regular(&path, READ_LIMIT).unwrap_err();
+        assert_eq!(format!("cannot read {}: {opener}", path.display()), want);
+    }
 
     /// Inherited standings read back byte for byte, each apart, and the
     /// reader refuses a group with more than [`MAX_INHERITED`].
@@ -2852,7 +3267,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 28);
+            assert_eq!(v.as_object().unwrap().len(), 31);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
@@ -3256,6 +3671,7 @@ mod tests {
                         members_sha256: "cd".repeat(32),
                         key_sha256: "ef".repeat(32),
                         current: true,
+                        replaced: false,
                     });
                     t.record_removal(&fp(7), 3);
                     *keep.lock().unwrap() = Some((**t).clone());

@@ -1,12 +1,14 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -2004,7 +2004,8 @@
-     // place for the first time (Encodings, `seq`): a keyed merge at a listed
-     // place that removes nobody leaves the file as it was.
-     if txn.records != before || listed.is_some_and(|p| !before.lists(p)) {
--        txn.records.touch(listed, &heads);
-+        let _ = listed;
-+        txn.records.touch(Some(&Place::of(vault_path)), &heads);
-     }
-     txn.write(point).map_err(Unwritten)?;
-     finish_marker(&o, &target, &txn.records, txn.replace_other).map_err(Unwritten)?;
+@@ -2475,7 +2475,10 @@
+         witness: (o.witness == WitnessState::Missing)
+             .then(|| target.witness.clone())
+             .flatten(),
+-        listing: listed.cloned(),
++        listing: {
++            let _ = listed;
++            Some(Place::of(vault_path))
++        },
+         replace_other: false,
+     };
+     let out = f(&mut txn).map_err(Refused)?;

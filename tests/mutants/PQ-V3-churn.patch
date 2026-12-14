@@ -1,0 +1,16 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -172,6 +172,13 @@
+             let excess = list.len() - MAX_RETIRED;
+             list.drain(..excess);
+         }
++        while self.retired.values().map(Vec::len).sum::<usize>() > MAX_RETIRED {
++            let Some(first) = self.retired.values_mut().find(|l| !l.is_empty()) else {
++                break;
++            };
++            first.remove(0);
++        }
++        self.retired.retain(|_, l| !l.is_empty());
+     }
+ 
+     /// Take `digest` out of `name`'s retired digests (a value accepted).

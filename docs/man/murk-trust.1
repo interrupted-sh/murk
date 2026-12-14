@@ -4,7 +4,7 @@
 .SH NAME
 murk\-trust \- Review who signed the vault and what changed, then trust it on this machine
 .SH SYNOPSIS
-\fBmurk trust\fR [\fB\-\-yes\fR] [\fB\-\-print\-key\fR] [\fB\-\-re\-add\fR] [\fB\-\-shares\-identity\-with\fR] [\fB\-\-unverify\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk trust\fR [\fB\-\-yes\fR] [\fB\-\-print\-key\fR] [\fB\-\-re\-add\fR] [\fB\-\-shares\-identity\-with\fR] [\fB\-\-unverify\fR] [\fB\-\-forget\-branch\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Review who signed the vault and what changed, then trust it on this machine
 .PP
@@ -25,6 +25,9 @@ Another vault file in this checkout with the same vault id. murk cannot tell two
 .TP
 \fB\-\-unverify\fR \fI<RECIPIENT_FP>\fR
 Post\-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag
+.TP
+\fB\-\-forget\-branch\fR \fI<BRANCH>\fR
+Post\-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under \-\-yes, in agent context or under MURK_STRICT. The checked\-out branch is refused. Takes no other flag but \-\-vault
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

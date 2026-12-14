@@ -1,0 +1,16 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1176,6 +1176,13 @@
+             &super::values::Fallback::All,
+         )?;
+         super::values::stamp(txn, &stamps, generation);
++        if let Place::Branch(b) = &place
++            && let Some(m) = txn.values_at_mark.get_mut(b)
++        {
++            for rec in m.values_mut() {
++                rec.retired.clear();
++            }
++        }
+         // A new vault id accepted over the records of another: every group
+         // those records know that the vault does not hold is recorded as
+         // deleted, with every member they list for it, so a later revision

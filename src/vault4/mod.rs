@@ -14,6 +14,7 @@
 pub mod bundle;
 pub mod check;
 pub mod copy;
+mod forget;
 pub mod format;
 pub mod json;
 pub mod members;
@@ -22,7 +23,9 @@ pub mod places;
 pub mod registry;
 mod review;
 pub mod seal;
+mod values;
 
+pub use forget::{Forgetting, forget_branch};
 pub use review::{Review, ReviewMember, Trusted, trust};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,6 +202,9 @@ pub struct Opened {
     pub grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>>,
     /// This member's own private values.
     pub private: BTreeMap<String, Zeroizing<String>>,
+    /// The private values this load neither opened nor judged, because the
+    /// command replaces them (V2, The way out): a repair names exactly these.
+    pub repair: BTreeSet<String>,
     /// Warnings to show.
     pub warnings: Vec<String>,
     /// The commitments of the audience keys this member opened
@@ -257,6 +263,7 @@ fn epoch_records(
             epoch: epoch.to_string(),
             members_sha256: members,
             current: true,
+            replaced: false,
         }
     };
     let mut out = vec![record(
@@ -412,6 +419,7 @@ fn judge_signer(
     records: Option<&PqTrust>,
     env: Option<&BTreeMap<String, String>>,
     path: &Path,
+    groups: &registry::GroupMap,
 ) -> Result<(), String> {
     let signer = fp_text(&h.signer);
     let signer_fp = h.signer_key.fingerprint().to_string();
@@ -484,7 +492,7 @@ fn judge_signer(
             path.display()
         ));
     };
-    let believed = registry::believed_signer(r, &signer).is_some_and(|s| s == signer_fp);
+    let believed = registry::believed_signer(r, &signer, groups).is_some_and(|s| s == signer_fp);
     if r.trusted.contains(&signer) && believed {
         return Ok(());
     }
@@ -560,6 +568,9 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
     // else is wrong; then the variable's own form.
     let file = format::parse(&bytes)?;
     env_pairs()?;
+    // A vault of another id at a path whose pin names a post-quantum vault
+    // loads only after `murk trust` at a terminal (rule 7).
+    pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
     // Rule 10: a vault signed by a key this machine recorded as removed is
     // refused everywhere, before its other checks (a removed key that signs
@@ -759,7 +770,7 @@ fn judge_in(
     place: &Place,
     path: &Path,
 ) -> Result<(), String> {
-    judge_signer(v, h, me, records, env, path)?;
+    judge_signer(v, h, me, records, env, path, &registry::GroupMap::new())?;
     if !h.lists(&me.fp) {
         return Err(format!(
             "your key ({}) is not a recipient of {}. Ask a member to authorize it with the bundle `murk init --pq` prints",
@@ -851,8 +862,20 @@ pub fn record_open(path: &Path, o: &Opened, me: &Member) -> Result<(), String> {
 
 /// [`open_checked`] without recording the load: judge and decrypt only.
 /// The caller records it with [`record_open`] once its own checks pass.
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opened, String> {
+    open_repairing(path, pre, me, &[])
+}
+
+/// [`open_unrecorded`] for a command that replaces the private values named
+/// in `repair` with values of its own: the load neither opens nor judges
+/// those (V2, The way out), and every other check stands.
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub fn open_repairing(
+    path: &Path,
+    pre: Preflight,
+    me: &Member,
+    repair: &[&str],
+) -> Result<Opened, String> {
     let Preflight {
         file: v,
         header: h,
@@ -865,7 +888,7 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
     // (rule 7, First use at a place).
     judge_record_free(&v, &h, me, path)?;
     if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let id = v.vault_id();
@@ -932,10 +955,11 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
         )
         .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
     {
-        return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let me_text = fp_text(&me.fp);
+    let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
@@ -968,19 +992,22 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
                     .insert(g.clone(), text(name, plain)?);
             }
         }
-        if let Some(blob) = entry.private.get(&me_text) {
-            let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(me.fp), None, &slot);
-            let plain = seal::open_direct(&ident, &b, &b64d(blob))
-                .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?
-                .ok_or_else(|| {
-                    format!(
-                        "your private value of {} is not sealed to your key: {}",
-                        show(name),
-                        check::TAMPERED
-                    )
-                })?;
-            private.insert(name.clone(), text(name, plain)?);
+        // The loading operator's own entries are always judged (V2), whatever
+        // the header claims about the key; only a repair skips one.
+        if let Some(blob) = entry.private.get(&me_text)
+            && !repair.contains(&name.as_str())
+        {
+            private.insert(name.clone(), text(name, own.open(name, blob)?)?);
         }
+    }
+
+    // Rule 14, after the owner tags of V2 and before any value is shown: a
+    // replaced value put back (V3), and a value changed by a key that may
+    // not change it (V4).
+    if let Some(r) = &records
+        && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place, repair)
+    {
+        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
     let mut warnings = Vec::new();
@@ -1002,12 +1029,77 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
         values,
         grouped,
         private,
+        repair: repair.iter().map(|k| (*k).to_string()).collect(),
         warnings,
         commits,
         records,
         git_place: place,
         place: info,
     })
+}
+
+/// A member's own private values as the owner reads them (SPEC.md, Value
+/// encryption, V2): the slot kind, the owner tag and the binding are
+/// checked before a value is used.
+pub(crate) struct OwnPrivate<'a> {
+    ident: &'a age::pq::Identity,
+    key: Zeroizing<[u8; 32]>,
+    fp: [u8; 32],
+    id: [u8; 16],
+    path: &'a Path,
+    signer: String,
+}
+
+impl<'a> OwnPrivate<'a> {
+    /// The owner `me`'s view of `v`, whose meta is `meta` and whose signer
+    /// the refusal names.
+    pub(crate) fn new(
+        me: &Member,
+        ident: &'a age::pq::Identity,
+        v: &Vault4,
+        h: &check::Header,
+        meta: &Meta4,
+        path: &'a Path,
+    ) -> Self {
+        let signer = match meta.recipients.get(&fp_text(&h.signer)) {
+            Some(name) => format!(
+                "{} ({})",
+                show(name),
+                Fingerprint::from_bytes(h.signer).short()
+            ),
+            None => fp_text(&h.signer),
+        };
+        Self {
+            ident,
+            key: me.seed.owner_key(),
+            fp: me.fp,
+            id: v.vault_id(),
+            path,
+            signer,
+        }
+    }
+
+    /// The value of the private slot `name` sealed in `blob`. A value
+    /// another key wrote is refused as the owner's refusal of V2; a binding
+    /// that differs from the place is tampering.
+    pub(crate) fn open(&self, name: &str, blob: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        match seal::open_own(self.ident, &self.key, &self.id, &self.fp, name, &b64d(blob))
+            .map_err(|e| format!("secret {} {e}: {}", show(name), check::TAMPERED))?
+        {
+            Some(seal::Own::Value(plain)) => Ok(plain),
+            Some(seal::Own::NotYours) => Err(format!(
+                "your private value of {k} in {p} was not written with your key (the vault is signed by {s}): someone else wrote it. Nothing was changed. Run `murk add {k} --group me` to replace it with a value of your own, or ask {s} to revert the change",
+                k = show(name),
+                p = self.path.display(),
+                s = self.signer
+            )),
+            None => Err(format!(
+                "your private value of {} is not sealed to your key: {}",
+                show(name),
+                check::TAMPERED
+            )),
+        }
+    }
 }
 
 /// The refusals of a load that read no record of this machine: `me` not a
@@ -1049,6 +1141,7 @@ fn at_new_place(
     v: &Vault4,
     info: &places::PlaceInfo,
     records: Option<&PqTrust>,
+    repair: &[&str],
     refusal: String,
 ) -> Result<Opened, String> {
     let Some(r) = records.filter(|_| info.is_new()) else {
@@ -1072,7 +1165,7 @@ fn at_new_place(
             r.vault_id
         )],
     )?;
-    open_unrecorded(path, preflight(path)?, me)
+    open_repairing(path, preflight(path)?, me, repair)
 }
 
 /// The place decision a write at a new place needs when the lineage check
@@ -1395,6 +1488,74 @@ fn check_groups(
         &listed,
         path,
         "on this machine",
+        None,
+    )
+}
+
+/// Rule 14 (V3 and V4) for a vault `me` judges, checked out at `place`,
+/// against this machine's records `r`: [`values::findings`] for the groups
+/// `me` is in and its own private values, every refusal in one message.
+/// The private values `repair` names (V2, The way out: `murk add K --group
+/// me` replaces them) are not judged.
+#[allow(clippy::too_many_arguments)] // the records, the judged vault, where it is, the repair
+fn check_vault_values<S: AsRef<str>>(
+    r: &PqTrust,
+    v: &Vault4,
+    h: &check::Header,
+    meta: &Meta4,
+    me: &Member,
+    place: &Place,
+    repair: &[S],
+) -> Result<(), String> {
+    let own = values::private_label(&fp_text(&me.fp));
+    let found: Vec<String> = vault_value_findings(r, v, h, meta, me, place)
+        .into_iter()
+        .filter(|f| {
+            f.aud != own
+                || !f
+                    .names
+                    .iter()
+                    .all(|n| repair.iter().any(|k| k.as_ref() == n))
+        })
+        .map(|f| f.line)
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(found.join("; "))
+}
+
+/// Every line of rule 14 (V3 and V4) for a vault `me` judges at `place`:
+/// what a load refuses, and what `murk trust` shows before it accepts
+/// (V6). Names keys, audiences and the signer, never a value.
+fn vault_value_findings(
+    r: &PqTrust,
+    v: &Vault4,
+    h: &check::Header,
+    meta: &Meta4,
+    me: &Member,
+    place: &Place,
+) -> Vec<values::Finding> {
+    let me_text = fp_text(&me.fp);
+    let signer = fp_text(&h.signer);
+    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let branch = match place {
+        Place::Branch(b) => Some(b.as_str()),
+        _ => None,
+    };
+    values::findings(
+        r,
+        &GroupRecords::of(r, branch),
+        &values::snapshot(v, &meta.groups, &me_text),
+        &values::Judged {
+            signer: &signer,
+            signer_name: meta.recipients.get(&signer).map(String::as_str),
+            me: &me_text,
+            groups: &meta.groups,
+            listed: &listed,
+        },
+        place,
+        false,
     )
 }
 
@@ -1547,6 +1708,13 @@ pub(crate) struct Input<'a> {
     /// The commitments of the keys of its audiences the judge opens
     /// ([`key_commits`]).
     pub commits: &'a BTreeMap<String, String>,
+    /// Its signed generation, for rule 10's group bound in a keyed merge
+    /// (`None`: not judged by the bound, as a load's vault is not).
+    pub generation: Option<u64>,
+    /// Whether it is the vault this machine accepted at the branch's mark
+    /// (ours, unchanged): an accepted contribution the bound and V7 do not
+    /// judge.
+    pub accepted: bool,
 }
 
 impl<'a> Input<'a> {
@@ -1564,7 +1732,17 @@ impl<'a> Input<'a> {
             groups: Some(groups),
             envelopes,
             commits,
+            generation: None,
+            accepted: false,
         }
+    }
+
+    /// This input judged by rule 10's group bound and V7 at `generation`,
+    /// unless `accepted`.
+    pub(crate) fn numbered(mut self, generation: u64, accepted: bool) -> Self {
+        self.generation = Some(generation);
+        self.accepted = accepted;
+        self
     }
 
     /// Whether it holds the key of audience `aud` at `epoch` with commitment
@@ -1671,6 +1849,7 @@ pub(crate) fn check_group_changes(
     listed: &BTreeSet<String>,
     path: &Path,
     against: &str,
+    bound: Option<(&PqTrust, Option<&str>)>,
 ) -> Result<(), String> {
     if let Some((r, held)) = removals {
         for (g, members) in groups {
@@ -1692,6 +1871,60 @@ pub(crate) fn check_group_changes(
             && records
                 .standing(g, s, listed)
                 .unwrap_or_else(|| x.holds(g, s))
+    };
+    // Rule 10's group bound and V7, in a keyed merge: an input's change to
+    // `g` counts only when the input is numbered above this machine's last
+    // change to `g`, and its epoch of `g` is not one this machine saw
+    // replaced. An accepted, unchanged ours, and an input with no number
+    // (the merging key's own fresh key), are not judged. `None` when it
+    // counts; else why not.
+    let numbered = |x: &Input<'_>, g: &str| -> Option<String> {
+        let (r, branch) = bound?;
+        let generation = x.generation.filter(|_| !x.accepted)?;
+        let known = r.groups.contains_key(g)
+            || r.deleted_groups.contains_key(g)
+            || r.groups_at_mark.values().any(|m| m.contains_key(g));
+        let mark = branch
+            .and_then(|b| r.branches.get(b).copied())
+            .unwrap_or(r.generation);
+        let last = match r.groups_changed_at.get(g) {
+            Some(n) => *n,
+            None if known => mark,
+            None => 0,
+        };
+        if generation <= last {
+            return Some(format!(
+                "the merge changes group {} from what this machine accepted, and no side that holds the change is numbered after this machine's last change to {} ({}, signed by {}, is at generation {generation}, not above {last}). Make the change again on top of the current state",
+                show(g),
+                show(g),
+                x.name,
+                x.signer
+            ));
+        }
+        let label = format!("group:{g}");
+        let epoch = x.envelopes.groups.get(g).map(|e| e.epoch.as_str())?;
+        r.epochs
+            .iter()
+            .any(|e| e.audience == label && e.epoch == epoch && e.replaced)
+            .then(|| {
+                format!(
+                    "the merge would bring back group {} as it was at epoch {epoch}, which this machine saw replaced. Merge the branch that replaced it first, or make the change again on top of it",
+                    show(g)
+                )
+            })
+    };
+    // Whether one of `by` may make a change to `g` (with `also`, a further
+    // test of the maker): `Some` with the refusal of the bound or V7 when
+    // only they stop a member, `None` with no member at all.
+    let credit = |by: &[&Input<'_>], g: &str, also: &dyn Fn(&Input<'_>) -> bool| {
+        let mut stopped = None;
+        for x in by.iter().filter(|x| may(x, g) && also(x)) {
+            match numbered(x, g) {
+                None => return Ok(()),
+                Some(why) => stopped = stopped.or(Some(why)),
+            }
+        }
+        Err(stopped)
     };
     // The inputs that made a change `has` describes.
     let makers = |has: &dyn Fn(&Input<'_>) -> bool| -> Vec<&Input<'_>> {
@@ -1740,8 +1973,10 @@ pub(crate) fn check_group_changes(
             (Some(b), None) => {
                 if b.iter().any(|k| listed.contains(k)) {
                     let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
-                    if !by.iter().any(|x| may(x, g)) {
-                        return Err(members_refused(g, format!("delete group {}", show(g)), &by));
+                    if let Err(why) = credit(&by, g, &|_| true) {
+                        return Err(why.unwrap_or_else(|| {
+                            members_refused(g, format!("delete group {}", show(g)), &by)
+                        }));
                     }
                 }
             }
@@ -1750,12 +1985,14 @@ pub(crate) fn check_group_changes(
                 let b = b.unwrap_or(&empty);
                 for k in a.difference(b) {
                     let by = makers(&|x| x.holds(g, k));
-                    if !by.iter().any(|x| may(x, g)) {
-                        return Err(members_refused(
-                            g,
-                            format!("give {k} the key of group {}", show(g)),
-                            &by,
-                        ));
+                    if let Err(why) = credit(&by, g, &|_| true) {
+                        return Err(why.unwrap_or_else(|| {
+                            members_refused(
+                                g,
+                                format!("give {k} the key of group {}", show(g)),
+                                &by,
+                            )
+                        }));
                     }
                 }
                 for k in b.difference(a) {
@@ -1763,12 +2000,10 @@ pub(crate) fn check_group_changes(
                         continue;
                     }
                     let by = makers(&|x| x.groups.is_some() && !x.holds(g, k));
-                    if !by.iter().any(|x| may(x, g)) {
-                        return Err(members_refused(
-                            g,
-                            format!("take {k} out of group {}", show(g)),
-                            &by,
-                        ));
+                    if let Err(why) = credit(&by, g, &|_| true) {
+                        return Err(why.unwrap_or_else(|| {
+                            members_refused(g, format!("take {k} out of group {}", show(g)), &by)
+                        }));
                     }
                 }
                 // A new key: only a member of the group makes one, and is in
@@ -1790,8 +2025,8 @@ pub(crate) fn check_group_changes(
                             .and_then(|gs| gs.get(g.as_str()))
                             .is_none_or(|m| m.contains(&x.signer))
                     };
-                    if !by.iter().any(|x| may(x, g) && in_own(x)) {
-                        return Err(if single {
+                    if let Err(why) = credit(&by, g, &in_own) {
+                        return Err(why.unwrap_or_else(|| if single {
                             format!(
                                 "{} gives group {} a new key, but its signer {} is not a member of {} {against}. Only a member of a group makes its key: whoever makes it can read every value stored in the group after it. Review the vault and run `murk trust`",
                                 path.display(),
@@ -1806,7 +2041,7 @@ pub(crate) fn check_group_changes(
                                 names(&by),
                                 g = show(g)
                             )
-                        });
+                        }));
                     }
                 }
             }
@@ -1915,7 +2150,10 @@ fn record_load(
         && known
         && r.pending_removals.is_empty()
         && r.pending_group_removals.is_empty()
-        && !(generation <= r.generation && mark >= generation);
+        && !(generation <= r.generation && mark >= generation)
+        // A load that a repair opened (V2, The way out) records nothing: the
+        // save that replaces the named values records the vault it writes.
+        && o.repair.is_empty();
     // A key this machine recorded with no commitment (a load by a key
     // outside the audience), judged now by a member's load: the load
     // records its commitment even when it records nothing else.
@@ -1958,6 +2196,10 @@ fn record_load(
                     )
                 })
                 .and_then(|()| check_epochs(txn, &epochs))
+                .and_then(|()| {
+                    let repair: Vec<&String> = o.repair.iter().collect();
+                    check_vault_values(txn, &o.file, &o.header, &o.meta, me, place, &repair)
+                })
             };
             verdict = Some(judged.clone());
             judged?;
@@ -1975,7 +2217,9 @@ fn record_load(
                 }
                 return Err(NOTHING_TO_RECORD.into());
             }
+            let snap = values::snapshot(&o.file, &o.meta.groups, &fp_text(&me.fp));
             if generation > txn.generation {
+                let stamps = values::group_changes(txn, &o.meta.groups, &epochs);
                 record_vault(
                     txn,
                     me,
@@ -1996,7 +2240,11 @@ fn record_load(
                     place,
                     &fork,
                     false,
-                )
+                    &snap,
+                    &values::Fallback::All,
+                )?;
+                values::stamp(txn, &stamps, generation);
+                Ok(())
             } else {
                 // The branch's next state, though not current: it still
                 // records the removals it carries from the vault accepted at
@@ -2026,6 +2274,7 @@ fn record_load(
                     place,
                     &fork,
                     false,
+                    &snap,
                 );
                 Ok(())
             }
@@ -2141,8 +2390,10 @@ fn replace_groups(r: &mut PqTrust, groups: &registry::GroupMap) {
 /// The facts an accepted vault leaves in the trust file: this member's own
 /// pair, the epochs, the overall mark and, outside git, its fork
 /// fingerprint, and on a branch its mark, fork fingerprint and `members`
-/// (the vault's `shared` audience). Only `own` (an own save, `murk init`,
-/// `murk trust`) gives a branch its first mark.
+/// (the vault's `shared` audience), with the value record (rule 14): the
+/// branch's from `snap` when its mark moves, and the fallback as `fallback`
+/// says. Only `own` (an own save, `murk init`, `murk trust`) gives a branch
+/// its first mark.
 #[allow(clippy::too_many_arguments)]
 fn accept(
     r: &mut PqTrust,
@@ -2154,6 +2405,8 @@ fn accept(
     place: &Place,
     fork: &str,
     own: bool,
+    snap: &values::Snapshot,
+    fallback: &values::Fallback<'_>,
 ) -> Result<(), String> {
     let mine = fp_text(&me.fp);
     r.record_pair(&mine, &me.signer_fp().to_string(), None)?;
@@ -2164,7 +2417,10 @@ fn accept(
         r.generation = generation;
         r.head = fork.to_string();
     }
-    advance_branch(r, members, groups, epochs, generation, place, fork, own);
+    advance_branch(
+        r, members, groups, epochs, generation, place, fork, own, snap,
+    );
+    values::record_fallback(r, snap, fallback);
     Ok(())
 }
 
@@ -2232,7 +2488,10 @@ fn fill_commitments(r: &mut PqTrust, epochs: &[EpochRecord]) {
 }
 
 /// Raise the mark of the branch checked out to `generation` (a branch with
-/// no mark only when `own`), with its fork fingerprint and members.
+/// no mark only when `own`), with its fork fingerprint, members, groups,
+/// epochs and value record (`snap`, rule 14). Each epoch of a group that the
+/// old mark held and the new one does not (another epoch of the group, or
+/// no group) is recorded as replaced (rule 10, V7).
 #[allow(clippy::too_many_arguments)]
 fn advance_branch(
     r: &mut PqTrust,
@@ -2243,6 +2502,7 @@ fn advance_branch(
     place: &Place,
     fork: &str,
     own: bool,
+    snap: &values::Snapshot,
 ) {
     if let Place::Branch(b) = place
         && (own || r.branches.contains_key(b))
@@ -2254,21 +2514,33 @@ fn advance_branch(
             r.members_at_mark
                 .insert(b.clone(), members.iter().map(fp_text).collect());
             r.groups_at_mark.insert(b.clone(), groups.clone());
-            r.epochs_at_mark.insert(
-                b.clone(),
-                epochs
-                    .iter()
-                    .map(|e| {
-                        (
-                            e.audience.clone(),
-                            pqtrust::MarkEpoch {
-                                epoch: e.epoch.clone(),
-                                key_sha256: e.key_sha256.clone(),
-                            },
-                        )
-                    })
-                    .collect(),
-            );
+            let now: BTreeMap<String, pqtrust::MarkEpoch> = epochs
+                .iter()
+                .map(|e| {
+                    (
+                        e.audience.clone(),
+                        pqtrust::MarkEpoch {
+                            epoch: e.epoch.clone(),
+                            key_sha256: e.key_sha256.clone(),
+                        },
+                    )
+                })
+                .collect();
+            if let Some(old) = r.epochs_at_mark.insert(b.clone(), now.clone()) {
+                for (aud, was) in old.iter().filter(|(a, _)| a.starts_with("group:")) {
+                    if now.get(aud).is_some_and(|e| e.epoch == was.epoch) {
+                        continue;
+                    }
+                    for e in r
+                        .epochs
+                        .iter_mut()
+                        .filter(|e| e.audience == *aud && e.epoch == was.epoch)
+                    {
+                        e.replaced = true;
+                    }
+                }
+            }
+            values::record_branch(r, b, snap);
         }
     }
 }
@@ -2629,10 +2901,14 @@ fn next_revision(
         if let Some(v) = changes.private.get(name) {
             let blob = match before.and_then(|b| b.private.get(&me_text)) {
                 Some(blob) if o.private.get(name) == Some(v) => blob.clone(),
-                _ => {
-                    let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(me.fp), None, &slot);
-                    STANDARD.encode(seal::direct_seal(&me.recipient, &b, v.as_bytes())?)
-                }
+                // A member's own private value carries the owner tag (V2).
+                _ => STANDARD.encode(seal::own_seal(
+                    &me.recipient,
+                    &me.seed.owner_key(),
+                    &id,
+                    name,
+                    v.as_bytes(),
+                )?),
             };
             entry.private.insert(me_text.clone(), blob);
         }
@@ -2964,7 +3240,13 @@ fn record_own_save(
     fork: &str,
     tombstones: &BTreeMap<String, BTreeSet<String>>,
     removals: &Removals,
+    saved: &values::Saved,
 ) -> Result<(), String> {
+    // The groups this save changes against this machine's records (rule 10,
+    // The group bound): one it changes against the file it saved over is
+    // stamped with this save's generation; one it records for the first
+    // time without changing it, with the generation of that file.
+    let stamps = values::group_changes(r, &changes.groups, epochs);
     accept(
         r,
         me,
@@ -2975,7 +3257,13 @@ fn record_own_save(
         place,
         fork,
         true,
+        &saved.snap,
+        &values::Fallback::Only(&saved.changed),
     )?;
+    let (made, carried): (BTreeSet<String>, BTreeSet<String>) =
+        stamps.into_iter().partition(|g| saved.groups.contains(g));
+    values::stamp(r, &made, generation);
+    values::stamp(r, &carried, saved.over);
     // A key this save puts in a group from which this machine recorded its
     // removal is a deliberate re-add to that group (`group add --member`):
     // a save of a vault that already gave it the group's key was refused
@@ -3172,6 +3460,22 @@ pub fn save_with(
                 .filter(|(k, ids)| o.meta.revoked_grants.get(*k) != Some(*ids))
                 .map(|(k, ids)| (k.clone(), ids.clone()))
                 .collect();
+            let me_text = fp_text(&me.fp);
+            let saved_snap = values::snapshot(&file, &changes.groups, &me_text);
+            let saved = values::Saved {
+                changed: values::changed(
+                    &values::snapshot(&o.file, &o.meta.groups, &me_text),
+                    &saved_snap,
+                ),
+                snap: saved_snap,
+                groups: values::changed_groups(
+                    &o.meta.groups,
+                    &old_epochs,
+                    &changes.groups,
+                    &epochs,
+                ),
+                over: o.file.body.generation,
+            };
             let record = {
                 let (epochs, place, removals) = (epochs.clone(), place.clone(), removals.clone());
                 move |r: &mut PqTrust| {
@@ -3186,6 +3490,7 @@ pub fn save_with(
                         &fork,
                         &tombstones,
                         &removals,
+                        &saved,
                     )
                 }
             };
@@ -3201,6 +3506,8 @@ pub fn save_with(
                     &o.header,
                     path,
                 )?;
+                let repair: Vec<&String> = o.repair.iter().collect();
+                check_vault_values(r, &o.file, &o.header, &o.meta, me, &place, &repair)?;
             }
             // What the save records must hold against the snapshot too, so a
             // refusal (a pair pinned otherwise, say) comes before anything is
@@ -3231,6 +3538,8 @@ pub fn save_with(
                             &o.header,
                             path,
                         )?;
+                        let repair: Vec<&String> = o.repair.iter().collect();
+                        check_vault_values(txn, &o.file, &o.header, &o.meta, me, &place, &repair)?;
                     }
                     check_epochs(txn, &old_epochs)?;
                     check_epochs(txn, &epochs)?;
@@ -3242,6 +3551,10 @@ pub fn save_with(
                     // rename: step 1 writes the pending removal alone.
                     let mut next = (**txn).clone();
                     record(&mut next)?;
+                    // Before anything is published: a trust file this save
+                    // would grow past the size murk reads is refused here
+                    // (rule 14, The trust file's size).
+                    txn.ensure_fits(&next)?;
                     rename_with_pending(txn, &removals, generation, path, rename)?;
                     **txn = next;
                     Ok(())
@@ -3293,6 +3606,7 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
         }
         let place = token.place.clone();
         let (h, epochs, fork) = (&h, &epochs, &fork);
+        let snap = values::snapshot(&v, &registry::GroupMap::new(), &fp_text(&me.fp));
         Ok((
             bytes.clone(),
             move |txn: &mut pqtrust::Txn, rename: &mut dyn FnMut() -> Result<(), String>| {
@@ -3306,7 +3620,10 @@ pub fn create(path: &Path, me: &Member, name: &str) -> Result<Vault4, String> {
                     &place,
                     fork,
                     true,
+                    &snap,
+                    &values::Fallback::All,
                 )?;
+                txn.ensure_fits(txn)?;
                 rename()
             },
         ))
@@ -3446,6 +3763,8 @@ mod tests {
             groups: Some(&groups),
             envelopes: &envelopes,
             commits: &commits,
+            generation: None,
+            accepted: false,
         };
         check_group_changes(
             &GroupRecords::of(r, Some(branch)),
@@ -3459,6 +3778,7 @@ mod tests {
             &listed,
             Path::new(".murk"),
             "on this machine",
+            None,
         )
         .is_ok()
     }
@@ -3654,14 +3974,9 @@ mod tests {
         .unwrap()
         .unwrap();
         let db = STANDARD.encode(key.seal(&id, &Slot::Secret("DB"), b"db-1"));
-        let b = seal::binding(
-            FORMAT_DIRECT,
-            &id,
-            &Aud::Private(me.fp),
-            None,
-            &Slot::Secret("MINE"),
+        let mine = STANDARD.encode(
+            seal::own_seal(&me.recipient, &me.seed.owner_key(), &id, "MINE", b"mine").unwrap(),
         );
-        let mine = STANDARD.encode(seal::direct_seal(&me.recipient, &b, b"mine").unwrap());
         v.body.secrets.insert(
             "DB".into(),
             crate::types::SecretEntry {
@@ -3844,6 +4159,7 @@ mod tests {
         let o = Opened {
             values: BTreeMap::from([("DB".into(), Zeroizing::new("db-1".to_string()))]),
             private: BTreeMap::from([("MINE".into(), Zeroizing::new("mine".to_string()))]),
+            repair: BTreeSet::new(),
             grouped: BTreeMap::new(),
             keys: BTreeMap::from([(Aud::Shared, shared)]),
             file: v.clone(),

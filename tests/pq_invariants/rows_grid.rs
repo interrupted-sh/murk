@@ -145,6 +145,18 @@ pub fn expect(s: Signer, c: Change, w: Where) -> Outcome {
         // Both sides gave prod a key: the merging member makes a fresh one,
         // so the stale side's key never reaches the result.
         (_, Where::TheirsStale) if matches!(c, Change::Rotate | Change::Revert) => Outcome::Merge,
+        // Rule 10, The group bound: the stale side is numbered at or below
+        // alice's last change to prod (carol's removal, bob's key), so its
+        // member change does not count, whoever signed it.
+        (Signer::Member, Where::TheirsStale) if matches!(c, Change::Add | Change::Remove) => {
+            Outcome::Refuse
+        }
+        // Rule 10, V7: back to the epoch of `mid`, which alice's machine saw
+        // replaced on its branch: no change from it counts.
+        (Signer::Member, _) if c == Change::Revert => Outcome::Refuse,
+        // Rule 14, V5: a change that re-seals prod's values only in an
+        // ancestor alice never accepted is a value change no input made.
+        (Signer::Member, Where::AncestorForged) if c != Change::Delete => Outcome::Refuse,
         (Signer::Member, _) => Outcome::Merge,
         _ => Outcome::Refuse,
     }

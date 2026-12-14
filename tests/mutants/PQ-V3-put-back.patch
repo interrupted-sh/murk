@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -321,7 +321,7 @@
+         };
+         for (name, d) in now {
+             let (hit, where_) = match &v3 {
+-                Replaced::Branch(b) => (rec.is_retired(name, d), format!("on branch {}", show(b))),
++                Replaced::Branch(b) => (false, format!("on branch {}", show(b))),
+                 Replaced::Outside => (
+                     rec.is_retired(name, d)
+                         && rec.values.get(name).map(String::as_str) != Some(d.as_str()),

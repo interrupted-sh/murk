@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -179,7 +179,7 @@
+             .get(g)
+             .is_some_and(|m| m.iter().any(|k| listed.contains(k)));
+         for (name, d) in &rec.values {
+-            if d.is_empty() || now.contains_key(name) || orphan {
++            if true || d.is_empty() || now.contains_key(name) || orphan {
+                 continue;
+             }
+             let made = [1, 2].into_iter().any(|i| {

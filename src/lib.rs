@@ -19,11 +19,13 @@
     clippy::implicit_hasher
 )]
 
-// The stop hook of interrupted saves (`MURK_TEST_STOP_AFTER`, see
-// `pqtrust::stop_after`) must never reach a shipped binary.
+// The hooks of interrupted saves and of the trust file's size limit
+// (`MURK_TEST_STOP_AFTER` and `MURK_TEST_TRUST_FILE_LIMIT`, see
+// `pqtrust::stop_after` and `pqtrust::LIMIT_VAR`) must never reach a shipped
+// binary.
 #[cfg(all(feature = "test-hooks", not(debug_assertions)))]
 compile_error!(
-    "the test-hooks feature (MURK_TEST_STOP_AFTER) is for debug test builds only and must never reach an optimized binary"
+    "the test-hooks feature (MURK_TEST_STOP_AFTER, MURK_TEST_TRUST_FILE_LIMIT) is for debug test builds only and must never reach an optimized binary"
 );
 
 // Domain modules — pub(crate) unless main.rs needs direct path access.

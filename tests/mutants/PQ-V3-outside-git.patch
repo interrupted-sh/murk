@@ -1,0 +1,17 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -442,10 +442,10 @@
+                 _ => continue,
+             },
+         };
+-        r.values
+-            .entry(aud.clone())
+-            .or_default()
+-            .record(now, only, None);
++        let rec = r.values.entry(aud.clone()).or_default();
++        let kept = rec.retired.clone();
++        rec.record(now, only, None);
++        rec.retired = kept;
+     }
+ }
+ 

@@ -1,9 +1,9 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -943,9 +943,6 @@
-                     if let Some(op) = op {
+@@ -1367,9 +1367,6 @@
                          let blob = key.seal(&id, &Slot::Secret(name), &op);
                          values.insert((aud.clone(), name.clone()), STANDARD.encode(blob));
+                         sources.insert((aud.label(), name.clone()), index(other));
 -                        if removed_from {
 -                            revoked_now.insert(name.clone());
 -                        }

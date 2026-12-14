@@ -1,12 +1,12 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -724,6 +724,9 @@
-     merger: &check::Header,
+@@ -746,6 +746,9 @@
      branch: Option<&str>,
+     ours_accepted: bool,
  ) -> Result<(), String> {
 +    if true {
 +        return Ok(());
 +    }
-     let inputs = [
-         Input {
-             name: "the common ancestor",
+     // Each input numbered by its own signed generation (rule 10, The group
+     // bound and V7); ours unchanged from the vault accepted at the branch's
+     // mark is an accepted contribution, not judged by them.

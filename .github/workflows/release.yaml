@@ -185,6 +185,10 @@ jobs:
           fi
         shell: bash
 
+      - name: Check the binary names no test hook
+        run: scripts/check-no-test-hooks.sh "target/${{ matrix.target }}/release/murk${{ runner.os == 'Windows' && '.exe' || '' }}"
+        shell: bash
+
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |

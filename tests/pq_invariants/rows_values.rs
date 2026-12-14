@@ -7,13 +7,13 @@
 //! value record, its size), and the 4.0 forms of the 3.x value rows (R-GA-A3,
 //! A8, A9, A14, A18, A19, recommit, dates, bound).
 //!
-//! None of it is built yet, so every row here is pending and reports
-//! "target unmet" on today's murk: each reaches its decisive step (the load,
-//! save, merge or review of the changed vault, after a control in which the
-//! same machine loads the vault before the change) and checks the target.
-//! Each is built so that it fails at its own decision once murk is built: a
-//! row meant for V3 puts back a value in a vault that a member of the group
-//! (or the owner of the private value) signs, so V4 cannot refuse it first.
+//! Each row reaches its decisive step (the load, save, merge or review of
+//! the changed vault, after a control in which the same machine loads the
+//! vault before the change) and checks the target. Each fails at its own
+//! decision: a row meant for V3 puts back a value in a vault that a member
+//! of the group (or the owner of the private value) signs, so V4 cannot
+//! refuse it first. "Target unmet today" in a row's comment names what murk
+//! did before these rules were built.
 //!
 //! The scenes: `alice` and `carol` are members of `prod`, `bob` is a member
 //! of the vault outside it. `alice` stores `S1 = s1-one` in `prod`, then
@@ -587,6 +587,56 @@ fn row_pq_v2_owner_merge() {
         )?;
         Ok(())
     });
+}
+
+/// SPEC.md, Value encryption, V2, The way out: the owner's `murk add K
+/// --group me` goes on "for exactly the keys the command names"; "a second
+/// invalid slot, or any other refusal, still refuses it". bob writes alice's
+/// `P1` and `P2` with slot kind 0x01 and signs: alice's `murk add P1 --group
+/// me` is refused for `P2`, her `murk add P2 --group me` for `P1`, and her
+/// `murk add P1` with no `--group me` for `P1`; none writes anything.
+#[test]
+fn v2_repair_skips_only_the_slot_it_names() {
+    let run = || -> Result<(), String> {
+        let w = private_scene()?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        driver::add(w.m("alice"), "P2", "p2-one", Some("me")).need("alice stores P2")?;
+        w.commit_push("alice", "P2 = p2-one")?;
+        w.pull("bob")?;
+        let bytes = forge_from(&w, "bob", &bob, |v| {
+            for name in ["P1", "P2"] {
+                let blob = private_seal(v, &alice, name, SLOT_SECRET, None, BOBS.as_bytes())?;
+                forge::set_place(v, &private(&alice, name), &blob)?;
+            }
+            Ok(())
+        })?;
+        w.publish("bob", &bytes, "bob writes both of alice's values")?;
+        w.pull("alice")?;
+        let before = w.m("alice").vault();
+        for (key, group, refused_for) in [
+            ("P1", Some("me"), "P2"),
+            ("P2", Some("me"), "P1"),
+            ("P1", None, "P1"),
+        ] {
+            let ran = driver::add(w.m("alice"), key, "x", group);
+            if !(ran.refused()
+                && ran.says(NOT_YOURS)
+                && ran.says(&format!("private value of {refused_for} in"))
+                && !ran.stdout.contains(BOBS)
+                && !ran.stderr.contains(BOBS))
+            {
+                return Err(format!(
+                    "murk add {key} ({group:?}) is not refused for {refused_for}: {}",
+                    ran.summary()
+                ));
+            }
+            if w.m("alice").vault() != before {
+                return Err(format!("murk add {key} ({group:?}) wrote the vault"));
+            }
+        }
+        Ok(())
+    };
+    run().unwrap();
 }
 
 // ── V3: no replaced value comes back ──
@@ -1187,8 +1237,19 @@ fn row_pq_v3_next_state() {
         w.git("carol", &["checkout", "-q", "-B", "side"])?;
         driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side")?;
         w.commit("carol", "carol's save on side")?;
+        // The first mark of `side`, from an own save, wrote its value record
+        // with it: no later step can rebuild it from the fallback.
+        let (_, records) = trust_json(w.m("carol"))?;
+        p.require(
+            records["values_at_mark"]["side"]["group:prod"]["values"]
+                .get("S1")
+                .is_some_and(|d| d.as_str().is_some_and(|d| !d.is_empty())),
+            "carol's own save gave side its first mark with a value record holding S1",
+        )?;
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
-        for i in 0..3 {
+        // Far enough that the next state of `side` and its put-back are both
+        // numbered below the overall mark.
+        for i in 0..4 {
             driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on main")?;
         }
         w.commit_push("alice", "main moves on")?;
@@ -1215,6 +1276,10 @@ fn row_pq_v3_next_state() {
         let back = forge_bytes(&next, &alice, |v| {
             forge::set_place(v, &grouped("S1"), &s.two)
         })?;
+        p.require(
+            Vault4::parse(&back)?.generation() < overall,
+            "the put-back on side is numbered below the overall mark too",
+        )?;
         w.put("carol", &back)?;
         w.commit("carol", "s1-two back on side")?;
         refused_here(
@@ -1304,7 +1369,17 @@ fn row_pq_v3_outside_git() {
             forge::set_place(v, &grouped("S1"), &s.one)
         })?;
         std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
-        let review = driver::murk(w.m("carol"), &["trust", "--yes", "--vault", path.as_str()]);
+        // The place is new and this file matches no vault this machine
+        // accepted, so `murk trust` needs the place decision at a terminal
+        // (rule 7, First use at a place): the earlier load recorded nothing,
+        // so it did not list the place.
+        let review = super::terminal::on_terminal(
+            w.m("carol"),
+            &["trust", "--vault", path.as_str()].map(String::from),
+            &[],
+            &["same", "y", "n"].map(String::from),
+            true,
+        );
         p.target(
             review.ok,
             format!("murk trust outside git accepts it: {}", review.summary()),
@@ -1671,10 +1746,11 @@ fn pinned_a() -> Result<World, String> {
 }
 
 /// B at A's path on carol's machine: refused at the identity gate by a load
-/// and by `murk trust --yes`; accepted by `murk trust` at a terminal, after
-/// which it loads cleanly; then a vault of B in which bob, not in A's
+/// and by `murk trust --yes`; accepted by `murk trust` at a terminal (for an
+/// id `known` here from another place, after the place decision "same"),
+/// after which it loads cleanly; then a vault of B in which bob, not in A's
 /// `prod`, creates `prod` is refused by N1's seeded standing.
-fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
+fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8], known: bool) -> Result<(), String> {
     w.put("carol", b)?;
     let carol = w.m("carol");
     refused_here(
@@ -1693,7 +1769,14 @@ fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8]) -> Result<(), String> {
         ONE,
         &["trust", "--yes"],
     );
-    let review = driver::trust_interactive(carol, false);
+    // A vault id this machine knows from another place is at a new place
+    // here, so the review of it asks the place decision first (rule 7, First
+    // use at a place); an id with no records here has no places to decide on.
+    let review = if known {
+        driver::trust_interactive_same_place(carol)
+    } else {
+        driver::trust_interactive(carol, false)
+    };
     p.note(format!("murk trust at a terminal: {}", review.summary()));
     p.target(review.ok, "murk trust at a terminal accepts B at A's path");
     let read = driver::load(carol);
@@ -1744,7 +1827,7 @@ fn row_pq_e7_new_id() {
             Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
-        gate_then_n1(p, &w, &b)?;
+        gate_then_n1(p, &w, &b, true)?;
         let back = forge_bytes(&b, &ck, |v| forge::set_place(v, &private(&ck, "P"), &p_one))?;
         std::fs::write(other.dir.join(".murk"), &back).map_err(|e| e.to_string())?;
         refused_here(
@@ -1774,7 +1857,7 @@ fn row_pq_e7_fresh_id() {
             Vault4::parse(&b)?.vault_id() != w.vault("carol")?.vault_id(),
             "B has another vault id than A",
         )?;
-        gate_then_n1(p, &w, &b)
+        gate_then_n1(p, &w, &b, false)
     });
 }
 
@@ -2653,6 +2736,16 @@ fn row_pq_ga_a19() {
         let rm = driver::rm(w.m("carol"), "K2");
         p.target(rm.ok, format!("carol's murk rm K2 saves: {}", rm.summary()));
         w.commit_push("carol", "no K2")?;
+        // alice accepts carol's removal before bob's revoke lands on top of
+        // it: a vault that a non-member signed on top of a member's change to
+        // a group value is refused on a machine that has not accepted the
+        // change (rule 14, The cost).
+        w.pull("alice")?;
+        let after_rm = driver::load(w.m("alice"));
+        p.target(
+            after_rm.ok,
+            format!("alice loads carol's removal: {}", after_rm.summary()),
+        );
         w.pull("bob")?;
         let revoke = driver::revoke(w.m("bob"), "dave", &driver::Revoke::default());
         p.target(

@@ -273,10 +273,15 @@ fn pq_file() -> String {
 "pending_group_removals":[{{"group":"ops","key":"{g}","generation":13,"path":"/abs/.murk"}}],
 "generation":13,"branches":{{"main":13}},"head":"{hex32}","branch_heads":{{"main":"{hex32}"}},
 "members_at_mark":{{"main":["{r}"]}},"groups_at_mark":{{"main":{{"prod":["{r}"]}}}},"epochs_at_mark":{{"main":{{"shared":{{"epoch":"{hex32}","key_sha256":"{h}"}}}}}},
-"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true}}],
+"epochs":[{{"audience":"shared","epoch":"{hex32}","members_sha256":"{h}","key_sha256":"{h}","current":true,"replaced":false}}],
+"values_at_mark":{{"main":{{"group:prod":{{"values":{{"DB":"{hex32}","OLD":""}},"retired":{{"DB":["{hex32}"],"OLD":["{d2}"]}}}}}}}},
+"values":{{"private:{r}":{{"values":{{"DB":"{hex32}"}},"retired":{{"DB":["{d2}","{hex32b}"]}}}}}},
+"groups_changed_at":{{"prod":12}},
 "deleted_groups":{{"ops":["{r}"]}},"inherited_groups":{{"prod":[{{"from":"{hex32}","members":["{r}"]}}]}},"revoked_grants_seen":{{"{g}":["{hex32}"]}},
 "readmitted_grants":{{"{g}":["{hex32}"]}},"grants_live_on":{{"{g}":{{"main":"abc"}}}}}}"#,
-        h = "ab".repeat(32)
+        h = "ab".repeat(32),
+        d2 = "fe".repeat(16),
+        hex32b = "01".repeat(16),
     )
 }
 
@@ -289,6 +294,14 @@ fn pq_file() -> String {
 fn pq_file_reads_strictly() {
     let good = pq_file();
     let rec = PqRecords::parse(good.as_bytes()).expect("the example reads");
+    let retired = format!(r#"["{}","{}"]"#, "fe".repeat(16), "01".repeat(16));
+    assert!(good.contains(&retired));
+    // The retired digests are kept in the order written, oldest first.
+    let reordered = good.replace(
+        &retired,
+        &format!(r#"["{}","{}"]"#, "01".repeat(16), "fe".repeat(16)),
+    );
+    assert!(PqRecords::parse(reordered.as_bytes()).is_ok());
     assert!(
         rec.pairs
             .first()
@@ -325,6 +338,13 @@ fn pq_file_reads_strictly() {
             &standing,
             &standing.replace("0123456789abcdef0123456789abcdef", "0123"),
         ),
+        good.replace(",\"replaced\":false", ""),
+        good.replace("\"groups_changed_at\":{\"prod\":12},", ""),
+        good.replace("\"group:prod\"", "\"prod\""),
+        good.replace(&retired, &format!(r#"["{0}","{0}"]"#, "fe".repeat(16))),
+        good.replace(&retired, "[]"),
+        good.replace("\"OLD\":\"\"", "\"OLD\":\"abc\""),
+        good.replace("\"retired\":{\"DB\"", "\"x\":{},\"retired\":{\"DB\""),
     ];
     for (i, text) in bad.iter().enumerate() {
         assert!(PqRecords::parse(text.as_bytes()).is_err(), "case {i}");
