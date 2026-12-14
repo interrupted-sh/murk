@@ -591,7 +591,9 @@ fn murk_rm_keeps_other_members_overrides_and_refuses_a_key_of_only_those() {
         v.body.secrets["DB"].private.contains_key(&bob_fp),
         "bob's override was deleted"
     );
-    assert!(!v.body.schema.contains_key("DB"));
+    // bob's surviving value keeps the key's schema entry (SPEC.md, Commands
+    // on a 4.0 vault, Writes).
+    assert!(v.body.schema.contains_key("DB"));
 }
 
 // ── M7: murk get on a terminal ──

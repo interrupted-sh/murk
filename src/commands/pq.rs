@@ -992,10 +992,11 @@ fn add(
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
 }
 
-/// As 3.0's `murk rm`: the shared value, this member's own override, the
-/// group values it reads and the schema entry go; other members' overrides
-/// stay (only they can remove them), and a key that holds only those is
-/// refused.
+/// As 3.0's `murk rm`: the shared value, this member's own override and
+/// the group values it reads go; other members' overrides stay (only they
+/// can remove them), and a key that holds only those is refused. The
+/// schema entry goes with the key, or stays, with its marks, while another
+/// member's override of the key stays.
 fn rm(key: &str, vault_path: &str) {
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
