@@ -564,9 +564,16 @@ pub struct Preflight {
 /// any key or decryption error.
 pub fn preflight(path: &Path) -> Result<Preflight, String> {
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    preflight_bytes(path, &bytes)
+}
+
+/// [`preflight`] of `bytes`, read from `path` by [`read_file`]: for a
+/// command that works from the one snapshot it read itself, so that
+/// everything it reports and records is about that file.
+pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
-    let file = format::parse(&bytes)?;
+    let file = format::parse(bytes)?;
     env_pairs()?;
     // A vault of another id at a path whose pin names a post-quantum vault
     // loads only after `murk trust` at a terminal (rule 7).
@@ -581,7 +588,7 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
         return Err(signed_by_removed(path, &sig.signer));
     }
     let header = check::header(&file)?;
-    let place = places::assess(path, &bytes, &file, records.as_ref());
+    let place = places::assess(path, bytes, &file, records.as_ref());
     Ok(Preflight {
         file,
         header,
