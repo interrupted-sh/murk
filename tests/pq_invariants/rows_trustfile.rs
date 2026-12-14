@@ -3730,15 +3730,6 @@ fn row_pq_cmd_group_order() {
         )?;
         let only_a = m.dir.join("only-a.txt");
         fs::write(&only_a, "group-a-secret").map_err(|e| e.to_string())?;
-        let flagged = driver::murk(m, &["scan", &only_a.to_string_lossy()]);
-        p.require(
-            !flagged.ok && flagged.says("leaked in"),
-            format!(
-                "control: scan reports group-a's value: {}",
-                flagged.summary()
-            ),
-        )?;
-        fs::remove_file(&only_a).map_err(|e| e.to_string())?;
         let other = m.dir.join("only-b.txt");
         fs::write(&other, "group-b-secret").map_err(|e| e.to_string())?;
 
@@ -3752,6 +3743,11 @@ fn row_pq_cmd_group_order() {
         p.target(
             seen.len() == 1 && seen.contains_key("group-a-secret"),
             "`murk exec` always injects group-a's value, as `get` reads it",
+        );
+        let flagged = driver::murk(m, &["scan", &only_a.to_string_lossy()]);
+        p.target(
+            !flagged.ok && flagged.says("leaked in"),
+            format!("`murk scan` reports group-a's value: {}", flagged.summary()),
         );
         let other = other.to_string_lossy().to_string();
         let mut leaked = 0;
