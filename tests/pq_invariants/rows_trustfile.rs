@@ -3699,6 +3699,150 @@ fn row_pq_cmd_exec_refused() {
     });
 }
 
+/// SPEC.md, Commands on a 4.0 vault: a secret with values in two groups
+/// the reading key is in reads the value of the first group by name, the
+/// same in `get`, `exec` and `scan`, on every run. alice's vault holds `K` in
+/// `group-a` and in `group-b`, both of which she is in. `murk exec` runs
+/// sixteen times and always sees group-a's value; `murk scan` reports a file
+/// that holds group-a's value and never one that holds only group-b's.
+///
+/// Mutant: resolve a key held by several readable groups from the last group
+/// by name instead of the first.
+#[test]
+fn row_pq_cmd_group_order() {
+    check("PQ-cmd:group-order", |p| {
+        let mut w = World::new()?;
+        let alice = w.person("alice")?;
+        w.machine("alice", "alice")?;
+        let file = forge::Build::new(&[alice.clone()])
+            .group("group-a", &[alice.clone()])
+            .group("group-b", &[alice.clone()])
+            .grouped("group-a", "K", "group-a-secret")
+            .grouped("group-b", "K", "group-b-secret")
+            .file(&alice);
+        w.put("alice", &file.bytes())?;
+        let m = w.m("alice");
+        driver::trust(m).need("alice trusts her vault")?;
+        let got = driver::murk(m, &["get", "K"]);
+        p.require(
+            got.ok && got.stdout.trim() == "group-a-secret",
+            format!("control: get reads group-a's value: {}", got.summary()),
+        )?;
+        let only_a = m.dir.join("only-a.txt");
+        fs::write(&only_a, "group-a-secret").map_err(|e| e.to_string())?;
+        let flagged = driver::murk(m, &["scan", &only_a.to_string_lossy()]);
+        p.require(
+            !flagged.ok && flagged.says("leaked in"),
+            format!(
+                "control: scan reports group-a's value: {}",
+                flagged.summary()
+            ),
+        )?;
+        fs::remove_file(&only_a).map_err(|e| e.to_string())?;
+        let other = m.dir.join("only-b.txt");
+        fs::write(&other, "group-b-secret").map_err(|e| e.to_string())?;
+
+        p.reached();
+        let mut seen = BTreeMap::new();
+        for _ in 0..16 {
+            let ran = driver::murk(m, &["exec", "--", "sh", "-c", "printf %s \"$K\""]);
+            *seen.entry(ran.stdout.clone()).or_insert(0) += 1;
+        }
+        p.note(format!("exec saw {seen:?}"));
+        p.target(
+            seen.len() == 1 && seen.contains_key("group-a-secret"),
+            "`murk exec` always injects group-a's value, as `get` reads it",
+        );
+        let other = other.to_string_lossy().to_string();
+        let mut leaked = 0;
+        for _ in 0..8 {
+            let ran = driver::murk(m, &["scan", &other]);
+            if !ran.ok || ran.says("leaked in") {
+                leaked += 1;
+            }
+        }
+        p.target(
+            leaked == 0,
+            format!(
+                "`murk scan` scans for group-a's value, never group-b's ({leaked} of 8 reported)"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Commands on a 4.0 vault, Writes: a save that drops the values
+/// it can read of a key keeps the key's schema entry, with its lifecycle
+/// marks, while a value it carries without opening stays. alice and bob
+/// share `K`, bob has his own private value of it, and carol's revoke left
+/// `K` owing a rotation. alice deletes `K`'s line in a bulk `murk edit`:
+/// the shared value goes, bob's private value stays, and so do `K`'s schema
+/// entry and its `revoked_at`, so bob still reads his value and `rotate
+/// --list` still names `K` on his machine.
+///
+/// Mutant: let a save drop the schema entry of a key that keeps a value the
+/// save carried without opening.
+#[test]
+fn row_pq_cmd_edit_keeps_schema() {
+    check("PQ-cmd:edit-keeps-schema", |p| {
+        let (w, c) = team3()?;
+        let (alice, bob) = (w.m("alice"), w.m("bob"));
+        driver::add(alice, "K", "k-shared", None).need("alice shares K")?;
+        w.commit_push("alice", "K")?;
+        w.pull("bob")?;
+        driver::add(bob, "K", "bob-own", Some("me")).need("bob keeps his own K")?;
+        w.commit_push("bob", "bob's K")?;
+        w.pull("alice")?;
+        driver::revoke(alice, &c, &Revoke::default()).need("alice revokes carol")?;
+        let before = Vault4::parse(&alice.vault())?;
+        p.require(
+            before.revoked_at("K").is_some(),
+            "control: the revoke left K owing a rotation",
+        )?;
+        let editor = alice.dir.join("drop-k.sh");
+        fs::write(
+            &editor,
+            "#!/bin/sh\ngrep -v '^K=' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&editor, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+
+        p.reached();
+        let ran = driver::murk_env(alice, &["edit"], &[("EDITOR", &editor.to_string_lossy())]);
+        p.require(ran.ok, format!("the bulk edit saves: {}", ran.summary()))?;
+        let after = Vault4::parse(&alice.vault())?;
+        p.target(
+            after.secret_names().contains("K"),
+            "bob's private value of K stays: alice cannot remove it",
+        );
+        p.target(
+            after.revoked_at("K") == before.revoked_at("K"),
+            "K keeps its schema entry and its revoked_at",
+        );
+        w.commit_push("alice", "the edit")?;
+        w.pull("bob")?;
+        let got = driver::murk(bob, &["get", "K"]);
+        p.target(
+            got.ok && got.stdout.trim() == "bob-own",
+            format!("bob still reads his own K: {}", got.summary()),
+        );
+        let list = driver::murk(bob, &["rotate", "--list"]);
+        p.target(
+            !list.ok && list.says("K"),
+            format!(
+                "`rotate --list` on bob's machine still names K: {}",
+                list.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 // ── Trust file in every mode (SPEC.md lines 1278 and 1481) ──
 
 /// A forgery shared with `PQ-T-epochs:reused`: `base` re-sealed as `by` with

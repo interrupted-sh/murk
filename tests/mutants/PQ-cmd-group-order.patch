@@ -1,0 +1,16 @@
+--- a/src/commands/pq_commands.rs
++++ b/src/commands/pq_commands.rs
+@@ -397,6 +397,13 @@
+ /// keys whose schema entry carries one of them.
+ fn values(o: &Opened, tags: &[String]) -> BTreeMap<String, zeroize::Zeroizing<String>> {
+     let mut values = o.resolved();
++    for (k, g) in &o.grouped {
++        if !o.private.contains_key(k)
++            && let Some(v) = g.values().next_back()
++        {
++            values.insert(k.clone(), v.clone());
++        }
++    }
+     if !tags.is_empty() {
+         values.retain(|k, _| {
+             o.file
