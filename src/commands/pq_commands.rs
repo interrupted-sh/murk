@@ -411,12 +411,23 @@ pub(crate) fn verify(vault_path: &str) {
     let mut findings: Vec<Finding> = Vec::new();
 
     match try_open(vault_path, true) {
-        Ok((_, o)) => eprintln!(
-            "{} signature  signed by trusted signer {} signer {}",
-            "ok".green().bold(),
-            label(Some(&o), &h.signer).dimmed(),
-            h.signer_key.fingerprint().short().dimmed()
-        ),
+        Ok((_, o)) => {
+            eprintln!(
+                "{} signature  signed by trusted signer {} signer {}",
+                "ok".green().bold(),
+                label(Some(&o), &h.signer).dimmed(),
+                h.signer_key.fingerprint().short().dimmed()
+            );
+            // The value for MURK_EXPECTED_VAULT, which the 4.0 load
+            // enforces, for a vault this key loads. It goes to standard
+            // output alone, so a CI step can capture it.
+            eprintln!(
+                "{} expected vault  the value for {} is:",
+                "ok".green().bold(),
+                murk_cli::trust::EXPECTED_VAULT_VAR
+            );
+            println!("{}:{}", v.body.vault_id, v.body.generation);
+        }
         Err(msg) => {
             let mut lines = msg.lines();
             findings.push(Finding {

@@ -63,6 +63,12 @@ pub(crate) fn route(command: &Command) -> bool {
         }
         vault4::is_pq_file(path)
     };
+    // The commands below this closure's first use were routed only to the
+    // 3.x code before, which keeps its own order of checks and messages
+    // for every file that is not a 4.0 vault (a directory or a FIFO
+    // included): this test refuses nothing, and the opener it reads with
+    // never blocks.
+    let is_pq = |vault: &str| vault4::is_pq_file(Path::new(&murk_cli::resolve_vault_path(vault)));
     match command {
         Command::Init {
             vault,
@@ -356,39 +362,39 @@ pub(crate) fn route(command: &Command) -> bool {
             signature_only: true,
             vault,
         } if pq_vault(vault) => verify_signature_only(&murk_cli::resolve_vault_path(vault)),
-        Command::Verify { vault, .. } if pq_vault(vault) => {
+        Command::Verify { vault, .. } if is_pq(vault) => {
             super::pq_commands::verify(&murk_cli::resolve_vault_path(vault));
         }
-        Command::Init { vault, .. } if pq_vault(vault) => die(
+        Command::Init { vault, .. } if vault4::is_pq_file(Path::new(vault)) => die(
             &format_args!(
                 "{vault} is a post-quantum vault: run `murk init --pq --vault {vault}` to use it with a post-quantum key, or to print your key bundle for a member to authorize"
             ),
             1,
         ),
-        Command::Ls { tag, json, vault } if pq_vault(vault) => {
+        Command::Ls { tag, json, vault } if is_pq(vault) => {
             super::pq_commands::ls(tag, *json, &murk_cli::resolve_vault_path(vault));
         }
-        Command::Info { tag, json, vault } if pq_vault(vault) => {
+        Command::Info { tag, json, vault } if is_pq(vault) => {
             super::pq_commands::info(tag, *json, &murk_cli::resolve_vault_path(vault));
         }
-        Command::Skeleton { output, vault } if pq_vault(vault) => {
+        Command::Skeleton { output, vault } if is_pq(vault) => {
             super::pq_commands::skeleton(output.as_deref(), &murk_cli::resolve_vault_path(vault));
         }
         Command::Policy {
             sub: PolicyCommand::Show { json, vault },
-        } if pq_vault(vault) => {
+        } if is_pq(vault) => {
             super::pq_commands::policy_show(*json, &murk_cli::resolve_vault_path(vault));
         }
         Command::Circle {
             sub: None,
             json,
             vault,
-        } if pq_vault(vault) => {
+        } if is_pq(vault) => {
             super::pq_commands::circle(*json, &murk_cli::resolve_vault_path(vault));
         }
         Command::Group {
             sub: GroupCommand::Ls { json, vault },
-        } if pq_vault(vault) => {
+        } if is_pq(vault) => {
             super::pq_commands::group_ls(*json, &murk_cli::resolve_vault_path(vault));
         }
         Command::Rotate {
@@ -396,7 +402,7 @@ pub(crate) fn route(command: &Command) -> bool {
             json,
             vault,
             ..
-        } if pq_vault(vault) => {
+        } if is_pq(vault) => {
             super::pq_commands::rotate_list(*json, &murk_cli::resolve_vault_path(vault));
         }
         Command::Exec {
@@ -406,7 +412,7 @@ pub(crate) fn route(command: &Command) -> bool {
             allow_reserved,
             vault,
             command,
-        } if pq_vault(vault) => super::pq_commands::exec(
+        } if is_pq(vault) => super::pq_commands::exec(
             command,
             only,
             tag,
@@ -414,20 +420,26 @@ pub(crate) fn route(command: &Command) -> bool {
             *allow_reserved,
             &murk_cli::resolve_vault_path(vault),
         ),
-        Command::Scan { paths, vault } if pq_vault(vault) => {
+        Command::Scan { paths, vault } => {
+            // The scan inputs are checked first, as `cmd_scan` checks them
+            // before it reads the vault.
+            super::scan::scan_paths(paths);
+            if !is_pq(vault) {
+                return false;
+            }
             super::pq_commands::scan(paths, &murk_cli::resolve_vault_path(vault));
         }
-        Command::Doctor { vault } if pq_vault(vault) => {
+        Command::Doctor { vault } if is_pq(vault) => {
             super::pq_commands::doctor(&murk_cli::resolve_vault_path(vault));
         }
-        Command::Diff { vault, .. } if pq_vault(vault) => die(
+        Command::Diff { vault, .. } if is_pq(vault) => die(
             &"`murk diff` does not support post-quantum vaults yet. To review a revision before `murk trust`, read its changes with `git diff` (the header and schema are plain text)",
             1,
         ),
-        Command::Mcp { vault, .. } if pq_vault(vault) => super::pq_commands::refuse_agent("mcp"),
+        Command::Mcp { vault, .. } if is_pq(vault) => super::pq_commands::refuse_agent("mcp"),
         Command::Agent { sub } => {
             let (name, vault) = agent_vault(sub);
-            if !pq_vault(vault) {
+            if !is_pq(vault) {
                 return false;
             }
             super::pq_commands::refuse_agent(&format!("agent {name}"));

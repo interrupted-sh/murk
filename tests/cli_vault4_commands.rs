@@ -455,3 +455,132 @@ fn env_writes_an_envrc_that_exports_through_the_4_0_load() {
     let envrc = fs::read_to_string(d.join(".envrc")).unwrap();
     assert!(envrc.contains("murk export --vault pq.murk"), "{envrc}");
 }
+
+/// `murk verify` prints the value for `MURK_EXPECTED_VAULT` alone on
+/// standard output, as for 3.x, and the 4.0 load enforces it.
+#[test]
+fn verify_prints_the_expected_vault_value() {
+    let (dir, alice) = alice_vault();
+    let d = dir.path();
+    let v = vault(d);
+    let r = run(d, &alice, &["verify"]);
+    assert!(r.ok, "{}", r.stderr);
+    let value = format!("{}:{}", v.body.vault_id, v.body.generation);
+    assert_eq!(r.stdout.trim(), value);
+    let mut cmd = murk(d, &alice);
+    cmd.env("MURK_EXPECTED_VAULT", &value)
+        .args(["export", "--json", "--vault", VAULT]);
+    assert!(ran(&cmd.output().unwrap()).ok, "the printed value loads");
+    let mut cmd = murk(d, &alice);
+    cmd.env(
+        "MURK_EXPECTED_VAULT",
+        format!("{}:{}", v.body.vault_id, v.body.generation + 1),
+    )
+    .args(["export", "--json", "--vault", VAULT]);
+    let r = ran(&cmd.output().unwrap());
+    assert!(
+        !r.ok && r.stderr.contains("MURK_EXPECTED_VAULT"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// What 3.x commands do with a vault path that is not a 4.0 vault is
+/// unchanged by the routing: `murk scan` checks its scan inputs before it
+/// reads the vault (exit 2, as with a vault that does not exist), and a
+/// directory at the vault path gets the 3.x reader's error, never the
+/// router's.
+#[test]
+fn routing_keeps_the_3x_order_for_other_files() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    fs::create_dir(d.join("vault-as-dir")).unwrap();
+    let scan = |vault: &str| {
+        let mut cmd = murk_bin(d);
+        cmd.current_dir(d)
+            .args(["scan", "--vault", vault, "./missing-path"]);
+        let o = cmd.output().unwrap();
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = scan("./vault-as-dir");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!((code, stderr), scan("./no-such-vault"));
+
+    for args in [
+        &["ls"][..],
+        &["info"],
+        &["skeleton"],
+        &["policy", "show"],
+        &["circle"],
+        &["verify"],
+        &["doctor"],
+        &["exec", "--", "true"],
+        &["diff", "HEAD"],
+        &["agent", "ls"],
+    ] {
+        let mut cmd = murk_bin(d);
+        cmd.current_dir(d)
+            .args(args)
+            .args(["--vault", "./vault-as-dir"]);
+        let r = ran(&cmd.output().unwrap());
+        assert!(
+            !r.stderr.contains("not a regular file: refusing to read it")
+                && !r.stderr.contains("post-quantum"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+}
+
+/// `murk init` looks only at its own destination: a 4.0 vault of the same
+/// name in a parent directory of the repository does not stop a 3.x
+/// `murk init` in a subdirectory.
+#[test]
+fn legacy_init_looks_only_at_its_destination() {
+    let repo = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let r = repo.path();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(r)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let o = murk(r, &pq_key(1))
+        .args(["init", "--pq", "--vault", "fixture.murk"])
+        .write_stdin("alice\n")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let child = r.join("child");
+    fs::create_dir(&child).unwrap();
+    let o = murk_bin(home.path())
+        .current_dir(&child)
+        .args(["init", "--vault", "fixture.murk"])
+        .write_stdin("bob\n")
+        .output()
+        .unwrap();
+    let r2 = ran(&o);
+    assert!(r2.ok, "{}", r2.stderr);
+    let made = fs::read_to_string(child.join("fixture.murk")).unwrap();
+    assert!(made.contains("\"version\": \"3."), "{made}");
+
+    // The destination itself a 4.0 vault: refused, naming `--pq`.
+    let o = murk_bin(home.path())
+        .current_dir(r)
+        .args(["init", "--vault", "fixture.murk"])
+        .write_stdin("bob\n")
+        .output()
+        .unwrap();
+    let r3 = ran(&o);
+    assert!(
+        !r3.ok && r3.stderr.contains("murk init --pq"),
+        "{}",
+        r3.stderr
+    );
+}
