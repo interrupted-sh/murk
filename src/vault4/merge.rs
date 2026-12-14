@@ -448,6 +448,41 @@ fn raw_blob<'a>(v: &'a Vault4, aud: &Aud, name: &str) -> Option<&'a String> {
     }
 }
 
+/// The validated meta of `v` and its groups, opened with its `shared` key.
+fn side_meta(
+    name: &str,
+    v: &Vault4,
+    h: &check::Header,
+    shared: &AudienceKey,
+) -> Result<(Meta4, check::Groups), String> {
+    let meta_plain = shared
+        .open(&v.vault_id(), &Slot::Meta, &b64d(&v.body.meta))
+        .map_err(|e| format!("{name}: the meta {e}: {}", check::TAMPERED))?;
+    let meta = format::parse_meta(&meta_plain).map_err(|e| format!("{name}: {e}"))?;
+    let groups = check::meta(v, h, &meta).map_err(|e| format!("{name}: {e}"))?;
+    Ok((meta, groups))
+}
+
+/// The groups of the common ancestor `v`, read from its validated meta with
+/// the merging key's `shared` key alone, so that no group envelope decides
+/// whether they are read. Empty when the key cannot open the meta.
+fn ancestor_groups(v: &Vault4, h: &check::Header, me: &Member) -> registry::GroupMap {
+    let shared = AudienceKey::unwrap(
+        &me.seed.identity(),
+        &v.vault_id(),
+        Aud::Shared,
+        super::seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    );
+    match shared {
+        Ok(Some(k)) => side_meta("base", v, h, &k)
+            .map(|(m, _)| m.groups)
+            .unwrap_or_default(),
+        _ => registry::GroupMap::new(),
+    }
+}
+
 /// Open a side with the merging key: its meta (with the `shared` key) and
 /// the keys of the groups the key is a member of.
 fn open_side<'a>(
@@ -468,11 +503,7 @@ fn open_side<'a>(
     )
     .map_err(|e| format!("{name}: the shared envelope {e}: {}", check::TAMPERED))?
     .ok_or_else(|| format!("{name}: your key is not a member of this revision"))?;
-    let meta_plain = shared
-        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
-        .map_err(|e| format!("{name}: the meta {e}: {}", check::TAMPERED))?;
-    let meta = format::parse_meta(&meta_plain).map_err(|e| format!("{name}: {e}"))?;
-    let groups = check::meta(v, h, &meta).map_err(|e| format!("{name}: {e}"))?;
+    let (meta, groups) = side_meta(name, v, h, &shared)?;
     let mut keys = BTreeMap::from([(Aud::Shared, shared)]);
     for (g, members) in &groups {
         if !members.contains(&me.fp) {
@@ -567,9 +598,7 @@ fn judge_inputs(
     // each side under the authority ancestor's groups), so an entry that
     // stopped counting at the ancestor makes no side count. An ancestor the
     // merging key cannot open adds no groups.
-    let base_groups = open_side("base", &sides[0].0, &sides[0].1, me)
-        .map(|b| b.meta.groups)
-        .unwrap_or_default();
+    let base_groups = ancestor_groups(&sides[0].0, &sides[0].1, me);
     for i in [1, 2] {
         let (v, h) = &sides[i];
         judge_signer(v, h, me, records, env, Path::new(names[i]), &base_groups)
