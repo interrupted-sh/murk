@@ -1125,7 +1125,7 @@ fn row_pq_t_laundering_no_records() {
 /// recorded pair for `X`: a merge by `P`, whose machine holds `X`'s pair on
 /// `A`'s word, never publishes that entry, so no machine attributes it to
 /// `P`, and after `A`'s removal `X`'s next signed save is refused until
-/// `murk trust`." pat cuts a branch with a private value; alice authorizes
+/// `murk trust`." pat cuts a branch with a shared value; alice authorizes
 /// xena on `main`; pat and nina load it, so both hold xena's pair on alice's
 /// word. pat merges the branch (ours is alice's vault) with a key. The merged
 /// file carries no entry for xena; no machine holds xena's pair on pat's
@@ -1140,7 +1140,12 @@ fn row_pq_t_voucher_outlived() {
         let mut w = World::team(&["pat", "alice", "nina"])?;
         let (pat, alice, xena) = (w.key("pat"), w.key("alice"), w.key("xena"));
         w.branch("pat", "topic")?;
-        driver::add(w.m("pat"), "TOPIC", "t", Some("me")).need("pat saves on a branch")?;
+        // A shared value: rule 14 judges no shared value, so the merge is
+        // decided by the registry alone. pat's load of `main` below drops a
+        // private or group value that only `topic` holds from the fallback
+        // and retires it, and V5 would refuse the merge on that (SPEC.md,
+        // Trust in a 4.0 vault, rule 14, The fallback and V5).
+        driver::add(w.m("pat"), "TOPIC", "t", None).need("pat saves on a branch")?;
         w.commit_push("pat", "pat's topic")?;
         w.checkout("pat", "main")?;
         w.machine("xena", "xena")?;
