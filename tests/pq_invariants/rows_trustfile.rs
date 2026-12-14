@@ -3780,6 +3780,13 @@ fn row_pq_cmd_group_order() {
 /// save carried without opening.
 #[test]
 fn row_pq_cmd_edit_keeps_schema() {
+    if !cfg!(unix) {
+        not_applicable(
+            "PQ-cmd:edit-keeps-schema",
+            "the editor this row runs is a shell script",
+        );
+        return;
+    }
     check("PQ-cmd:edit-keeps-schema", |p| {
         let (w, c) = team3()?;
         let (alice, bob) = (w.m("alice"), w.m("bob"));

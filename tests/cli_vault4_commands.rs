@@ -267,6 +267,8 @@ fn exec_runs_with_the_loaded_values_and_never_with_a_refused_vault() {
     }
 }
 
+// The editor is a shell script.
+#[cfg(unix)]
 #[test]
 fn import_generate_edit_and_scan() {
     let (dir, alice) = alice_vault();
@@ -315,6 +317,8 @@ fn import_generate_edit_and_scan() {
 /// After a revoke, `rotate --list` and `doctor` report the value a removed
 /// member could read; a plain write keeps `revoked_at`, and only `murk
 /// rotate` clears it (SPEC.md, Adding values again).
+// The editor is a shell script.
+#[cfg(unix)]
 #[test]
 fn only_rotate_clears_a_revoke_marker() {
     let (dir, alice) = alice_vault();
@@ -596,7 +600,7 @@ fn legacy_init_looks_only_at_its_destination() {
 
 /// Every file under `dir` but the named ones, by path: the trust records
 /// (`HOME` is the test directory).
-#[cfg(feature = "test-hooks")]
+#[cfg(all(unix, feature = "test-hooks"))]
 fn files_but(dir: &Path, skip: &[&str]) -> std::collections::BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, at: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
         for e in fs::read_dir(at).unwrap() {
@@ -622,7 +626,7 @@ fn files_but(dir: &Path, skip: &[&str]) -> std::collections::BTreeMap<String, Ve
 /// recording waits for the lock set (the test hooks). Each time `verify`
 /// refuses, prints nothing on stdout and records nothing. Control: without
 /// the replacement, `verify` of B goes through and records it.
-#[cfg(feature = "test-hooks")]
+#[cfg(all(unix, feature = "test-hooks"))]
 #[test]
 fn verify_records_nothing_when_the_file_changes_after_its_read() {
     let (dir, alice) = alice_vault();
