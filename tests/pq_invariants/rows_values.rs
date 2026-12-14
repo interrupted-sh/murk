@@ -1459,6 +1459,149 @@ fn row_pq_v5_fallback_retired() {
     });
 }
 
+/// The values `m`'s keyed load reads, without a pull: a control.
+fn reads_now(w: &World, m: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    Ok(driver::load(w.m(m)).need(&format!("{m} loads"))?.values())
+}
+
+/// SPEC.md rule 14, The fallback: "On a branch with a mark, it retires in
+/// the fallback exactly what the same recording retires in that branch's
+/// record … So a value that is new or changed on a feature branch, private
+/// or in a group, stays mergeable after a current load of `main`, as in
+/// 3.x." The case: alice and carol in `prod`, which holds `K`. On `topic`
+/// carol stores her private `TOPIC`, a new `prod` value `GTOPIC`, and changes
+/// `K`; alice saves on `main` until it is numbered above `topic`; carol
+/// checks out `main` and loads it (a current load). carol's keyed merge of
+/// `topic` is clean, and carol reads all three values. 3.x merges the same
+/// shape. Target unmet today: the load of `main` retires `TOPIC`, `GTOPIC`
+/// and the changed `K` in the fallback, and the merge refuses each as a
+/// value put back.
+///
+/// Mutant: on a marked branch, retire in the fallback every digest the
+/// snapshot update displaces or removes (a checkout that moved counts as a
+/// replacement).
+#[test]
+fn row_pq_v5_branch_switch() {
+    check("PQ-V5-branch-switch", |p| {
+        let w = World::team(&["alice", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, G).need("alice creates prod")?;
+        driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(alice, "K", "k-main", Some(G)).need("alice stores K in prod")?;
+        w.commit_push("alice", "K in prod")?;
+        reads(&w, "carol", "K", "k-main")?;
+        let carol = w.m("carol");
+        w.branch("carol", "topic")?;
+        driver::add(carol, "TOPIC", "t-mine", Some("me")).need("carol stores TOPIC")?;
+        driver::add(carol, "GTOPIC", "g-new", Some(G)).need("carol stores GTOPIC")?;
+        driver::add(carol, "K", "k-topic", None).need("carol changes K")?;
+        w.commit_push("carol", "carol's values on topic")?;
+        let topic = w.vault("carol")?.generation();
+        for i in 0..4 {
+            driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "alice saves on main")?;
+        w.checkout("carol", "main")?;
+        w.pull("carol")?;
+        let before = reads_now(&w, "carol")?;
+        let main = w.vault("carol")?.generation();
+        p.require(
+            main > topic && before.get("K").map(String::as_str) == Some("k-main"),
+            format!(
+                "carol's load of main ({main}) is current over topic ({topic}) and reads K = k-main"
+            ),
+        )?;
+        p.reached();
+        let merged = w.merge("carol", "topic");
+        p.note(format!("the merge of topic: {}", merged.git.summary()));
+        p.target(merged.clean(), "the merge of topic is clean");
+        let after = driver::load(w.m("carol"));
+        p.note(format!("carol's load after the merge: {}", after.summary()));
+        for (k, v) in [("TOPIC", "t-mine"), ("GTOPIC", "g-new"), ("K", "k-topic")] {
+            p.target(
+                after.ok && after.values().get(k).map(String::as_str) == Some(v),
+                format!("carol reads {k} = {v} after the merge"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, The fallback: the fallback's `retired` "is those
+/// digests together with the union of every branch's retired digests … a
+/// branch's retirements enter it when they are made". The case: the
+/// rotation scene, where carol's machine saw `main` replace `s1-one`. carol
+/// stores her private `TOPIC` on `topic`, saves on `side2` (cut from `main`
+/// at `s1-two`), and loads `main` after alice moved it above both (a current
+/// load). A put-back of `s1-one` that alice signs is a conflict merged into
+/// `main` and into `side2`, and carol's honest `topic` merges cleanly in the
+/// same world. Target unmet today: the merge of `topic` is refused, because
+/// the load of `main` retired `TOPIC` in the fallback.
+///
+/// Mutant: let a recording on a marked branch put none of the branch
+/// record's retirements into the fallback (the fix overreaching).
+#[test]
+fn row_pq_v5_lineage_retired() {
+    check("PQ-V5-lineage-retired", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let carol = w.m("carol");
+        w.branch("carol", "topic")?;
+        driver::add(carol, "TOPIC", "t-mine", Some("me")).need("carol stores TOPIC")?;
+        w.commit_push("carol", "TOPIC on topic")?;
+        w.git("carol", &["checkout", "-q", "-B", "side2", "main"])?;
+        driver::add(carol, "Z", "z", None).need("carol saves on side2")?;
+        w.commit("carol", "carol's save on side2")?;
+        let ours2 = carol.vault();
+        let side2 = Vault4::parse(&ours2)?.generation();
+        for i in 0..3 {
+            driver::add(w.m("alice"), &format!("A{i}"), "a", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "alice saves on main")?;
+        w.checkout("carol", "main")?;
+        w.pull("carol")?;
+        let before = reads_now(w, "carol")?;
+        let ours = carol.vault();
+        let main = Vault4::parse(&ours)?.generation();
+        p.require(
+            main > side2 && before.get("S1").map(String::as_str) == Some(TWO),
+            format!(
+                "carol's load of main ({main}) is current over side2 ({side2}) and reads s1-two"
+            ),
+        )?;
+        let alice = w.key("alice");
+        let theirs = forge_bytes(&ours, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        merge_refused(
+            p,
+            carol,
+            "s1-one put back, merged into main",
+            (&ours, &ours, &theirs),
+            &["S1", MERGE_REPLACED],
+        )?;
+        let theirs2 = forge_bytes(&ours2, &alice, |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        w.git("carol", &["checkout", "-q", "-f", "side2"])?;
+        merge_refused(
+            p,
+            carol,
+            "s1-one put back, merged into side2",
+            (&ours2, &ours2, &theirs2),
+            &["S1", MERGE_REPLACED],
+        )?;
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        let merged = w.merge("carol", "topic");
+        p.note(format!("the merge of topic: {}", merged.git.summary()));
+        p.target(
+            merged.clean(),
+            "carol's merge of topic in the same world is clean",
+        );
+        Ok(())
+    });
+}
+
 // ── The group bound and V7 ──
 
 /// alice, carol and dave; `prod` holds all three. alice takes dave out of
@@ -1676,6 +1819,191 @@ fn row_pq_ga_bound_ancestor() {
             (&ancestor, &ours, &theirs),
             &[G, BOUND],
         )
+    });
+}
+
+/// Whether `m`'s working vault gives `who` a place in `prod`, as `reader`
+/// reads its meta.
+fn in_prod(w: &World, m: &str, reader: &str, who: &str) -> bool {
+    let fp = w.key(who).recipient_fp().to_string();
+    w.vault(m)
+        .ok()
+        .and_then(|v| v.meta(&w.key(reader)))
+        .is_some_and(|meta| meta.groups.get(G).is_some_and(|g| g.contains(&fp)))
+}
+
+/// alice, carol, erin and frank; `prod` holds alice and carol, and carol's
+/// machine loads it. carol adds erin to `prod` on `join` (her own save, the
+/// branch's tip). On `main`, alice saves `saves` times and, with `frank`,
+/// then adds frank to `prod`. carol checks out `main`, pulls and loads it.
+/// Returns the world and the generations of `join` and of `main`.
+fn own_change_scene(saves: usize, frank: bool) -> Result<(World, u64, u64), String> {
+    let w = World::team(&["alice", "carol", "erin", "frank"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, G).need("alice creates prod")?;
+    driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+    w.commit_push("alice", "prod")?;
+    w.pull("carol")?;
+    driver::load(w.m("carol")).need("carol loads prod")?;
+    w.branch("carol", "join")?;
+    driver::group_add(w.m("carol"), G, "erin", &Confirm::Yes).need("carol adds erin on join")?;
+    w.commit_push("carol", "erin in prod on join")?;
+    let join = w.vault("carol")?.generation();
+    for i in 0..saves {
+        driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
+    }
+    if frank {
+        driver::group_add(alice, G, "frank", &Confirm::Yes).need("alice adds frank")?;
+    }
+    w.commit_push("alice", "alice on main")?;
+    w.checkout("carol", "main")?;
+    w.pull("carol")?;
+    driver::load(w.m("carol")).need("carol loads main")?;
+    let main = w.vault("carol")?.generation();
+    Ok((w, join, main))
+}
+
+/// SPEC.md rule 10, The group bound: "A branch whose tip is this machine's
+/// own change to G … merges after `main` moved, at the same counter or
+/// above it, as in 3.x: that tip is G's fence revision, and `main`'s load
+/// does not stamp G", and "Cost, as in 3.x: two branches that each change G
+/// conflict when one of them, other than G's fence revision, is numbered at
+/// or below this machine's last change to G". The case: carol adds erin to
+/// `prod` on `join`; alice saves on `main` once (`main` at `join`'s counter)
+/// or twice (above it); carol loads `main` and her keyed merge of `join` is
+/// clean, erin is in `prod`, and carol loads the result. When alice instead
+/// adds frank to `prod` on `main` after `join` and carol's machine accepts
+/// that, the merge of `join` is a conflict that names the bound. 3.x merges
+/// both honest shapes. Target unmet today: each honest merge is refused as
+/// numbered at or below carol's last change to `prod`.
+///
+/// Mutant: exempt from the bound every input this machine accepted at a
+/// branch's mark (the fix overreaching), which lets the stale `join` in
+/// after `main`'s later change.
+#[test]
+fn row_pq_ga_bound_own_change() {
+    check("PQ-GA-bound-own-change", |p| {
+        for (what, saves, same) in [
+            ("main at join's counter", 1, true),
+            ("main above join", 2, false),
+        ] {
+            let (w, join, main) = own_change_scene(saves, false)?;
+            p.require(
+                (main == join) == same && main >= join,
+                format!("{what}: join is at {join}, main at {main}"),
+            )?;
+            p.reached();
+            let merged = w.merge("carol", "join");
+            p.note(format!("{what}: {}", merged.git.summary()));
+            p.target(
+                merged.clean(),
+                format!("{what}: the merge of join is clean"),
+            );
+            p.target(
+                in_prod(&w, "carol", "carol", "erin"),
+                format!("{what}: erin is in prod after the merge"),
+            );
+            let after = driver::load(w.m("carol"));
+            p.target(
+                after.ok,
+                format!("{what}: carol loads the merge ({})", after.summary()),
+            );
+        }
+        let (w, join, main) = own_change_scene(1, true)?;
+        p.require(
+            main > join && in_prod(&w, "carol", "carol", "frank"),
+            format!("main changed prod after join ({main} over {join}) and carol accepted it"),
+        )?;
+        let head = w.head("carol")?;
+        let merged = w.merge("carol", "join");
+        p.note(format!("after main changed prod: {}", merged.git.summary()));
+        p.target(
+            merged.conflicted && merged.git.says(BOUND),
+            "after main changed prod, the merge of join is a conflict that names the bound",
+        );
+        w.reset_to("carol", &head)?;
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, The group bound: "Nothing else is exempt by its number:
+/// a sibling revision at the same counter has another fork fingerprint and
+/// is judged by its generation, also when this machine accepted it at a
+/// branch's mark". The case: carol saves on `side`; alice continues `side`
+/// and adds frank to `prod`; carol adds erin to `prod` on `join`, cut from
+/// `main`, at the same counter as alice's change; carol loads alice's
+/// `side` (a next-state load: her machine accepts it at `side`'s mark);
+/// alice saves on `main` and carol loads it. carol's keyed merge of `side`
+/// is a conflict that names the bound, and her merge of `join` is clean.
+/// Target unmet today: the merge of `join` is refused too.
+///
+/// Mutant: exempt an input from the bound when its generation equals the
+/// stamp and this machine accepted it at a branch's mark (the number
+/// compared, not the revision).
+#[test]
+fn row_pq_ga_bound_sibling() {
+    check("PQ-GA-bound-sibling", |p| {
+        let w = World::team(&["alice", "carol", "erin", "frank"])?;
+        let (alice, carol) = (w.m("alice"), w.m("carol"));
+        driver::group_create(alice, G).need("alice creates prod")?;
+        driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads prod")?;
+        w.branch("carol", "side")?;
+        driver::add(carol, "Z", "z", None).need("carol saves on side")?;
+        w.commit_push("carol", "carol's save on side")?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::group_add(alice, G, "frank", &Confirm::Yes).need("alice adds frank on side")?;
+        w.commit_push("alice", "frank in prod on side")?;
+        let sibling = Vault4::parse(&alice.vault())?;
+        w.git("carol", &["checkout", "-q", "-B", "join", "main"])?;
+        driver::group_add(carol, G, "erin", &Confirm::Yes).need("carol adds erin on join")?;
+        w.commit_push("carol", "erin in prod on join")?;
+        let own = w.vault("carol")?;
+        w.checkout("carol", "side")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads alice's side")?;
+        w.checkout("alice", "main")?;
+        driver::add(alice, "A0", "a", None).need("alice saves on main")?;
+        w.commit_push("alice", "alice saves on main")?;
+        w.checkout("carol", "main")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads main")?;
+        p.require(
+            sibling.generation() == own.generation() && sibling.fork_fp() != own.fork_fp(),
+            format!(
+                "alice's change on side ({}) and carol's on join ({}) share a counter",
+                sibling.generation(),
+                own.generation()
+            ),
+        )?;
+        let (_, records) = trust_json(carol)?;
+        p.require(
+            records["branches"]["side"].as_u64() == Some(sibling.generation())
+                && records["branch_heads"]["side"].as_str()
+                    == Some(vault4::to_hex(&sibling.fork_fp()).as_str()),
+            "carol's machine accepted alice's change at side's mark",
+        )?;
+        let head = w.head("carol")?;
+        p.reached();
+        let merged = w.merge("carol", "side");
+        p.note(format!("the merge of side: {}", merged.git.summary()));
+        p.target(
+            merged.conflicted && merged.git.says(BOUND),
+            "the merge of the accepted sibling is a conflict that names the bound",
+        );
+        w.reset_to("carol", &head)?;
+        let merged = w.merge("carol", "join");
+        p.note(format!("the merge of join: {}", merged.git.summary()));
+        p.target(merged.clean(), "the merge of carol's own change is clean");
+        p.target(
+            in_prod(&w, "carol", "carol", "erin"),
+            "erin is in prod after the merge of join",
+        );
+        w.reset_to("carol", &head)?;
+        Ok(())
     });
 }
 
