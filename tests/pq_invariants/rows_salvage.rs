@@ -2199,6 +2199,15 @@ fn shape(v: &Vault4) -> serde_json::Value {
 ///
 /// Mutant: let `verified` change which pairs a save publishes, a keyed
 /// merge result, or what `group confirm` writes, or publish the flag.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_no_effect_on_writes() {
+    not_applicable("PQ-T-verified:no-effect-on-writes", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_no_effect_on_writes() {
     check("PQ-T-verified:no-effect-on-writes", |p| {
@@ -3006,6 +3015,15 @@ fn row_pq_t_verified_bundle_stdin() {
 ///
 /// Mutant: drop one of those refusals (an `--unverify` that runs where the
 /// question cannot be asked, or with another flag).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_unverify_refusals() {
+    not_applicable("PQ-T-verified:unverify-refusals", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
@@ -3325,6 +3343,15 @@ fn row_pq_t_verified_own_key_change() {
 ///
 /// Mutant: let a removed or pending-removed key count as own, so that its
 /// pair cannot be unverified or is attributed as own.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_verified_removed_key_not_own() {
+    not_applicable("PQ-T-verified:removed-key-not-own", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_removed_key_not_own() {
     if !cfg!(feature = "test-hooks") {

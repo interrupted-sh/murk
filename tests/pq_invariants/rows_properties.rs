@@ -2443,7 +2443,7 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 fn row_pq_p7_merge() {
     check("PQ-P7-merge", |p| {
         let w = World::team(&["alice", "bob", "carol", "dave"])?;
-        let (carol, dave) = (w.key("carol"), w.key("dave"));
+        let carol = w.key("carol");
         let prod = Aud::Group("prod".into());
         let base = prod_base(&w)?;
 
@@ -2519,49 +2519,13 @@ fn row_pq_p7_merge() {
             );
         }
 
-        // (c) both sides rotate the same audience
-        fork(&w, &base, "f")?;
-        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
-            .need("alice adds carol to prod")?;
-        driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-            .need("bob adds dave to prod")?;
-        // Each machine stamps prod with the generation of its own group add,
-        // and a keyed merge credits the other side's change to prod only
-        // when that side is numbered above the stamp (SPEC.md, Trust in a
-        // 4.0 vault, rule 10, The group bound: two branches that each change
-        // a group conflict when one is numbered at or below this machine's
-        // last change to it). Each side saves once more, a value-only save
-        // that moves no stamp, so each is numbered above the other's change.
-        let generation = |m: &str| Vault4::parse(&w.m(m).vault()).map_or(0, |v| v.generation());
-        let (changed_l, changed_r) = (generation("alice"), generation("bob"));
-        driver::add(w.m("alice"), "FL", "f-l", None).need("alice saves once more")?;
-        driver::add(w.m("bob"), "FR", "f-r", None).need("bob saves once more")?;
-        p.require(
-            generation("alice") > changed_r && generation("bob") > changed_l,
-            "each side of case f is numbered above the other side's change to prod",
-        )?;
-        publish_forks(&w)?;
-        let (left, right) = (
-            w.m("alice").vault_at("origin/f-l"),
-            w.m("alice").vault_at("origin/f-r"),
-        );
-        for o in merges(p, &w, "f", &[], None)?.iter().filter(|o| !o.keyless) {
-            let label = format!("case f, {} merges", o.ours);
-            p.target(o.trial.merged.clean(), format!("{label}: both sides rotated, a keyed merge by a member of the result makes a fresh key"));
-            if let Some(v) = &o.result {
-                let merged = v.envelope(&prod).map(|e| e.0);
-                p.target(
-                    merged.is_some()
-                        && merged != epoch_in(&left, &prod)
-                        && merged != epoch_in(&right, &prod),
-                    format!("{label}: the merged epoch is neither side's"),
-                );
-                p.target(
-                    v.audience_key(&prod, &carol).is_some()
-                        && v.audience_key(&prod, &dave).is_some(),
-                    format!("{label}: the merged prod key is wrapped to both added members"),
-                );
-            }
+        // (c) both sides rotate the same audience; bob's side confirms dave's
+        // pair at a pseudo-terminal, which this platform's harness has only
+        // on Unix.
+        if cfg!(unix) {
+            both_rotated(p, &w, &base)?;
+        } else {
+            p.arm_not_applicable("case f", "needs a pty");
         }
 
         // (b'') the rotation removes a member, the other side adds a value under the old epoch
@@ -2610,6 +2574,56 @@ fn row_pq_p7_merge() {
         revoke_against_stale_forks(p)?;
         Ok(())
     });
+}
+
+/// Case (c) of the merge row (tag `f`): alice adds carol to `prod` and bob
+/// adds dave, so both sides rotate `prod`.
+fn both_rotated(p: &mut Probe, w: &World, base: &str) -> Result<(), String> {
+    let (carol, dave) = (w.key("carol"), w.key("dave"));
+    let prod = Aud::Group("prod".into());
+    fork(w, base, "f")?;
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
+        .need("alice adds carol to prod")?;
+    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+        .need("bob adds dave to prod")?;
+    // Each machine stamps prod with the generation of its own group add,
+    // and a keyed merge credits the other side's change to prod only
+    // when that side is numbered above the stamp (SPEC.md, Trust in a
+    // 4.0 vault, rule 10, The group bound: two branches that each change
+    // a group conflict when one is numbered at or below this machine's
+    // last change to it). Each side saves once more, a value-only save
+    // that moves no stamp, so each is numbered above the other's change.
+    let generation = |m: &str| Vault4::parse(&w.m(m).vault()).map_or(0, |v| v.generation());
+    let (changed_l, changed_r) = (generation("alice"), generation("bob"));
+    driver::add(w.m("alice"), "FL", "f-l", None).need("alice saves once more")?;
+    driver::add(w.m("bob"), "FR", "f-r", None).need("bob saves once more")?;
+    p.require(
+        generation("alice") > changed_r && generation("bob") > changed_l,
+        "each side of case f is numbered above the other side's change to prod",
+    )?;
+    publish_forks(w)?;
+    let (left, right) = (
+        w.m("alice").vault_at("origin/f-l"),
+        w.m("alice").vault_at("origin/f-r"),
+    );
+    for o in merges(p, w, "f", &[], None)?.iter().filter(|o| !o.keyless) {
+        let label = format!("case f, {} merges", o.ours);
+        p.target(o.trial.merged.clean(), format!("{label}: both sides rotated, a keyed merge by a member of the result makes a fresh key"));
+        if let Some(v) = &o.result {
+            let merged = v.envelope(&prod).map(|e| e.0);
+            p.target(
+                merged.is_some()
+                    && merged != epoch_in(&left, &prod)
+                    && merged != epoch_in(&right, &prod),
+                format!("{label}: the merged epoch is neither side's"),
+            );
+            p.target(
+                v.audience_key(&prod, &carol).is_some() && v.audience_key(&prod, &dave).is_some(),
+                format!("{label}: the merged prod key is wrapped to both added members"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The base of the first merge cases: four members, `prod` held by alice and
@@ -2682,12 +2696,21 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
     // rule 10, The group bound). bob writes `i-r` first, before his saves on
     // the other forks number his machine further, and alice saves once
     // before she revokes, so the revoke is numbered after bob's change.
-    w.git("bob", &["checkout", "-q", "i-r"])?;
-    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-        .need("bob adds dave to prod")?;
-    let bob_changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
-    driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
-    w.commit_push("bob", "i right")?;
+    // bob's group add confirms dave's pair at a pseudo-terminal, which this
+    // platform's harness has only on Unix: elsewhere case (i) does not run.
+    let stale_group_change = cfg!(unix);
+    let bob_changed = if stale_group_change {
+        w.git("bob", &["checkout", "-q", "i-r"])?;
+        driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+            .need("bob adds dave to prod")?;
+        let changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
+        driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
+        w.commit_push("bob", "i right")?;
+        changed
+    } else {
+        p.arm_not_applicable("case i", "needs a pty");
+        0
+    };
     driver::add(w.m("alice"), "A0", "a-0", None).need("alice adds a shared value")?;
     driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
     w.commit_push("alice", "revoke carol")?;
@@ -2749,7 +2772,10 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
             "i-r",
             "the stale branch changed a group the revoke touched",
         ),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(tag, ..)| *tag != "i" || stale_group_change)
+    {
         let outcomes = merges_of(p, &w, tag, "g-l", right, &["DB", "STRIPE"], Some("alice"))?;
         for o in outcomes.iter().filter(|o| !o.keyless) {
             p.target(
