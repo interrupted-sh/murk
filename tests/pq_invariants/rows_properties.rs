@@ -2409,8 +2409,9 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// epoch with `revoked_at`; bob's, which cannot open that epoch, is a
 /// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
-/// bob could read); (c) alice and bob each add a different member to `prod`
-/// (a fresh key and epoch that is neither side's). Alice's machine records
+/// bob could read); (c) alice and bob each add a different member to `prod`,
+/// each side then saving once more (a fresh key and epoch that is neither
+/// side's). Alice's machine records
 /// her removal of bob from `prod` in (b''), and a branch whose `prod` still
 /// gives him its key neither loads nor saves there afterwards (SPEC.md,
 /// Leaving a group), so (c) runs before (b'') and (b''') has a world of its
@@ -2523,6 +2524,21 @@ fn row_pq_p7_merge() {
             .need("alice adds carol to prod")?;
         driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
             .need("bob adds dave to prod")?;
+        // Each machine stamps prod with the generation of its own group add,
+        // and a keyed merge credits the other side's change to prod only
+        // when that side is numbered above the stamp (SPEC.md, Trust in a
+        // 4.0 vault, rule 10, The group bound: two branches that each change
+        // a group conflict when one is numbered at or below this machine's
+        // last change to it). Each side saves once more, a value-only save
+        // that moves no stamp, so each is numbered above the other's change.
+        let generation = |m: &str| Vault4::parse(&w.m(m).vault()).map_or(0, |v| v.generation());
+        let (changed_l, changed_r) = (generation("alice"), generation("bob"));
+        driver::add(w.m("alice"), "FL", "f-l", None).need("alice saves once more")?;
+        driver::add(w.m("bob"), "FR", "f-r", None).need("bob saves once more")?;
+        p.require(
+            generation("alice") > changed_r && generation("bob") > changed_l,
+            "each side of case f is numbered above the other side's change to prod",
+        )?;
         publish_forks(&w)?;
         let (left, right) = (
             w.m("alice").vault_at("origin/f-l"),
