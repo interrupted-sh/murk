@@ -2576,6 +2576,56 @@ fn row_pq_p7_merge() {
     });
 }
 
+/// Case (c) of the merge row (tag `f`): alice adds carol to `prod` and bob
+/// adds dave, so both sides rotate `prod`.
+fn both_rotated(p: &mut Probe, w: &World, base: &str) -> Result<(), String> {
+    let (carol, dave) = (w.key("carol"), w.key("dave"));
+    let prod = Aud::Group("prod".into());
+    fork(w, base, "f")?;
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
+        .need("alice adds carol to prod")?;
+    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+        .need("bob adds dave to prod")?;
+    // Each machine stamps prod with the generation of its own group add,
+    // and a keyed merge credits the other side's change to prod only
+    // when that side is numbered above the stamp (SPEC.md, Trust in a
+    // 4.0 vault, rule 10, The group bound: two branches that each change
+    // a group conflict when one is numbered at or below this machine's
+    // last change to it). Each side saves once more, a value-only save
+    // that moves no stamp, so each is numbered above the other's change.
+    let generation = |m: &str| Vault4::parse(&w.m(m).vault()).map_or(0, |v| v.generation());
+    let (changed_l, changed_r) = (generation("alice"), generation("bob"));
+    driver::add(w.m("alice"), "FL", "f-l", None).need("alice saves once more")?;
+    driver::add(w.m("bob"), "FR", "f-r", None).need("bob saves once more")?;
+    p.require(
+        generation("alice") > changed_r && generation("bob") > changed_l,
+        "each side of case f is numbered above the other side's change to prod",
+    )?;
+    publish_forks(w)?;
+    let (left, right) = (
+        w.m("alice").vault_at("origin/f-l"),
+        w.m("alice").vault_at("origin/f-r"),
+    );
+    for o in merges(p, w, "f", &[], None)?.iter().filter(|o| !o.keyless) {
+        let label = format!("case f, {} merges", o.ours);
+        p.target(o.trial.merged.clean(), format!("{label}: both sides rotated, a keyed merge by a member of the result makes a fresh key"));
+        if let Some(v) = &o.result {
+            let merged = v.envelope(&prod).map(|e| e.0);
+            p.target(
+                merged.is_some()
+                    && merged != epoch_in(&left, &prod)
+                    && merged != epoch_in(&right, &prod),
+                format!("{label}: the merged epoch is neither side's"),
+            );
+            p.target(
+                v.audience_key(&prod, &carol).is_some() && v.audience_key(&prod, &dave).is_some(),
+                format!("{label}: the merged prod key is wrapped to both added members"),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The base of the first merge cases: four members, `prod` held by alice and
 /// bob, a shared, a prod and a private value, which bob has loaded. Returns
 /// the commit of alice's machine.
