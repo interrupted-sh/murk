@@ -3278,3 +3278,168 @@ fn row_pq_m3_gap() {
         Ok(())
     });
 }
+
+/// One arm of PQ-M3-gap-sticky. carol's handover record cannot be written
+/// while her machine records bob's replacement statement: with
+/// `branch_only`, on a branch below the highest mark (a recording that moves
+/// only that branch's mark), else on main. With the record back as it was,
+/// her next successful recording is of another branch whose vault carries
+/// no `migration`. alice's switch carrying bob's superseded statement is
+/// still refused on carol's machine, naming `--replace`; after bob hands
+/// over again with `--replace`, carol's own switch runs.
+fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
+    let arm = if branch_only { "branch" } else { "main" };
+    let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+    let id = t
+        .vault("carol")?
+        .vault_id()
+        .map(|i| vault4::to_hex(&i))
+        .ok_or("the 3.x vault id is 32 hex characters")?;
+    let before_move = t.w.head("dave")?;
+    p.reached();
+    if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
+        return Ok(());
+    }
+    t.w.pull("alice")?;
+    t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
+    t.settle("carol")?;
+    let record = driver::pin_dir(t.m("carol")).join(format!("pq-{id}.handovers"));
+    let saved = std::fs::read(&record);
+    p.target(
+        saved.is_ok(),
+        format!("{arm}: carol's machine holds a handover record"),
+    );
+    let Ok(saved) = saved else {
+        return Ok(());
+    };
+    std::fs::remove_file(&record).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&record).map_err(|e| e.to_string())?;
+    t.w.pull("bob")?;
+    if branch_only {
+        t.w.git("bob", &["checkout", "-q", "-B", "r", "HEAD~1"])?;
+    }
+    let second = t.w.root.path().join("keys").join("bob-second.key");
+    let second = second.display().to_string();
+    let replaced = driver::murk(
+        t.m("bob"),
+        &[
+            "circle",
+            "migrate",
+            "--to-key",
+            &second,
+            "--replace",
+            "--yes",
+        ],
+    );
+    p.target(
+        replaced.ok,
+        format!("{arm}: bob replaces his statement: {}", replaced.summary()),
+    );
+    t.w.commit("bob", "replace")?;
+    if branch_only {
+        t.w.git("bob", &["push", "-q", "origin", "r"])?;
+        t.checkout("carol", "r")?;
+        let marked = driver::murk(t.m("carol"), &["trust", "--yes"]);
+        p.target(
+            marked.ok,
+            format!(
+                "{arm}: carol records r below the highest mark: {}",
+                marked.summary()
+            ),
+        );
+        t.w.git("carol", &["checkout", "-q", "main"])?;
+    } else {
+        t.w.push("bob")?;
+        t.w.pull("carol")?;
+        let loaded = driver::load(t.m("carol"));
+        p.target(
+            loaded.ok,
+            format!(
+                "{arm}: carol's load succeeds although the record cannot be written: {}",
+                loaded.summary()
+            ),
+        );
+    }
+    std::fs::remove_dir(&record).map_err(|e| e.to_string())?;
+    std::fs::write(&record, &saved).map_err(|e| e.to_string())?;
+    // A successful recording that does not see bob's replacement: dave's
+    // save on a branch from before the move, which carries no `migration`.
+    t.w.git("dave", &["checkout", "-q", "-B", "side", &before_move])?;
+    driver::add(t.m("dave"), "SIDE", "s", None).need("dave saves on side")?;
+    t.w.commit("dave", "side")?;
+    t.w.git("dave", &["push", "-q", "origin", "side"])?;
+    t.w.git("dave", &["checkout", "-q", "main"])?;
+    t.checkout("carol", "side")?;
+    t.accept("carol")?;
+    t.w.git("carol", &["checkout", "-q", "main"])?;
+    t.w.git("alice", &["checkout", "-q", "-B", "old", "origin/old"])?;
+    let stale = t.finish("alice", &[]);
+    p.target(
+        stale.ok,
+        format!("{arm}: alice switches `old`: {}", stale.summary()),
+    );
+    if !stale.ok {
+        return Ok(());
+    }
+    t.w.commit("alice", "switch old")?;
+    t.w.git("alice", &["push", "-q", "-f", "origin", "old"])?;
+    t.use_pq("carol");
+    let (ran, same) = t.judge("carol", "old")?;
+    p.target(
+        ran.refused() && ran.says("does not cover") && ran.says("--replace"),
+        format!(
+            "{arm}: after an intervening recording carol's machine still refuses bob's superseded statement: {}",
+            ran.summary()
+        ),
+    );
+    p.target(same, format!("{arm}: the refusal records nothing"));
+    // bob hands over again on main; carol, with her legacy key, switches.
+    t.w.git("bob", &["checkout", "-q", "main"])?;
+    t.w.pull("bob")?;
+    let third = t.w.root.path().join("keys").join("bob-third.key");
+    let third = third.display().to_string();
+    let fresh = driver::murk(
+        t.m("bob"),
+        &[
+            "circle",
+            "migrate",
+            "--to-key",
+            &third,
+            "--replace",
+            "--yes",
+        ],
+    );
+    p.target(
+        fresh.ok,
+        format!("{arm}: bob hands over again: {}", fresh.summary()),
+    );
+    t.w.commit_push("bob", "fresh handover")?;
+    let mut carol = t.m("carol").clone();
+    carol.key_file = legacy_path(&t.w, "carol");
+    t.w.adopt("carol", carol);
+    t.moved.remove("carol");
+    t.w.git("carol", &["checkout", "-q", "main"])?;
+    t.settle("carol")?;
+    let done = t.finish("carol", &[]);
+    p.target(
+        done.ok,
+        format!(
+            "{arm}: after bob's fresh handover carol's switch runs: {}",
+            done.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// T3 (M3, A gap stays): a gap in carol's handover record is not erased by
+/// her next successful recording. Two arms: the missed recording is a load
+/// on main, or a recording that moves only a branch's mark.
+#[test]
+fn row_pq_m3_gap_sticky() {
+    check("PQ-M3-gap-sticky", |p| {
+        for branch_only in [false, true] {
+            gap_sticky_arm(p, branch_only)?;
+        }
+        Ok(())
+    });
+}
