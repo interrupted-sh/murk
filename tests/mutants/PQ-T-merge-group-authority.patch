@@ -20,3 +20,12 @@
      // Each input numbered by its own signed generation (rule 10, The group
      // bound and V7); ours unchanged from the vault accepted at the branch's
      // mark is an accepted contribution, not judged by them.
+@@ -935,7 +941,7 @@
+                 .and_then(|()| {
+                     // Rule 14, V5: each value the result takes, judged by its
+                     // source blob before any re-seal, against the record.
+-                    let Some(r) = records else { return Ok(()) };
++                    let Some(r) = records.filter(|_| false) else { return Ok(()) };
+                     let input = |i: usize, groups| values::MergeInput {
+                         v: &sides[i].0,
+                         signer: fp_text(&sides[i].1.signer),
