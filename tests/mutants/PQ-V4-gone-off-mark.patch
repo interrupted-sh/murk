@@ -1,0 +1,12 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -352,6 +352,9 @@
+         let mut refused = Vec::new();
+         for name in names {
+             let before = rec.values.get(name).filter(|d| !d.is_empty());
++            if rec.values.get(name).is_some_and(String::is_empty) {
++                continue;
++            }
+             let after = now.get(name);
+             if before == after {
+                 continue;

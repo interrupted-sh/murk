@@ -212,6 +212,9 @@ jobs:
           h2=$(sha256sum "$two_p/target/$t/release/$bin" | cut -d' ' -f1)
           echo "tree A: $h1"; echo "tree B: $h2"
           if [ "$h1" != "$h2" ]; then echo "::error::non-reproducible build ($h1 != $h2)"; exit 1; fi
+          # The shipped build names no test hook (SPEC.md, Test hook for
+          # interrupted saves).
+          scripts/check-no-test-hooks.sh "$ws_p/target/$t/release/$bin"
 
   test:
     name: Test (${{ matrix.os }})

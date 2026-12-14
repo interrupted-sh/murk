@@ -297,13 +297,27 @@ enum Start {
     Unpinned,
 }
 
+/// Which of pat's two removals comes first.
+#[derive(Clone, Copy)]
+enum Removal {
+    /// mallory, whose word her entry is on, and then alice, who authorized
+    /// xena.
+    MalloryFirst,
+    /// alice, who authorized xena, while mallory is still a trusted member:
+    /// nothing but the group condition of the vouching rule keeps mallory's
+    /// entry for xena out once alice's has gone.
+    AliceFirst,
+}
+
 /// The attack of SPEC.md line 1163 and its two outcomes. mallory is not in
 /// `prod`, xena is. mallory saves, then pairs xena's recipient with a
 /// signing key she holds (not her own: one signer fingerprint never pairs
 /// with two recipients) in a vault she signs herself. A vault signed as xena
-/// under that key must be refused before pat removes mallory, after, and
-/// after pat removes alice too, who authorized xena.
-fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
+/// under that key must be refused before pat removes anyone, after each of
+/// pat's removals of mallory and of alice, who authorized xena, in the order
+/// `order` says. While mallory is still trusted after alice's removal, her
+/// vault carries the entry again, as a fresh save.
+fn bind_once(p: &mut Probe, start: Start, order: Removal) -> Result<(), String> {
     let mut w = bind_world()?;
     let (mallory, xena) = (w.key("mallory"), w.key("xena"));
     let rogue = SigningKey::rogue("mallory binds xena");
@@ -363,40 +377,65 @@ fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
         &w,
         n,
         &as_xena,
-        "a vault signed as xena under mallory's key, before her removal",
+        "a vault signed as xena under mallory's key, before any removal",
     )?;
 
-    // pat removes mallory, the writer of the entry; the machine under test follows.
-    sync(&w, "pat")?;
-    driver::add(w.m("pat"), "PAD", "p", None).need("pat saves")?;
-    driver::revoke(w.m("pat"), "mallory", &Revoke::default()).need("pat revokes mallory")?;
-    w.commit_push("pat", "pat revokes mallory")?;
-    catch_up(&w, n)?;
-    let late = signed_as(&w.vault(n)?, &xena, &rogue);
-    refused_at(
-        p,
-        &w,
-        n,
-        &late,
-        "a vault signed as xena under mallory's key, after her removal",
-    )?;
-    // pat removes alice, who authorized xena, as well.
-    driver::revoke(w.m("pat"), "alice", &Revoke::default()).need("pat revokes alice")?;
-    w.commit_push("pat", "pat revokes alice")?;
-    catch_up(&w, n)?;
-    let later = signed_as(&w.vault(n)?, &xena, &rogue);
-    refused_at(
-        p,
-        &w,
-        n,
-        &later,
-        "a vault signed as xena under mallory's key, after the removal of alice who authorized xena",
-    )?;
+    // pat removes the two; the machine under test follows each removal.
+    let removals = match order {
+        Removal::MalloryFirst => ["mallory", "alice"],
+        Removal::AliceFirst => ["alice", "mallory"],
+    };
+    for (i, who) in removals.into_iter().enumerate() {
+        sync(&w, "pat")?;
+        driver::add(w.m("pat"), &format!("PAD{i}"), "p", None).need("pat saves")?;
+        driver::revoke(w.m("pat"), who, &Revoke::default()).need(&format!("pat revokes {who}"))?;
+        w.commit_push("pat", &format!("pat revokes {who}"))?;
+        catch_up(&w, n)?;
+        let mallory_trusted = removals[..=i].iter().all(|gone| *gone != "mallory");
+        if mallory_trusted {
+            // mallory saves again, with her entry for xena in it.
+            let mut fresh = w.vault(n)?;
+            bump(&mut fresh);
+            bind_key(&mut fresh, &mallory, &mallory.signing_key().verifying_key());
+            plant_entry(&mut fresh, &xena, &rogue, &mallory);
+            let t = trial(&w, n, &fresh)?;
+            p.note(format!(
+                "nina loading mallory's later vault after the removal of {who}: {}",
+                t.ran.summary()
+            ));
+            p.target(
+                held(nm, &xena).is_none_or(|h| h.signer != rogue.fingerprint().to_string()),
+                format!("the machine records no pair for xena from mallory's later vault, after the removal of {who}"),
+            );
+        }
+        let later = signed_as(&w.vault(n)?, &xena, &rogue);
+        refused_at(
+            p,
+            &w,
+            n,
+            &later,
+            &format!(
+                "a vault signed as xena under mallory's key, after {}",
+                match i {
+                    0 => format!("the removal of {who}"),
+                    _ => "the removals of both mallory and alice".to_string(),
+                }
+            ),
+        )?;
+    }
     p.target(
         held(nm, &xena).is_none_or(|h| h.signer != rogue.fingerprint().to_string()),
         "the machine never holds mallory's key as xena's pair",
     );
     Ok(())
+}
+
+fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
+    bind_once(p, start, Removal::MalloryFirst)?;
+    match start {
+        Start::Pinned => bind_once(p, start, Removal::AliceFirst),
+        Start::Unpinned => Ok(()),
+    }
 }
 
 /// SPEC.md line 1288, **Registry**: "A non-member of `G` who writes an entry
@@ -406,11 +445,15 @@ fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
 /// arm of a pin that recorded the member: nina holds xena's own pair on
 /// alice's word, who authorized xena. The attacker is mallory, a trusted
 /// member outside `prod`. Her vault pairs xena with a key she holds; a vault
-/// signed as xena under that key is refused before the removal, after pat
+/// signed as xena under that key is refused before any removal, after pat
 /// removes mallory (whose word her entry is on; SPEC.md's "authorizer" is
 /// whoever writes an entry) and after pat removes alice too (the member who
 /// authorized xena, whose word nina's pair was on), and the pinned pair is
-/// never replaced (line 1141, "a pinned pair is never replaced"). The
+/// never replaced (line 1141, "a pinned pair is never replaced"). In a
+/// second world pat removes alice first, while mallory is still trusted:
+/// nina's pair for xena goes with alice, and mallory's later vault, which
+/// carries her entry for xena again, must not pin it, because mallory is not
+/// in `prod` (the group condition, the only thing that stops her then). The
 /// decisive step is mallory's vault and the vault signed as xena reaching
 /// nina.
 ///
@@ -1102,6 +1145,12 @@ fn row_pq_t_voucher_outlived() {
         w.checkout("pat", "main")?;
         w.machine("xena", "xena")?;
         w.join("alice", "xena", &Confirm::Yes)?;
+        // pat's save on `topic` moved her mark to the generation of alice's
+        // authorizing vault, and only a load of a newer vault records its
+        // entries (SPEC.md, What a load records: a current load): alice
+        // saves once more, so that pat's and nina's loads are current.
+        driver::add(w.m("alice"), "ASAVE", "a", None).need("alice saves again")?;
+        w.commit_push("alice", "alice saves again")?;
         sync(&w, "pat")?;
         sync(&w, "nina")?;
         let (pat_m, nina) = (w.m("pat"), w.m("nina"));
@@ -1146,7 +1195,13 @@ fn row_pq_t_voucher_outlived() {
             held(nina, &xena).is_none(),
             "xena's pair stops counting on nina once alice is removed",
         );
-        catch_up(&w, "xena")?;
+        // xena holds pat's pair on alice's word, so her load of the vault
+        // that removes alice passes (the signer is judged before the
+        // removals) and drops pat's pair: her next save needs `murk trust`
+        // (SPEC.md, Trust in a 4.0 vault, Order).
+        w.pull("xena")?;
+        driver::load(w.m("xena")).need("xena loads the vault that removes alice")?;
+        driver::trust(w.m("xena")).need("xena accepts pat's vault with murk trust")?;
         driver::add(w.m("xena"), "XNEXT", "x", None).need("xena saves")?;
         w.commit_push("xena", "xena saves")?;
         w.pull("nina")?;
@@ -1229,6 +1284,21 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
             );
             if !merged.clean() {
                 return Ok(());
+            }
+            // The merge writes what a save by pat would: xena's entry only
+            // when pat confirmed it independently (SPEC.md, Signer registry
+            // in a 4.0 vault, What a save writes).
+            let carried = w.vault("pat")?.pairs().get(&fp(&xena)).cloned();
+            if checked {
+                p.target(
+                    carried == Some(signer(&xena)),
+                    "pat's merge carries xena's entry: pat checked the pair out of band",
+                );
+            } else {
+                p.target(
+                    carried.is_none(),
+                    "pat's merge does not carry xena's entry: --yes confirmed nothing",
+                );
             }
             w.push("pat")?;
         }
@@ -1419,9 +1489,13 @@ fn row_pq_t_group_join_merge_yes() {
 /// beforehand and adds xena with `--yes` on `main`, then saves once more
 /// there; nina fast-forwards and does not load. alice cuts a branch at the
 /// group-add vault and writes a vault on it that adds alice to `prod` under a
-/// key she made, signed as xena under her second key. A control side by pat
-/// merges clean. The decisive step is nina's merge of alice's branch, as
-/// theirs and as ours.
+/// key she made, signed as xena under her second key. nina is a member of
+/// `prod`: "A merge whose result changes the members of a group the merging
+/// key is not in is refused even when a member of that group made the
+/// change" (SPEC.md, Merges in a 4.0 vault, Removed members), and the
+/// merge of any side over the group add changes `prod` as nina has it. A
+/// control side by pat merges clean. The decisive step is nina's merge of
+/// alice's branch, as theirs and as ours.
 ///
 /// Mutant: judge each merge side with the groups the pin holds instead of
 /// the authority ancestor's groups (so an entry that stopped counting at the
@@ -1430,9 +1504,12 @@ fn row_pq_t_group_join_merge_yes() {
 fn row_pq_t_ancestor_groups() {
     check("PQ-T-ancestor-groups", |p| {
         let mut w = World::team(&["pat", "alice", "nina"])?;
-        let (pat, alice, xena) = (w.key("pat"), w.key("alice"), w.key("xena"));
+        let (pat, alice, nina_key, xena) =
+            (w.key("pat"), w.key("alice"), w.key("nina"), w.key("xena"));
         let second = SigningKey::rogue("alice's second signing key");
         driver::group_create(w.m("pat"), "prod").need("pat creates prod")?;
+        driver::group_add(w.m("pat"), "prod", "nina", &Confirm::Yes)
+            .need("pat adds nina to prod")?;
         w.commit_push("pat", "prod")?;
         sync(&w, "alice")?;
         sync(&w, "nina")?;
@@ -1481,7 +1558,7 @@ fn row_pq_t_ancestor_groups() {
         rekey_group(
             &mut forged,
             "prod",
-            &[&pat, &xena, &alice],
+            &[&pat, &nina_key, &xena, &alice],
             "alice makes prod's key",
         )?;
         bump(&mut forged);

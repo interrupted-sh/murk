@@ -1,0 +1,17 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -477,6 +477,14 @@
+     }
+     if let Some(e) = forged() {
+         return Err(e);
++    }
++    if let Some(r) = records
++        && v.body.generation > r.generation + 2
++    {
++        return Err(format!(
++            "{} holds revisions this machine has no provenance for",
++            path.display()
++        ));
+     }
+     let Some(r) = records else {
+         return Err(format!(

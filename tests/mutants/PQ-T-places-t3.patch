@@ -1,7 +1,7 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -816,7 +816,7 @@
-     records: Option<&PqTrust>,
+@@ -1143,7 +1143,7 @@
+     repair: &[&str],
      refusal: String,
  ) -> Result<Opened, String> {
 -    let Some(r) = records.filter(|_| info.is_new()) else {

@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1457,8 +1457,8 @@
+                 if valid(x) == Some(false) {
+                     // The ancestor is no evidence of absence: a side's
+                     // removal does not agree with a side's repair.
+-                    if y == z {
+-                        if let Some(v) = y {
++                    if y == z || y.is_none() || z.is_none() {
++                        if let Some(v) = y.or(z) {
+                             private.insert((name.clone(), k.clone()), v.clone());
+                         }
+                     } else {

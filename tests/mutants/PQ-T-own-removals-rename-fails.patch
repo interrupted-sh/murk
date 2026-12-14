@@ -1,0 +1,12 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3067,6 +3067,9 @@
+     }
+     txn.write("pending-removal")?;
+     if let Err(e) = rename() {
++        if true {
++            return Err(e);
++        }
+         txn.pending_removals
+             .retain(|p| !(pending.contains(&&p.key) && p.generation == generation));
+         txn.pending_group_removals.retain(|p| {

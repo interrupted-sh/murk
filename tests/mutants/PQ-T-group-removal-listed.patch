@@ -1,8 +1,8 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1174,7 +1174,7 @@
-     path: &Path,
+@@ -1850,7 +1850,7 @@
      against: &str,
+     bound: Option<(&PqTrust, Option<&str>)>,
  ) -> Result<(), String> {
 -    if let Some((r, held)) = removals {
 +    if let Some((r, held)) = removals.filter(|_| false) {

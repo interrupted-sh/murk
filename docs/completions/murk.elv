@@ -475,6 +475,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it'
             cand --shares-identity-with 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on'
             cand --unverify 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag'
+            cand --forget-branch 'Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault'
             cand --vault 'Vault filename'
             cand --yes 'Accept without asking, for scripts. Review the vault first'
             cand --print-key 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit'

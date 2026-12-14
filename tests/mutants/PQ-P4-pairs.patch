@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -554,6 +554,7 @@
+         }
+         self.pending_removals.retain(|r| r.key != key);
+         self.trusted.remove(key);
++        self.pairs.retain(|p| p.recipient != key);
+         self.cut_removed(None, key);
+     }
+ 

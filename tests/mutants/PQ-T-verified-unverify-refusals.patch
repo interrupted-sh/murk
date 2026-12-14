@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -154,7 +154,7 @@
+                 );
+             }
+             if let Some(recipient) = unverify {
+-                if *yes || *print_key || !re_add.is_empty() {
++                if (*yes || *print_key || !re_add.is_empty()) && false {
+                     die(&"`murk trust --unverify` takes no other flag", 1);
+                 }
+                 super::pq_members::unverify(recipient, &path);

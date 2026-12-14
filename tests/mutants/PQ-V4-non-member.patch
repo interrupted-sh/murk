@@ -1,0 +1,12 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -361,7 +361,8 @@
+                 j.signer == j.me || removal
+             } else {
+                 let g = &aud["group:".len()..];
+-                records.is_member(r, g, j.signer, Some(j.groups), j.listed)
++                removal
++                    || records.is_member(r, g, j.signer, Some(j.groups), j.listed)
+                     || (removal
+                         && !j
+                             .groups

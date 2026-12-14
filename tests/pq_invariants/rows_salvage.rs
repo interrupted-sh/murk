@@ -77,9 +77,7 @@ use super::terminal::{
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
 use crate::common::machines::Machine;
-#[cfg(not(unix))]
-use crate::common::rows::not_applicable;
-use crate::common::rows::{Probe, check};
+use crate::common::rows::{Probe, check, not_applicable};
 
 // ── What a salvage or a diff printed ──
 
@@ -1960,6 +1958,21 @@ fn row_pq_t_verified_unset_by() {
 /// bob on `main`, so alice's machine will not load that branch and salvage
 /// reads it.
 fn scene_erin() -> Result<World, String> {
+    scene_erin_with(false)
+}
+
+/// [`scene_erin`], where erin runs `murk trust` once alice's `prod` vault
+/// has made her pair for alice count no longer: erin held it on carol's word,
+/// and carol is not in `prod`, which holds alice (SPEC.md, Signer registry:
+/// a pair on another member's word counts only while that member is in every
+/// group that holds the recipient). A machine in that state refuses every
+/// later save until its member has checked alice's pair again, so a row that
+/// has erin save needs this step.
+fn scene_erin_trusted() -> Result<World, String> {
+    scene_erin_with(true)
+}
+
+fn scene_erin_with(erin_trusts: bool) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "erin", "frank"])?;
     w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", &Confirm::Yes)?;
@@ -1973,6 +1986,9 @@ fn scene_erin() -> Result<World, String> {
     w.commit_push("alice", "prod with erin")?;
     w.pull("erin")?;
     driver::load(w.m("erin")).need("erin loads prod")?;
+    if erin_trusts {
+        driver::trust(w.m("erin")).need("erin checks alice's pair with murk trust")?;
+    }
     w.branch("erin", "erin-stale")?;
     driver::add(w.m("erin"), "ERIN_VALUE", "from-erin", None).need("erin saves on erin-stale")?;
     w.commit_push("erin", "erin-stale: a value")?;
@@ -2106,10 +2122,13 @@ fn row_pq_t_verified_salvage_bundle() {
 
 /// The signed view of `v` with every ciphertext (the meta, the wraps, the
 /// sealed values and the grant records) replaced by its length: ciphertexts
-/// carry fresh nonces, so two saves of one value differ in bytes. What is
-/// left is the signed view modulo nonces, which is stricter than SPEC.md line
-/// 1475's "semantic state (recipients, bindings, schema, envelopes' members,
-/// plaintext values, meta)": the ciphertext lengths stay in it.
+/// carry fresh nonces, so two saves of one value differ in bytes. The counter
+/// and the schema's `created` and `updated` stamps are left out too: they say
+/// when and in which order a run happened (the second run's merge is numbered
+/// above the first's, because the machine's mark moved), not what it
+/// published. What is left is SPEC.md line 1475's "semantic state
+/// (recipients, bindings, schema, envelopes' members, plaintext values,
+/// meta)", with the ciphertext lengths in it.
 fn shape(v: &Vault4) -> serde_json::Value {
     fn blind(value: &mut serde_json::Value) {
         if let Some(text) = value.as_str() {
@@ -2120,6 +2139,16 @@ fn shape(v: &Vault4) -> serde_json::Value {
         serde_json::from_slice(&v.json.compact()).unwrap_or(serde_json::Value::Null);
     if let Some(top) = doc.as_object_mut() {
         top.remove("sig");
+        // The counter and the schema's wall-clock stamps say when and in
+        // which order a save ran, not what it published (a machine's mark
+        // makes the second run's merge number higher).
+        top.remove("generation");
+        if let Some(schema) = top.get_mut("schema").and_then(|s| s.as_object_mut()) {
+            for entry in schema.values_mut().filter_map(|e| e.as_object_mut()) {
+                entry.remove("created");
+                entry.remove("updated");
+            }
+        }
         if let Some(meta) = top.get_mut("meta") {
             blind(meta);
         }
@@ -2980,7 +3009,7 @@ fn row_pq_t_verified_bundle_stdin() {
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
-        let w = scene_erin()?;
+        let w = scene_erin_trusted()?;
         let alice = w.m("alice");
         let erin = w.key("erin");
         let fp = rfp(&erin);
@@ -3298,6 +3327,13 @@ fn row_pq_t_verified_own_key_change() {
 /// pair cannot be unverified or is attributed as own.
 #[test]
 fn row_pq_t_verified_removed_key_not_own() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-T-verified:removed-key-not-own",
+            "needs test-hooks (the stop hook, to leave a removal pending)",
+        );
+        return;
+    }
     check("PQ-T-verified:removed-key-not-own", |p| {
         let mut committed = founded(&["bob"])?;
         let mut pending = founded(&["bob"])?;

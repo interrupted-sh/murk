@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1013,7 +1013,7 @@
+ 
+     // ── Members ──
+     let (mo, mt) = (o.members(), t.members());
+-    let members = match pick(&b_members, &mo, &mt) {
++    let members = match pick(&b_members, &mo, &mt).filter(|_| mo == b_members || mt == b_members) {
+         Some(m) => m,
+         None => {
+             conflicts.push(

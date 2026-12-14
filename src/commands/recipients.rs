@@ -798,36 +798,15 @@ pub(crate) fn cmd_policy(sub: PolicyCommand) {
             // and with none nothing checks that it is the policy that was set.
             let v = murk_cli::vault::read(Path::new(&vault_path)).unwrap_or_else(|e| die(&e, 1));
             warn_if_keyless(&vault_path);
-            let tags = v.policy.as_ref().map(|p| p.agent_allow_tags.clone());
-            if json {
-                let out = serde_json::json!({ "agent_allow_tags": tags });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                return;
-            }
-            match tags {
-                None => eprintln!(
-                    "{} no agent policy — agent mode is unrestricted",
-                    "◆".magenta()
-                ),
-                Some(tags) if tags.is_empty() => eprintln!(
-                    "{} agents are locked out (allow-list is empty)",
-                    "⚠".yellow()
-                ),
-                Some(tags) => {
-                    eprintln!("{} agents may only receive secrets tagged:", "◆".magenta());
-                    eprintln!("  {}", tags.join(", ").bold());
-                }
-            }
+            print_policy(v.policy.as_ref(), json);
         }
         PolicyCommand::Set { allow_tag, vault } => {
             let vault_path = murk_cli::resolve_vault_path(&vault);
-            let (mut vault, murk, _identity, _lock) = load_vault_locked(&vault_path);
-            let original = murk.clone();
-            let current = murk;
+            let (mut vault, current, session) = Session::open_header(&vault_path);
             vault.policy = Some(murk_cli::types::Policy {
                 agent_allow_tags: allow_tag.clone(),
             });
-            save_vault(&vault_path, &mut vault, &original, &current);
+            session.save(&mut vault, &current);
             eprintln!(
                 "{} agent allow-list set to {}",
                 "◆".magenta(),
@@ -836,19 +815,41 @@ pub(crate) fn cmd_policy(sub: PolicyCommand) {
         }
         PolicyCommand::Clear { vault } => {
             let vault_path = murk_cli::resolve_vault_path(&vault);
-            let (mut vault, murk, _identity, _lock) = load_vault_locked(&vault_path);
+            let (mut vault, current, session) = Session::open_header(&vault_path);
             if vault.policy.is_none() {
                 eprintln!("{} no policy to clear", "◆".magenta());
                 return;
             }
-            let original = murk.clone();
-            let current = murk;
             vault.policy = None;
-            save_vault(&vault_path, &mut vault, &original, &current);
+            session.save(&mut vault, &current);
             eprintln!(
                 "{} policy cleared — agent mode is unrestricted",
                 "◆".magenta()
             );
+        }
+    }
+}
+
+/// Print an agent policy as `murk policy show` does.
+pub(crate) fn print_policy(policy: Option<&murk_cli::types::Policy>, json: bool) {
+    let tags = policy.map(|p| p.agent_allow_tags.clone());
+    if json {
+        let out = serde_json::json!({ "agent_allow_tags": tags });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        return;
+    }
+    match tags {
+        None => eprintln!(
+            "{} no agent policy — agent mode is unrestricted",
+            "◆".magenta()
+        ),
+        Some(tags) if tags.is_empty() => eprintln!(
+            "{} agents are locked out (allow-list is empty)",
+            "⚠".yellow()
+        ),
+        Some(tags) => {
+            eprintln!("{} agents may only receive secrets tagged:", "◆".magenta());
+            eprintln!("  {}", tags.join(", ").bold());
         }
     }
 }

@@ -1,6 +1,6 @@
 --- a/src/vault4/seal.rs
 +++ b/src/vault4/seal.rs
-@@ -288,7 +288,7 @@
+@@ -294,7 +294,7 @@
      let Some(plain) = age_decrypt(id, file)? else {
          return Ok(None);
      };
@@ -9,7 +9,16 @@
          Some(value) => Ok(Some(Zeroizing::new(value.to_vec()))),
          None => Err("is bound to another vault, recipient, slot or secret name".into()),
      }
-@@ -347,7 +347,7 @@
+@@ -364,7 +364,7 @@
+     };
+     let aud = Aud::Private(*fp);
+     let own = binding(FORMAT_DIRECT, vault_id, &aud, None, &Slot::Own(name));
+-    if let Some(rest) = plain.strip_prefix(own.as_slice()) {
++    if let Some(rest) = plain.get(own.len()..) {
+         let Some((tag, value)) = rest.split_at_checked(32) else {
+             return Ok(Some(Own::NotYours));
+         };
+@@ -434,7 +434,7 @@
          aud.encode(&mut expect);
          expect.extend_from_slice(&epoch);
          let key = plain

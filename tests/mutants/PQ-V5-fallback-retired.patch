@@ -1,0 +1,11 @@
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -155,7 +155,7 @@
+             };
+             let d = pqtrust::value_digest(&b64d(blob));
+             let retired = branch_record(&aud).is_some_and(|x| x.is_retired(name, &d))
+-                || fallback.is_retired(name, &d);
++                || (branch_record(&aud).is_none() && fallback.is_retired(name, &d));
+             if retired && !(src == 1 && ours_accepted) {
+                 out.push(format!(
+                     "the merge would put back a value of {} that this machine saw replaced. Take the newer value, or load that branch first and accept it there with `murk trust`",

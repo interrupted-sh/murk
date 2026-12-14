@@ -925,6 +925,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 * `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
 * `--unverify <RECIPIENT_FP>` — Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag
+* `--forget-branch <BRANCH>` — Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

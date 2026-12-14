@@ -338,6 +338,50 @@ pub fn vault_exposure(vault: &Vault) -> VaultExposure {
     out
 }
 
+/// Classify every ciphertext a post-quantum (4.0) vault stores (SPEC.md,
+/// Post-quantum only): a sealed value (the meta, a `shared` or a group
+/// value) by the wrap of its audience's key, and a direct seal (a private
+/// value, a grant's record and copies) by its own header. Reads headers only.
+pub fn vault4_exposure(v: &crate::vault4::Vault4) -> VaultExposure {
+    let b = &v.body;
+    let mut out = VaultExposure::default();
+    let shared = classify_stored(&b.envelopes.shared.wrap);
+    out.everyone.add_unit([&shared]);
+    let mut grants: BTreeMap<&str, Vec<Classification>> = b
+        .agents
+        .iter()
+        .map(|(fp, blob)| (fp.as_str(), vec![classify_stored(blob)]))
+        .collect();
+    let mut groups: BTreeSet<&str> = BTreeSet::new();
+    for entry in b.secrets.values() {
+        if !entry.shared.is_empty() {
+            out.everyone.add_unit([&shared]);
+        }
+        groups.extend(entry.grouped.keys().map(String::as_str));
+        for (fp, value) in &entry.private {
+            let class = classify_stored(value);
+            match grants.get_mut(fp.as_str()) {
+                Some(copies) => copies.push(class),
+                None => out.private.add_unit([&class]),
+            }
+        }
+    }
+    for g in groups {
+        let class = b.envelopes.groups.get(g).map_or_else(
+            || Classification {
+                post_quantum: false,
+                exposed_tags: vec![UNREADABLE.into()],
+            },
+            |e| classify_stored(&e.wrap),
+        );
+        out.groups.add_unit([&class]);
+    }
+    for classes in grants.values() {
+        out.grants.add_unit(classes);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

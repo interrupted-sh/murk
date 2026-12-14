@@ -134,7 +134,8 @@ python = ["pyo3"]
 # build/release never pulls the doc-gen-only crates.
 doc-gen = ["dep:clap-markdown", "dep:clap_mangen"]
 # Test builds only: `MURK_TEST_STOP_AFTER=<point>` stops a command at a publish
-# point with exit status 86 (SPEC.md, Test hook for interrupted saves). An
+# point with exit status 86, and `MURK_TEST_TRUST_FILE_LIMIT=<bytes>` replaces
+# the trust file's size limit (SPEC.md, Test hook for interrupted saves). An
 # optimized build with it does not compile.
 test-hooks = []
 

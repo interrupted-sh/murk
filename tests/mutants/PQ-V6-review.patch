@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -967,7 +967,7 @@
+         if !r.values.is_empty() {
+             eprintln!("  changed values (accepting records them as this machine's latest)");
+         }
+-        for l in &r.values {
++        for l in r.values.iter().take(0) {
+             eprintln!("    {}", murk_cli::terminal_text(l, false).yellow());
+         }
+         if r.at_limit {

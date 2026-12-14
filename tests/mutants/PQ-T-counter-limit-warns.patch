@@ -1,8 +1,8 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -964,7 +964,7 @@
-         for c in &r.standings {
-             eprintln!("  {}", murk_cli::terminal_text(c, false).yellow());
+@@ -1039,7 +1039,7 @@
+         for l in &r.values {
+             eprintln!("    {}", murk_cli::terminal_text(l, false).yellow());
          }
 -        if r.at_limit {
 +        if r.at_limit && false {

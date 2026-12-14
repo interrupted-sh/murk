@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2291,7 +2291,7 @@
+ /// than the limit (rule 14, The trust file's size).
+ fn check_size(records: &PqTrust, len: usize) -> Result<(), String> {
+     let len = len as u64;
+-    if len > trust_limit() {
++    if false && len > trust_limit() {
+         return Err(too_large_write_message(records, len));
+     }
+     Ok(())

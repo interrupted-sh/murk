@@ -1,8 +1,8 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1174,6 +1174,9 @@
-     path: &Path,
+@@ -1850,6 +1850,9 @@
      against: &str,
+     bound: Option<(&PqTrust, Option<&str>)>,
  ) -> Result<(), String> {
 +    if true {
 +        return Ok(());

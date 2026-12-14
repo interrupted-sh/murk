@@ -1,0 +1,10 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -862,7 +862,6 @@
+             fingerprint(a, "pairs.added_by")?;
+         }
+     }
+-    sorted_unique(&w.pairs, |p| p.recipient.clone(), "pairs")?;
+     for r in &w.removed {
+         fingerprint(&r.key, "removed.key")?;
+         number(r.at, "removed.at")?;

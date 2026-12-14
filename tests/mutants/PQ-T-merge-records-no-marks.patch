@@ -1,11 +1,11 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -785,6 +785,8 @@
+@@ -957,6 +957,8 @@
                          .or_default()
                          .extend(ids.iter().cloned());
                  }
 +                next.generation = generation;
 +                next.branches.values_mut().for_each(|m| *m = generation);
-                 rename_with_pending(txn, &removals, generation, path, rename)?;
-                 **txn = next;
-                 Ok(())
+                 // Before anything is published: a trust file this merge
+                 // would grow past the size murk reads is refused here (rule
+                 // 14, The trust file's size).

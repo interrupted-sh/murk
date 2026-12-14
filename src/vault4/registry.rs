@@ -75,10 +75,11 @@ pub fn believed(r: &PqTrust, extra: &GroupMap) -> BTreeSet<String> {
 }
 
 /// The signer fingerprint this machine believes for `recipient`: its
-/// recorded pair, when that counts.
-pub fn believed_signer(r: &PqTrust, recipient: &str) -> Option<String> {
+/// recorded pair, when that counts, judged with `extra` groups too (a keyed
+/// merge's authority ancestor's).
+pub fn believed_signer(r: &PqTrust, recipient: &str, extra: &GroupMap) -> Option<String> {
     let p = r.pair_of(recipient)?;
-    believed(r, &GroupMap::new())
+    believed(r, extra)
         .contains(recipient)
         .then(|| p.signer.clone())
 }

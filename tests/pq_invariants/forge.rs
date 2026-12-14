@@ -197,7 +197,7 @@ impl Build {
         }
         for (who, k, v) in &self.private {
             entry(&mut secrets, k);
-            scoped(&mut secrets, &id, k, who, v);
+            own_private(&mut secrets, &id, k, who, v);
         }
         // Signing puts the maps in murk's order (`Vault4::canonicalize`).
         j.set("secrets", secrets);
@@ -287,6 +287,8 @@ fn envelope(
     e
 }
 
+/// A grant's copy of a shared value: a direct seal to the grant's key, slot
+/// kind `0x01`, no owner tag (SPEC.md, Value encryption, V2, Not covered).
 fn scoped(secrets: &mut Json, id: &[u8; 16], k: &str, who: &Member, v: &str) {
     let b = vault4::binding(
         vault4::FORMAT_DIRECT,
@@ -296,12 +298,30 @@ fn scoped(secrets: &mut Json, id: &[u8; 16], k: &str, who: &Member, v: &str) {
         &Slot::Secret(k.to_string()),
     );
     let blob = vault4::direct_seal(&who.recipient(), &b, v.as_bytes());
+    set_scoped(secrets, k, who, &blob);
+}
+
+/// A member's own private value as that member's own code writes it: slot
+/// kind `0x04` and the owner tag (V2).
+fn own_private(secrets: &mut Json, id: &[u8; 16], k: &str, who: &Member, v: &str) {
+    let b = vault4::binding(
+        vault4::FORMAT_DIRECT,
+        id,
+        &Aud::Private(who.recipient_fp()),
+        None,
+        &Slot::Own(k.to_string()),
+    );
+    let blob = vault4::own_seal(who, &b, v.as_bytes());
+    set_scoped(secrets, k, who, &blob);
+}
+
+fn set_scoped(secrets: &mut Json, k: &str, who: &Member, blob: &[u8]) {
     if let Some(e) = secrets.get_mut(k) {
         if e.get("scoped").is_none() {
             e.set("scoped", Json::obj());
         }
         if let Some(s) = e.get_mut("scoped") {
-            s.set(&who.recipient_fp().to_string(), Json::str(b64(&blob)));
+            s.set(&who.recipient_fp().to_string(), Json::str(b64(blob)));
         }
     }
 }
@@ -383,7 +403,7 @@ pub fn set_place(v: &mut Vault4, place: &Place, blob: &[u8]) -> Result<(), Strin
                 .map(|a| a.set(&key, text))
                 .ok_or_else(|| "no agents".to_string());
         }
-        Place::Direct(fp, Slot::Secret(n)) => {
+        Place::Direct(fp, Slot::Secret(n) | Slot::Own(n)) => {
             let key = fp.to_string();
             return v
                 .json
