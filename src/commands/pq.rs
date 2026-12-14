@@ -430,15 +430,6 @@ pub(crate) fn route(command: &Command) -> bool {
             *allow_reserved,
             &murk_cli::resolve_vault_path(vault),
         ),
-        Command::Scan { paths, vault } => {
-            // The scan inputs are checked first, as `cmd_scan` checks them
-            // before it reads the vault.
-            super::scan::scan_paths(paths);
-            if !is_pq(vault) {
-                return false;
-            }
-            super::pq_commands::scan(paths, &murk_cli::resolve_vault_path(vault));
-        }
         Command::Doctor { vault } if is_pq(vault) => {
             super::pq_commands::doctor(&murk_cli::resolve_vault_path(vault));
         }
@@ -1001,10 +992,11 @@ fn add(
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
 }
 
-/// As 3.0's `murk rm`: the shared value, this member's own override, the
-/// group values it reads and the schema entry go; other members' overrides
-/// stay (only they can remove them), and a key that holds only those is
-/// refused.
+/// As 3.0's `murk rm`: the shared value, this member's own override and
+/// the group values it reads go; other members' overrides stay (only they
+/// can remove them), and a key that holds only those is refused. The
+/// schema entry goes with the key, or stays, with its marks, while another
+/// member's override of the key stays.
 fn rm(key: &str, vault_path: &str) {
     let _lock = lock(vault_path);
     let (me, o) = open(vault_path);
