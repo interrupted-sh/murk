@@ -219,10 +219,20 @@ struct Snap {
 }
 
 impl Snap {
+    /// Lock files hold no record and are left out: every keyed load takes
+    /// the 4.0 lock set, which creates the pin lock of each pin candidate of
+    /// the vault path (SPEC.md, Publication and locks), and a path whose
+    /// lexical and real forms differ (an 8.3 short name in a Windows
+    /// temporary directory) has a candidate of each.
     fn of(m: &Machine) -> Self {
+        let records = |dir: &Path| {
+            let mut files = tree(dir);
+            files.retain(|name, _| !name.ends_with(".lock"));
+            files
+        };
         Self {
-            work: tree(&m.dir),
-            pins: tree(&driver::pin_dir(m)),
+            work: records(&m.dir),
+            pins: records(&driver::pin_dir(m)),
         }
     }
 
