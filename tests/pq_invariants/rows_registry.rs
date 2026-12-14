@@ -1274,6 +1274,13 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
             w.branch("pat", "join")?;
             driver::group_add(w.m("pat"), "prod", "xena", &confirm)
                 .need("pat adds xena to prod on a branch")?;
+            // pat's group add stamps prod with its own generation on her
+            // machine, and alice's save below has the same one: a keyed
+            // merge credits a change to prod only from a side numbered above
+            // that stamp (SPEC.md, Trust in a 4.0 vault, rule 10, The group
+            // bound). pat saves once more on the branch, a value-only save
+            // that leaves the stamp as it is.
+            driver::add(w.m("pat"), "JVAL", "j", None).need("pat saves again on the branch")?;
             w.commit("pat", "xena joins prod")?;
             driver::add(alice_m, "AVAL", "a", Some("me")).need("alice saves on main")?;
             w.commit_push("alice", "alice saves")?;
