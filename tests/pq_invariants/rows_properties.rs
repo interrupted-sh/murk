@@ -2676,8 +2676,25 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
         w.git("bob", &["checkout", "-q", "-f", &base])?;
         w.branch("bob", branch)?;
     }
+    // bob's change to prod on `i-r` stamps prod on his machine, and his keyed
+    // merge of the revoke, which changes prod too, credits it only when the
+    // revoke is numbered above that stamp (SPEC.md, Trust in a 4.0 vault,
+    // rule 10, The group bound). bob writes `i-r` first, before his saves on
+    // the other forks number his machine further, and alice saves once
+    // before she revokes, so the revoke is numbered after bob's change.
+    w.git("bob", &["checkout", "-q", "i-r"])?;
+    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+        .need("bob adds dave to prod")?;
+    let bob_changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
+    driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
+    w.commit_push("bob", "i right")?;
+    driver::add(w.m("alice"), "A0", "a-0", None).need("alice adds a shared value")?;
     driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
     w.commit_push("alice", "revoke carol")?;
+    p.require(
+        Vault4::parse(&w.m("alice").vault()).map_or(0, |v| v.generation()) > bob_changed,
+        "the revoke is numbered after bob's change to prod",
+    )?;
     w.git("bob", &["checkout", "-q", "g-r"])?;
     driver::add(w.m("bob"), "S1", "s-1", None).need("bob adds a shared value")?;
     driver::add(w.m("bob"), "DB", "db-2", None).need("bob edits the shared value")?;
@@ -2688,11 +2705,6 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
     driver::authorize(w.m("bob"), &erin, "erin", &Confirm::Yes).need("bob authorizes erin")?;
     driver::add(w.m("bob"), "S2", "s-2", None).need("bob adds a shared value")?;
     w.commit_push("bob", "h right")?;
-    w.git("bob", &["checkout", "-q", "i-r"])?;
-    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-        .need("bob adds dave to prod")?;
-    driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
-    w.commit_push("bob", "i right")?;
     w.fetch("alice")?;
     w.fetch("bob")?;
     let left = w.m("alice").vault_at("origin/g-l");
