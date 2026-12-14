@@ -2086,6 +2086,18 @@ fn observe_tolerant(vault_path: &str, id: &str) -> Option<Observed> {
     Some(observe_id(files, None, None))
 }
 
+/// Why a 3.x vault's path ignores an oversized trust file: the text the 3.x
+/// path gave before the trust file had a size refusal of its own, kept byte
+/// for byte (a 3.x vault's output does not change); the 4.0 refusal names
+/// the file's size instead.
+fn legacy_too_large(trust: &Path) -> String {
+    format!(
+        "cannot read {}: it is larger than the {} murk reads",
+        trust.display(),
+        size_text(trust_limit())
+    )
+}
+
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
     if o.kind_of(vault_id) == Some(Kind::Pq) {
         return Err(downgrade_message(vault_path, vault_id));
@@ -2094,15 +2106,11 @@ fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), St
         FileState::Unreadable { error } => {
             warn_ignored(vault_path, o.files.trust.as_deref(), error);
         }
-        FileState::TooLarge { bytes } => warn_ignored(
-            vault_path,
-            o.files.trust.as_deref(),
-            &format!(
-                "it is {}, larger than the {} murk reads",
-                size_text(*bytes),
-                size_text(trust_limit())
-            ),
-        ),
+        FileState::TooLarge { .. } => {
+            if let Some(trust) = o.files.trust.as_deref() {
+                warn_ignored(vault_path, Some(trust), &legacy_too_large(trust));
+            }
+        }
         FileState::Valid(t) => warn_ignored(
             vault_path,
             o.files.trust.as_deref(),
@@ -2957,6 +2965,27 @@ pub fn stop_after(point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 3.x vault keeps its warning text for an oversized trust file at its
+    /// id: "cannot read <path>: it is larger than the 64 MiB murk reads", as
+    /// the 3.x path gave it before the 4.0 size refusal (which names the
+    /// file's size).
+    #[test]
+    fn legacy_warning_for_an_oversized_trust_file_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pq-00112233445566778899aabbccddeeff.json");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(READ_LIMIT + 1).unwrap();
+        drop(f);
+        assert!(matches!(read_trust(&path).1, FileState::TooLarge { .. }));
+        let want = format!(
+            "cannot read {}: it is larger than the 64 MiB murk reads",
+            path.display()
+        );
+        assert_eq!(legacy_too_large(&path), want);
+        let opener = read_regular(&path, READ_LIMIT).unwrap_err();
+        assert_eq!(format!("cannot read {}: {opener}", path.display()), want);
+    }
 
     /// Inherited standings read back byte for byte, each apart, and the
     /// reader refuses a group with more than [`MAX_INHERITED`].
