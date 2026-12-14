@@ -456,19 +456,21 @@ pub(crate) fn verify(vault_path: &str) {
 
     // The load is judged on the snapshot, and recorded (judged again on the
     // records under the lock) only when the file at the path is still that
-    // snapshot: nothing is recorded or reported about a file that then
-    // changed.
+    // snapshot, checked under the lock: nothing is recorded or reported
+    // about a file that then changed.
     let loaded = try_open(vault_path, &snap).and_then(|(me, o)| {
-        let now = vault4::read_file(Path::new(vault_path)).ok();
-        if now.as_deref() != Some(snap.bytes.as_slice()) {
-            die(
-                &format_args!(
-                    "{vault_path} changed while murk read it, so nothing was recorded or reported\nrun the command again"
-                ),
-                1,
-            );
+        // Test hook: replace the file after the load, while the recording
+        // waits for the lock set.
+        #[cfg(feature = "test-hooks")]
+        if let Some(with) = std::env::var_os("MURK_TEST_REPLACE_BEFORE_LOCK") {
+            std::fs::copy(with, vault_path).expect("test hook: replace the vault");
         }
-        vault4::record_open(Path::new(vault_path), &o, &me)?;
+        if let Err(e) = vault4::record_open_unchanged(Path::new(vault_path), &o, &me, &snap.bytes) {
+            if e.contains(vault4::CHANGED_WHILE_READ) {
+                die(&e, 1);
+            }
+            return Err(e);
+        }
         Ok(o)
     });
     match loaded {

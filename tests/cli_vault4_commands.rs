@@ -617,10 +617,11 @@ fn files_but(dir: &Path, skip: &[&str]) -> std::collections::BTreeMap<String, Ve
 
 /// SPEC.md, Commands on a 4.0 vault, `murk verify`: what `verify` reports
 /// and records is about one snapshot. The vault at the path is B, a newer
-/// revision this machine never loaded; right after `verify` reads it, the
-/// file is replaced by A (the test hook). `verify` refuses, prints nothing on
-/// stdout and records nothing. Control: without the replacement, `verify`
-/// of B goes through and records it.
+/// revision this machine never loaded. The file is replaced by A right
+/// after `verify` reads it, and, in a second run, after the load while the
+/// recording waits for the lock set (the test hooks). Each time `verify`
+/// refuses, prints nothing on stdout and records nothing. Control: without
+/// the replacement, `verify` of B goes through and records it.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn verify_records_nothing_when_the_file_changes_after_its_read() {
@@ -648,23 +649,32 @@ fn verify_records_nothing_when_the_file_changes_after_its_read() {
     fs::write(d.join(VAULT), &b).unwrap();
     let skip = [VAULT, "a.murk"];
     let before = files_but(d, &skip);
-    let mut cmd = murk(d, &alice);
-    cmd.env("MURK_TEST_REPLACE_AFTER_READ", d.join("a.murk"))
-        .args(["verify", "--vault", VAULT]);
-    let r = ran(&cmd.output().unwrap());
-    assert!(!r.ok, "verify went through: {}", r.stderr);
-    assert!(
-        r.stderr.contains("changed while murk read it"),
-        "{}",
-        r.stderr
-    );
-    assert!(r.stdout.trim().is_empty(), "{}", r.stdout);
-    assert_eq!(
-        fs::read(d.join(VAULT)).unwrap(),
-        a,
-        "the hook replaced the file"
-    );
-    assert!(files_but(d, &skip) == before, "verify recorded something");
+    for hook in [
+        "MURK_TEST_REPLACE_AFTER_READ",
+        "MURK_TEST_REPLACE_BEFORE_LOCK",
+    ] {
+        fs::write(d.join(VAULT), &b).unwrap();
+        let mut cmd = murk(d, &alice);
+        cmd.env(hook, d.join("a.murk"))
+            .args(["verify", "--vault", VAULT]);
+        let r = ran(&cmd.output().unwrap());
+        assert!(!r.ok, "{hook}: verify went through: {}", r.stderr);
+        assert!(
+            r.stderr.contains("changed while murk read it"),
+            "{hook}: {}",
+            r.stderr
+        );
+        assert!(r.stdout.trim().is_empty(), "{hook}: {}", r.stdout);
+        assert_eq!(
+            fs::read(d.join(VAULT)).unwrap(),
+            a,
+            "{hook}: the hook replaced the file"
+        );
+        assert!(
+            files_but(d, &skip) == before,
+            "{hook}: verify recorded something"
+        );
+    }
 
     fs::write(d.join(VAULT), &b).unwrap();
     let r = run(d, &alice, &["verify"]);

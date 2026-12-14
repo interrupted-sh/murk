@@ -864,7 +864,40 @@ pub fn record_open(path: &Path, o: &Opened, me: &Member) -> Result<(), String> {
     if o.place.read_only() {
         return Ok(());
     }
-    record_load(path, o, me, o.records.as_ref(), &o.git_place)
+    record_load(path, o, me, o.records.as_ref(), &o.git_place, None)
+}
+
+/// [`record_open`] of a vault opened from `bytes`, the one read of the
+/// file a command reports on (`murk verify`): under the lock set, before
+/// anything is written, the file at `path` must still be those bytes, else
+/// nothing is recorded and the load is refused. Without a lock (no records,
+/// records that cannot be written, a read-only place) the file is compared
+/// the same way and nothing is recorded either way.
+pub fn record_open_unchanged(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if o.place.read_only() {
+        return unchanged(path, bytes);
+    }
+    record_load(path, o, me, o.records.as_ref(), &o.git_place, Some(bytes))
+}
+
+/// The words of [`record_open_unchanged`]'s refusal.
+pub const CHANGED_WHILE_READ: &str = "changed while murk read it";
+
+/// Refuse when the file at `path` no longer holds `bytes`.
+fn unchanged(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if read_file(path).ok().as_deref() == Some(bytes) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} {CHANGED_WHILE_READ}, so nothing was recorded or reported\nrun the command again",
+            path.display()
+        ))
+    }
 }
 
 /// [`open_checked`] without recording the load: judge and decrypt only.
@@ -2112,17 +2145,19 @@ fn record_load(
     me: &Member,
     records: Option<&PqTrust>,
     place: &Place,
+    expect: Option<&[u8]>,
 ) -> Result<(), String> {
     // Lock-free, as 3.0 is where it takes no pin lock: a machine with no
     // trust records (where a 4.0 load never writes the first ones), and a
     // machine whose records cannot be written (`MURK_NO_SIGNER_PIN`, no
     // usable home, a read-only pin directory). Those loads were judged
     // once, on the records they read.
+    let lockless = || expect.map_or(Ok(()), |b| unchanged(path, b));
     let Some(r) = records else {
-        return Ok(());
+        return lockless();
     };
     if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
-        return Ok(());
+        return lockless();
     }
     // Every other load takes the pin lock and is judged again on the
     // records the lock holder reads, as 3.0 re-assesses every trusted load
@@ -2176,6 +2211,14 @@ fn record_load(
         "load",
         at,
         |txn| {
+            // The file the command read must still be at the path, checked
+            // under the lock set, before anything is written.
+            if let Some(b) = expect
+                && let Err(e) = unchanged(path, b)
+            {
+                verdict = Some(Err(e.clone()));
+                return Err(e);
+            }
             let judged = if txn.is_fresh() {
                 Err(format!(
                     "the trust records of {} were removed while it loaded. Run the command again",
