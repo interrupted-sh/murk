@@ -1676,19 +1676,24 @@ fn row_pq_v5_lineage_retired() {
     });
 }
 
-/// SPEC.md rule 14, The fallback: "A digest a branch's record retired
-/// leaves the effective set only when that same branch's line accepts it
-/// again … It stays when that branch's record goes (`murk trust
-/// --forget-branch`)". The case: alice and carol in `prod`, `K = k-x`.
-/// carol's machine marks `rot` at `k-x`; alice replaces it with `k-y` on
-/// `rot` and carol loads that (`rot`'s record retires `k-x`). carol then
-/// loads `main`, which still holds `k-x` (a current load), and saves on
-/// `side3`, cut from `rot`. A put-back of `k-x` that alice signs, merged into
-/// `side3`, is a conflict; again after a later current load of `rot`; the
-/// same file is refused outside git; and the merge is a conflict after
-/// `murk trust --forget-branch rot`. Target unmet today: the load of `main`
-/// takes `k-x` out of the fallback's single retired list, so the first
-/// merge takes it.
+/// SPEC.md rule 14, The fallback: "An entry whose source is a branch leaves
+/// only when that same branch's line accepts the digest again …
+/// `murk trust --forget-branch` drops the branch's record but keeps its
+/// entries … An entry whose source is the fallback leaves when a current
+/// load or `murk trust` records the digest". The case: alice and carol in
+/// `prod`, `K = k-x`. carol's machine marks `rot` at `k-x`; alice replaces it
+/// with `k-y` on `rot` and carol loads that (`rot`'s record retires `k-x`).
+/// carol then loads `main`, which still holds `k-x` (a current load), and
+/// saves on `side3`, cut from `rot`. A put-back of `k-x` that alice signs,
+/// merged into `side3`, is a conflict; again after a later current load of
+/// `rot`; the same file is refused outside git; the merge is a conflict
+/// after `murk trust --forget-branch rot`; and after that forget, a current
+/// load of `main` (which holds `k-x`) and then of `side3` (a move off it)
+/// leave the merge a conflict and the file refused outside git. Control: a
+/// `prod` value that carol replaced only outside git is refused there until
+/// `murk trust` records it, and then loads. Target unmet today: the load of
+/// `main` takes `k-x` out of the fallback's single retired list, so the
+/// first merge takes it.
 ///
 /// Mutant: un-retire in the fallback every digest the snapshot holds,
 /// another branch's retirements included.
@@ -1731,7 +1736,7 @@ fn row_pq_v5_switch_away() {
         reads(&w, "carol", "K", "k-x")?;
         w.git("carol", &["checkout", "-q", "-B", "side3", "rot"])?;
         driver::add(w.m("carol"), "Z3", "z", None).need("carol saves on side3")?;
-        w.commit("carol", "carol's save on side3")?;
+        w.commit_push("carol", "carol's save on side3")?;
         let ours3 = w.m("carol").vault();
         let signer = w.key("alice");
         let back =
@@ -1802,7 +1807,71 @@ fn row_pq_v5_switch_away() {
             "k-x put back into side3, after rot's record is forgotten",
             (&ours3, &ours3, &theirs3),
             &["K", MERGE_REPLACED],
-        )
+        )?;
+
+        // After the forget: a load that records k-x, then a move off it.
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        w.checkout("alice", "main")?;
+        w.pull("alice")?;
+        driver::add(&alice, "M1", "m", None).need("alice saves on main")?;
+        w.commit_push("alice", "alice saves on main again")?;
+        reads(&w, "carol", "K", "k-x")?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "side3", "origin/side3"])?;
+        driver::add(&alice, "S0", "s", None).need("alice saves on side3")?;
+        w.commit_push("alice", "alice saves on side3")?;
+        w.git("carol", &["checkout", "-q", "-f", "side3"])?;
+        reads(&w, "carol", "K", "k-y")?;
+        let ours3b = w.m("carol").vault();
+        let theirs3b = back(&ours3b)?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "k-x put back into side3, after the forget, a load of main and a move off it",
+            (&ours3b, &ours3b, &theirs3b),
+            &["K", MERGE_REPLACED],
+        )?;
+        // Outside git the overall mark has moved; the put-back is numbered
+        // above it, from the vault this machine accepted last.
+        std::fs::write(outside.join(".murk"), &theirs3b).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            &out,
+            "k-x put back outside git, after the forget and the moves",
+            &["K", REPLACED],
+            "k-x",
+            &["export", "--json"],
+        );
+
+        // Control: a retirement the fallback made itself clears by its
+        // recovery.
+        std::fs::write(outside.join(".murk"), &ours3b).map_err(|e| e.to_string())?;
+        driver::add(&out, "W", "w-one", Some(G)).need("carol stores W outside git")?;
+        let w1 = blob_at(&Vault4::parse(&out.vault())?, &grouped("W"))?;
+        driver::add(&out, "W", "w-two", None).need("carol replaces W outside git")?;
+        let back_w = forge_bytes(&out.vault(), &signer, |v| {
+            forge::set_place(v, &grouped("W"), &w1)
+        })?;
+        std::fs::write(outside.join(".murk"), &back_w).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            &out,
+            "w-one put back outside git",
+            &["W", REPLACED],
+            "w-one",
+            &["export", "--json"],
+        );
+        let review = driver::trust_interactive(&out, false);
+        let read = driver::murk(&out, &["export", "--json"]);
+        p.target(
+            review.ok && read.values().get("W").map(String::as_str) == Some("w-one"),
+            format!(
+                "after murk trust records it, w-one loads outside git: {} / {}",
+                review.summary(),
+                read.summary()
+            ),
+        );
+        Ok(())
     });
 }
 
@@ -2109,11 +2178,16 @@ fn in_prod(w: &World, m: &str, reader: &str, who: &str) -> bool {
         .is_some_and(|meta| meta.groups.get(G).is_some_and(|g| g.contains(&fp)))
 }
 
-/// The fork fingerprint `m`'s trust file names as `prod`'s fence revision
+/// The fork fingerprint `m`'s trust file names as `group`'s fence revision
 /// (`groups_changed_by`), if any.
-fn fence(m: &Machine) -> Option<String> {
+fn fence_of(m: &Machine, group: &str) -> Option<String> {
     let (_, r) = trust_json(m).ok()?;
-    r["groups_changed_by"][G].as_str().map(String::from)
+    r["groups_changed_by"][group].as_str().map(String::from)
+}
+
+/// `prod`'s fence revision on `m`, if any.
+fn fence(m: &Machine) -> Option<String> {
+    fence_of(m, G)
 }
 
 /// The fork fingerprint of a 4.0 file, as the trust file writes it.
@@ -2157,12 +2231,20 @@ fn own_change_scene(
             w.m("carol").vault()
         }
         JoinBy::Alice => {
+            // carol's machine marks `join` first, so that her load of
+            // alice's change records it.
             w.branch("alice", "join")?;
+            driver::add(alice, "J0", "j", None).need("alice saves on join")?;
+            w.commit_push("alice", "join")?;
+            w.fetch("carol")?;
+            w.git("carol", &["checkout", "-q", "-B", "join", "origin/join"])?;
+            driver::add(w.m("carol"), "Z", "z", None).need("carol marks join")?;
+            w.commit_push("carol", "carol's save on join")?;
+            w.pull("alice")?;
             driver::group_add(alice, G, "erin", &Confirm::Yes).need("alice adds erin on join")?;
             w.commit_push("alice", "erin in prod on join")?;
             w.checkout("alice", "main")?;
-            w.fetch("carol")?;
-            w.git("carol", &["checkout", "-q", "-B", "join", "origin/join"])?;
+            w.pull("carol")?;
             driver::load(w.m("carol")).need("carol loads alice's join")?;
             w.m("carol").vault()
         }
@@ -2225,6 +2307,12 @@ fn row_pq_ga_bound_own_change() {
                 (main == at) == same && main >= at,
                 format!("{what}: join is at {at}, main at {main}"),
             )?;
+            let (_, records) = trust_json(w.m("carol"))?;
+            p.require(
+                records["branches"]["join"].as_u64() == Some(at)
+                    && records["branch_heads"]["join"].as_str() == Some(fork_hex(&join)?.as_str()),
+                format!("{what}: carol's machine holds join's tip at join's mark"),
+            )?;
             p.reached();
             p.target(
                 fence(w.m("carol")) == Some(fork_hex(&join)?),
@@ -2279,7 +2367,8 @@ fn row_pq_ga_bound_own_change() {
 /// whose entry bob's vault carries, signs `join`'s body again. carol's
 /// keyed merge of that
 /// copy is a conflict that says no signer of the change is a member of
-/// `ops`. It holds today, which judges standing before any number.
+/// `ops`, and carol's machine names `join`'s tip as the fence revision of
+/// `ops`. Target unmet today: the trust file names no fence revision.
 ///
 /// Mutant: credit the fence revision by its fork fingerprint without
 /// judging its signer's standing in the group.
@@ -2338,7 +2427,12 @@ fn row_pq_ga_bound_resigned() {
             "join's body signed by alice",
             (&base, &ours, &copy),
             &["ops", "no signer of it is a member"],
-        )
+        )?;
+        p.target(
+            fence_of(carol, "ops") == Some(fork_hex(&join)?),
+            "carol's machine names join's tip as the fence revision of ops",
+        );
+        Ok(())
     });
 }
 
