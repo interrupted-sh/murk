@@ -420,13 +420,14 @@ pub(crate) fn verify(vault_path: &str) {
             );
             // The value for MURK_EXPECTED_VAULT, which the 4.0 load
             // enforces, for a vault this key loads. It goes to standard
-            // output alone, so a CI step can capture it.
+            // output alone, so a CI step can capture it. Taken from the
+            // snapshot the load judged, not the earlier header read.
             eprintln!(
                 "{} expected vault  the value for {} is:",
                 "ok".green().bold(),
                 murk_cli::trust::EXPECTED_VAULT_VAR
             );
-            println!("{}:{}", v.body.vault_id, v.body.generation);
+            println!("{}:{}", o.file.body.vault_id, o.file.body.generation);
         }
         Err(msg) => {
             let mut lines = msg.lines();
