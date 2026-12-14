@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1494,6 +1494,9 @@
+     /// names it without the marker. A file that does not parse or names
+     /// another id is not evidence of kind.
+     fn kind_of(&self, id: &str) -> Option<Kind> {
++        if self.pin.as_ref().is_some_and(|p| p.vault_id != id) {
++            return None;
++        }
+         if self.witness == WitnessState::Valid(id.to_string()) {
+             return Some(Kind::Pq);
+         }

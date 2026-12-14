@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -850,7 +850,10 @@
+         body.generation = generation;
+         let mut file = Vault4 { body, sig: None };
+         file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
+-        let bytes = check_publish(&file, &meta)?;
++        let bytes = match check_publish(&file, &meta) {
++            Err(e) if e.contains("larger than the") => file.to_bytes(),
++            checked => checked?,
++        };
+         let result_commits = key_commits(&file, me);
+         let epochs = epoch_records(&file.body.envelopes, &shared, &groups, &result_commits);
+         let place = token.place.clone();

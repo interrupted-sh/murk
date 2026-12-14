@@ -162,8 +162,8 @@ pub fn header(v: &Vault4) -> Result<Header, String> {
     }
     let shared: BTreeSet<[u8; 32]> = fps.difference(&grants).copied().collect();
 
-    // The signature's form.
-    let Some(sig) = &v.sig else {
+    // The signature's form: one with no signature text is a stripped one.
+    let Some(sig) = v.sig.as_ref().filter(|s| !s.sig.is_empty()) else {
         return Err(
             "a post-quantum vault must be signed, and this one is unsigned or its signature was stripped. Check out a signed revision (`git log -- PATH`) and redo the change"
                 .into(),

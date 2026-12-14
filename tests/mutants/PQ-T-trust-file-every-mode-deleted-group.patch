@@ -1,0 +1,27 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -930,7 +930,13 @@
+             r,
+             &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
+         )
+-        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
++        .and_then(|()| {
++            if env_pairs()?.is_none() {
++                check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
++            } else {
++                Ok(())
++            }
++        })
+     {
+         return at_new_place(path, me, &v, &info, records.as_ref(), refusal);
+     }
+@@ -1947,6 +1953,9 @@
+                     path,
+                 )
+                 .and_then(|()| {
++                    if env.is_some() {
++                        return Ok(());
++                    }
+                     check_groups(
+                         txn,
+                         &o.meta.groups,

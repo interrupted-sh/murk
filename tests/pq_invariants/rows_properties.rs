@@ -1574,6 +1574,15 @@ fn row_pq_p3_addition() {
 
 // ── Property 4: Pairs ──
 
+/// The signer's own `bindings` entry: every signed save holds one for its
+/// signer (SPEC.md, Signed saves carry the signer's entry), and a vault
+/// without one is refused as malformed before any pair is judged. A forgery
+/// that bob writes from a working vault in which he never saved carries it
+/// too, so that what is refused is the pair it plants.
+fn own_entry(v: &mut Vault4, signer: &Member) {
+    v.set_binding(&signer.recipient_fp(), &signer.verifying_key());
+}
+
 /// SPEC.md line 1530, property 4 (**Pairs**): "A pinned pair is never
 /// replaced while it counts, and the pair of a removed member stays recorded.
 /// A dropped entry of a current member is recorded again only through `murk
@@ -1591,9 +1600,12 @@ fn row_pq_p3_addition() {
 /// signing key of his own, one that pairs dave with carol's verifying key (a
 /// signer fingerprint for two recipients), and, after bob revokes carol and alice
 /// authorizes her again with the same bundle (`murk trust --re-add` on bob's
-/// and dave's machines), one that pairs dave with another key of his own and
-/// one that pairs carol with his key once more. After every step each
-/// machine's records are compared with its records one step earlier.
+/// machine, which recorded the removal; dave's refused bob's revoke and has
+/// nothing to re-add), one that pairs dave with another key of his own and
+/// one that pairs carol with his key once more. Each forged vault carries
+/// bob's own entry, as every signed save does, so that it is the planted pair
+/// that is judged. After every step each machine's records are compared with
+/// its records one step earlier.
 ///
 /// Witness: [`oracles::p4_pairs`] on the snapshots of [`driver::pq_records`]
 /// of every machine, the check that the vault which dropped an entry does not
@@ -1679,6 +1691,7 @@ fn row_pq_p4_pairs() {
         );
         // 1. bob pairs carol with a key of his own
         forge_branch(&w, "bob", "forge1", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &carol.recipient_fp(), &carol_rogue, &bob);
         })?;
         everyone(
@@ -1689,6 +1702,7 @@ fn row_pq_p4_pairs() {
         )?;
         // 2. one signer fingerprint for two recipients
         forge_branch(&w, "bob", "forge2", |v| {
+            own_entry(v, &bob);
             v.set_binding(&dave.recipient_fp(), &carol.verifying_key());
             v.sign(&bob);
         })?;
@@ -1702,13 +1716,20 @@ fn row_pq_p4_pairs() {
         driver::revoke(w.m("bob"), "carol", &Revoke::default()).need("bob revokes carol")?;
         w.commit_push("bob", "revoke carol")?;
         everyone(p, &mut rec, "main", "after bob revokes carol")?;
-        p.target(
-            rec.of("bob")
-                .is_some_and(|r| r.removed.contains(&carol_fp) || r.pair_of(&carol_fp).is_some()),
-            "bob's records still hold carol's pair or her removal after the revoke",
-        );
+        // SPEC.md, Property 4: "the pair of a removed member stays recorded".
+        for m in ["alice", "bob"] {
+            p.target(
+                rec.of(m).is_some_and(|r| {
+                    r.removed.contains(&carol_fp) && r.pair_of(&carol_fp).is_some()
+                }),
+                format!(
+                    "{m}'s records hold carol's removal and still hold her pair after the revoke"
+                ),
+            );
+        }
         // 4. bob re-pairs a current member
         forge_branch(&w, "bob", "forge3", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &dave.recipient_fp(), &dave_rogue, &bob);
         })?;
         everyone(
@@ -1723,13 +1744,32 @@ fn row_pq_p4_pairs() {
             .need("alice authorizes carol again")?;
         w.commit_push("alice", "carol again")?;
         everyone(p, &mut rec, "main", "after carol is authorized again")?;
+        // `murk trust --re-add` is the step of a machine that recorded the
+        // removal (SPEC.md, Liveness: "after `murk trust --re-add` on a
+        // machine that recorded the removal"). dave refused bob's revoke
+        // (alice, who vouched for bob, left the group that holds him, so
+        // bob's pair no longer counts on dave's machine), recorded no
+        // removal, so there is nothing to re-add (`--re-add` refuses there:
+        // "not recorded as removed"). His load of the vault that lists carol
+        // again may still refuse (his group records are as stale as his
+        // pairs, so a vault that changes `prod` needs `murk trust`), and a
+        // refused load changes no record.
         for m in ["bob", "dave"] {
-            driver::trust_re_add(w.m(m), "carol").need(&format!("{m} re-adds carol"))?;
-            driver::load(w.m(m)).need(&format!("{m} loads the vault after re-adding carol"))?;
+            if rec.of(m).is_some_and(|r| r.counts_removed(&carol_fp)) {
+                driver::trust_re_add(w.m(m), "carol").need(&format!("{m} re-adds carol"))?;
+                driver::load(w.m(m)).need(&format!("{m} loads the vault after re-adding carol"))?;
+            } else {
+                let ran = driver::load(w.m(m));
+                p.note(format!(
+                    "{m}, who recorded no removal of carol, loads the vault that lists her again: {}",
+                    ran.summary()
+                ));
+            }
         }
-        rec.step(p, &w, "after bob and dave re-add carol");
+        rec.step(p, &w, "after bob re-adds carol and dave loads");
         // 6. bob pairs carol with his key once more
         forge_branch(&w, "bob", "forge4", |v| {
+            own_entry(v, &bob);
             forge::plant_entry(v, &carol.recipient_fp(), &carol_rogue, &bob);
         })?;
         everyone(
@@ -2108,8 +2148,13 @@ fn row_pq_p6_liveness() {
             };
 
         p.reached();
-        // alice authorizes dave and revokes him while carol is dormant, then saves
+        // alice authorizes dave and revokes him while carol is dormant, then saves.
+        // bob loads the vault that lists dave, so the load of the revoke below
+        // makes him a machine that recorded the removal: the one that needs
+        // `murk trust --re-add` once dave is authorized again.
         w.join("alice", "dave", &Confirm::Yes)?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the vault that lists dave")?;
         driver::revoke(w.m("alice"), "dave", &Revoke::default()).need("alice revokes dave")?;
         driver::add(w.m("alice"), "V1", "v-1", None).need("alice stores a value")?;
         w.commit_push("alice", "dave authorized and revoked, then a value")?;
@@ -2365,7 +2410,11 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
 /// bob could read); (c) alice and bob each add a different member to `prod`
-/// (a fresh key and epoch that is neither side's).
+/// (a fresh key and epoch that is neither side's). Alice's machine records
+/// her removal of bob from `prod` in (b''), and a branch whose `prod` still
+/// gives him its key neither loads nor saves there afterwards (SPEC.md,
+/// Leaving a group), so (c) runs before (b'') and (b''') has a world of its
+/// own.
 ///
 /// Three more cases from a second base (four members and `prod` held by
 /// alice, bob and carol, a shared and a prod value), where alice revokes carol
@@ -2394,18 +2443,7 @@ fn row_pq_p7_merge() {
         let w = World::team(&["alice", "bob", "carol", "dave"])?;
         let (carol, dave) = (w.key("carol"), w.key("dave"));
         let prod = Aud::Group("prod".into());
-        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-        driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes)
-            .need("alice adds bob to prod")?;
-        driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
-        driver::add(w.m("alice"), "STRIPE", "sk-1", Some("prod"))
-            .need("alice stores a prod value")?;
-        driver::add(w.m("alice"), "MINE", "a-1", Some("me"))
-            .need("alice stores a private value")?;
-        w.commit_push("alice", "the base")?;
-        w.pull("bob")?;
-        let base = w.head("alice")?;
-        p.require(driver::load(w.m("bob")).ok, "bob loads the base")?;
+        let base = prod_base(&w)?;
 
         p.reached();
         // (a) both sides add values, no membership change
@@ -2479,48 +2517,6 @@ fn row_pq_p7_merge() {
             );
         }
 
-        // (b'') the rotation removes a member, the other side adds a value under the old epoch
-        fork(&w, &base, "d")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
-        driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
-        // SPEC.md case (b): a value changed only on the old-epoch side is
-        // re-sealed under the new epoch when the merging key opens both
-        // epochs, with `revoked_at` when the rotation removed a member; a
-        // merging key that cannot (bob, out of `prod` on alice's side) gets a
-        // conflict.
-        for o in merges(p, &w, "d", &["STRIPE"], Some("alice"))?
-            .iter()
-            .filter(|o| !o.keyless)
-        {
-            if o.ours == "alice" {
-                p.target(
-                    o.trial.merged.clean()
-                        && o.result.as_ref().is_some_and(|v| v.revoked_at("Q3").is_some()),
-                    "case d, alice merges: a value under the old epoch of a rotation that removed a member is re-sealed under the new epoch with revoked_at",
-                );
-            } else {
-                p.target(
-                    !o.trial.merged.clean(),
-                    format!("case d, {} merges: a merging key that cannot open the rotated epoch gets a conflict", o.ours),
-                );
-            }
-        }
-
-        // (b''') the same removal, the other side adds only a private value
-        fork(&w, &base, "e")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "BP2", "b-2", Some("me")).need("bob adds a private value")?;
-        driver::add(w.m("bob"), "DB", "db-4", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
-        for o in merges(p, &w, "e", &["STRIPE"], Some("alice"))?
-            .iter()
-            .filter(|o| !o.keyless && o.ours == "alice")
-        {
-            p.target(o.trial.merged.clean(), "case e, alice merges: nothing under the old epoch is left to drop, so the merge is clean");
-        }
-
         // (c) both sides rotate the same audience
         fork(&w, &base, "f")?;
         driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
@@ -2550,9 +2546,79 @@ fn row_pq_p7_merge() {
                 );
             }
         }
+
+        // (b'') the rotation removes a member, the other side adds a value under the old epoch
+        fork(&w, &base, "d")?;
+        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
+        driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
+        publish_forks(&w)?;
+        // SPEC.md case (b): a value changed only on the old-epoch side is
+        // re-sealed under the new epoch when the merging key opens both
+        // epochs, with `revoked_at` when the rotation removed a member; a
+        // merging key that cannot (bob, out of `prod` on alice's side) gets a
+        // conflict.
+        for o in merges(p, &w, "d", &["STRIPE"], Some("alice"))?
+            .iter()
+            .filter(|o| !o.keyless)
+        {
+            if o.ours == "alice" {
+                p.target(
+                    o.trial.merged.clean()
+                        && o.result.as_ref().is_some_and(|v| v.revoked_at("Q3").is_some()),
+                    "case d, alice merges: a value under the old epoch of a rotation that removed a member is re-sealed under the new epoch with revoked_at",
+                );
+            } else {
+                p.target(
+                    !o.trial.merged.clean(),
+                    format!("case d, {} merges: a merging key that cannot open the rotated epoch gets a conflict", o.ours),
+                );
+            }
+        }
+
+        // (b''') in a world of its own, then the revoke against stale forks
+        removal_with_private_value(p)?;
         revoke_against_stale_forks(p)?;
         Ok(())
     });
+}
+
+/// The base of the first merge cases: four members, `prod` held by alice and
+/// bob, a shared, a prod and a private value, which bob has loaded. Returns
+/// the commit of alice's machine.
+fn prod_base(w: &World) -> Result<String, String> {
+    driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+    driver::group_add(w.m("alice"), "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+    driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
+    driver::add(w.m("alice"), "STRIPE", "sk-1", Some("prod")).need("alice stores a prod value")?;
+    driver::add(w.m("alice"), "MINE", "a-1", Some("me")).need("alice stores a private value")?;
+    w.commit_push("alice", "the base")?;
+    w.pull("bob")?;
+    let base = w.head("alice")?;
+    driver::load(w.m("bob")).need("bob loads the base")?;
+    Ok(base)
+}
+
+/// Case (e) of the merge row, in a world of its own: the removal of bob from
+/// `prod` that alice makes here is the one case (d) makes, and a machine that
+/// recorded a removal from a group neither loads nor saves a branch whose
+/// group still gives the member its key (SPEC.md, Leaving a group, and rule
+/// 10, Removal from a group).
+fn removal_with_private_value(p: &mut Probe) -> Result<(), String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    let base = prod_base(&w)?;
+    fork(&w, &base, "e")?;
+    driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+    driver::add(w.m("bob"), "BP2", "b-2", Some("me")).need("bob adds a private value")?;
+    driver::add(w.m("bob"), "DB", "db-4", None).need("bob edits the shared value")?;
+    publish_forks(&w)?;
+    for o in merges(p, &w, "e", &["STRIPE"], Some("alice"))?
+        .iter()
+        .filter(|o| !o.keyless && o.ours == "alice")
+    {
+        p.target(o.trial.merged.clean(), "case e, alice merges: nothing under the old epoch is left to drop, so the merge is clean");
+    }
+    Ok(())
 }
 
 /// Cases (g), (h) and (i) of the merge row: a revoke on one side and branches

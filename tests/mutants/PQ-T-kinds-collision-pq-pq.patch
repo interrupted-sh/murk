@@ -1,0 +1,11 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1651,7 +1651,7 @@
+     }
+     let others: Vec<_> = other_vault_files(vault_path)
+         .into_iter()
+-        .filter(|(_, _, _, other_id)| other_id == id)
++        .filter(|(_, _, pq, other_id)| other_id == id && !(self_pq && *pq))
+         .collect();
+     if others.is_empty() {
+         return None;

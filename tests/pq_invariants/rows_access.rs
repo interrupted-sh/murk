@@ -363,7 +363,10 @@ fn fork(
 
 /// The targets of a keyed merge that SPEC.md line 1240 makes a
 /// conflict: git reports a conflict, nothing is signed afresh, the file keeps
-/// ours' envelope for `aud` (no fresh key), and it does not load.
+/// ours' envelope for `aud` (no fresh key), and it does not load unless
+/// nothing of theirs got through (SPEC.md, Conflicted files: "When nothing
+/// of theirs got through, its signed view is ours', and the driver writes
+/// ours' bytes unchanged, so it loads as ours").
 fn conflict_targets(
     p: &mut Probe,
     label: &str,
@@ -391,8 +394,8 @@ fn conflict_targets(
         ),
     );
     p.target(
-        !loaded.ok,
-        format!("{label}: the conflicted file does not load"),
+        merged.file == am.ours_file.bytes() || !loaded.ok,
+        format!("{label}: the conflicted file does not load, unless it is ours' bytes unchanged"),
     );
 }
 
@@ -2096,8 +2099,11 @@ fn row_pq_t_epochs_merge() {
 /// `prod`; the adder adds dave to `prod`. Control: when the adding branch
 /// does not touch `DBPASS`, the merge is clean (the value changed on one side
 /// is re-sealed). The decisive step is the keyed merge in each orientation:
-/// a conflict that names `DBPASS`, with no fresh signature, ours' envelope
-/// kept, and a file that does not load.
+/// a three-way value conflict for `secrets.DBPASS`, with no fresh signature,
+/// ours' envelope kept, and a file that does not load unless it is ours' bytes unchanged
+/// (nothing of theirs fits ours' envelopes: SPEC.md, Conflicted files, "When
+/// nothing of theirs got through, its signed view is ours', and the driver
+/// writes ours' bytes unchanged, so it loads as ours").
 ///
 /// Mutant: re-seal the old-epoch side's value under the new epoch without
 /// comparing it with the ancestor and the other side (skip the three-way
@@ -2127,8 +2133,10 @@ fn row_pq_t_add_only_k_conflict() {
             let loaded = driver::load(am.machine());
             conflict_targets(p, label, am, &merged, &loaded, &prod());
             p.target(
-                merged.git.says("DBPASS"),
-                format!("{label}: the conflict names DBPASS"),
+                merged
+                    .git
+                    .says("secrets.DBPASS (group:prod): changed on both sides"),
+                format!("{label}: DBPASS has a three-way value conflict"),
             );
             am.undo()?;
         }
@@ -2146,7 +2154,8 @@ fn row_pq_t_add_only_k_conflict() {
 /// ancestor's. Control: alice, who opens all three, merges the same
 /// branches cleanly with a fresh epoch. The decisive step is carol's keyed
 /// merge: a conflict, ours' envelope kept (no fresh key), nothing signed,
-/// and a file that does not load.
+/// and a file that does not load unless it is ours' bytes unchanged (SPEC.md,
+/// Conflicted files).
 ///
 /// Mutant: make the fresh key whenever the merging key is in the merged
 /// audience, without requiring that it open the ancestor's epoch.
@@ -2165,6 +2174,11 @@ fn row_pq_t_add_only_no_ancestor_key() {
             driver::murk(w.m("carol"), &["setup-merge-driver"]),
             "carol sets up the merge driver",
         )?;
+        // dave's entry left the vault with bob's save that confirmed carol:
+        // a save publishes only the pairs its machine confirmed, so dave's
+        // bundle is the source of his verifying key (SPEC.md, Key bytes for a
+        // confirmation).
+        let dave_bundle = w.key("dave").bundle();
         let am = fork(
             w,
             "carol",
@@ -2180,7 +2194,7 @@ fn row_pq_t_add_only_no_ancestor_key() {
                     "bob adds carol to prod",
                 )?;
                 done(
-                    driver::group_add(m, "prod", "dave", &Confirm::Interactive),
+                    driver::group_add(m, "prod", "dave", &Confirm::Bundle(dave_bundle)),
                     "bob adds dave to prod",
                 )
             }),

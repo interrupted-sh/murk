@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2385,6 +2385,9 @@
+     }
+     tmp.write_all(bytes).map_err(fail)?;
+     tmp.as_file().sync_all().map_err(fail)?;
++    if point == "load" {
++        std::fs::write(path, bytes).map_err(fail)?;
++    }
+     stop_after(&format!("{point}.tmp-written"));
+     tmp.persist(path).map_err(|e| fail(e.error))?;
+     stop_after(&format!("{point}.renamed"));

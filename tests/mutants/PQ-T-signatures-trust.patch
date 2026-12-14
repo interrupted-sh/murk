@@ -1,0 +1,11 @@
+--- a/src/vault4/check.rs
++++ b/src/vault4/check.rs
+@@ -163,7 +163,7 @@
+     let shared: BTreeSet<[u8; 32]> = fps.difference(&grants).copied().collect();
+ 
+     // The signature's form: one with no signature text is a stripped one.
+-    let Some(sig) = v.sig.as_ref().filter(|s| !s.sig.is_empty()) else {
++    let Some(sig) = &v.sig else {
+         return Err(
+             "a post-quantum vault must be signed, and this one is unsigned or its signature was stripped. Check out a signed revision (`git log -- PATH`) and redo the change"
+                 .into(),

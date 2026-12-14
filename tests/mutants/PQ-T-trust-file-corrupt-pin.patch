@@ -1,0 +1,16 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1377,12 +1377,7 @@
+     let pin = match &pin_bytes {
+         None => None,
+         Some(bytes) => {
+-            let pin: TrustPin = serde_json::from_slice(bytes).map_err(|e| {
+-                format!(
+-                    "trust pin {} is corrupt ({e}) — delete it and run `murk trust`",
+-                    path.display()
+-                )
+-            })?;
++            let pin: TrustPin = serde_json::from_slice(bytes).unwrap_or_default();
+             Some(PinView {
+                 marker: is_marker(&pin),
+                 vault_id: pin.vault_id,

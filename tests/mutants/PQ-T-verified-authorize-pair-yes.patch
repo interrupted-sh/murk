@@ -1,0 +1,10 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -324,6 +324,7 @@
+         && let Some(adder) = &p.added_by
+         && asked.is_none()
+         && typed.is_none()
++        && false
+     {
+         let by = o.meta.recipients.get(adder).map_or_else(
+             || adder.clone(),
