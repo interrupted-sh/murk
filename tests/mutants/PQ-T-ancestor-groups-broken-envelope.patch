@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -467,6 +467,10 @@
+ /// the merging key's `shared` key alone, so that no group envelope decides
+ /// whether they are read. Empty when the key cannot open the meta.
+ fn ancestor_groups(v: &Vault4, h: &check::Header, me: &Member) -> registry::GroupMap {
++    if let Ok(s) = open_side("base", v, h, me) {
++        return s.meta.groups;
++    }
++    return registry::GroupMap::new();
+     let shared = AudienceKey::unwrap(
+         &me.seed.identity(),
+         &v.vault_id(),
