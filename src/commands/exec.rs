@@ -26,9 +26,9 @@ pub(crate) fn cmd_exec(
         &vault,
         &murk,
         &pubkey,
+        || murk_cli::resolve_secrets(&vault, &murk, &pubkey, tags),
         command,
         only,
-        tags,
         clean_env,
         agent_mode,
         allow_reserved,
@@ -37,14 +37,15 @@ pub(crate) fn cmd_exec(
 }
 
 /// [`cmd_exec`] on a loaded vault: `vault` and `murk` as loaded, `pubkey`
-/// the loading key's recipient string.
+/// the loading key's recipient string, and `resolve` the values this key
+/// reads, tag-filtered, called only after the agent-key check.
 pub(crate) fn run_exec(
     vault: &murk_cli::types::Vault,
     murk: &murk_cli::types::Murk,
     pubkey: &str,
+    resolve: impl FnOnce() -> std::collections::BTreeMap<String, zeroize::Zeroizing<String>>,
     command: &[String],
     only: &[String],
-    tags: &[String],
     clean_env: bool,
     agent_mode: bool,
     allow_reserved: bool,
@@ -64,7 +65,7 @@ pub(crate) fn run_exec(
             "warn".yellow().bold()
         );
     }
-    let mut secrets = murk_cli::resolve_secrets(vault, murk, pubkey, tags);
+    let mut secrets = resolve();
 
     // Filter to specific keys if --only is provided.
     if !only.is_empty() {

@@ -217,10 +217,19 @@ fn info_and_circle_name_members_only_for_a_member_key() {
     let r = run(d, &alice, &["circle"]);
     assert!(r.stdout.contains("alice recipient SHA256:"), "{}", r.stdout);
     assert!(r.stdout.contains("signer SHA256:"), "{}", r.stdout);
-    // Without a key: the full recipient keys, one per line.
+    // Without a key: the full recipient keys, one per line, and the
+    // exposure, which needs no key, on stderr. `--json` prints no exposure.
     let r = keyless(d, &["circle"]);
     assert!(r.ok, "{}", r.stderr);
     assert_eq!(r.stdout.trim(), vault(d).body.recipients[0]);
+    assert!(
+        r.stderr.contains("post-quantum  everyone: post-quantum"),
+        "{}",
+        r.stderr
+    );
+    let r = keyless(d, &["circle", "--json"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(!r.stderr.contains("post-quantum  "), "{}", r.stderr);
 
     // A load that refuses shows no names and says why.
     tamper(d);
@@ -586,5 +595,119 @@ fn legacy_init_looks_only_at_its_destination() {
         !r3.ok && r3.stderr.contains("murk init --pq"),
         "{}",
         r3.stderr
+    );
+}
+
+/// Every file under `dir` but the named ones, by path: the trust records
+/// (`HOME` is the test directory).
+#[cfg(all(unix, feature = "test-hooks"))]
+fn files_but(dir: &Path, skip: &[&str]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in fs::read_dir(at).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out.retain(|k, _| !skip.contains(&k.as_str()) && !k.ends_with(".lock"));
+    out
+}
+
+/// SPEC.md, Commands on a 4.0 vault, `murk verify`: what `verify` reports
+/// and records is about one snapshot. The vault at the path is B, a newer
+/// revision this machine never loaded. The file is replaced by A right
+/// after `verify` reads it, and, in a second run, after the load while the
+/// recording waits for the lock set (the test hooks). Each time `verify`
+/// refuses, prints nothing on stdout and records nothing, with the trust
+/// records writable and under `MURK_NO_SIGNER_PIN`. Control: without the
+/// replacement, `verify` of B goes through and records it.
+#[cfg(all(unix, feature = "test-hooks"))]
+#[test]
+fn verify_records_nothing_when_the_file_changes_after_its_read() {
+    let (dir, alice) = alice_vault();
+    let d = dir.path();
+    let a = fs::read(d.join(VAULT)).unwrap();
+    let other = TempDir::new().unwrap();
+    let o = d.join(".");
+    assert!(
+        std::process::Command::new("cp")
+            .arg("-R")
+            .arg(&o)
+            .arg(other.path().join("copy"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let copy = other.path().join("copy");
+    let r = run_in(&copy, &alice, &["add", "LATER"], "later-1\n");
+    assert!(r.ok, "{}", r.stderr);
+    let b = fs::read(copy.join(VAULT)).unwrap();
+    assert_ne!(a, b);
+
+    fs::write(d.join("a.murk"), &a).unwrap();
+    fs::write(d.join(VAULT), &b).unwrap();
+    let skip = [VAULT, "a.murk"];
+    let before = files_but(d, &skip);
+    // Each hook with the trust records writable (the check under the lock)
+    // and under MURK_NO_SIGNER_PIN, where nothing can be recorded (the
+    // comparison without a lock).
+    let cases = [
+        ("MURK_TEST_REPLACE_AFTER_READ", false),
+        ("MURK_TEST_REPLACE_BEFORE_LOCK", false),
+        ("MURK_TEST_REPLACE_AFTER_READ", true),
+        ("MURK_TEST_REPLACE_BEFORE_LOCK", true),
+    ];
+    for (hook, no_pin) in cases {
+        let hook_label = format!("{hook} (MURK_NO_SIGNER_PIN {no_pin})");
+        let hook = hook_label.as_str();
+        fs::write(d.join(VAULT), &b).unwrap();
+        let mut cmd = murk(d, &alice);
+        if no_pin {
+            cmd.env("MURK_NO_SIGNER_PIN", "1");
+        }
+        cmd.env(hook.split(' ').next().unwrap(), d.join("a.murk"))
+            .args(["verify", "--vault", VAULT]);
+        let r = ran(&cmd.output().unwrap());
+        assert!(!r.ok, "{hook}: verify went through: {}", r.stderr);
+        assert!(
+            r.stderr.contains("changed while murk read it"),
+            "{hook}: {}",
+            r.stderr
+        );
+        assert!(r.stdout.trim().is_empty(), "{hook}: {}", r.stdout);
+        assert_eq!(
+            fs::read(d.join(VAULT)).unwrap(),
+            a,
+            "{hook}: the hook replaced the file"
+        );
+        assert!(
+            files_but(d, &skip) == before,
+            "{hook}: verify recorded something"
+        );
+    }
+
+    // Controls: without a swap, verify of B goes through, under
+    // MURK_NO_SIGNER_PIN recording nothing, and otherwise recording it.
+    fs::write(d.join(VAULT), &b).unwrap();
+    let mut cmd = murk(d, &alice);
+    cmd.env("MURK_NO_SIGNER_PIN", "1")
+        .args(["verify", "--vault", VAULT]);
+    let r = ran(&cmd.output().unwrap());
+    assert!(r.ok, "{}", r.stderr);
+    assert!(
+        files_but(d, &skip) == before,
+        "control: verify under MURK_NO_SIGNER_PIN records nothing"
+    );
+    let r = run(d, &alice, &["verify"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(
+        files_but(d, &skip) != before,
+        "control: verify of B records it"
     );
 }

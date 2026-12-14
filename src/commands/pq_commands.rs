@@ -66,43 +66,69 @@ fn key_member(vault_path: &str) -> Option<Member> {
         .map(Member::new)
 }
 
-/// The 4.0 keyed load of the vault at `vault_path`, as [`super::pq`] opens
-/// it, returning its refusal instead of exiting. `record` records the load
-/// as every load does; without it the load is judged and decrypted only.
-fn try_open(vault_path: &str, record: bool) -> Result<(Member, Opened), String> {
+/// One read of the vault at `vault_path`: its bytes, read once through the
+/// 4.0 opener, checked by the strict reader with the header checks and the
+/// signature under the signer's own `bindings` entry. A command that
+/// reports on the vault and loads it with a key works from this one
+/// snapshot alone ([`try_open`]), so it never mixes two files.
+struct Snapshot {
+    bytes: Vec<u8>,
+    file: Vault4,
+    header: vault4::check::Header,
+}
+
+fn snapshot(vault_path: &str) -> Snapshot {
+    let bytes = try_or_die(
+        vault4::read_file(Path::new(vault_path)).map_err(|e| format!("{vault_path}: {e}")),
+    );
+    // Test hook: replace the file right after this read, as a checkout
+    // between two reads would.
+    #[cfg(feature = "test-hooks")]
+    if let Some(with) = std::env::var_os("MURK_TEST_REPLACE_AFTER_READ") {
+        std::fs::copy(with, vault_path).expect("test hook: replace the vault");
+    }
+    let file = try_or_die(vault4::format::parse(&bytes));
+    let header = try_or_die(vault4::check::header(&file));
+    Snapshot {
+        bytes,
+        file,
+        header,
+    }
+}
+
+/// The 4.0 keyed load of `snap`, judged and decrypted as any keyed load,
+/// returning its refusal instead of exiting. It records nothing: a command
+/// that records the load calls [`vault4::record_open`] itself.
+fn try_open(vault_path: &str, snap: &Snapshot) -> Result<(Member, Opened), String> {
     if let Some(warning) = murk_cli::env_permission_warning() {
         eprintln!("{warning}");
     }
     let path = Path::new(vault_path);
-    let pre = vault4::preflight(path)?;
+    let pre = vault4::preflight_bytes(path, &snap.bytes)?;
     let key = murk_cli::resolve_key_for_vault(vault_path)?;
     let me = Member::new(vault4::seed_from_key_text(key.expose_secret())?);
-    let opened = if record {
-        vault4::open_checked(path, pre, &me)?
-    } else {
-        vault4::open_unrecorded(path, pre, &me)?
-    };
+    let opened = vault4::open_unrecorded(path, pre, &me)?;
     for w in &opened.warnings {
         eprintln!("{} {w}", "warn".yellow().bold());
     }
     Ok((me, opened))
 }
 
-/// For `info` and `circle`, which show names only a member can read: the
-/// vault opened by a member key that the header lists, without recording
-/// the load. Without a key it prints the unverified-header warning; when
-/// the load refuses, it says so and the command shows the header alone.
-fn names_view(vault_path: &str, h: &vault4::check::Header) -> Option<(Member, Opened)> {
+/// For `info` and `circle`, which show names only a member can read: `snap`
+/// opened by a member key that its header lists, recording nothing. Without
+/// a key it prints the unverified-header warning; when the load refuses, it
+/// says so and the command shows the header alone.
+fn names_view(vault_path: &str, snap: &Snapshot) -> Option<(Member, Opened)> {
     let Some(me) = key_member(vault_path) else {
         if !key_resolves(vault_path) {
             warn_unverified();
         }
         return None;
     };
-    if !h.lists(&me.fp) {
+    if !snap.header.lists(&me.fp) {
         return None;
     }
-    match try_open(vault_path, false) {
+    match try_open(vault_path, snap) {
         Ok(opened) => Some(opened),
         Err(e) => {
             eprintln!(
@@ -163,15 +189,13 @@ pub(crate) fn policy_show(json: bool, vault_path: &str) {
 /// key's own name when a member's key loads the vault, and the
 /// post-quantum exposure of the stored files by stanza tag.
 pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
-    let raw = try_or_die(
-        vault4::read_file(Path::new(vault_path)).map_err(|e| format!("{vault_path}: {e}")),
-    );
-    let (v, h) = header(vault_path);
+    let snap = snapshot(vault_path);
+    let (raw, v, h) = (&snap.bytes, &snap.file, &snap.header);
     let key_source = murk_cli::resolve_key_with_source(vault_path)
         .ok()
         .map(|(_, s)| s);
     let me = key_member(vault_path);
-    let loaded = names_view(vault_path, &h);
+    let loaded = names_view(vault_path, &snap);
     let o = loaded.as_ref().map(|(_, o)| o);
     let b = &v.body;
     let entries = b
@@ -203,7 +227,7 @@ pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
         .collect();
     let info = murk_cli::VaultInfo {
         vault_name: b.vault_name.clone(),
-        codename: murk_cli::vault_codename(&raw),
+        codename: murk_cli::vault_codename(raw),
         repo: b.repo.clone(),
         created: b.created.clone(),
         recipient_count: h.recipients.len(),
@@ -219,7 +243,7 @@ pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
     };
     super::info::render_info(&info, json, key_source.as_ref(), o.is_some());
     if !json {
-        super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(&v));
+        super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(v));
     }
 }
 
@@ -230,8 +254,9 @@ pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
 /// files. `--json` gives every recipient's full key and both full
 /// fingerprints (SPEC.md, Keys and names).
 pub(crate) fn circle(json: bool, vault_path: &str) {
-    let (v, h) = header(vault_path);
-    let loaded = names_view(vault_path, &h);
+    let snap = snapshot(vault_path);
+    let (v, h) = (&snap.file, &snap.header);
+    let loaded = names_view(vault_path, &snap);
     let o = loaded.as_ref().map(|(_, o)| o);
     let me = loaded.as_ref().map(|(me, _)| me.fp);
 
@@ -243,7 +268,7 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
                 serde_json::json!({
                     "pubkey": r.to_string(),
                     "recipient_fp": fp_text(fp),
-                    "signer_fp": signer_of(&v, fp),
+                    "signer_fp": signer_of(v, fp),
                     "name": o.and_then(|o| o.meta.recipients.get(&fp_text(fp)).cloned()),
                     "is_self": me == Some(*fp),
                     "grant": h.grants.contains(fp),
@@ -258,6 +283,9 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
         for (r, _) in &h.recipients {
             println!("{r}");
         }
+        // The exposure needs no key: it goes to stderr, so stdout stays
+        // one full recipient key per line.
+        super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(v));
         return;
     };
     let short = |fp: &[u8; 32]| Fingerprint::from_bytes(*fp).short();
@@ -282,7 +310,7 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
         let kind = if h.grants.contains(fp) {
             "agent grant".to_string()
         } else {
-            signer_of(&v, fp).map_or_else(
+            signer_of(v, fp).map_or_else(
                 || "no signer in this revision".to_string(),
                 |s| {
                     let s = s.parse::<Fingerprint>().map_or(s, |f| f.short());
@@ -301,7 +329,7 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
             println!("{}", format!("  {who}  {kind}").dimmed());
         }
     }
-    super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(&v));
+    super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(v));
 }
 
 // ── keyed reads ──
@@ -366,6 +394,24 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
     }
 }
 
+/// The values this key reads, by key, as `get` and `export` read them
+/// ([`Opened::resolved`]): its private value, else the value of the first
+/// group it is in by group name, else the shared value; with `tags`, only
+/// keys whose schema entry carries one of them.
+fn values(o: &Opened, tags: &[String]) -> BTreeMap<String, zeroize::Zeroizing<String>> {
+    let mut values = o.resolved();
+    if !tags.is_empty() {
+        values.retain(|k, _| {
+            o.file
+                .body
+                .schema
+                .get(k)
+                .is_some_and(|e| e.tags.iter().any(|t| tags.contains(t)))
+        });
+    }
+    values
+}
+
 /// `murk exec`: the values this key reads, from the keyed load, into the
 /// command's environment. A vault the load refuses runs nothing.
 pub(crate) fn exec(
@@ -378,14 +424,13 @@ pub(crate) fn exec(
 ) {
     let (me, o) = super::pq::open_vault(vault_path);
     let (view, murk) = super::pq::projection(&o, &me);
-    drop(o);
     super::exec::run_exec(
         &view,
         &murk,
         &me.recipient.to_string(),
+        || values(&o, tags),
         command,
         only,
-        tags,
         clean_env,
         /* agent_mode */ false,
         allow_reserved,
@@ -393,12 +438,10 @@ pub(crate) fn exec(
     );
 }
 
-pub(crate) fn scan(paths: &[String], vault_path: &str) {
-    let scan_paths = super::scan::scan_paths(paths);
-    let (me, o) = super::pq::open_vault(vault_path);
-    let (view, murk) = super::pq::projection(&o, &me);
-    let secrets = murk_cli::resolve_secrets(&view, &murk, &me.recipient.to_string(), &[]);
-    super::scan::scan_with(&scan_paths, &secrets);
+/// `murk scan` of a 4.0 vault, for `scan_paths` that `cmd_scan` checked.
+pub(crate) fn scan(scan_paths: &[&str], vault_path: &str) {
+    let (_, o) = super::pq::open_vault(vault_path);
+    super::scan::scan_with(scan_paths, &values(&o, &[]));
 }
 
 /// `murk verify` of a 4.0 vault. The strict read, the header checks and
@@ -407,11 +450,31 @@ pub(crate) fn scan(paths: &[String], vault_path: &str) {
 /// which records what it accepts as every load does) is reported as a
 /// finding, so `verify` explains why other commands refuse the vault.
 pub(crate) fn verify(vault_path: &str) {
-    let (v, h) = header(vault_path);
+    let snap = snapshot(vault_path);
+    let (v, h) = (&snap.file, &snap.header);
     let mut findings: Vec<Finding> = Vec::new();
 
-    match try_open(vault_path, true) {
-        Ok((_, o)) => {
+    // The load is judged on the snapshot, and recorded (judged again on the
+    // records under the lock) only when the file at the path is still that
+    // snapshot, checked under the lock: nothing is recorded or reported
+    // about a file that then changed.
+    let loaded = try_open(vault_path, &snap).and_then(|(me, o)| {
+        // Test hook: replace the file after the load, while the recording
+        // waits for the lock set.
+        #[cfg(feature = "test-hooks")]
+        if let Some(with) = std::env::var_os("MURK_TEST_REPLACE_BEFORE_LOCK") {
+            std::fs::copy(with, vault_path).expect("test hook: replace the vault");
+        }
+        if let Err(e) = vault4::record_open_unchanged(Path::new(vault_path), &o, &me, &snap.bytes) {
+            if e.contains(vault4::CHANGED_WHILE_READ) {
+                die(&e, 1);
+            }
+            return Err(e);
+        }
+        Ok(o)
+    });
+    match loaded {
+        Ok(o) => {
             eprintln!(
                 "{} signature  signed by trusted signer {} signer {}",
                 "ok".green().bold(),
@@ -474,7 +537,7 @@ pub(crate) fn verify(vault_path: &str) {
         }),
     }
 
-    super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(&v));
+    super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(v));
 
     eprintln!("{} vault integrity verified", "ok".green().bold());
     if findings.is_empty() {
@@ -490,9 +553,18 @@ pub(crate) fn verify(vault_path: &str) {
 /// post-quantum note.
 pub(crate) fn doctor(vault_path: &str) {
     let mut findings = super::verify::repo_findings(vault_path);
-    if let Ok((v, _)) = vault4::read(Path::new(vault_path)) {
+    if let Ok(bytes) = vault4::read_file(Path::new(vault_path))
+        && let Ok(v) = vault4::format::parse(&bytes)
+        && let Ok(header) = vault4::check::header(&v)
+    {
+        let snap = Snapshot {
+            bytes,
+            file: v,
+            header,
+        };
+        let v = &snap.file;
         let loaded = if key_resolves(vault_path) {
-            try_open(vault_path, false).ok()
+            try_open(vault_path, &snap).ok()
         } else {
             None
         };
@@ -502,14 +574,14 @@ pub(crate) fn doctor(vault_path: &str) {
                 let orphaned = murk_cli::orphaned_groups(&view, &murk);
                 (view, orphaned)
             }
-            None => (header_view(&v), Vec::new()),
+            None => (header_view(v), Vec::new()),
         };
         warn_if_keyless(vault_path);
         let issues = murk_cli::rotation_health(&view, murk_cli::time::UtcTime::now());
         for issue in rotatable_issues(&view, &orphaned, issues) {
             findings.push(rotation_finding(&issue));
         }
-        super::verify::note_post_quantum(&murk_cli::quantum::vault4_exposure(&v));
+        super::verify::note_post_quantum(&murk_cli::quantum::vault4_exposure(v));
         for group in &orphaned {
             findings.extend(orphan_findings(group));
         }

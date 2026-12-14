@@ -7,6 +7,12 @@ use std::process;
 
 pub(crate) fn cmd_scan(paths: &[String], vault_path: &str) {
     let scan_paths = scan_paths(paths);
+    // The scan inputs are checked once, before the vault is read, whichever
+    // kind it is.
+    if murk_cli::vault4::is_pq_file(std::path::Path::new(vault_path)) {
+        super::pq_commands::scan(&scan_paths, vault_path);
+        return;
+    }
     let (vault, murk, identity) = load_vault(vault_path);
     let pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
     let secrets = murk_cli::resolve_secrets(&vault, &murk, &pubkey, &[]);

@@ -1775,3 +1775,73 @@ fn merge(
         sources,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{MemberSeed, new_vault};
+    use super::*;
+
+    /// Row PQ-T-ancestor-groups:broken-envelope. The ancestor's groups come
+    /// from its meta alone: an envelope of a group the merging key is in that
+    /// does not open hides no group from the judgement of the side signers.
+    #[test]
+    fn row_pq_t_ancestor_groups_broken_envelope() {
+        let me = Member::new(MemberSeed::from_bytes([21; 32]));
+        let (mut v, mut meta) = new_vault(&me, "alice", ".murk".into(), String::new()).unwrap();
+        let id = v.vault_id();
+        let h = check::header(&v).unwrap();
+        let shared = AudienceKey::unwrap(
+            &me.seed.identity(),
+            &id,
+            Aud::Shared,
+            seal::unhex16(&v.body.envelopes.shared.epoch).unwrap(),
+            &b64d(&v.body.envelopes.shared.wrap),
+            h.shared.clone(),
+        )
+        .unwrap()
+        .unwrap();
+        let members = BTreeSet::from([fp_text(&me.fp)]);
+        meta.groups = BTreeMap::from([("dev".into(), members.clone()), ("prod".into(), members)]);
+        let meta_json = serde_json::to_vec(&meta).unwrap();
+        v.body.meta = STANDARD.encode(shared.seal(&id, &Slot::Meta, &meta_json));
+
+        let prod =
+            AudienceKey::generate(Aud::Group("prod".into()), BTreeSet::from([me.fp]), &me.fp)
+                .unwrap();
+        let prod_wrap = prod
+            .wrap(&id, std::slice::from_ref(&me.recipient), &me.fp)
+            .unwrap();
+        v.body.envelopes.groups.insert(
+            "prod".into(),
+            format::Envelope {
+                epoch: seal::hex(prod.epoch()),
+                wrap: STANDARD.encode(prod_wrap),
+            },
+        );
+        // dev's wrap is addressed to the merging key, but its payload is not
+        // an audience key, so it does not open.
+        let mut bad = Vec::new();
+        let enc =
+            age::Encryptor::with_recipients(std::iter::once(&me.recipient as &dyn age::Recipient))
+                .unwrap();
+        let mut w = enc.wrap_output(&mut bad).unwrap();
+        std::io::Write::write_all(&mut w, b"not a key").unwrap();
+        w.finish().unwrap();
+        v.body.envelopes.groups.insert(
+            "dev".into(),
+            format::Envelope {
+                epoch: "00".repeat(16),
+                wrap: STANDARD.encode(bad),
+            },
+        );
+        v.sign(&me.recipient_fp(), &me.seed.signing_key()).unwrap();
+
+        let h = check::header(&v).unwrap();
+        assert!(
+            open_side("base", &v, &h, &me).is_err(),
+            "control: dev's envelope does not open for the merging key"
+        );
+        eprintln!("ROW PQ-T-ancestor-groups:broken-envelope DECISIVE");
+        assert_eq!(ancestor_groups(&v, &h, &me), meta.groups);
+    }
+}
