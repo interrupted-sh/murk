@@ -42,23 +42,40 @@ fn load_vault_not_json() {
         .stderr(predicate::str::contains("vault parse error"));
 }
 
+/// A file with major 4 goes to the 4.0 reader. A `4.0` file that lacks a
+/// field the 4.0 format requires is a malformed 4.0 vault, refused for that
+/// field, not as the work of a newer murk. A later minor of 4 and a later
+/// major are refused as written by a newer murk (SPEC.md, Post-quantum
+/// vaults, Version).
 #[test]
 fn load_vault_wrong_version() {
     let dir = TempDir::new().unwrap();
     let (key, _) = init_vault(&dir);
-    let json = r#"{"version":"4.0","created":"2026-01-01T00:00:00Z","vault_name":".murk","recipients":[],"schema":{},"secrets":{},"meta":""}"#;
-    fs::write(dir.path().join("test.murk"), json).unwrap();
+    let json = |v: &str| {
+        format!(
+            r#"{{"version":"{v}","created":"2026-01-01T00:00:00Z","vault_name":".murk","recipients":[],"schema":{{}},"secrets":{{}},"meta":""}}"#
+        )
+    };
 
+    fs::write(dir.path().join("test.murk"), json("4.0")).unwrap();
     murk(&dir, &key)
         .args(["ls", "--vault", "test.murk"])
         .assert()
         .failure()
-        // The error names the component and its version, so a stale binding
-        // is not mistaken for the CLI.
-        .stderr(predicate::str::contains(format!(
-            "this vault was written by a newer murk: vault version 4.0. murk CLI {} supports vault versions 2.x and 3.x. Upgrade murk to read it",
-            env!("CARGO_PKG_VERSION")
-        )));
+        .stderr(predicate::str::contains("vault_id"))
+        .stderr(predicate::str::contains("missing"))
+        .stderr(predicate::str::contains("newer murk").not());
+
+    for newer in ["4.1", "5.0"] {
+        fs::write(dir.path().join("test.murk"), json(newer)).unwrap();
+        murk(&dir, &key)
+            .args(["ls", "--vault", "test.murk"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "this vault was written by a newer murk: vault version {newer}. This murk reads vault versions 2.x, 3.x and 4.0. Upgrade murk to read it"
+            )));
+    }
 }
 
 #[test]

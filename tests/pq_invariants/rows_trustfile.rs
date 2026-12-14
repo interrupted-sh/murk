@@ -219,10 +219,20 @@ struct Snap {
 }
 
 impl Snap {
+    /// Lock files hold no record and are left out: every keyed load takes
+    /// the 4.0 lock set, which creates the pin lock of each pin candidate of
+    /// the vault path (SPEC.md, Publication and locks), and a path whose
+    /// lexical and real forms differ (an 8.3 short name in a Windows
+    /// temporary directory) has a candidate of each.
     fn of(m: &Machine) -> Self {
+        let records = |dir: &Path| {
+            let mut files = tree(dir);
+            files.retain(|name, _| !name.ends_with(".lock"));
+            files
+        };
         Self {
-            work: tree(&m.dir),
-            pins: tree(&driver::pin_dir(m)),
+            work: records(&m.dir),
+            pins: records(&driver::pin_dir(m)),
         }
     }
 
@@ -2297,6 +2307,15 @@ fn atomic_unverify(p: &mut Probe, half: Half) -> Result<(), String> {
 ///
 /// Mutant: write the trust file in place in `--unverify`, or change another
 /// field with it.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_trust_file_atomic_unverify() {
+    not_applicable("PQ-T-trust-file:atomic-unverify", "needs a pty");
+}
+
+// Its decisive step answers at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_file_atomic_unverify() {
     if !has_stop_hook(row_of(Replace::Unverify)) {
@@ -3904,6 +3923,15 @@ fn row_pq_t_trust_file_every_mode_epoch() {
 /// under the variable (rule 9, line 1286).
 ///
 /// Mutant: skip the deleted-group check when `MURK_TRUSTED_SIGNERS` is set.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_trust_file_every_mode_deleted_group() {
+    not_applicable("PQ-T-trust-file:every-mode-deleted-group", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_file_every_mode_deleted_group() {
     check("PQ-T-trust-file:every-mode-deleted-group", |p| {

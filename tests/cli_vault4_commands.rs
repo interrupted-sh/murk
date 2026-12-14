@@ -258,6 +258,8 @@ fn exec_runs_with_the_loaded_values_and_never_with_a_refused_vault() {
     }
 }
 
+// The editor is a shell script.
+#[cfg(unix)]
 #[test]
 fn import_generate_edit_and_scan() {
     let (dir, alice) = alice_vault();
@@ -306,6 +308,8 @@ fn import_generate_edit_and_scan() {
 /// After a revoke, `rotate --list` and `doctor` report the value a removed
 /// member could read; a plain write keeps `revoked_at`, and only `murk
 /// rotate` clears it (SPEC.md, Adding values again).
+// The editor is a shell script.
+#[cfg(unix)]
 #[test]
 fn only_rotate_clears_a_revoke_marker() {
     let (dir, alice) = alice_vault();
