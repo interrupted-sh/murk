@@ -1464,18 +1464,36 @@ fn reads_now(w: &World, m: &str) -> Result<std::collections::BTreeMap<String, St
     Ok(driver::load(w.m(m)).need(&format!("{m} loads"))?.values())
 }
 
-/// SPEC.md rule 14, The fallback: "On a branch with a mark, it retires in
-/// the fallback exactly what the same recording retires in that branch's
-/// record … So a value that is new or changed on a feature branch, private
-/// or in a group, stays mergeable after a current load of `main`, as in
-/// 3.x." The case: alice and carol in `prod`, which holds `K`. On `topic`
-/// carol stores her private `TOPIC`, a new `prod` value `GTOPIC`, and changes
-/// `K`; alice saves on `main` until it is numbered above `topic`; carol
-/// checks out `main` and loads it (a current load). carol's keyed merge of
-/// `topic` is clean, and carol reads all three values. 3.x merges the same
-/// shape. Target unmet today: the load of `main` retires `TOPIC`, `GTOPIC`
-/// and the changed `K` in the fallback, and the merge refuses each as a
-/// value put back.
+/// The digest of a stored blob in the value record (rule 14, Encodings).
+fn digest(blob: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    vault4::to_hex(&Sha256::digest(blob)[..16])
+}
+
+/// The retired digests of `name` in the record `rec` of `prod` (a
+/// `values_at_mark` entry, or `values`).
+fn retired_in(rec: &serde_json::Value, name: &str) -> Vec<String> {
+    rec["group:prod"]["retired"][name]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| d.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// SPEC.md rule 14, The fallback: "A snapshot move changes nothing … So a
+/// value that is new or changed on a feature branch, private or in a group,
+/// stays mergeable after a current load of `main`, as in 3.x." The case:
+/// alice and carol in `prod`, which holds `K`. On `topic` carol stores her
+/// private `TOPIC`, a new `prod` value `GTOPIC`, and changes `K`; alice
+/// saves on `main`, until it is numbered above `topic` (carol's load of it is
+/// current) or at `topic`'s counter (a next-state load); carol checks out
+/// `main` and loads it. carol's keyed merge of `topic` is clean, and carol
+/// reads all three values. 3.x merges the same shape. Target unmet today:
+/// the current load of `main` retires `TOPIC`, `GTOPIC` and the changed `K`
+/// in the fallback, and the merge refuses each as a value put back.
 ///
 /// Mutant: on a marked branch, retire in the fallback every digest the
 /// snapshot update displaces or removes (a checkout that moved counts as a
@@ -1483,60 +1501,81 @@ fn reads_now(w: &World, m: &str) -> Result<std::collections::BTreeMap<String, St
 #[test]
 fn row_pq_v5_branch_switch() {
     check("PQ-V5-branch-switch", |p| {
-        let w = World::team(&["alice", "carol"])?;
-        let alice = w.m("alice");
-        driver::group_create(alice, G).need("alice creates prod")?;
-        driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
-        driver::add(alice, "K", "k-main", Some(G)).need("alice stores K in prod")?;
-        w.commit_push("alice", "K in prod")?;
-        reads(&w, "carol", "K", "k-main")?;
-        let carol = w.m("carol");
-        w.branch("carol", "topic")?;
-        driver::add(carol, "TOPIC", "t-mine", Some("me")).need("carol stores TOPIC")?;
-        driver::add(carol, "GTOPIC", "g-new", Some(G)).need("carol stores GTOPIC")?;
-        driver::add(carol, "K", "k-topic", None).need("carol changes K")?;
-        w.commit_push("carol", "carol's values on topic")?;
-        let topic = w.vault("carol")?.generation();
-        for i in 0..4 {
-            driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
-        }
-        w.commit_push("alice", "alice saves on main")?;
-        w.checkout("carol", "main")?;
-        w.pull("carol")?;
-        let before = reads_now(&w, "carol")?;
-        let main = w.vault("carol")?.generation();
-        p.require(
-            main > topic && before.get("K").map(String::as_str) == Some("k-main"),
-            format!(
-                "carol's load of main ({main}) is current over topic ({topic}) and reads K = k-main"
-            ),
-        )?;
-        p.reached();
-        let merged = w.merge("carol", "topic");
-        p.note(format!("the merge of topic: {}", merged.git.summary()));
-        p.target(merged.clean(), "the merge of topic is clean");
-        let after = driver::load(w.m("carol"));
-        p.note(format!("carol's load after the merge: {}", after.summary()));
-        for (k, v) in [("TOPIC", "t-mine"), ("GTOPIC", "g-new"), ("K", "k-topic")] {
+        for (what, saves, current) in [("a current load", 4, true), ("a next-state load", 3, false)]
+        {
+            let w = World::team(&["alice", "carol"])?;
+            let alice = w.m("alice");
+            driver::group_create(alice, G).need("alice creates prod")?;
+            driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+            driver::add(alice, "K", "k-main", Some(G)).need("alice stores K in prod")?;
+            w.commit_push("alice", "K in prod")?;
+            reads(&w, "carol", "K", "k-main")?;
+            let carol = w.m("carol");
+            w.branch("carol", "topic")?;
+            driver::add(carol, "TOPIC", "t-mine", Some("me")).need("carol stores TOPIC")?;
+            driver::add(carol, "GTOPIC", "g-new", Some(G)).need("carol stores GTOPIC")?;
+            driver::add(carol, "K", "k-topic", None).need("carol changes K")?;
+            w.commit_push("carol", "carol's values on topic")?;
+            let tip = w.vault("carol")?;
+            let topic = tip.generation();
+            let ck = w.key("carol");
+            for place in [private(&ck, "TOPIC"), grouped("GTOPIC"), grouped("K")] {
+                blob_at(&tip, &place).map_err(|e| format!("{what}: topic: {e}"))?;
+            }
+            for i in 0..saves {
+                driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
+            }
+            w.commit_push("alice", "alice saves on main")?;
+            w.checkout("carol", "main")?;
+            w.pull("carol")?;
+            let before = reads_now(&w, "carol")?;
+            let main = w.vault("carol")?.generation();
+            p.require(
+                (main > topic) == current
+                    && main >= topic
+                    && before.get("K").map(String::as_str) == Some("k-main"),
+                format!("{what}: main is at {main}, topic at {topic}, and carol reads K = k-main"),
+            )?;
+            p.reached();
+            let merged = w.merge("carol", "topic");
+            p.note(format!(
+                "{what}, the merge of topic: {}",
+                merged.git.summary()
+            ));
             p.target(
-                after.ok && after.values().get(k).map(String::as_str) == Some(v),
-                format!("carol reads {k} = {v} after the merge"),
+                merged.clean(),
+                format!("{what}: the merge of topic is clean"),
             );
+            let after = driver::load(w.m("carol"));
+            p.note(format!(
+                "{what}, carol's load after the merge: {}",
+                after.summary()
+            ));
+            for (k, v) in [("TOPIC", "t-mine"), ("GTOPIC", "g-new"), ("K", "k-topic")] {
+                p.target(
+                    after.ok && after.values().get(k).map(String::as_str) == Some(v),
+                    format!("{what}: carol reads {k} = {v} after the merge"),
+                );
+            }
         }
         Ok(())
     });
 }
 
-/// SPEC.md rule 14, The fallback: the fallback's `retired` "is those
-/// digests together with the union of every branch's retired digests … a
-/// branch's retirements enter it when they are made". The case: the
-/// rotation scene, where carol's machine saw `main` replace `s1-one`. carol
-/// stores her private `TOPIC` on `topic`, saves on `side2` (cut from `main`
-/// at `s1-two`), and loads `main` after alice moved it above both (a current
-/// load). A put-back of `s1-one` that alice signs is a conflict merged into
-/// `main` and into `side2`, and carol's honest `topic` merges cleanly in the
-/// same world. Target unmet today: the merge of `topic` is refused, because
-/// the load of `main` retired `TOPIC` in the fallback.
+/// SPEC.md rule 14, The fallback: "On a branch with a mark, it retires in
+/// the fallback exactly what the same recording retires in that branch's
+/// record", and "A snapshot move … adds no digest to the effective retired
+/// set, takes none out of what a branch's record retired, and reorders
+/// nothing". The case: the rotation scene, where carol's machine saw `main`
+/// replace `s1-one`. carol stores her private `TOPIC` on `topic`, saves on
+/// `side2` (cut from `main` at `s1-two`), and loads `main` after alice moved
+/// it above both (a current load). `main`'s record retires `s1-one`,
+/// `side2`'s does not, and the fallback does. A put-back of `s1-one` that
+/// alice signs is a conflict merged into `main` and into `side2`; carol's
+/// honest `topic` merges cleanly in the same world; and with 256 retired
+/// digests of `S1` in the fallback, a pure snapshot move to `topic` keeps
+/// them all, in order. Target unmet today: the merge of `topic` is refused,
+/// because the load of `main` retired `TOPIC` in the fallback.
 ///
 /// Mutant: let a recording on a marked branch put none of the branch
 /// record's retirements into the fallback (the fix overreaching).
@@ -1569,6 +1608,15 @@ fn row_pq_v5_lineage_retired() {
                 "carol's load of main ({main}) is current over side2 ({side2}) and reads s1-two"
             ),
         )?;
+        let one = digest(&s.one);
+        let (_, records) = trust_json(carol)?;
+        let marks = &records["values_at_mark"];
+        p.require(
+            retired_in(&marks["main"], "S1").contains(&one)
+                && !retired_in(&marks["side2"], "S1").contains(&one)
+                && retired_in(&records["values"], "S1").contains(&one),
+            "main's record retires s1-one, side2's does not, and the fallback does",
+        )?;
         let alice = w.key("alice");
         let theirs = forge_bytes(&ours, &alice, |v| {
             forge::set_place(v, &grouped("S1"), &s.one)
@@ -1592,13 +1640,242 @@ fn row_pq_v5_lineage_retired() {
             &["S1", MERGE_REPLACED],
         )?;
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        let head = w.head("carol")?;
         let merged = w.merge("carol", "topic");
         p.note(format!("the merge of topic: {}", merged.git.summary()));
         p.target(
             merged.clean(),
             "carol's merge of topic in the same world is clean",
         );
+        w.reset_to("carol", &head)?;
+
+        // A pure snapshot move with 256 retired digests of S1.
+        let (path, mut file) = trust_json(carol)?;
+        let kept = retired_in(&file["values"], "S1");
+        let mut full: Vec<String> = (0..256 - kept.len().min(256))
+            .map(|i| format!("{:032x}", 0xfeed_0000_u64 + i as u64))
+            .collect();
+        full.extend(kept);
+        file["values"]["group:prod"]["retired"]["S1"] = serde_json::json!(full);
+        std::fs::write(&path, serde_json::to_vec(&file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "topic", "origin/topic"])?;
+        driver::add(w.m("alice"), "T", "t", None).need("alice saves on topic")?;
+        w.commit_push("alice", "alice saves on topic")?;
+        w.git("carol", &["checkout", "-q", "-f", "topic"])?;
+        w.pull("carol")?;
+        let moved = driver::load(carol);
+        p.note(format!("carol's load of topic: {}", moved.summary()));
+        let (_, after) = trust_json(carol)?;
+        p.target(
+            moved.ok && retired_in(&after["values"], "S1") == full,
+            "a pure snapshot move keeps the 256 retired digests of S1, in order",
+        );
         Ok(())
+    });
+}
+
+/// SPEC.md rule 14, The fallback: "A digest a branch's record retired
+/// leaves the effective set only when that same branch's line accepts it
+/// again … It stays when that branch's record goes (`murk trust
+/// --forget-branch`)". The case: alice and carol in `prod`, `K = k-x`.
+/// carol's machine marks `rot` at `k-x`; alice replaces it with `k-y` on
+/// `rot` and carol loads that (`rot`'s record retires `k-x`). carol then
+/// loads `main`, which still holds `k-x` (a current load), and saves on
+/// `side3`, cut from `rot`. A put-back of `k-x` that alice signs, merged into
+/// `side3`, is a conflict; again after a later current load of `rot`; the
+/// same file is refused outside git; and the merge is a conflict after
+/// `murk trust --forget-branch rot`. Target unmet today: the load of `main`
+/// takes `k-x` out of the fallback's single retired list, so the first
+/// merge takes it.
+///
+/// Mutant: un-retire in the fallback every digest the snapshot holds,
+/// another branch's retirements included.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_v5_switch_away() {
+    not_applicable("PQ-V5-switch-away", "needs a pty");
+}
+
+// `murk trust --forget-branch` answers on a pseudo-terminal, which this
+// platform's harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_v5_switch_away() {
+    check("PQ-V5-switch-away", |p| {
+        let mut w = World::team(&["alice", "carol"])?;
+        let alice = w.m("alice").clone();
+        driver::group_create(&alice, G).need("alice creates prod")?;
+        driver::group_add(&alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(&alice, "K", "k-x", Some(G)).need("alice stores K")?;
+        w.commit_push("alice", "K = k-x")?;
+        let x = blob_at(&Vault4::parse(&alice.vault())?, &grouped("K"))?;
+        reads(&w, "carol", "K", "k-x")?;
+        w.branch("alice", "rot")?;
+        driver::add(&alice, "R0", "r", None).need("alice saves on rot")?;
+        w.commit_push("alice", "rot")?;
+        w.fetch("carol")?;
+        w.git("carol", &["checkout", "-q", "-B", "rot", "origin/rot"])?;
+        driver::add(w.m("carol"), "Z", "z", None).need("carol marks rot at k-x")?;
+        w.commit_push("carol", "carol's save on rot")?;
+        w.pull("alice")?;
+        driver::add(&alice, "K", "k-y", None).need("alice replaces K on rot")?;
+        w.commit_push("alice", "K = k-y on rot")?;
+        reads(&w, "carol", "K", "k-y")?;
+        w.checkout("alice", "main")?;
+        driver::add(&alice, "M0", "m", None).need("alice saves on main")?;
+        w.commit_push("alice", "alice saves on main")?;
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        reads(&w, "carol", "K", "k-x")?;
+        w.git("carol", &["checkout", "-q", "-B", "side3", "rot"])?;
+        driver::add(w.m("carol"), "Z3", "z", None).need("carol saves on side3")?;
+        w.commit("carol", "carol's save on side3")?;
+        let ours3 = w.m("carol").vault();
+        let signer = w.key("alice");
+        let back =
+            |bytes: &[u8]| forge_bytes(bytes, &signer, |v| forge::set_place(v, &grouped("K"), &x));
+        let theirs3 = back(&ours3)?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "k-x put back into side3, after a load of main",
+            (&ours3, &ours3, &theirs3),
+            &["K", MERGE_REPLACED],
+        )?;
+
+        w.checkout("alice", "rot")?;
+        w.pull("alice")?;
+        for i in 0..2 {
+            driver::add(&alice, &format!("R{}", i + 1), "r", None).need("alice saves on rot")?;
+        }
+        w.commit_push("alice", "alice saves on rot")?;
+        w.git("carol", &["checkout", "-q", "-f", "rot"])?;
+        reads(&w, "carol", "K", "k-y")?;
+        let rot = w.m("carol").vault();
+        w.git("carol", &["checkout", "-q", "-f", "side3"])?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "k-x put back into side3, after a later load of rot",
+            (&ours3, &ours3, &theirs3),
+            &["K", MERGE_REPLACED],
+        )?;
+
+        let outside = w.root.path().join("outside");
+        std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        std::fs::write(outside.join(".murk"), &rot).map_err(|e| e.to_string())?;
+        let base = w.m("carol").clone();
+        let out = w.adopt(
+            "carol-outside",
+            Machine {
+                dir: outside.clone(),
+                ..base
+            },
+        );
+        driver::add(&out, "O", "o", None).need("carol saves outside git")?;
+        let forged = back(&out.vault())?;
+        std::fs::write(outside.join(".murk"), &forged).map_err(|e| e.to_string())?;
+        refused_here(
+            p,
+            &out,
+            "k-x put back outside git",
+            &["K", REPLACED],
+            "k-x",
+            &["export", "--json"],
+        );
+
+        let args: Vec<String> = ["trust", "--forget-branch", "rot"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let forgot =
+            super::terminal::on_terminal(w.m("carol"), &args, &[], &["y".to_string()], false);
+        p.require(
+            forgot.ok,
+            format!("carol forgets rot: {}", forgot.summary()),
+        )?;
+        merge_refused(
+            p,
+            w.m("carol"),
+            "k-x put back into side3, after rot's record is forgotten",
+            (&ours3, &ours3, &theirs3),
+            &["K", MERGE_REPLACED],
+        )
+    });
+}
+
+/// SPEC.md rule 14, The fallback, Whose line: "Whether an update counts as
+/// on a branch with a mark is decided by the mark before the recording: a
+/// first mark given by an own save or `murk trust`, and the next save on a
+/// branch whose record `murk trust --forget-branch` dropped, follow the rule
+/// of a place with no mark." The case: alice and carol in `prod`, `K =
+/// k-0`, which carol loads. carol's first save on `t1` changes `K` to `k-1`;
+/// a put-back of `k-0` that alice signs, merged into `t1`, is a conflict.
+/// carol forgets `t1`, and her next save there changes `K` to `k-2`; a
+/// put-back of `k-1` merged into `t1` is a conflict. It holds today.
+///
+/// Mutant: classify a first mark's recording as on a marked branch, so the
+/// fallback retires nothing for it.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_v5_first_mark() {
+    not_applicable("PQ-V5-first-mark", "needs a pty");
+}
+
+// `murk trust --forget-branch` answers on a pseudo-terminal, which this
+// platform's harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_v5_first_mark() {
+    check("PQ-V5-first-mark", |p| {
+        let w = World::team(&["alice", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, G).need("alice creates prod")?;
+        driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        driver::add(alice, "K", "k-0", Some(G)).need("alice stores K")?;
+        w.commit_push("alice", "K = k-0")?;
+        reads(&w, "carol", "K", "k-0")?;
+        let carol = w.m("carol");
+        let k0 = blob_at(&Vault4::parse(&carol.vault())?, &grouped("K"))?;
+        w.branch("carol", "t1")?;
+        driver::add(carol, "K", "k-1", None).need("carol's first save on t1")?;
+        w.commit("carol", "K = k-1 on t1")?;
+        let ours = carol.vault();
+        let k1 = blob_at(&Vault4::parse(&ours)?, &grouped("K"))?;
+        let theirs = forge_bytes(&ours, &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("K"), &k0)
+        })?;
+        merge_refused(
+            p,
+            carol,
+            "k-0 put back into t1 after its first mark",
+            (&ours, &ours, &theirs),
+            &["K", MERGE_REPLACED],
+        )?;
+        w.checkout("carol", "main")?;
+        let args: Vec<String> = ["trust", "--forget-branch", "t1"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let forgot = super::terminal::on_terminal(carol, &args, &[], &["y".to_string()], false);
+        p.require(forgot.ok, format!("carol forgets t1: {}", forgot.summary()))?;
+        w.checkout("carol", "t1")?;
+        driver::add(carol, "K", "k-2", None).need("carol's save on the forgotten t1")?;
+        w.commit("carol", "K = k-2 on t1")?;
+        let ours = carol.vault();
+        let theirs = forge_bytes(&ours, &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("K"), &k1)
+        })?;
+        merge_refused(
+            p,
+            carol,
+            "k-1 put back into t1 after a save on the forgotten branch",
+            (&ours, &ours, &theirs),
+            &["K", MERGE_REPLACED],
+        )
     });
 }
 
@@ -1832,12 +2109,38 @@ fn in_prod(w: &World, m: &str, reader: &str, who: &str) -> bool {
         .is_some_and(|meta| meta.groups.get(G).is_some_and(|g| g.contains(&fp)))
 }
 
-/// alice, carol, erin and frank; `prod` holds alice and carol, and carol's
-/// machine loads it. carol adds erin to `prod` on `join` (her own save, the
-/// branch's tip). On `main`, alice saves `saves` times and, with `frank`,
-/// then adds frank to `prod`. carol checks out `main`, pulls and loads it.
-/// Returns the world and the generations of `join` and of `main`.
-fn own_change_scene(saves: usize, frank: bool) -> Result<(World, u64, u64), String> {
+/// The fork fingerprint `m`'s trust file names as `prod`'s fence revision
+/// (`groups_changed_by`), if any.
+fn fence(m: &Machine) -> Option<String> {
+    let (_, r) = trust_json(m).ok()?;
+    r["groups_changed_by"][G].as_str().map(String::from)
+}
+
+/// The fork fingerprint of a 4.0 file, as the trust file writes it.
+fn fork_hex(bytes: &[u8]) -> Result<String, String> {
+    Ok(vault4::to_hex(&Vault4::parse(bytes)?.fork_fp()))
+}
+
+/// Who makes the change to `prod` on `join` in [`own_change_scene`].
+#[derive(Clone, Copy)]
+enum JoinBy {
+    /// carol's own save.
+    Carol,
+    /// alice's save, which carol's machine accepts by a current load of
+    /// `join`.
+    Alice,
+}
+
+/// alice, carol, erin and frank; `prod` holds alice and carol, and
+/// carol's machine loads it. erin joins `prod` on `join`, by `by`. On
+/// `main`, alice saves `saves` times and, with `frank`, then adds frank to
+/// `prod`. carol checks out `main`, pulls and loads it. Returns the world,
+/// `join`'s tip and `main`'s generation.
+fn own_change_scene(
+    by: JoinBy,
+    saves: usize,
+    frank: bool,
+) -> Result<(World, Vec<u8>, u64), String> {
     let w = World::team(&["alice", "carol", "erin", "frank"])?;
     let alice = w.m("alice");
     driver::group_create(alice, G).need("alice creates prod")?;
@@ -1845,10 +2148,25 @@ fn own_change_scene(saves: usize, frank: bool) -> Result<(World, u64, u64), Stri
     w.commit_push("alice", "prod")?;
     w.pull("carol")?;
     driver::load(w.m("carol")).need("carol loads prod")?;
-    w.branch("carol", "join")?;
-    driver::group_add(w.m("carol"), G, "erin", &Confirm::Yes).need("carol adds erin on join")?;
-    w.commit_push("carol", "erin in prod on join")?;
-    let join = w.vault("carol")?.generation();
+    let join = match by {
+        JoinBy::Carol => {
+            w.branch("carol", "join")?;
+            driver::group_add(w.m("carol"), G, "erin", &Confirm::Yes)
+                .need("carol adds erin on join")?;
+            w.commit_push("carol", "erin in prod on join")?;
+            w.m("carol").vault()
+        }
+        JoinBy::Alice => {
+            w.branch("alice", "join")?;
+            driver::group_add(alice, G, "erin", &Confirm::Yes).need("alice adds erin on join")?;
+            w.commit_push("alice", "erin in prod on join")?;
+            w.checkout("alice", "main")?;
+            w.fetch("carol")?;
+            w.git("carol", &["checkout", "-q", "-B", "join", "origin/join"])?;
+            driver::load(w.m("carol")).need("carol loads alice's join")?;
+            w.m("carol").vault()
+        }
+    };
     for i in 0..saves {
         driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
     }
@@ -1864,18 +2182,21 @@ fn own_change_scene(saves: usize, frank: bool) -> Result<(World, u64, u64), Stri
 }
 
 /// SPEC.md rule 10, The group bound: "A branch whose tip is this machine's
-/// own change to G … merges after `main` moved, at the same counter or
-/// above it, as in 3.x: that tip is G's fence revision, and `main`'s load
-/// does not stamp G", and "Cost, as in 3.x: two branches that each change G
-/// conflict when one of them, other than G's fence revision, is numbered at
-/// or below this machine's last change to G". The case: carol adds erin to
-/// `prod` on `join`; alice saves on `main` once (`main` at `join`'s counter)
-/// or twice (above it); carol loads `main` and her keyed merge of `join` is
-/// clean, erin is in `prod`, and carol loads the result. When alice instead
-/// adds frank to `prod` on `main` after `join` and carol's machine accepts
-/// that, the merge of `join` is a conflict that names the bound. 3.x merges
-/// both honest shapes. Target unmet today: each honest merge is refused as
-/// numbered at or below carol's last change to `prod`.
+/// own change to G, or a change to G it accepted by a current load, merges
+/// after `main` moved, at the same counter or above it, as in 3.x: that tip
+/// is G's fence revision, and `main`'s load does not stamp G", and "Cost,
+/// as in 3.x: two branches that each change G conflict when one of them,
+/// other than G's fence revision, is numbered at or below this machine's
+/// last change to G". The case: erin joins `prod` on `join`, by carol's own
+/// save or by alice's save that carol's machine loads; alice saves on `main`
+/// (at `join`'s counter, or above it); carol loads `main`. Her machine names
+/// `join`'s tip as the fence revision, her keyed merge of `join` is clean,
+/// erin is in `prod`, and carol loads the result. When alice instead adds
+/// frank to `prod` on `main` after `join` and carol's machine accepts that,
+/// the fence revision is `main`'s tip and the merge of `join` is a conflict
+/// that names the bound. 3.x merges the honest shapes. Target unmet today:
+/// each honest merge is refused as numbered at or below carol's last change
+/// to `prod`, and the trust file names no fence revision.
 ///
 /// Mutant: exempt from the bound every input this machine accepted at a
 /// branch's mark (the fix overreaching), which lets the stale `join` in
@@ -1883,16 +2204,32 @@ fn own_change_scene(saves: usize, frank: bool) -> Result<(World, u64, u64), Stri
 #[test]
 fn row_pq_ga_bound_own_change() {
     check("PQ-GA-bound-own-change", |p| {
-        for (what, saves, same) in [
-            ("main at join's counter", 1, true),
-            ("main above join", 2, false),
+        for (what, by, saves, same) in [
+            (
+                "carol's change, main at join's counter",
+                JoinBy::Carol,
+                1,
+                true,
+            ),
+            ("carol's change, main above join", JoinBy::Carol, 2, false),
+            (
+                "alice's change carol accepted, main above join",
+                JoinBy::Alice,
+                1,
+                false,
+            ),
         ] {
-            let (w, join, main) = own_change_scene(saves, false)?;
+            let (w, join, main) = own_change_scene(by, saves, false)?;
+            let at = Vault4::parse(&join)?.generation();
             p.require(
-                (main == join) == same && main >= join,
-                format!("{what}: join is at {join}, main at {main}"),
+                (main == at) == same && main >= at,
+                format!("{what}: join is at {at}, main at {main}"),
             )?;
             p.reached();
+            p.target(
+                fence(w.m("carol")) == Some(fork_hex(&join)?),
+                format!("{what}: carol's machine names join's tip as prod's fence revision"),
+            );
             let merged = w.merge("carol", "join");
             p.note(format!("{what}: {}", merged.git.summary()));
             p.target(
@@ -1909,11 +2246,16 @@ fn row_pq_ga_bound_own_change() {
                 format!("{what}: carol loads the merge ({})", after.summary()),
             );
         }
-        let (w, join, main) = own_change_scene(1, true)?;
+        let (w, join, main) = own_change_scene(JoinBy::Carol, 1, true)?;
+        let at = Vault4::parse(&join)?.generation();
         p.require(
-            main > join && in_prod(&w, "carol", "carol", "frank"),
-            format!("main changed prod after join ({main} over {join}) and carol accepted it"),
+            main > at && in_prod(&w, "carol", "carol", "frank"),
+            format!("main changed prod after join ({main} over {at}) and carol accepted it"),
         )?;
+        p.target(
+            fence(w.m("carol")) == Some(fork_hex(&w.m("carol").vault())?),
+            "after main changed prod, the fence revision is main's tip",
+        );
         let head = w.head("carol")?;
         let merged = w.merge("carol", "join");
         p.note(format!("after main changed prod: {}", merged.git.summary()));
@@ -1926,23 +2268,192 @@ fn row_pq_ga_bound_own_change() {
     });
 }
 
-/// SPEC.md rule 10, The group bound: "Nothing else is exempt by its number:
-/// a sibling revision at the same counter has another fork fingerprint and
-/// is judged by its generation, also when this machine accepted it at a
-/// branch's mark". The case: carol saves on `side`; alice continues `side`
-/// and adds frank to `prod`; carol adds erin to `prod` on `join`, cut from
-/// `main`, at the same counter as alice's change; carol loads alice's
-/// `side` (a next-state load: her machine accepts it at `side`'s mark);
-/// alice saves on `main` and carol loads it. carol's keyed merge of `side`
-/// is a conflict that names the bound, and her merge of `join` is clean.
-/// Target unmet today: the merge of `join` is refused too.
+/// SPEC.md rule 10, The group bound: "A copy of the fence revision's body
+/// under another signature has the same fork fingerprint; the exemption is
+/// from the bound only, and G1 to G9 standing judges the signer of the
+/// copy." A re-signed copy keeps the body, so its signer's registry entry
+/// must already be in it. The case: bob makes group `ops` with carol; on
+/// `join` bob adds dave to `ops`, and carol's machine accepts that with
+/// `murk trust` at a terminal, so `join`'s tip is the fence revision of
+/// `ops`; alice saves on `main` and carol loads it. alice, outside `ops`,
+/// whose entry bob's vault carries, signs `join`'s body again. carol's
+/// keyed merge of that
+/// copy is a conflict that says no signer of the change is a member of
+/// `ops`. It holds today, which judges standing before any number.
 ///
-/// Mutant: exempt an input from the bound when its generation equals the
-/// stamp and this machine accepted it at a branch's mark (the number
-/// compared, not the revision).
+/// Mutant: credit the fence revision by its fork fingerprint without
+/// judging its signer's standing in the group.
+/// On a platform without the harness's pseudo-terminal the row is skipped.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_ga_bound_resigned() {
+    not_applicable("PQ-GA-bound-resigned", "needs a pty");
+}
+
+// carol's `murk trust` answers on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_ga_bound_resigned() {
+    check("PQ-GA-bound-resigned", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        let (bob, carol) = (w.m("bob"), w.m("carol"));
+        driver::group_create(bob, "ops").need("bob creates ops")?;
+        driver::group_add(bob, "ops", "carol", &Confirm::Yes).need("bob adds carol to ops")?;
+        w.commit_push("bob", "ops")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads ops")?;
+        w.branch("bob", "join")?;
+        driver::group_add(bob, "ops", "dave", &Confirm::Yes).need("bob adds dave on join")?;
+        w.commit_push("bob", "dave in ops on join")?;
+        let join = bob.vault();
+        w.fetch("carol")?;
+        w.git("carol", &["checkout", "-q", "-B", "join", "origin/join"])?;
+        driver::trust_interactive(carol, false).need("carol accepts bob's join")?;
+        w.pull("alice")?;
+        driver::add(w.m("alice"), "A0", "a", None).need("alice saves on main")?;
+        w.commit_push("alice", "alice saves on main")?;
+        w.checkout("carol", "main")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads main")?;
+        let alice = w.key("alice");
+        let mut copy = Vault4::parse(&join)?;
+        p.require(
+            copy.bindings()
+                .contains_key(&alice.recipient_fp().to_string()),
+            "bob's join carries alice's registry entry",
+        )?;
+        copy.sign(&alice);
+        let copy = copy.bytes();
+        p.require(
+            fork_hex(&copy)? == fork_hex(&join)?,
+            "the copy has join's fork fingerprint",
+        )?;
+        let base_rev = w.git("carol", &["merge-base", "main", "join"])?;
+        let base = w.m("carol").vault_at(&base_rev);
+        let ours = carol.vault();
+        merge_refused(
+            p,
+            carol,
+            "join's body signed by alice",
+            (&base, &ours, &copy),
+            &["ops", "no signer of it is a member"],
+        )
+    });
+}
+
+/// SPEC.md rule 10, The group bound: "A tie clears it: a recording of
+/// another vault that stamps G at the generation the stamp already holds
+/// leaves G with no fence revision", and "Nothing else is exempt by its
+/// number: a sibling revision at the same counter … is judged by its
+/// generation, also when this machine accepted it at a branch's mark". The
+/// case: carol saves on `side`; alice continues `side` and adds frank to
+/// `prod`; carol adds erin to `prod` on `join`, cut from `main`, at the same
+/// counter as alice's change; carol's machine accepts alice's `side` at its
+/// mark by a next-state load; alice saves on `main` and
+/// carol loads it. The trust file names no fence revision for `prod`, and
+/// carol's keyed merges of `side` and of `join` are each a conflict that
+/// names the bound. It holds today, which has no fence revision at all.
+///
+/// Mutant: keep `groups_changed_by` when another revision stamps G at the
+/// generation it holds (and, for the `side` merge, exempt an input whose
+/// generation equals the stamp and that this machine accepted at a branch's
+/// mark).
 #[test]
 fn row_pq_ga_bound_sibling() {
     check("PQ-GA-bound-sibling", |p| {
+        {
+            let what = "a next-state load";
+            let w = World::team(&["alice", "carol", "erin", "frank"])?;
+            let (alice, carol) = (w.m("alice"), w.m("carol"));
+            driver::group_create(alice, G).need("alice creates prod")?;
+            driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+            w.commit_push("alice", "prod")?;
+            w.pull("carol")?;
+            driver::load(carol).need("carol loads prod")?;
+            w.branch("carol", "side")?;
+            driver::add(carol, "Z", "z", None).need("carol saves on side")?;
+            w.commit_push("carol", "carol's save on side")?;
+            w.fetch("alice")?;
+            w.git("alice", &["checkout", "-q", "-B", "side", "origin/side"])?;
+            driver::group_add(alice, G, "frank", &Confirm::Yes).need("alice adds frank on side")?;
+            w.commit_push("alice", "frank in prod on side")?;
+            let sibling = Vault4::parse(&alice.vault())?;
+            w.git("carol", &["checkout", "-q", "-B", "join", "main"])?;
+            driver::group_add(carol, G, "erin", &Confirm::Yes).need("carol adds erin on join")?;
+            w.commit_push("carol", "erin in prod on join")?;
+            let own = w.vault("carol")?;
+            w.checkout("carol", "side")?;
+            w.pull("carol")?;
+            driver::load(carol).need("carol loads alice's side")?;
+            w.checkout("alice", "main")?;
+            driver::add(alice, "A0", "a", None).need("alice saves on main")?;
+            w.commit_push("alice", "alice saves on main")?;
+            w.checkout("carol", "main")?;
+            w.pull("carol")?;
+            driver::load(carol).need("carol loads main")?;
+            p.require(
+                sibling.generation() == own.generation() && sibling.fork_fp() != own.fork_fp(),
+                format!(
+                    "{what}: alice's change on side ({}) and carol's on join ({}) share a counter",
+                    sibling.generation(),
+                    own.generation()
+                ),
+            )?;
+            let (_, records) = trust_json(carol)?;
+            p.require(
+                records["branches"]["side"].as_u64() == Some(sibling.generation())
+                    && records["branch_heads"]["side"].as_str()
+                        == Some(vault4::to_hex(&sibling.fork_fp()).as_str()),
+                format!(
+                    "{what}: carol's machine accepted alice's change at side's mark: {} {} vs {} {}",
+                    records["branches"]["side"],
+                    records["branch_heads"]["side"],
+                    sibling.generation(),
+                    vault4::to_hex(&sibling.fork_fp())
+                ),
+            )?;
+            let head = w.head("carol")?;
+            p.reached();
+            p.target(
+                fence(carol).is_none(),
+                format!("{what}: the tie leaves prod with no fence revision"),
+            );
+            for branch in ["side", "join"] {
+                let merged = w.merge("carol", branch);
+                p.note(format!(
+                    "{what}, the merge of {branch}: {}",
+                    merged.git.summary()
+                ));
+                p.target(
+                    merged.conflicted && merged.git.says(BOUND),
+                    format!("{what}: the merge of {branch} is a conflict that names the bound"),
+                );
+                w.reset_to("carol", &head)?;
+            }
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, The group bound: "A next-state load … that changes G
+/// against that branch's mark raises the stamp to its generation when that
+/// is higher … Without it, a later current load on that branch would find
+/// no change against the moved mark". The case: alice adds erin to `prod`
+/// on `y`; carol saves three times on `x`, so her overall mark is above
+/// `main`; alice adds frank to `prod` on `main` and carol loads it (a
+/// next-state load below the overall mark); alice saves on `main` until it
+/// is above carol's overall mark and carol loads it (a current load that
+/// finds no change to `prod` against `main`'s mark). `y` is numbered below
+/// frank's admission, and carol's keyed merge of `y` is a conflict that
+/// names the bound. It holds today, where the current load stamps `prod`
+/// against the groups of the last current vault.
+///
+/// Mutant: let a next-state load that changes G against its branch's mark
+/// leave the stamp as it is.
+#[test]
+fn row_pq_ga_bound_next_state() {
+    check("PQ-GA-bound-next-state", |p| {
         let w = World::team(&["alice", "carol", "erin", "frank"])?;
         let (alice, carol) = (w.m("alice"), w.m("carol"));
         driver::group_create(alice, G).need("alice creates prod")?;
@@ -1950,57 +2461,44 @@ fn row_pq_ga_bound_sibling() {
         w.commit_push("alice", "prod")?;
         w.pull("carol")?;
         driver::load(carol).need("carol loads prod")?;
-        w.branch("carol", "side")?;
-        driver::add(carol, "Z", "z", None).need("carol saves on side")?;
-        w.commit_push("carol", "carol's save on side")?;
-        w.fetch("alice")?;
-        w.git("alice", &["checkout", "-q", "-B", "side", "origin/side"])?;
-        driver::group_add(alice, G, "frank", &Confirm::Yes).need("alice adds frank on side")?;
-        w.commit_push("alice", "frank in prod on side")?;
-        let sibling = Vault4::parse(&alice.vault())?;
-        w.git("carol", &["checkout", "-q", "-B", "join", "main"])?;
-        driver::group_add(carol, G, "erin", &Confirm::Yes).need("carol adds erin on join")?;
-        w.commit_push("carol", "erin in prod on join")?;
-        let own = w.vault("carol")?;
-        w.checkout("carol", "side")?;
-        w.pull("carol")?;
-        driver::load(carol).need("carol loads alice's side")?;
+        w.branch("alice", "y")?;
+        driver::group_add(alice, G, "erin", &Confirm::Yes).need("alice adds erin on y")?;
+        w.commit_push("alice", "erin in prod on y")?;
+        let y = w.vault("alice")?.generation();
         w.checkout("alice", "main")?;
-        driver::add(alice, "A0", "a", None).need("alice saves on main")?;
-        w.commit_push("alice", "alice saves on main")?;
+        w.branch("carol", "x")?;
+        for i in 0..3 {
+            driver::add(carol, &format!("X{i}"), "x", None).need("carol saves on x")?;
+        }
+        w.commit("carol", "carol's saves on x")?;
+        let overall = w.vault("carol")?.generation();
         w.checkout("carol", "main")?;
+        driver::group_add(alice, G, "frank", &Confirm::Yes).need("alice adds frank")?;
+        w.commit_push("alice", "frank in prod")?;
+        w.pull("carol")?;
+        driver::load(carol).need("carol loads frank's admission")?;
+        let admitted = w.vault("carol")?.generation();
+        for i in 0..2 {
+            driver::add(alice, &format!("A{i}"), "a", None).need("alice saves on main")?;
+        }
+        w.commit_push("alice", "alice saves on main")?;
         w.pull("carol")?;
         driver::load(carol).need("carol loads main")?;
+        let main = w.vault("carol")?.generation();
         p.require(
-            sibling.generation() == own.generation() && sibling.fork_fp() != own.fork_fp(),
+            y < admitted && admitted < overall && main > overall,
             format!(
-                "alice's change on side ({}) and carol's on join ({}) share a counter",
-                sibling.generation(),
-                own.generation()
+                "y ({y}) is below frank's admission ({admitted}), a next-state load under carol's overall mark ({overall}), and main ({main}) is above it"
             ),
         )?;
-        let (_, records) = trust_json(carol)?;
-        p.require(
-            records["branches"]["side"].as_u64() == Some(sibling.generation())
-                && records["branch_heads"]["side"].as_str()
-                    == Some(vault4::to_hex(&sibling.fork_fp()).as_str()),
-            "carol's machine accepted alice's change at side's mark",
-        )?;
         let head = w.head("carol")?;
+        w.fetch("carol")?;
         p.reached();
-        let merged = w.merge("carol", "side");
-        p.note(format!("the merge of side: {}", merged.git.summary()));
+        let merged = w.merge("carol", "origin/y");
+        p.note(format!("the merge of y: {}", merged.git.summary()));
         p.target(
             merged.conflicted && merged.git.says(BOUND),
-            "the merge of the accepted sibling is a conflict that names the bound",
-        );
-        w.reset_to("carol", &head)?;
-        let merged = w.merge("carol", "join");
-        p.note(format!("the merge of join: {}", merged.git.summary()));
-        p.target(merged.clean(), "the merge of carol's own change is clean");
-        p.target(
-            in_prod(&w, "carol", "carol", "erin"),
-            "erin is in prod after the merge of join",
+            "the merge of y is a conflict that names the bound",
         );
         w.reset_to("carol", &head)?;
         Ok(())
