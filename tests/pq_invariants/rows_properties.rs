@@ -2405,12 +2405,14 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// a shared one (an add-only rotation: clean, re-sealed under alice's epoch,
 /// carol reads bob's value); (b') the same, with a prod value edited on both
 /// sides (a conflict, not a silent re-seal); (b'') alice removes bob from
-/// `prod` while bob adds a prod value (alice's merge re-seals it under her
+/// `prod` while bob's side, which bob edits, holds a prod value that alice
+/// wrote there before the removal (alice's merge re-seals it under her
 /// epoch with `revoked_at`; bob's, which cannot open that epoch, is a
 /// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
-/// bob could read); (c) alice and bob each add a different member to `prod`
-/// (a fresh key and epoch that is neither side's). Alice's machine records
+/// bob could read); (c) alice and bob each add a different member to `prod`,
+/// each side then saving once more (a fresh key and epoch that is neither
+/// side's). Alice's machine records
 /// her removal of bob from `prod` in (b''), and a branch whose `prod` still
 /// gives him its key neither loads nor saves there afterwards (SPEC.md,
 /// Leaving a group), so (c) runs before (b'') and (b''') has a world of its
@@ -2441,7 +2443,7 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 fn row_pq_p7_merge() {
     check("PQ-P7-merge", |p| {
         let w = World::team(&["alice", "bob", "carol", "dave"])?;
-        let (carol, dave) = (w.key("carol"), w.key("dave"));
+        let carol = w.key("carol");
         let prod = Aud::Group("prod".into());
         let base = prod_base(&w)?;
 
@@ -2517,42 +2519,33 @@ fn row_pq_p7_merge() {
             );
         }
 
-        // (c) both sides rotate the same audience
-        fork(&w, &base, "f")?;
-        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
-            .need("alice adds carol to prod")?;
-        driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-            .need("bob adds dave to prod")?;
-        publish_forks(&w)?;
-        let (left, right) = (
-            w.m("alice").vault_at("origin/f-l"),
-            w.m("alice").vault_at("origin/f-r"),
-        );
-        for o in merges(p, &w, "f", &[], None)?.iter().filter(|o| !o.keyless) {
-            let label = format!("case f, {} merges", o.ours);
-            p.target(o.trial.merged.clean(), format!("{label}: both sides rotated, a keyed merge by a member of the result makes a fresh key"));
-            if let Some(v) = &o.result {
-                let merged = v.envelope(&prod).map(|e| e.0);
-                p.target(
-                    merged.is_some()
-                        && merged != epoch_in(&left, &prod)
-                        && merged != epoch_in(&right, &prod),
-                    format!("{label}: the merged epoch is neither side's"),
-                );
-                p.target(
-                    v.audience_key(&prod, &carol).is_some()
-                        && v.audience_key(&prod, &dave).is_some(),
-                    format!("{label}: the merged prod key is wrapped to both added members"),
-                );
-            }
+        // (c) both sides rotate the same audience; bob's side confirms dave's
+        // pair at a pseudo-terminal, which this platform's harness has only
+        // on Unix.
+        if cfg!(unix) {
+            both_rotated(p, &w, &base)?;
+        } else {
+            p.arm_not_applicable("case f", "needs a pty");
         }
 
         // (b'') the rotation removes a member, the other side adds a value under the old epoch
         fork(&w, &base, "d")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
         driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
+        w.commit_push("bob", "right")?;
+        // The prod value on the old-epoch side is alice's, written before she
+        // removes bob: a keyed merge credits a changed prod value only to an
+        // input signed by a member of prod as the merging machine records it,
+        // and alice's machine records bob's removal (SPEC.md, Trust in a 4.0
+        // vault, rule 14, V5). That side's tip is hers.
+        at_branch(&w, "alice", "d-r")?;
+        driver::add(w.m("alice"), "Q3", "q-3", Some("prod"))
+            .need("alice adds a prod value on the old-epoch side")?;
+        w.commit_push("alice", "a prod value on the right")?;
+        w.git("alice", &["checkout", "-q", "d-l"])?;
+        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+        w.commit_push("alice", "left")?;
+        load_branch(&w, "bob", "d-r")?.need("bob loads the old-epoch side")?;
+        w.fetch("alice")?;
         // SPEC.md case (b): a value changed only on the old-epoch side is
         // re-sealed under the new epoch when the merging key opens both
         // epochs, with `revoked_at` when the rotation removed a member; a
@@ -2581,6 +2574,56 @@ fn row_pq_p7_merge() {
         revoke_against_stale_forks(p)?;
         Ok(())
     });
+}
+
+/// Case (c) of the merge row (tag `f`): alice adds carol to `prod` and bob
+/// adds dave, so both sides rotate `prod`.
+fn both_rotated(p: &mut Probe, w: &World, base: &str) -> Result<(), String> {
+    let (carol, dave) = (w.key("carol"), w.key("dave"));
+    let prod = Aud::Group("prod".into());
+    fork(w, base, "f")?;
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
+        .need("alice adds carol to prod")?;
+    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+        .need("bob adds dave to prod")?;
+    // Each machine stamps prod with the generation of its own group add,
+    // and a keyed merge credits the other side's change to prod only
+    // when that side is numbered above the stamp (SPEC.md, Trust in a
+    // 4.0 vault, rule 10, The group bound: two branches that each change
+    // a group conflict when one is numbered at or below this machine's
+    // last change to it). Each side saves once more, a value-only save
+    // that moves no stamp, so each is numbered above the other's change.
+    let generation = |m: &str| Vault4::parse(&w.m(m).vault()).map_or(0, |v| v.generation());
+    let (changed_l, changed_r) = (generation("alice"), generation("bob"));
+    driver::add(w.m("alice"), "FL", "f-l", None).need("alice saves once more")?;
+    driver::add(w.m("bob"), "FR", "f-r", None).need("bob saves once more")?;
+    p.require(
+        generation("alice") > changed_r && generation("bob") > changed_l,
+        "each side of case f is numbered above the other side's change to prod",
+    )?;
+    publish_forks(w)?;
+    let (left, right) = (
+        w.m("alice").vault_at("origin/f-l"),
+        w.m("alice").vault_at("origin/f-r"),
+    );
+    for o in merges(p, w, "f", &[], None)?.iter().filter(|o| !o.keyless) {
+        let label = format!("case f, {} merges", o.ours);
+        p.target(o.trial.merged.clean(), format!("{label}: both sides rotated, a keyed merge by a member of the result makes a fresh key"));
+        if let Some(v) = &o.result {
+            let merged = v.envelope(&prod).map(|e| e.0);
+            p.target(
+                merged.is_some()
+                    && merged != epoch_in(&left, &prod)
+                    && merged != epoch_in(&right, &prod),
+                format!("{label}: the merged epoch is neither side's"),
+            );
+            p.target(
+                v.audience_key(&prod, &carol).is_some() && v.audience_key(&prod, &dave).is_some(),
+                format!("{label}: the merged prod key is wrapped to both added members"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The base of the first merge cases: four members, `prod` held by alice and
@@ -2647,8 +2690,34 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
         w.git("bob", &["checkout", "-q", "-f", &base])?;
         w.branch("bob", branch)?;
     }
+    // bob's change to prod on `i-r` stamps prod on his machine, and his keyed
+    // merge of the revoke, which changes prod too, credits it only when the
+    // revoke is numbered above that stamp (SPEC.md, Trust in a 4.0 vault,
+    // rule 10, The group bound). bob writes `i-r` first, before his saves on
+    // the other forks number his machine further, and alice saves once
+    // before she revokes, so the revoke is numbered after bob's change.
+    // bob's group add confirms dave's pair at a pseudo-terminal, which this
+    // platform's harness has only on Unix: elsewhere case (i) does not run.
+    let stale_group_change = cfg!(unix);
+    let bob_changed = if stale_group_change {
+        w.git("bob", &["checkout", "-q", "i-r"])?;
+        driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+            .need("bob adds dave to prod")?;
+        let changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
+        driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
+        w.commit_push("bob", "i right")?;
+        changed
+    } else {
+        p.arm_not_applicable("case i", "needs a pty");
+        0
+    };
+    driver::add(w.m("alice"), "A0", "a-0", None).need("alice adds a shared value")?;
     driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
     w.commit_push("alice", "revoke carol")?;
+    p.require(
+        Vault4::parse(&w.m("alice").vault()).map_or(0, |v| v.generation()) > bob_changed,
+        "the revoke is numbered after bob's change to prod",
+    )?;
     w.git("bob", &["checkout", "-q", "g-r"])?;
     driver::add(w.m("bob"), "S1", "s-1", None).need("bob adds a shared value")?;
     driver::add(w.m("bob"), "DB", "db-2", None).need("bob edits the shared value")?;
@@ -2659,11 +2728,6 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
     driver::authorize(w.m("bob"), &erin, "erin", &Confirm::Yes).need("bob authorizes erin")?;
     driver::add(w.m("bob"), "S2", "s-2", None).need("bob adds a shared value")?;
     w.commit_push("bob", "h right")?;
-    w.git("bob", &["checkout", "-q", "i-r"])?;
-    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-        .need("bob adds dave to prod")?;
-    driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
-    w.commit_push("bob", "i right")?;
     w.fetch("alice")?;
     w.fetch("bob")?;
     let left = w.m("alice").vault_at("origin/g-l");
@@ -2708,7 +2772,10 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
             "i-r",
             "the stale branch changed a group the revoke touched",
         ),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(tag, ..)| *tag != "i" || stale_group_change)
+    {
         let outcomes = merges_of(p, &w, tag, "g-l", right, &["DB", "STRIPE"], Some("alice"))?;
         for o in outcomes.iter().filter(|o| !o.keyless) {
             p.target(
