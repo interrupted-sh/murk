@@ -624,8 +624,9 @@ fn files_but(dir: &Path, skip: &[&str]) -> std::collections::BTreeMap<String, Ve
 /// revision this machine never loaded. The file is replaced by A right
 /// after `verify` reads it, and, in a second run, after the load while the
 /// recording waits for the lock set (the test hooks). Each time `verify`
-/// refuses, prints nothing on stdout and records nothing. Control: without
-/// the replacement, `verify` of B goes through and records it.
+/// refuses, prints nothing on stdout and records nothing, with the trust
+/// records writable and under `MURK_NO_SIGNER_PIN`. Control: without the
+/// replacement, `verify` of B goes through and records it.
 #[cfg(all(unix, feature = "test-hooks"))]
 #[test]
 fn verify_records_nothing_when_the_file_changes_after_its_read() {
@@ -653,13 +654,24 @@ fn verify_records_nothing_when_the_file_changes_after_its_read() {
     fs::write(d.join(VAULT), &b).unwrap();
     let skip = [VAULT, "a.murk"];
     let before = files_but(d, &skip);
-    for hook in [
-        "MURK_TEST_REPLACE_AFTER_READ",
-        "MURK_TEST_REPLACE_BEFORE_LOCK",
-    ] {
+    // Each hook with the trust records writable (the check under the lock)
+    // and under MURK_NO_SIGNER_PIN, where nothing can be recorded (the
+    // comparison without a lock).
+    let cases = [
+        ("MURK_TEST_REPLACE_AFTER_READ", false),
+        ("MURK_TEST_REPLACE_BEFORE_LOCK", false),
+        ("MURK_TEST_REPLACE_AFTER_READ", true),
+        ("MURK_TEST_REPLACE_BEFORE_LOCK", true),
+    ];
+    for (hook, no_pin) in cases {
+        let hook_label = format!("{hook} (MURK_NO_SIGNER_PIN {no_pin})");
+        let hook = hook_label.as_str();
         fs::write(d.join(VAULT), &b).unwrap();
         let mut cmd = murk(d, &alice);
-        cmd.env(hook, d.join("a.murk"))
+        if no_pin {
+            cmd.env("MURK_NO_SIGNER_PIN", "1");
+        }
+        cmd.env(hook.split(' ').next().unwrap(), d.join("a.murk"))
             .args(["verify", "--vault", VAULT]);
         let r = ran(&cmd.output().unwrap());
         assert!(!r.ok, "{hook}: verify went through: {}", r.stderr);
@@ -680,7 +692,18 @@ fn verify_records_nothing_when_the_file_changes_after_its_read() {
         );
     }
 
+    // Controls: without a swap, verify of B goes through, under
+    // MURK_NO_SIGNER_PIN recording nothing, and otherwise recording it.
     fs::write(d.join(VAULT), &b).unwrap();
+    let mut cmd = murk(d, &alice);
+    cmd.env("MURK_NO_SIGNER_PIN", "1")
+        .args(["verify", "--vault", VAULT]);
+    let r = ran(&cmd.output().unwrap());
+    assert!(r.ok, "{}", r.stderr);
+    assert!(
+        files_but(d, &skip) == before,
+        "control: verify under MURK_NO_SIGNER_PIN records nothing"
+    );
     let r = run(d, &alice, &["verify"]);
     assert!(r.ok, "{}", r.stderr);
     assert!(
