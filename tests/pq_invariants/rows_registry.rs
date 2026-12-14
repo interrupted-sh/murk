@@ -460,6 +460,15 @@ fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
 /// Mutant: skip the group condition of the vouching rule (believe an entry
 /// from any trusted adder), or replace a pinned pair with the entry of a
 /// later vault.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_registry_bind_pinned() {
+    not_applicable("PQ-T-registry:bind-pinned", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_registry_bind_pinned() {
     check("PQ-T-registry:bind-pinned", |p| bind(p, Start::Pinned));
@@ -474,6 +483,15 @@ fn row_pq_t_registry_bind_pinned() {
 ///
 /// Mutant: believe an entry for a group member from a trusted adder who is
 /// not in the group, when the vault is accepted with `murk trust`.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_registry_bind_unpinned() {
+    not_applicable("PQ-T-registry:bind-unpinned", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_registry_bind_unpinned() {
     check("PQ-T-registry:bind-unpinned", |p| bind(p, Start::Unpinned));
@@ -1466,6 +1484,15 @@ fn row_pq_t_group_join_save_yes() {
 ///
 /// Mutant: let a keyed merge that adds a recipient to a group re-pin the
 /// entry it carries on the machine that held it on a non-member's word.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_group_join_merge_check() {
+    not_applicable("PQ-T-group-join:merge-check", "needs a pty");
+}
+
+// Its decisive step answers at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_group_join_merge_check() {
     check("PQ-T-group-join:merge-check", |p| {
@@ -1637,6 +1664,15 @@ fn row_pq_t_ancestor_groups() {
 /// Mutant: keep an entry when its adder leaves a group the recipient is in
 /// (apply only the join half of the group condition), or make `group confirm`
 /// save without the confirmed pairs.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_voucher_leaves() {
+    not_applicable("PQ-T-voucher-leaves", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_voucher_leaves() {
     check("PQ-T-voucher-leaves", |p| {

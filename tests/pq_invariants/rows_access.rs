@@ -2108,6 +2108,15 @@ fn row_pq_t_epochs_merge() {
 /// Mutant: re-seal the old-epoch side's value under the new epoch without
 /// comparing it with the ancestor and the other side (skip the three-way
 /// comparison of values changed on both sides).
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_add_only_k_conflict() {
+    not_applicable("PQ-T-add-only:k-conflict", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_add_only_k_conflict() {
     check("PQ-T-add-only:k-conflict", |p| {
@@ -2159,6 +2168,15 @@ fn row_pq_t_add_only_k_conflict() {
 ///
 /// Mutant: make the fresh key whenever the merging key is in the merged
 /// audience, without requiring that it open the ancestor's epoch.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_add_only_no_ancestor_key() {
+    not_applicable("PQ-T-add-only:no-ancestor-key", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_add_only_no_ancestor_key() {
     check("PQ-T-add-only:no-ancestor-key", |p| {

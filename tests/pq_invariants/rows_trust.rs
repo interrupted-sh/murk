@@ -1827,6 +1827,15 @@ fn wrong_pair_world() -> Result<(World, Member, String), String> {
 ///
 /// Mutant: let a pinned pair be replaced when the old recipient is revoked,
 /// or refuse the new key's first save.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_wrong_pair_new_key() {
+    not_applicable("PQ-T-wrong-pair:new-key", "needs a pty");
+}
+
+// Its decisive step answers at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_new_key() {
     check("PQ-T-wrong-pair:new-key", |p| {
@@ -1905,6 +1914,15 @@ fn row_pq_t_wrong_pair_new_key() {
 ///
 /// Mutant: let `--re-add`, or the acceptance of a vault, replace the pinned
 /// pair of the re-added recipient.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_wrong_pair_re_add() {
+    not_applicable("PQ-T-wrong-pair:re-add", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_re_add() {
     check("PQ-T-wrong-pair:re-add", |p| {
@@ -2877,6 +2895,15 @@ fn row_pq_t_trust_new_keys_marker_kept() {
 /// is the trust's write under the lock.
 ///
 /// Mutant: under the lock, judge again only a vault id's own records.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_trust_new_keys_new_id_locked() {
+    not_applicable("PQ-T-trust-new-keys:new-id-locked", "needs a pty");
+}
+
+// Its decisive step answers at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id_locked() {
     if !cfg!(feature = "test-hooks") {
