@@ -192,6 +192,14 @@ impl Probe {
         self.notes.push(text.into());
     }
 
+    /// Skip one arm of the row on a platform that lacks what that arm needs,
+    /// and say which and why, as [`not_applicable`] does for a whole row.
+    /// The row's other arms still run and give its verdict.
+    pub fn arm_not_applicable(&mut self, arm: &str, why: &str) {
+        println!("ROW {} arm skipped: {arm}: {why}", self.id);
+        self.notes.push(format!("arm skipped: {arm}: {why}"));
+    }
+
     fn failed_target(&self) -> Vec<&str> {
         failed(&self.target)
     }

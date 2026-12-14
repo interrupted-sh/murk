@@ -460,6 +460,15 @@ fn bind(p: &mut Probe, start: Start) -> Result<(), String> {
 /// Mutant: skip the group condition of the vouching rule (believe an entry
 /// from any trusted adder), or replace a pinned pair with the entry of a
 /// later vault.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_registry_bind_pinned() {
+    not_applicable("PQ-T-registry:bind-pinned", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_registry_bind_pinned() {
     check("PQ-T-registry:bind-pinned", |p| bind(p, Start::Pinned));
@@ -474,6 +483,15 @@ fn row_pq_t_registry_bind_pinned() {
 ///
 /// Mutant: believe an entry for a group member from a trusted adder who is
 /// not in the group, when the vault is accepted with `murk trust`.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_registry_bind_unpinned() {
+    not_applicable("PQ-T-registry:bind-unpinned", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_registry_bind_unpinned() {
     check("PQ-T-registry:bind-unpinned", |p| bind(p, Start::Unpinned));
@@ -1125,7 +1143,7 @@ fn row_pq_t_laundering_no_records() {
 /// recorded pair for `X`: a merge by `P`, whose machine holds `X`'s pair on
 /// `A`'s word, never publishes that entry, so no machine attributes it to
 /// `P`, and after `A`'s removal `X`'s next signed save is refused until
-/// `murk trust`." pat cuts a branch with a private value; alice authorizes
+/// `murk trust`." pat cuts a branch with a shared value; alice authorizes
 /// xena on `main`; pat and nina load it, so both hold xena's pair on alice's
 /// word. pat merges the branch (ours is alice's vault) with a key. The merged
 /// file carries no entry for xena; no machine holds xena's pair on pat's
@@ -1140,7 +1158,12 @@ fn row_pq_t_voucher_outlived() {
         let mut w = World::team(&["pat", "alice", "nina"])?;
         let (pat, alice, xena) = (w.key("pat"), w.key("alice"), w.key("xena"));
         w.branch("pat", "topic")?;
-        driver::add(w.m("pat"), "TOPIC", "t", Some("me")).need("pat saves on a branch")?;
+        // A shared value: rule 14 judges no shared value, so the merge is
+        // decided by the registry alone. pat's load of `main` below drops a
+        // private or group value that only `topic` holds from the fallback
+        // and retires it, and V5 would refuse the merge on that (SPEC.md,
+        // Trust in a 4.0 vault, rule 14, The fallback and V5).
+        driver::add(w.m("pat"), "TOPIC", "t", None).need("pat saves on a branch")?;
         w.commit_push("pat", "pat's topic")?;
         w.checkout("pat", "main")?;
         w.machine("xena", "xena")?;
@@ -1269,6 +1292,13 @@ fn group_join(p: &mut Probe, how: Join, confirm: Confirm) -> Result<(), String> 
             w.branch("pat", "join")?;
             driver::group_add(w.m("pat"), "prod", "xena", &confirm)
                 .need("pat adds xena to prod on a branch")?;
+            // pat's group add stamps prod with its own generation on her
+            // machine, and alice's save below has the same one: a keyed
+            // merge credits a change to prod only from a side numbered above
+            // that stamp (SPEC.md, Trust in a 4.0 vault, rule 10, The group
+            // bound). pat saves once more on the branch, a value-only save
+            // that leaves the stamp as it is.
+            driver::add(w.m("pat"), "JVAL", "j", None).need("pat saves again on the branch")?;
             w.commit("pat", "xena joins prod")?;
             driver::add(alice_m, "AVAL", "a", Some("me")).need("alice saves on main")?;
             w.commit_push("alice", "alice saves")?;
@@ -1454,6 +1484,15 @@ fn row_pq_t_group_join_save_yes() {
 ///
 /// Mutant: let a keyed merge that adds a recipient to a group re-pin the
 /// entry it carries on the machine that held it on a non-member's word.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_group_join_merge_check() {
+    not_applicable("PQ-T-group-join:merge-check", "needs a pty");
+}
+
+// Its decisive step answers at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_group_join_merge_check() {
     check("PQ-T-group-join:merge-check", |p| {
@@ -1625,6 +1664,15 @@ fn row_pq_t_ancestor_groups() {
 /// Mutant: keep an entry when its adder leaves a group the recipient is in
 /// (apply only the join half of the group condition), or make `group confirm`
 /// save without the confirmed pairs.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_voucher_leaves() {
+    not_applicable("PQ-T-voucher-leaves", "needs a pty");
+}
+
+// Its setup confirms a pair at a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_voucher_leaves() {
     check("PQ-T-voucher-leaves", |p| {
