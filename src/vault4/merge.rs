@@ -562,13 +562,21 @@ fn judge_inputs(
     env: Option<&BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let names = ["base", "ours", "theirs"];
+    // Each side's signer is judged with the entries this machine believes
+    // under the common ancestor's groups too (Registry entries: a merge judges
+    // each side under the authority ancestor's groups), so an entry that
+    // stopped counting at the ancestor makes no side count. An ancestor the
+    // merging key cannot open adds no groups.
+    let base_groups = open_side("base", &sides[0].0, &sides[0].1, me)
+        .map(|b| b.meta.groups)
+        .unwrap_or_default();
     for i in [1, 2] {
         let (v, h) = &sides[i];
-        judge_signer(v, h, me, records, env, Path::new(names[i]))
+        judge_signer(v, h, me, records, env, Path::new(names[i]), &base_groups)
             .map_err(|e| format!("{} is refused: {e}", names[i]))?;
     }
     let (bv, bh) = &sides[0];
-    judge_signer(bv, bh, me, records, env, Path::new("base")).map_err(|e| {
+    judge_signer(bv, bh, me, records, env, Path::new("base"), &registry::GroupMap::new()).map_err(|e| {
         format!(
             "the common ancestor is not an authority on what changed ({e}). Keep the branch that holds the revoke, `murk salvage` the other revision, and add its values again"
         )

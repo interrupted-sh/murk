@@ -419,6 +419,7 @@ fn judge_signer(
     records: Option<&PqTrust>,
     env: Option<&BTreeMap<String, String>>,
     path: &Path,
+    groups: &registry::GroupMap,
 ) -> Result<(), String> {
     let signer = fp_text(&h.signer);
     let signer_fp = h.signer_key.fingerprint().to_string();
@@ -491,7 +492,7 @@ fn judge_signer(
             path.display()
         ));
     };
-    let believed = registry::believed_signer(r, &signer).is_some_and(|s| s == signer_fp);
+    let believed = registry::believed_signer(r, &signer, groups).is_some_and(|s| s == signer_fp);
     if r.trusted.contains(&signer) && believed {
         return Ok(());
     }
@@ -769,7 +770,7 @@ fn judge_in(
     place: &Place,
     path: &Path,
 ) -> Result<(), String> {
-    judge_signer(v, h, me, records, env, path)?;
+    judge_signer(v, h, me, records, env, path, &registry::GroupMap::new())?;
     if !h.lists(&me.fp) {
         return Err(format!(
             "your key ({}) is not a recipient of {}. Ask a member to authorize it with the bundle `murk init --pq` prints",
