@@ -430,15 +430,6 @@ pub(crate) fn route(command: &Command) -> bool {
             *allow_reserved,
             &murk_cli::resolve_vault_path(vault),
         ),
-        Command::Scan { paths, vault } => {
-            // The scan inputs are checked first, as `cmd_scan` checks them
-            // before it reads the vault.
-            super::scan::scan_paths(paths);
-            if !is_pq(vault) {
-                return false;
-            }
-            super::pq_commands::scan(paths, &murk_cli::resolve_vault_path(vault));
-        }
         Command::Doctor { vault } if is_pq(vault) => {
             super::pq_commands::doctor(&murk_cli::resolve_vault_path(vault));
         }

@@ -115,6 +115,21 @@ fn names_view(vault_path: &str, h: &vault4::check::Header) -> Option<(Member, Op
     }
 }
 
+/// Refuse a report that would mix two snapshots: `o`, the vault the keyed
+/// load judged, must be the file `v` the command read for its header.
+/// Otherwise the file changed between the two reads, and nothing the
+/// command says could be about one vault.
+fn same_snapshot(vault_path: &str, v: &Vault4, o: &Opened) {
+    if o.file != *v {
+        die(
+            &format_args!(
+                "{vault_path} changed while murk read it, so nothing is reported\nrun the command again"
+            ),
+            1,
+        );
+    }
+}
+
 /// The display label of `fp`: the member's name (when the meta is open)
 /// and the short recipient fingerprint.
 fn label(o: Option<&Opened>, fp: &[u8; 32]) -> String {
@@ -166,13 +181,17 @@ pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
     let raw = try_or_die(
         vault4::read_file(Path::new(vault_path)).map_err(|e| format!("{vault_path}: {e}")),
     );
-    let (v, h) = header(vault_path);
+    let v = try_or_die(vault4::format::parse(&raw));
+    let h = try_or_die(vault4::check::header(&v));
     let key_source = murk_cli::resolve_key_with_source(vault_path)
         .ok()
         .map(|(_, s)| s);
     let me = key_member(vault_path);
     let loaded = names_view(vault_path, &h);
     let o = loaded.as_ref().map(|(_, o)| o);
+    if let Some(o) = o {
+        same_snapshot(vault_path, &v, o);
+    }
     let b = &v.body;
     let entries = b
         .schema
@@ -233,6 +252,9 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
     let (v, h) = header(vault_path);
     let loaded = names_view(vault_path, &h);
     let o = loaded.as_ref().map(|(_, o)| o);
+    if let Some(o) = o {
+        same_snapshot(vault_path, &v, o);
+    }
     let me = loaded.as_ref().map(|(me, _)| me.fp);
 
     if json {
@@ -258,6 +280,9 @@ pub(crate) fn circle(json: bool, vault_path: &str) {
         for (r, _) in &h.recipients {
             println!("{r}");
         }
+        // The exposure needs no key: it goes to stderr, so stdout stays
+        // one full recipient key per line.
+        super::verify::post_quantum_notes(&murk_cli::quantum::vault4_exposure(&v));
         return;
     };
     let short = |fp: &[u8; 32]| Fingerprint::from_bytes(*fp).short();
@@ -366,6 +391,24 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
     }
 }
 
+/// The values this key reads, by key, as `get` and `export` read them
+/// ([`Opened::resolved`]): its private value, else the value of the first
+/// group it is in by group name, else the shared value; with `tags`, only
+/// keys whose schema entry carries one of them.
+fn values(o: &Opened, tags: &[String]) -> BTreeMap<String, zeroize::Zeroizing<String>> {
+    let mut values = o.resolved();
+    if !tags.is_empty() {
+        values.retain(|k, _| {
+            o.file
+                .body
+                .schema
+                .get(k)
+                .is_some_and(|e| e.tags.iter().any(|t| tags.contains(t)))
+        });
+    }
+    values
+}
+
 /// `murk exec`: the values this key reads, from the keyed load, into the
 /// command's environment. A vault the load refuses runs nothing.
 pub(crate) fn exec(
@@ -378,14 +421,13 @@ pub(crate) fn exec(
 ) {
     let (me, o) = super::pq::open_vault(vault_path);
     let (view, murk) = super::pq::projection(&o, &me);
-    drop(o);
     super::exec::run_exec(
         &view,
         &murk,
         &me.recipient.to_string(),
+        || values(&o, tags),
         command,
         only,
-        tags,
         clean_env,
         /* agent_mode */ false,
         allow_reserved,
@@ -393,12 +435,10 @@ pub(crate) fn exec(
     );
 }
 
-pub(crate) fn scan(paths: &[String], vault_path: &str) {
-    let scan_paths = super::scan::scan_paths(paths);
-    let (me, o) = super::pq::open_vault(vault_path);
-    let (view, murk) = super::pq::projection(&o, &me);
-    let secrets = murk_cli::resolve_secrets(&view, &murk, &me.recipient.to_string(), &[]);
-    super::scan::scan_with(&scan_paths, &secrets);
+/// `murk scan` of a 4.0 vault, for `scan_paths` that `cmd_scan` checked.
+pub(crate) fn scan(scan_paths: &[&str], vault_path: &str) {
+    let (_, o) = super::pq::open_vault(vault_path);
+    super::scan::scan_with(scan_paths, &values(&o, &[]));
 }
 
 /// `murk verify` of a 4.0 vault. The strict read, the header checks and
@@ -412,6 +452,7 @@ pub(crate) fn verify(vault_path: &str) {
 
     match try_open(vault_path, true) {
         Ok((_, o)) => {
+            same_snapshot(vault_path, &v, &o);
             eprintln!(
                 "{} signature  signed by trusted signer {} signer {}",
                 "ok".green().bold(),

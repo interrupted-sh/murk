@@ -532,14 +532,29 @@ impl RotationOutcome {
 /// the snapshot before loading, so any change after it is caught.
 pub(crate) struct VaultSnapshot<'a> {
     path: &'a str,
+    /// A post-quantum (4.0) vault, read through its own opener, which
+    /// never blocks, follows no symlink and caps the size.
+    pq: bool,
     bytes: Option<Vec<u8>>,
 }
 
 impl<'a> VaultSnapshot<'a> {
     pub(crate) fn take(path: &'a str) -> Self {
-        Self {
+        let pq = murk_cli::vault4::is_pq_file(std::path::Path::new(path));
+        let mut snapshot = Self {
             path,
-            bytes: std::fs::read(path).ok(),
+            pq,
+            bytes: None,
+        };
+        snapshot.bytes = snapshot.read();
+        snapshot
+    }
+
+    fn read(&self) -> Option<Vec<u8>> {
+        if self.pq {
+            murk_cli::vault4::read_file(std::path::Path::new(self.path)).ok()
+        } else {
+            std::fs::read(self.path).ok()
         }
     }
 
@@ -547,7 +562,7 @@ impl<'a> VaultSnapshot<'a> {
     /// `waiting` says what murk was doing ("while the editor was open"), and
     /// `retry` how to start over.
     pub(crate) fn refuse_if_changed(&self, waiting: &str, retry: &str) {
-        if std::fs::read(self.path).ok() != self.bytes {
+        if self.read() != self.bytes {
             die(
                 &format_args!(
                     "{} changed on disk {waiting} — nothing saved\n{retry}",

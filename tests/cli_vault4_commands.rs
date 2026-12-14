@@ -217,10 +217,19 @@ fn info_and_circle_name_members_only_for_a_member_key() {
     let r = run(d, &alice, &["circle"]);
     assert!(r.stdout.contains("alice recipient SHA256:"), "{}", r.stdout);
     assert!(r.stdout.contains("signer SHA256:"), "{}", r.stdout);
-    // Without a key: the full recipient keys, one per line.
+    // Without a key: the full recipient keys, one per line, and the
+    // exposure, which needs no key, on stderr. `--json` prints no exposure.
     let r = keyless(d, &["circle"]);
     assert!(r.ok, "{}", r.stderr);
     assert_eq!(r.stdout.trim(), vault(d).body.recipients[0]);
+    assert!(
+        r.stderr.contains("post-quantum  everyone: post-quantum"),
+        "{}",
+        r.stderr
+    );
+    let r = keyless(d, &["circle", "--json"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(!r.stderr.contains("post-quantum  "), "{}", r.stderr);
 
     // A load that refuses shows no names and says why.
     tamper(d);
