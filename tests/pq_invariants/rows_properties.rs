@@ -2405,7 +2405,8 @@ fn epoch_in(bytes: &[u8], aud: &Aud) -> Option<[u8; 16]> {
 /// a shared one (an add-only rotation: clean, re-sealed under alice's epoch,
 /// carol reads bob's value); (b') the same, with a prod value edited on both
 /// sides (a conflict, not a silent re-seal); (b'') alice removes bob from
-/// `prod` while bob adds a prod value (alice's merge re-seals it under her
+/// `prod` while bob's side, which bob edits, holds a prod value that alice
+/// wrote there before the removal (alice's merge re-seals it under her
 /// epoch with `revoked_at`; bob's, which cannot open that epoch, is a
 /// conflict that names it); (b''')
 /// the same with bob adding only a private value (clean, `revoked_at` on what
@@ -2565,10 +2566,22 @@ fn row_pq_p7_merge() {
 
         // (b'') the rotation removes a member, the other side adds a value under the old epoch
         fork(&w, &base, "d")?;
-        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
-        driver::add(w.m("bob"), "Q3", "q-3", Some("prod")).need("bob adds a prod value")?;
         driver::add(w.m("bob"), "DB", "db-3", None).need("bob edits the shared value")?;
-        publish_forks(&w)?;
+        w.commit_push("bob", "right")?;
+        // The prod value on the old-epoch side is alice's, written before she
+        // removes bob: a keyed merge credits a changed prod value only to an
+        // input signed by a member of prod as the merging machine records it,
+        // and alice's machine records bob's removal (SPEC.md, Trust in a 4.0
+        // vault, rule 14, V5). That side's tip is hers.
+        at_branch(&w, "alice", "d-r")?;
+        driver::add(w.m("alice"), "Q3", "q-3", Some("prod"))
+            .need("alice adds a prod value on the old-epoch side")?;
+        w.commit_push("alice", "a prod value on the right")?;
+        w.git("alice", &["checkout", "-q", "d-l"])?;
+        driver::group_rm_member(w.m("alice"), "prod", "bob").need("alice removes bob from prod")?;
+        w.commit_push("alice", "left")?;
+        load_branch(&w, "bob", "d-r")?.need("bob loads the old-epoch side")?;
+        w.fetch("alice")?;
         // SPEC.md case (b): a value changed only on the old-epoch side is
         // re-sealed under the new epoch when the merging key opens both
         // epochs, with `revoked_at` when the rotation removed a member; a
