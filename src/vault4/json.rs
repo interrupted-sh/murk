@@ -491,6 +491,8 @@ mod tests {
         refused(&"[".repeat(40), "nested too deeply");
     }
 
+    /// Routing reads the version past a number with a leading zero, so the
+    /// file reaches the strict reader, which refuses it naming the field.
     #[test]
     fn numbers_are_judged_by_the_field() {
         let p = Path::root().at("generation");
