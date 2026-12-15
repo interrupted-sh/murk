@@ -17,7 +17,9 @@
 //! Run with `MURK_ROWS=pending`; `MURK_GRID_MD=1` also prints the table as
 //! markdown, which is the source of the grid in the design note.
 //! `MURK_GRID_SAMPLE=1` runs only a fixed sample of the cells (see
-//! `sample`); CI sets it on Windows.
+//! `sample`); CI sets it on Windows. `MURK_GRID_SHARD=k/N` runs only the
+//! cells whose index in the table's applicable cells is `k` modulo `N` (see
+//! `shard`); CI splits the grid rows across jobs with it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1550,22 +1552,74 @@ fn run(c: Cell) -> Result<Outcome, String> {
     }
 }
 
-/// Run every applicable cell of `table` on a pool of threads.
-fn run_all(table: Table) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
+/// The applicable cells of `table` that this run keeps: those in `shard`
+/// (`(k, n)`: index in the applicable cells is `k` modulo `n`), then those
+/// `MURK_GRID_SAMPLE` and `MURK_GRID_FILTER` keep. A cell's shard depends on
+/// its index among all applicable cells only, so a sample or a filter never
+/// moves a cell to another shard.
+fn selected(table: Table, shard: Option<(usize, usize)>) -> Vec<Cell> {
     let kept: Option<std::collections::BTreeSet<String>> =
         sample_mode().then(|| sample(table).into_iter().map(label).collect());
-    let todo: Vec<(Cell, Outcome)> = cells(table)
+    let filter = std::env::var("MURK_GRID_FILTER").ok();
+    cells(table)
         .into_iter()
-        .map(|c| (c, expected(c).0))
-        .filter(|(_, e)| *e != Outcome::NotApplicable)
+        .filter(|c| expected(*c).0 != Outcome::NotApplicable)
+        .enumerate()
+        .filter(|(i, _)| shard.is_none_or(|(k, n)| i % n == k))
+        .map(|(_, c)| c)
         // `MURK_GRID_SAMPLE` runs only the sampled cells (see `sample`).
-        .filter(|(c, _)| kept.as_ref().is_none_or(|k| k.contains(&label(*c))))
+        .filter(|c| kept.as_ref().is_none_or(|k| k.contains(&label(*c))))
         // `MURK_GRID_FILTER` runs only the cells whose label contains it.
         // (`|` separates alternatives).
-        .filter(|(c, _)| {
-            std::env::var("MURK_GRID_FILTER")
-                .map_or(true, |f| f.split('|').any(|p| label(*c).contains(p)))
+        .filter(|c| {
+            filter
+                .as_ref()
+                .is_none_or(|f| f.split('|').any(|p| label(*c).contains(p)))
         })
+        .collect()
+}
+
+/// `MURK_GRID_SHARD=k/N`, with `0 <= k < N`: `Some((k, N))`. Unset or empty:
+/// `None`. Any other value panics, so a typo in CI can never run zero cells
+/// or every cell without notice.
+fn shard() -> Option<(usize, usize)> {
+    let v = match std::env::var("MURK_GRID_SHARD") {
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("MURK_GRID_SHARD={v:?}: expected k/N with 0 <= k < N")
+        }
+        Ok(v) if v.is_empty() => return None,
+        Ok(v) => v,
+    };
+    let parsed = v.split_once('/').and_then(|(k, n)| {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(k) && digits(n)).then(|| (k.parse::<usize>().ok(), n.parse::<usize>().ok()))
+    });
+    match parsed {
+        Some((Some(k), Some(n))) if k < n => Some((k, n)),
+        _ => panic!("MURK_GRID_SHARD={v:?}: expected k/N with 0 <= k < N"),
+    }
+}
+
+/// How a grid row reports the cells it ran, and fails when it ran none: a
+/// shard, sample or filter that selects nothing proves nothing.
+fn report_count(id: &str, ran: usize, shard: Option<(usize, usize)>) {
+    let part = shard.map_or_else(
+        || "every shard".to_string(),
+        |(k, n)| format!("shard {k}/{n}"),
+    );
+    println!("ROW {id}: {ran} cells run ({part})");
+    assert!(ran > 0, "row {id}: {part} ran zero cells");
+}
+
+/// Run the cells `selected` keeps of `table` on a pool of threads.
+fn run_all(
+    table: Table,
+    shard: Option<(usize, usize)>,
+) -> Vec<(Cell, Outcome, Result<Outcome, String>)> {
+    let todo: Vec<(Cell, Outcome)> = selected(table, shard)
+        .into_iter()
+        .map(|c| (c, expected(c).0))
         .collect();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
@@ -1726,7 +1780,9 @@ fn grid_row(id: &str, table: Table) {
         if std::env::var_os("MURK_GRID_MD").is_some() {
             println!("{}", markdown(table));
         }
-        let results = run_all(table);
+        let shard = shard();
+        let results = run_all(table, shard);
+        report_count(id, results.len(), shard);
         p.reached();
         let mut broken = Vec::new();
         let mut failing = Vec::new();
@@ -2701,7 +2757,14 @@ fn extra_scenarios() -> Vec<Scenario> {
 #[test]
 fn row_r_grid_extra() {
     check("R-GRID-x", |p| {
-        let scenarios = extra_scenarios();
+        let shard = shard();
+        let scenarios: Vec<Scenario> = extra_scenarios()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| shard.is_none_or(|(k, n)| i % n == k))
+            .map(|(_, s)| s)
+            .collect();
+        report_count("R-GRID-x", scenarios.len(), shard);
         let results: Vec<_> = std::thread::scope(|s| {
             let handles: Vec<_> = scenarios
                 .iter()
@@ -2777,6 +2840,32 @@ fn grid_cells_run() {
             digest,
             "{table:?}: the sampled cell list"
         );
+    }
+}
+
+/// The shards of a grid row run the same cells as the whole row, each in
+/// exactly one shard: for every shard count, the union of the shards' cells
+/// is the unsharded cell list, with no cell twice and none missing.
+#[test]
+fn grid_shards_partition_cells() {
+    for table in [Table::Membership, Table::Values] {
+        let whole: Vec<String> = selected(table, None).into_iter().map(label).collect();
+        for n in 1..=8 {
+            let mut union: Vec<String> = (0..n)
+                .flat_map(|k| selected(table, Some((k, n))))
+                .map(label)
+                .collect();
+            let ran = union.len();
+            union.sort();
+            union.dedup();
+            assert_eq!(ran, union.len(), "{table:?}, {n} shards: a cell runs twice");
+            let mut want = whole.clone();
+            want.sort();
+            assert_eq!(
+                union, want,
+                "{table:?}, {n} shards: not the unsharded cells"
+            );
+        }
     }
 }
 

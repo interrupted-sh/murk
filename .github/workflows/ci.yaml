@@ -241,12 +241,15 @@ jobs:
             echo "HOME=$RUNNER_TEMP/home-sentinel"
           } >>"$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/home-sentinel"
-      # The authority grid runs a sample of its cells on Windows, where the
-      # whole grid takes about 4.5 hours (tests/authenticity/grid_rows.rs,
-      # MURK_GRID_SAMPLE); Linux and macOS run every cell.
-      - run: cargo nextest run --all-features --profile ci
+      # The authority grid rows run in the Grid job on Linux and macOS, every
+      # cell, split into shards. Windows runs a sample of their cells here,
+      # where the whole grid takes about 4.5 hours
+      # (tests/authenticity/grid_rows.rs, MURK_GRID_SAMPLE).
+      - run: cargo nextest run --all-features --profile ci -E "$TESTS"
+        shell: bash
         env:
           MURK_GRID_SAMPLE: ${{ runner.os == 'Windows' && '1' || '' }}
+          TESTS: ${{ runner.os == 'Windows' && 'all()' || 'not (binary(authenticity) & test(/^grid_rows::row_r_grid_/))' }}
       - name: No test wrote murk state into HOME
         if: runner.os != 'Windows' && !cancelled()
         run: |
@@ -261,16 +264,66 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/nextest/ci/junit.xml
 
+  # The authority grid rows (tests/authenticity/grid_rows.rs) start a murk or
+  # git process for each step of each cell, so they are bound by process
+  # start-up: unsharded, R-GRID-v alone took almost 3 hours on a Linux runner.
+  # Each shard runs every grid row on the cells whose index is the shard
+  # number modulo the shard count (MURK_GRID_SHARD), so the shards together
+  # run every cell exactly once. macOS runners are scarce: at most two shards.
+  grid:
+    name: Grid (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shard: 0, of: 6 }
+          - { os: ubuntu-latest, shard: 1, of: 6 }
+          - { os: ubuntu-latest, shard: 2, of: 6 }
+          - { os: ubuntu-latest, shard: 3, of: 6 }
+          - { os: ubuntu-latest, shard: 4, of: 6 }
+          - { os: ubuntu-latest, shard: 5, of: 6 }
+          - { os: macos-latest, shard: 0, of: 2 }
+          - { os: macos-latest, shard: 1, of: 2 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # nextest
+      # The same empty HOME sentinel as the Test job.
+      - name: Point HOME at an empty sentinel
+        run: |
+          {
+            echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
+            echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
+            echo "HOME=$RUNNER_TEMP/home-sentinel"
+          } >>"$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/home-sentinel"
+      # --success-output shows each row's cell count for this shard.
+      - run: >
+          cargo nextest run --all-features --profile ci --success-output final
+          -E 'binary(authenticity) & test(/^grid_rows::row_r_grid_/)'
+        env:
+          MURK_GRID_SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+      - name: No test wrote murk state into HOME
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -e "$HOME/.config/murk" ]; then
+            find "$HOME/.config/murk"
+            echo "::error title=Test wrote into HOME::a test wrote murk state into HOME; give it crate::testutil::temp_home() or a murk_bin(home) spawn"
+            exit 1
+          fi
+
   test-gate:
     name: Test
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, grid]
     if: always()
     permissions: {}
     steps:
       - run: |
-          if [[ "${{ needs.test.result }}" != "success" ]]; then
-            echo "Test matrix failed"
+          if [[ "${{ needs.test.result }}" != "success" || "${{ needs.grid.result }}" != "success" ]]; then
+            echo "Test matrix: ${{ needs.test.result }}; Grid shards: ${{ needs.grid.result }}"
             exit 1
           fi
 
