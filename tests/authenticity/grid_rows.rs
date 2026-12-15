@@ -1646,7 +1646,7 @@ fn run_all(
 }
 
 /// Whether `MURK_GRID_SAMPLE` is set (non-empty): the grid rows then run
-/// only the sampled cells. CI sets it on the Windows test job, where the
+/// only the sampled cells. CI sets it on the Windows jobs, where the
 /// whole grid takes hours; the other jobs, and the grid mutants in
 /// `tests/mutants/run.sh`, run every cell.
 fn sample_mode() -> bool {

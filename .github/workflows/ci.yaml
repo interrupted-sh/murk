@@ -20,6 +20,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The authority grid rows (tests/authenticity/grid_rows.rs), as a nextest
+  # filter. The Test job runs every test but these and the Grid job runs only
+  # these, both from this one definition, so the two always split the suite
+  # exactly between them.
+  GRID_TESTS: binary(authenticity) & test(/^grid_rows::row_r_grid_/)
 
 jobs:
   lint:
@@ -246,15 +251,13 @@ jobs:
             echo "HOME=$RUNNER_TEMP/home-sentinel"
           } >>"$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/home-sentinel"
-      # The authority grid rows run in the Grid job on Linux and macOS, every
-      # cell, split into shards. Windows runs a sample of their cells here,
-      # where the whole grid takes about 4.5 hours
-      # (tests/authenticity/grid_rows.rs, MURK_GRID_SAMPLE).
-      - run: cargo nextest run --all-features --profile ci -E "$TESTS"
+      # The authority grid rows run in the Grid job, split into shards.
+      # MURK_GRID_SAMPLE on Windows keeps grid_cells_run checking the sample
+      # the Windows Grid shards run.
+      - run: cargo nextest run --all-features --profile ci -E "not ($GRID_TESTS)"
         shell: bash
         env:
           MURK_GRID_SAMPLE: ${{ runner.os == 'Windows' && '1' || '' }}
-          TESTS: ${{ runner.os == 'Windows' && 'all()' || 'not (binary(authenticity) & test(/^grid_rows::row_r_grid_/))' }}
       - name: No test wrote murk state into HOME
         if: runner.os != 'Windows' && !cancelled()
         run: |
@@ -278,6 +281,10 @@ jobs:
   # optimized dependencies, the whole grid is about 17 minutes of tests on a
   # Linux runner and 70 on a macOS runner. Three Linux shards leave room for
   # heavier cells; macOS runners are scarce, so at most two shards there.
+  # Windows runs only a sample of the cells (MURK_GRID_SAMPLE), where the
+  # whole grid would take about 4.5 hours; the sample took 43 minutes inside
+  # the Test job, and the build about 11, so four shards keep each Windows
+  # job near 25 minutes.
   grid:
     name: Grid (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
@@ -290,6 +297,10 @@ jobs:
           - { os: ubuntu-latest, shard: 2, of: 3 }
           - { os: macos-latest, shard: 0, of: 2 }
           - { os: macos-latest, shard: 1, of: 2 }
+          - { os: windows-latest, shard: 0, of: 4, sample: "1" }
+          - { os: windows-latest, shard: 1, of: 4, sample: "1" }
+          - { os: windows-latest, shard: 2, of: 4, sample: "1" }
+          - { os: windows-latest, shard: 3, of: 4, sample: "1" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -297,6 +308,7 @@ jobs:
       - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # nextest
       # The same empty HOME sentinel as the Test job.
       - name: Point HOME at an empty sentinel
+        if: runner.os != 'Windows'
         run: |
           {
             echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
@@ -305,13 +317,13 @@ jobs:
           } >>"$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/home-sentinel"
       # --success-output shows each row's cell count for this shard.
-      - run: >
-          cargo nextest run --all-features --profile ci --success-output final
-          -E 'binary(authenticity) & test(/^grid_rows::row_r_grid_/)'
+      - run: cargo nextest run --all-features --profile ci --success-output final -E "$GRID_TESTS"
+        shell: bash
         env:
           MURK_GRID_SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          MURK_GRID_SAMPLE: ${{ matrix.sample }}
       - name: No test wrote murk state into HOME
-        if: ${{ !cancelled() }}
+        if: runner.os != 'Windows' && !cancelled()
         run: |
           if [ -e "$HOME/.config/murk" ]; then
             find "$HOME/.config/murk"
