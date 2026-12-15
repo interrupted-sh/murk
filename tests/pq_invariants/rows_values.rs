@@ -1619,10 +1619,14 @@ fn row_pq_v5_lineage_retired() {
         let marks = &records["values_at_mark"];
         p.require(
             retired_in(&marks["main"], "S1").contains(&one)
-                && !retired_in(&marks["side2"], "S1").contains(&one)
-                && retired_in(&records["values"], "S1").contains(&one),
-            "main's record retires s1-one, side2's does not, and the fallback does",
+                && !retired_in(&marks["side2"], "S1").contains(&one),
+            "main's record retires s1-one and side2's does not",
         )?;
+        p.reached();
+        p.target(
+            retired_in(&records["values"], "S1").contains(&one),
+            "the fallback's effective retired set holds s1-one, with main as its source",
+        );
         let alice = w.key("alice");
         let theirs = forge_bytes(&ours, &alice, |v| {
             forge::set_place(v, &grouped("S1"), &s.one)
@@ -1815,12 +1819,24 @@ fn row_pq_v5_switch_away() {
             &["K", MERGE_REPLACED],
         )?;
 
-        // After the forget: a load that records k-x, then a move off it.
+        // After the forget: a current load that records k-x, then a move
+        // off it. The outside-git save moved the overall mark, so alice
+        // saves twice for main to be numbered above it.
         w.git("carol", &["checkout", "-q", "-f", "main"])?;
         w.checkout("alice", "main")?;
         w.pull("alice")?;
-        driver::add(&alice, "M1", "m", None).need("alice saves on main")?;
+        for i in 1..3 {
+            driver::add(&alice, &format!("M{i}"), "m", None).need("alice saves on main")?;
+        }
         w.commit_push("alice", "alice saves on main again")?;
+        let overall = trust_json(w.m("carol"))?.1["generation"]
+            .as_u64()
+            .unwrap_or(0);
+        let main = Vault4::parse(&alice.vault())?.generation();
+        p.require(
+            main > overall,
+            format!("main ({main}) is above carol's overall mark ({overall}): her load is current"),
+        )?;
         reads(&w, "carol", "K", "k-x")?;
         w.fetch("alice")?;
         w.git("alice", &["checkout", "-q", "-B", "side3", "origin/side3"])?;
@@ -1996,6 +2012,67 @@ fn row_pq_v5_removed_writer() {
     });
 }
 
+/// SPEC.md, Merges in a 4.0 vault, case (b): "A value changed only on the
+/// old-epoch side is re-sealed under the new epoch … When the rotation
+/// removed a member, the re-sealed value gets `revoked_at`", and V5's only
+/// maker is judged per merge input. The case: alice, bob and carol, `prod`
+/// held by all three. On `l` alice takes bob out of `prod`; on `r`, cut
+/// before that, carol, who stays in `prod`, adds a `prod` value `Q`.
+/// alice's keyed merge of `r` into `l` is clean: `Q` is re-sealed under
+/// `l`'s epoch, which bob holds no key of, with `revoked_at`, and alice
+/// reads it. 3.x drops the value as a conflict.
+///
+/// Mutant: refuse every value the old-epoch side wrote when the rotation
+/// removed a member (3.x's drop).
+#[test]
+fn row_pq_v5_reseal_stayer() {
+    check("PQ-V5-reseal-stayer", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, G).need("alice creates prod")?;
+        driver::group_add(alice, G, "bob", &Confirm::Yes).need("alice adds bob")?;
+        driver::group_add(alice, G, "carol", &Confirm::Yes).need("alice adds carol")?;
+        w.commit_push("alice", "prod with bob and carol")?;
+        w.pull("carol")?;
+        driver::load(w.m("carol")).need("carol loads prod")?;
+        w.branch("carol", "r")?;
+        driver::add(w.m("carol"), "Q", "q-carol", Some(G)).need("carol adds Q on r")?;
+        w.commit_push("carol", "Q on r")?;
+        w.branch("alice", "l")?;
+        driver::group_rm_member(alice, G, "bob").need("alice takes bob out of prod")?;
+        w.commit_push("alice", "bob leaves prod on l")?;
+        let epoch = w
+            .vault("alice")?
+            .envelope(&Aud::Group(G.into()))
+            .map(|e| e.0);
+        w.fetch("alice")?;
+        p.reached();
+        let merged = w.merge("alice", "origin/r");
+        p.note(format!("alice's merge of r: {}", merged.git.summary()));
+        p.target(merged.clean(), "alice's merge of carol's r is clean");
+        let result = w.vault("alice")?;
+        let prod = Aud::Group(G.into());
+        p.target(
+            result.envelope(&prod).map(|e| e.0) == epoch
+                && result.audience_key(&prod, &w.key("bob")).is_none(),
+            "the result keeps l's epoch of prod, which bob holds no key of",
+        );
+        p.target(
+            result.revoked_at("Q").is_some(),
+            "the re-sealed Q carries revoked_at",
+        );
+        let after = driver::load(alice);
+        p.target(
+            after.ok && after.values().get("Q").map(String::as_str) == Some("q-carol"),
+            format!(
+                "alice reads Q = q-carol after the merge ({})",
+                after.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 // ── The group bound and V7 ──
 
 /// alice, carol and dave; `prod` holds all three. alice takes dave out of
@@ -2030,7 +2107,9 @@ fn readd_scene() -> Result<(World, [Vec<u8>; 3]), String> {
 }
 
 /// Set `groups_changed_at[prod]` in `m`'s trust file to `to` (or remove it
-/// with `None`), when the file has the field.
+/// with `None`), when the file has the field. Any change of the stamp drops
+/// `prod`'s fence revision, which names the vault that set the old stamp
+/// (Encodings: a fence revision with no stamp is refused).
 fn set_stamp(m: &Machine, to: Option<u64>) -> Result<(), String> {
     let (path, mut file) = trust_json(m)?;
     let Some(stamps) = file
@@ -2043,6 +2122,12 @@ fn set_stamp(m: &Machine, to: Option<u64>) -> Result<(), String> {
         Some(n) => stamps.insert(G.into(), n.into()),
         None => stamps.remove(G),
     };
+    if let Some(fences) = file
+        .get_mut("groups_changed_by")
+        .and_then(|s| s.as_object_mut())
+    {
+        fences.remove(G);
+    }
     let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }

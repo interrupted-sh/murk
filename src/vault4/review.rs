@@ -1252,7 +1252,12 @@ pub fn trust(
             _ => Seeding::default(),
         };
         let snap = super::values::snapshot(&v, &meta.groups, &me_fp);
-        let stamps = super::values::group_changes(txn, &meta.groups, &epochs);
+        let stamps = super::values::group_changes(txn, &place, &meta.groups, &epochs);
+        // The same branch's line accepts these digests again: the
+        // retirements its forgotten record kept for them leave (rule 14).
+        if let Place::Branch(b) = &place {
+            super::values::accept_forgotten(txn, b, &snap);
+        }
         record_vault(
             txn,
             me,
@@ -1276,7 +1281,7 @@ pub fn trust(
             &snap,
             &super::values::Fallback::All,
         )?;
-        super::values::stamp(txn, &stamps, generation);
+        super::values::stamp(txn, &stamps, generation, &fork, true);
         // A new vault id accepted over the records of another: every group
         // those records know that the vault does not hold is recorded as
         // deleted, with every member they list for it, so a later revision
@@ -1296,8 +1301,11 @@ pub fn trust(
                 txn.branches.insert(b.clone(), generation);
                 txn.branch_heads.insert(b.clone(), fork.clone());
                 // A lowered mark replaces the branch's value record the same
-                // way, retiring what it displaces (V6).
+                // way, retiring what it displaces (V6); what it accepts again
+                // leaves the fallback's retired set unless another branch's
+                // record still retires it.
                 super::values::record_branch(txn, b, &snap);
+                super::values::record_fallback(txn, &snap, &super::values::Fallback::All, true);
             }
             Place::NotARepo => {
                 txn.generation = generation;

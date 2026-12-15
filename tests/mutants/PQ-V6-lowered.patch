@@ -1,9 +1,9 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -1176,6 +1176,13 @@
+@@ -1282,6 +1282,13 @@
              &super::values::Fallback::All,
          )?;
-         super::values::stamp(txn, &stamps, generation);
+         super::values::stamp(txn, &stamps, generation, &fork, true);
 +        if let Place::Branch(b) = &place
 +            && let Some(m) = txn.values_at_mark.get_mut(b)
 +        {

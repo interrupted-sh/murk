@@ -1,0 +1,17 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1898,9 +1898,11 @@
+             None if known => mark,
+             None => 0,
+         };
+-        let fence = r.groups_changed_at.get(g) == Some(&generation)
+-            && x.fork.is_some()
+-            && r.groups_changed_by.get(g) == x.fork.as_ref();
++        let fence = x.fork.as_ref().is_some_and(|f| {
++            r.branch_heads
++                .iter()
++                .any(|(b, h)| h == f && r.branches.get(b) == Some(&generation))
++        });
+         if generation <= last && !fence {
+             return Some(format!(
+                 "the merge changes group {} from what this machine accepted, and no side that holds the change is numbered after this machine's last change to {} ({}, signed by {}, is at generation {generation}, not above {last}). Make the change again on top of the current state",

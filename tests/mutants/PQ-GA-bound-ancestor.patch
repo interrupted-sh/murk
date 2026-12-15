@@ -1,11 +1,11 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -742,7 +742,7 @@
+@@ -794,7 +794,7 @@
              groups: base_groups,
              envelopes: &sides[0].0.body.envelopes,
              commits: &commits[0],
 -            generation: Some(sides[0].0.body.generation),
 +            generation: None,
+             fork: Some(sides[0].0.fork_fingerprint()),
              accepted: false,
          },
-         Input::of(

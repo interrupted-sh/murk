@@ -486,7 +486,7 @@ fn value_record(label: &str, v: &Json, path: &str) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 31] = [
+    const FIELDS: [&str; 33] = [
         "v",
         "vault_id",
         "kind",
@@ -512,7 +512,9 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "epochs",
         "values_at_mark",
         "values",
+        "retired_forgotten",
         "groups_changed_at",
+        "groups_changed_by",
         "deleted_groups",
         "inherited_groups",
         "revoked_grants_seen",
@@ -747,14 +749,58 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         map_of(x, p, value_record)
     })?;
     map_of(at("values"), "pq.json.values", value_record)?;
+    // The retirements of forgotten branches: branch → audience → name → 1 or
+    // more distinct 32-hex digests, none empty (Encodings,
+    // `retired_forgotten`).
     map_of(
-        at("groups_changed_at"),
-        "pq.json.groups_changed_at",
-        |g, x, p| {
-            if g.is_empty() || g.contains(':') {
-                return Err(format!("{p}: {g:?} is not a group name"));
+        at("retired_forgotten"),
+        "pq.json.retired_forgotten",
+        |_, x, p| {
+            if obj(x, p)?.is_empty() {
+                return Err(format!("{p}: no audiences"));
             }
-            number(x, p)
+            map_of(x, p, |label, y, q| {
+                if !label.starts_with("group:") && !label.starts_with("private:") {
+                    return Err(format!("{q}: {label:?} is not an audience"));
+                }
+                if obj(y, q)?.is_empty() {
+                    return Err(format!("{q}: no names"));
+                }
+                map_of(y, q, |_, l, r| {
+                    let items = list(l, r)?;
+                    if items.is_empty() {
+                        return Err(format!("{r}: no digests"));
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    for d in items {
+                        let d = string(d, r)?;
+                        hex(d, 32, r)?;
+                        if !seen.insert(d.to_string()) {
+                            return Err(format!("{r}: two equal digests"));
+                        }
+                    }
+                    Ok(())
+                })
+            })
+        },
+    )?;
+    let stamped = at("groups_changed_at");
+    map_of(stamped, "pq.json.groups_changed_at", |g, x, p| {
+        if g.is_empty() || g.contains(':') {
+            return Err(format!("{p}: {g:?} is not a group name"));
+        }
+        number(x, p)
+    })?;
+    // Each fence revision is a fork fingerprint of a group with a stamp
+    // (Encodings, `groups_changed_by`).
+    map_of(
+        at("groups_changed_by"),
+        "pq.json.groups_changed_by",
+        |g, x, p| {
+            if stamped.get(g).is_none() {
+                return Err(format!("{p}: a fence revision for a group with no stamp"));
+            }
+            hex(string(x, p)?, 32, p)
         },
     )?;
     for k in ["revoked_grants_seen", "readmitted_grants"] {

@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2281,7 +2281,7 @@
+                     && generation > txn.branches.get(b).copied().unwrap_or(0)
+                 {
+                     let stamps = values::group_changes(txn, place, &o.meta.groups, &epochs);
+-                    values::stamp(txn, &stamps, generation, &fork, false);
++                    let _ = stamps;
+                 }
+                 advance_branch(
+                     txn,

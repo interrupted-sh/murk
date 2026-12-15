@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2437,7 +2437,7 @@
+     }
+     // Whose line (rule 14, The fallback): decided by the mark before this
+     // recording, so a first mark follows the rule of a place with no mark.
+-    let marked = matches!(place, Place::Branch(b) if r.branches.contains_key(b));
++    let marked = matches!(place, Place::Branch(_));
+     advance_branch(
+         r, members, groups, epochs, generation, place, fork, own, snap,
+     );

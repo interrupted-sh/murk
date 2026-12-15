@@ -1,0 +1,16 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1873,9 +1873,12 @@
+     let may = |x: &Input<'_>, g: &str| {
+         let s = &x.signer;
+         !recorded_out(g, s)
+-            && records
++            && (records
+                 .standing(g, s, listed)
+                 .unwrap_or_else(|| x.holds(g, s))
++                || bound.is_some_and(|(r, _)| {
++                    x.fork.is_some() && r.groups_changed_by.get(g) == x.fork.as_ref()
++                }))
+     };
+     // Rule 10's group bound and V7, in a keyed merge: an input's change to
+     // `g` counts only when the input is numbered above this machine's last

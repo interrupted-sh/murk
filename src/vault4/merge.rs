@@ -681,6 +681,7 @@ fn judge_side_groups(
                 envelopes: &sides[0].0.body.envelopes,
                 commits: &commits[0],
                 generation: None,
+                fork: None,
                 accepted: false,
             },
             Input::of(
@@ -794,6 +795,7 @@ fn judge_merge_groups(
             envelopes: &sides[0].0.body.envelopes,
             commits: &commits[0],
             generation: Some(sides[0].0.body.generation),
+            fork: Some(sides[0].0.fork_fingerprint()),
             accepted: false,
         },
         Input::of(
@@ -803,7 +805,11 @@ fn judge_merge_groups(
             &sides[1].0.body.envelopes,
             &commits[1],
         )
-        .numbered(sides[1].0.body.generation, ours_accepted),
+        .numbered(
+            sides[1].0.body.generation,
+            sides[1].0.fork_fingerprint(),
+            ours_accepted,
+        ),
         Input::of(
             "theirs",
             &sides[2].1,
@@ -811,7 +817,11 @@ fn judge_merge_groups(
             &sides[2].0.body.envelopes,
             &commits[2],
         )
-        .numbered(sides[2].0.body.generation, false),
+        .numbered(
+            sides[2].0.body.generation,
+            sides[2].0.fork_fingerprint(),
+            false,
+        ),
     ];
     let merged = Input::of(
         "the merge",
