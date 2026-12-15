@@ -140,8 +140,9 @@ fn named(p: &mut Probe, what: &str, read: &Ran, field: &str) {
 /// SPEC.md line 1400: every byte vector is refused by a load, naming the
 /// field, and the trust files and the vault are left as they were.
 ///
-/// Mutant: parse the vault into `serde_json::Value` (last duplicate wins,
-/// unknown fields ignored, any number accepted).
+/// Mutant: read the vault with the lenient grammar (`strict: false` in
+/// `json::parse`: the first of two equal keys wins, lone surrogates and
+/// leading zeros are accepted).
 #[test]
 fn row_pq_t_strict_load() {
     check("PQ-T-strict:load", |p| {
@@ -244,8 +245,8 @@ fn row_pq_t_strict_minor() {
 /// differently by hand (compact JSON here): only the signed message is
 /// canonical.
 ///
-/// Mutant: compare ours' bytes, not its signed view, to decide that the
-/// conflicted file is ours.
+/// Mutant: drop the keep-ours check of the conflicted file, so a merge with
+/// nothing of theirs writes ours re-serialized over the working file.
 #[test]
 fn row_pq_t_strict_reformatted() {
     check("PQ-T-strict:reformatted", |p| {
@@ -267,6 +268,9 @@ fn row_pq_t_strict_reformatted() {
             Vault4::parse(&result).is_ok_and(|r| r.signed_message() == ours.signed_message()),
             "the conflicted file is ours, nothing of theirs merged",
         );
+        // SPEC.md lines 826 and 865: with nothing of theirs merged the
+        // working file stays ours byte for byte, not a re-serialization.
+        p.target(result == compact, "the working file is ours, byte for byte");
         w.put("alice", &result)?;
         p.target(
             driver::load(w.m("alice")).ok,
