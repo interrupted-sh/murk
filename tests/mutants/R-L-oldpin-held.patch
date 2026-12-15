@@ -1,8 +1,8 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -770,7 +770,7 @@
-     if let Some(pin) = f(current.as_ref())? {
-         return write(vault_path, &pin);
+@@ -1292,7 +1292,7 @@
+             observed.as_ref(),
+         );
      }
 -    if let Some(pin) = current.filter(TrustPin::copy_due)
 +    if let Some(pin) = current.filter(|_| false)
