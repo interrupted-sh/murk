@@ -263,7 +263,7 @@ impl Parser<'_> {
         if !digits(self) {
             return Err(self.bad(path, "invalid number"));
         }
-        if self.s[int_start] == b'0' && self.i - int_start > 1 {
+        if self.strict && self.s[int_start] == b'0' && self.i - int_start > 1 {
             return Err(path.err("a number with a leading zero"));
         }
         if self.s.get(self.i) == Some(&b'.') {
