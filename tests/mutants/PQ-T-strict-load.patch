@@ -1,0 +1,11 @@
+--- a/src/vault4/json.rs
++++ b/src/vault4/json.rs
+@@ -93,7 +93,7 @@ pub fn parse(bytes: &[u8]) -> Result<Value, String> {
+     let mut p = Parser {
+         s: text.as_bytes(),
+         i: 0,
+-        strict: true,
++        strict: false,
+         keep_depth: usize::MAX,
+     };
+     let v = p.value(&Path::root(), 0)?;
