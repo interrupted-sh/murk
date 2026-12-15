@@ -255,7 +255,10 @@ pub(crate) fn route(command: &Command) -> bool {
             ..
         } => {
             if !pq_vault(vault) {
-                if *yes || !delete_groups.is_empty() {
+                // A 3.x revoke takes --yes only while a move to post-quantum
+                // keys is under way, which only the loaded meta shows
+                // (`migrate::confirm_lost_private_values`).
+                if !delete_groups.is_empty() {
                     die(
                         &"--yes and --delete-groups of `circle revoke` are for post-quantum vaults",
                         1,
@@ -663,6 +666,14 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
         );
     }
     if !vault4::is_pq_file(path) {
+        if murk_cli::vault::read(path).is_ok_and(|v| v.version.starts_with("3.")) {
+            die(
+                &format_args!(
+                    "{vault_path} is a 3.x vault. `--from-copy` copies a post-quantum vault. To move a 3.x vault to post-quantum keys with its members, groups and trust records, run `murk circle migrate`"
+                ),
+                1,
+            );
+        }
         die(
             &format_args!(
                 "{vault_path} is not a post-quantum vault. murk init --pq --from-copy gives a copy of a post-quantum vault its own id; a 3.x vault has none to give"

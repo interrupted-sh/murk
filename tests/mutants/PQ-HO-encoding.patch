@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -105,7 +105,7 @@
+         put_prefixed(&mut out, &self.old_vk);
+         put_prefixed(&mut out, self.new_recipient.as_bytes());
+         put_prefixed(&mut out, &self.new_vk);
+-        out.extend_from_slice(&self.generation.to_be_bytes());
++        out.extend_from_slice(&self.generation.to_le_bytes());
+         out
+     }
+ 

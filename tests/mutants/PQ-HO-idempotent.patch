@@ -1,0 +1,11 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -128,7 +128,7 @@
+     // one to another key is replaced only with --replace.
+     if let Some((_, own)) = verified.iter().find(|(k, _)| **k == me) {
+         let same_key = own.new_fp == new_fp;
+-        if same_key && judge.currency(own).is_ok() {
++        if same_key && judge.currency(own).is_ok() && replace {
+             eprintln!(
+                 "{} you already handed over to recipient {} at generation {}. Nothing to do",
+                 "◆".magenta(),

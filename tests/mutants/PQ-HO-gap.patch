@@ -1,0 +1,10 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -617,7 +617,6 @@
+                 .get(&p.name)
+                 .is_some_and(|c| c.state_sha256 == hex(&p.state));
+         if !covered {
+-            record.add_gap(&p.name, p.generation.unwrap_or(u64::MAX));
+             record.covered.insert(
+                 p.name.clone(),
+                 Covered {

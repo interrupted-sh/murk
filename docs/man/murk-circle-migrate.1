@@ -1,0 +1,30 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH murk-circle-migrate 1  "migrate " 
+.SH NAME
+murk\-circle\-migrate \- Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
+.SH SYNOPSIS
+\fBmurk circle migrate\fR [\fB\-\-to\-key\fR] [\fB\-\-replace\fR] [\fB\-\-status\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
+.PP
+Each member runs `murk circle migrate \-\-to\-key FILE`, which publishes a statement that your legacy key and the post\-quantum key in FILE both sign. Commit and push the vault after it.
+.SH OPTIONS
+.TP
+\fB\-\-to\-key\fR \fI<FILE>\fR
+Your post\-quantum key (AGE\-SECRET\-KEY\-PQ\-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase
+.TP
+\fB\-\-replace\fR
+Replace your handover statement with one to the key in FILE
+.TP
+\fB\-\-status\fR
+Show which members have handed over and what is missing. Writes nothing
+.TP
+\fB\-\-yes\fR
+Do not ask before handing over. Needed under MURK_STRICT and without a terminal
+.TP
+\fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
+Vault filename
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)

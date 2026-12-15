@@ -1113,7 +1113,46 @@ fn drop_unusable_signer_keys(pin: &mut TrustPin, path: &std::path::Path) {
 /// unavailable or the write fails, so a caller recording an explicit trust
 /// decision can say so.
 pub fn write(vault_path: &str, pin: &TrustPin) -> Result<(), String> {
+    write_rendered(&render(vault_path, pin)?)
+}
+
+/// A pin and its sidecar as [`write`] writes them.
+struct Rendered {
+    pin_file: PathBuf,
+    pin: Vec<u8>,
+    sidecar_file: PathBuf,
+    sidecar: Vec<u8>,
+}
+
+impl Rendered {
+    /// The SHA-256 of the pin file's bytes followed by its sidecar's.
+    fn state(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(&self.pin);
+        h.update(&self.sidecar);
+        h.finalize().into()
+    }
+}
+
+/// The bytes [`write`] writes for `pin` at `vault_path`.
+fn render(vault_path: &str, pin: &TrustPin) -> Result<Rendered, String> {
     let path = writable_pin_path(vault_path)?;
+    let mut pin = pin.clone();
+    pin.v = PIN_VERSION;
+    let sidecar = sidecar_bytes(vault_path, &pin)?;
+    let json = serde_json::to_string_pretty(&pin).map_err(|e| format!("trust pin: {e}"))?;
+    Ok(Rendered {
+        sidecar_file: sidecar_path(&path),
+        pin_file: path,
+        pin: json.into_bytes(),
+        sidecar,
+    })
+}
+
+/// Write a rendered pin: the sidecar first, then the pin file.
+fn write_rendered(r: &Rendered) -> Result<(), String> {
+    let path = &r.pin_file;
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid trust pin path {}", path.display()))?;
@@ -1128,20 +1167,17 @@ pub fn write(vault_path: &str, pin: &TrustPin) -> Result<(), String> {
         }
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
-    let mut pin = pin.clone();
-    pin.v = PIN_VERSION;
-    write_sidecar(vault_path, &path, &pin)?;
+    write_pin_file(&r.sidecar_file, &r.sidecar)
+        .map_err(|e| format!("cannot write trust pin {}: {e}", r.sidecar_file.display()))?;
     #[cfg(test)]
     test_hooks::fail_after_sidecar()?;
-    let json = serde_json::to_string_pretty(&pin).map_err(|e| format!("trust pin: {e}"))?;
-    write_pin_file(&path, json.as_bytes())
+    write_pin_file(path, &r.pin)
         .map_err(|e| format!("cannot write trust pin {}: {e}", path.display()))
 }
 
-/// Write the sidecar of the pin file `pin_file` from `pin`: its sidecar
-/// fields, the pin's vault id, the pin's removal records, and this vault's
-/// place in its repository.
-fn write_sidecar(vault_path: &str, pin_file: &Path, pin: &TrustPin) -> Result<(), String> {
+/// The sidecar bytes of `pin`: its sidecar fields, the pin's vault id, the
+/// pin's removal records, and this vault's place in its repository.
+fn sidecar_bytes(vault_path: &str, pin: &TrustPin) -> Result<Vec<u8>, String> {
     let (repo_dir, rel) = vault_location(vault_path).unwrap_or_default();
     let sidecar = Sidecar {
         v: SIDECAR_VERSION,
@@ -1151,10 +1187,68 @@ fn write_sidecar(vault_path: &str, pin_file: &Path, pin: &TrustPin) -> Result<()
         removals: pin.removal_records(),
         ..pin.sidecar.clone()
     };
+    serde_json::to_string_pretty(&sidecar)
+        .map(String::into_bytes)
+        .map_err(|e| format!("trust pin: {e}"))
+}
+
+/// Write the sidecar of the pin file `pin_file` from `pin` (see
+/// [`sidecar_bytes`]).
+fn write_sidecar(vault_path: &str, pin_file: &Path, pin: &TrustPin) -> Result<(), String> {
     let sidecar_file = sidecar_path(pin_file);
-    let json = serde_json::to_string_pretty(&sidecar).map_err(|e| format!("trust pin: {e}"))?;
-    write_pin_file(&sidecar_file, json.as_bytes())
+    write_pin_file(&sidecar_file, &sidecar_bytes(vault_path, pin)?)
         .map_err(|e| format!("cannot write trust pin {}: {e}", sidecar_file.display()))
+}
+
+/// Render `pin`, update the handover record of its vault id when the
+/// caller holds that id's lock (`locked_id`, see [`crate::handover`]), then
+/// write the pin. The record comes first, so a stop between the two leaves
+/// a record that covers a pin state that never came: the next recording
+/// finds the pin past it and keeps the gap.
+fn write_recording(
+    vault_path: &str,
+    locked_id: Option<&str>,
+    before: Option<&TrustPin>,
+    pin: &TrustPin,
+    observed: Option<&crate::handover::Observation>,
+) -> Result<(), String> {
+    let rendered = render(vault_path, pin)?;
+    if let Some(id) = locked_id.filter(|id| *id == pin.vault_id) {
+        // A failed record write never refuses the 3.x command: the pin is
+        // written, and the next recording finds it past the record.
+        if let Err(e) = crate::handover::on_pin_write(&crate::handover::PinWrite {
+            id,
+            pin_file: &rendered.pin_file,
+            before,
+            after: pin,
+            after_state: rendered.state(),
+            observed,
+        }) {
+            eprintln!("warn {e}");
+        }
+    }
+    write_rendered(&rendered)
+}
+
+/// The lock of the pin file `pin_file`, taken together with the lock of
+/// vault id `id` when `id` names `pq-` files ([`crate::pqtrust::names_files`]),
+/// in sorted order ([`lock_all`]). A 3.x writer that records the id takes
+/// both, so the handover record of the id is read and written under the id
+/// lock every 4.0 writer of the id holds too.
+fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockError> {
+    match id.and_then(crate::pqtrust::trust_file) {
+        Some(id_pin) => lock_all(&[pin_file.to_path_buf(), id_pin]),
+        None => open_lock(pin_file).map(|l| vec![l]),
+    }
+}
+
+/// The vault id the pin for `vault_path` records now, read without a lock.
+fn pinned_id(vault_path: &str) -> Option<String> {
+    read_raw(vault_path)
+        .ok()
+        .and_then(|raw| parse_raw(vault_path, &raw).ok().flatten())
+        .map(|p| p.vault_id)
+        .filter(|id| !id.is_empty())
 }
 
 /// Read, change and write the pin for `vault_path` and its sidecar under an
@@ -1169,11 +1263,34 @@ pub fn update<F>(vault_path: &str, f: F) -> Result<(), String>
 where
     F: FnOnce(Option<&TrustPin>) -> Result<Option<TrustPin>, String>,
 {
+    update_recording(vault_path, None, |fresh| {
+        Ok(f(fresh)?.map(|pin| (pin, None)))
+    })
+}
+
+/// [`update`] for a recording of a vault with vault id `id`: `f` also
+/// returns what the recording observed ([`crate::handover::Observation`]).
+/// The pin lock is taken together with the lock of the vault id (of `id`,
+/// else of the id the pin records now), and the handover record of the id
+/// is updated before the pin is written.
+pub fn update_recording<F>(vault_path: &str, id: Option<&str>, f: F) -> Result<(), String>
+where
+    F: FnOnce(
+        Option<&TrustPin>,
+    ) -> Result<Option<(TrustPin, Option<crate::handover::Observation>)>, String>,
+{
     let path = writable_pin_path(vault_path)?;
-    let _lock = open_lock(&path)?;
+    let id = id.map(str::to_string).or_else(|| pinned_id(vault_path));
+    let _lock = lock_with_id(&path, id.as_deref())?;
     let current = read_held(vault_path)?;
-    if let Some(pin) = f(current.as_ref())? {
-        return write(vault_path, &pin);
+    if let Some((pin, observed)) = f(current.as_ref())? {
+        return write_recording(
+            vault_path,
+            id.as_deref(),
+            current.as_ref(),
+            &pin,
+            observed.as_ref(),
+        );
     }
     if let Some(pin) = current.filter(TrustPin::copy_due)
         && let Some(pin_file) = existing_pin_path(vault_path)
@@ -1402,6 +1519,9 @@ pub struct Snapshot {
     target: PathBuf,
     token: Token,
     pin: Option<TrustPin>,
+    /// What the publish records of its vault (vault id, observation), for
+    /// the handover record (see [`Snapshot::observe`]).
+    observed: Option<(String, crate::handover::Observation)>,
 }
 
 /// What must be unchanged for a publish (see [`Snapshot`]).
@@ -1448,7 +1568,15 @@ impl Snapshot {
             target: target.to_path_buf(),
             token,
             pin,
+            observed: None,
         })
+    }
+
+    /// Say what the pin the publish records observed of the vault with
+    /// vault id `id`: the lock of that id is taken with the pin lock, and
+    /// the handover record updated before the pin is written.
+    pub fn observe(&mut self, id: &str, observation: crate::handover::Observation) {
+        self.observed = Some((id.to_string(), observation));
     }
 
     /// The pin the checks run against.
@@ -1489,7 +1617,19 @@ impl Snapshot {
         // Lock order: the caller may hold the vault lock; this takes the
         // pin lock after it, and nothing below takes another lock.
         let mut unlocked = None;
-        let _lock = match needs_lock.then(|| lock(&self.vault_path)).transpose() {
+        let id = self
+            .observed
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .or_else(|| self.pin.as_ref().map(|p| p.vault_id.clone()))
+            .filter(|id| !id.is_empty());
+        let lock_pin = || {
+            let path = pin_path(&self.vault_path).ok_or_else(|| {
+                LockError::other("no home directory to keep the trust pin in".to_string())
+            })?;
+            lock_with_id(&path, id.as_deref())
+        };
+        let _lock = match needs_lock.then(lock_pin).transpose() {
             Ok(lock) => lock,
             // No pin and no sidecar for this vault: the decision rests on no
             // recorded trust state, so no concurrent writer (a host process
@@ -1559,7 +1699,14 @@ impl Snapshot {
         }
         if let Some(record) = record.filter(|_| writes) {
             let pin = record(self.pin.as_ref(), &head, commit.as_deref());
-            if let Err(e) = write(&self.vault_path, &pin) {
+            let observed = self.observed.as_ref().map(|(_, o)| o);
+            if let Err(e) = write_recording(
+                &self.vault_path,
+                id.as_deref(),
+                self.pin.as_ref(),
+                &pin,
+                observed,
+            ) {
                 eprintln!("warn {e}");
             }
         }

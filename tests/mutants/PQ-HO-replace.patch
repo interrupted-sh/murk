@@ -1,0 +1,11 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -138,7 +138,7 @@
+             report_progress(vault_path, &vault, &murk);
+             return;
+         }
+-        if !same_key && !replace {
++        if !same_key && !replace && same_key {
+             die(
+                 &format_args!(
+                     "you already handed over to recipient {} at generation {}. Run with --replace to hand over to the key in {file} instead",

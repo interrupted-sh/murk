@@ -1,10 +1,10 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1234,6 +1234,7 @@
-     let path = pin_path(vault_path).ok_or_else(|| {
-         LockError::other("no home directory to keep the trust pin in".to_string())
-     })?;
-+    let _ = take_lock(&path.with_file_name("pq-00000000000000000000000000000000.json"));
-     open_lock(&path)
- }
- 
+@@ -1236,6 +1236,7 @@
+ /// both, so the handover record of the id is read and written under the id
+ /// lock every 4.0 writer of the id holds too.
+ fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockError> {
++    let _ = take_lock(&pin_file.with_file_name("pq-00000000000000000000000000000000.json"));
+     match id.and_then(crate::pqtrust::trust_file) {
+         Some(id_pin) => lock_all(&[pin_file.to_path_buf(), id_pin]),
+         None => open_lock(pin_file).map(|l| vec![l]),

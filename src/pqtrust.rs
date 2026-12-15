@@ -1535,7 +1535,7 @@ fn note_lock_attempt() {
 /// `test-hooks` build, the first writer to reach the point creates
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
 /// writer goes on.
-fn pause(var: &str) {
+pub(crate) fn pause(var: &str) {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = var;
     #[cfg(any(test, feature = "test-hooks"))]

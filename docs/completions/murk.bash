@@ -175,6 +175,9 @@ _murk() {
             murk__subcmd__circle,help)
                 cmd="murk__subcmd__circle__subcmd__help"
                 ;;
+            murk__subcmd__circle,migrate)
+                cmd="murk__subcmd__circle__subcmd__migrate"
+                ;;
             murk__subcmd__circle,revoke)
                 cmd="murk__subcmd__circle__subcmd__revoke"
                 ;;
@@ -183,6 +186,9 @@ _murk() {
                 ;;
             murk__subcmd__circle__subcmd__help,help)
                 cmd="murk__subcmd__circle__subcmd__help__subcmd__help"
+                ;;
+            murk__subcmd__circle__subcmd__help,migrate)
+                cmd="murk__subcmd__circle__subcmd__help__subcmd__migrate"
                 ;;
             murk__subcmd__circle__subcmd__help,revoke)
                 cmd="murk__subcmd__circle__subcmd__help__subcmd__revoke"
@@ -366,6 +372,9 @@ _murk() {
                 ;;
             murk__subcmd__help__subcmd__circle,authorize)
                 cmd="murk__subcmd__help__subcmd__circle__subcmd__authorize"
+                ;;
+            murk__subcmd__help__subcmd__circle,migrate)
+                cmd="murk__subcmd__help__subcmd__circle__subcmd__migrate"
                 ;;
             murk__subcmd__help__subcmd__circle,revoke)
                 cmd="murk__subcmd__help__subcmd__circle__subcmd__revoke"
@@ -875,7 +884,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle)
-            opts="-h --json --vault --help authorize revoke help"
+            opts="-h --json --vault --help authorize revoke migrate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -927,7 +936,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__help)
-            opts="authorize revoke help"
+            opts="authorize revoke migrate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -968,6 +977,20 @@ _murk() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        murk__subcmd__circle__subcmd__help__subcmd__migrate)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         murk__subcmd__circle__subcmd__help__subcmd__revoke)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -975,6 +998,28 @@ _murk() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__circle__subcmd__migrate)
+            opts="-h --to-key --replace --status --yes --vault --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --to-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1715,7 +1760,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help__subcmd__circle)
-            opts="authorize revoke"
+            opts="authorize revoke migrate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1729,6 +1774,20 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help__subcmd__circle__subcmd__authorize)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__help__subcmd__circle__subcmd__migrate)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

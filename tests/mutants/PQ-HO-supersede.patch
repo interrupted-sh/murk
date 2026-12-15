@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -774,7 +774,7 @@
+             }
+             if k.statements
+                 .iter()
+-                .any(|s| s.generation == g && s.sha256 != h.digest_hex())
++                .any(|s| s.generation == g && s.sha256 != h.digest_hex() && s.generation != g)
+             {
+                 return Err(NotCurrent::Stale { at: g });
+             }

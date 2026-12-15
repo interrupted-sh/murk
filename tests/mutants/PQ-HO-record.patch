@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -669,7 +669,7 @@
+     }
+     let readded_at = w.observed.map_or(w.after.generation, |o| o.generation);
+     for key in before.keys() {
+-        if !w.after.removed.contains_key(key) {
++        if false && !w.after.removed.contains_key(key) {
+             push(
+                 &mut record.keys.entry(key.clone()).or_default().readded,
+                 readded_at,
