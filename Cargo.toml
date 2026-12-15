@@ -159,5 +159,13 @@ rmcp = { version = "3.12", default-features = false, features = ["client", "tran
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 chacha20poly1305 = "0.11"
 
+# Debug and test builds compile every dependency with optimizations: the
+# crypto crates (age, chacha20poly1305, the dalek curves) run several
+# times slower unoptimized, and the test suite spends most of its time in
+# them. murk's own crate stays a debug build with debug assertions and
+# overflow checks. The release profile is unchanged.
+[profile.dev.package."*"]
+opt-level = 3
+
 [workspace.metadata.dylint]
 libraries = [{ path = "lints/murk_lints" }]
