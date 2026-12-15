@@ -266,10 +266,13 @@ jobs:
 
   # The authority grid rows (tests/authenticity/grid_rows.rs) start a murk or
   # git process for each step of each cell, so they are bound by process
-  # start-up: unsharded, R-GRID-v alone took almost 3 hours on a Linux runner.
-  # Each shard runs every grid row on the cells whose index is the shard
-  # number modulo the shard count (MURK_GRID_SHARD), so the shards together
-  # run every cell exactly once. macOS runners are scarce: at most two shards.
+  # start-up: unsharded and next to the rest of the suite, R-GRID-v took 74
+  # minutes on a Linux runner. Each shard runs every grid row on the cells
+  # whose index is the shard number modulo the shard count (MURK_GRID_SHARD),
+  # so the shards together run every cell exactly once. Measured with
+  # optimized dependencies, the whole grid is about 17 minutes of tests on a
+  # Linux runner and 70 on a macOS runner. Three Linux shards leave room for
+  # heavier cells; macOS runners are scarce, so at most two shards there.
   grid:
     name: Grid (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
@@ -277,12 +280,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, shard: 0, of: 6 }
-          - { os: ubuntu-latest, shard: 1, of: 6 }
-          - { os: ubuntu-latest, shard: 2, of: 6 }
-          - { os: ubuntu-latest, shard: 3, of: 6 }
-          - { os: ubuntu-latest, shard: 4, of: 6 }
-          - { os: ubuntu-latest, shard: 5, of: 6 }
+          - { os: ubuntu-latest, shard: 0, of: 3 }
+          - { os: ubuntu-latest, shard: 1, of: 3 }
+          - { os: ubuntu-latest, shard: 2, of: 3 }
           - { os: macos-latest, shard: 0, of: 2 }
           - { os: macos-latest, shard: 1, of: 2 }
     steps:
