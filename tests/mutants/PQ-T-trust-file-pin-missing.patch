@@ -1,8 +1,8 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -2123,7 +2123,9 @@
-         txn.records.touch(listed, &heads);
-     }
+@@ -2567,7 +2567,9 @@ fn update_locked<T>(
+     txn.settle(&mut records);
+     txn.records = records;
      txn.write(point).map_err(Unwritten)?;
 -    finish_marker(&o, &target, &txn.records, txn.replace_other).map_err(Unwritten)?;
 +    if txn.fresh || o.pin.is_some() {

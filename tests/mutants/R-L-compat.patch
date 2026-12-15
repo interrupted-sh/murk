@@ -1,11 +1,12 @@
---- a/src/validate.rs
-+++ b/src/validate.rs
-@@ -223,7 +223,7 @@
-             && s.bytes().all(|b| b.is_ascii_digit())
-             && (s == "0" || !s.starts_with('0'))
-     };
--    if matches!(major, "2" | "3")
-+    if major.len() == 1
-         && (1..=2).contains(&rest.len())
-         && rest.iter().all(|p| numeric(p))
-     {
+--- a/src/vault4/format.rs
++++ b/src/vault4/format.rs
+@@ -166,6 +166,9 @@ pub fn check_version(v: &str) -> Result<(), String> {
+     let rest: Vec<&str> = parts.collect();
+     let well_formed =
+         numeric(major) && (1..=2).contains(&rest.len()) && rest.iter().all(|p| numeric(p));
++    if well_formed && major.len() == 1 {
++        return Ok(());
++    }
+     if well_formed && major.parse::<u32>().is_ok_and(|m| m >= 4) {
+         return Err(format!(
+             "this vault was written by a newer murk: vault version {}. This murk reads vault \
