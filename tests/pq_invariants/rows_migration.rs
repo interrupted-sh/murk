@@ -1412,6 +1412,71 @@ fn row_pq_m6_tombstone() {
     });
 }
 
+/// S4 and C1 (M6 step 6), for a private value: bob owns a private value K,
+/// and his statement is unproven on carol's machine (carol never held a key
+/// of his legacy key). The switch carries bob's staging of K, signed by his
+/// new key over the statement in `migrated.handovers`; carol cannot check
+/// that statement's legacy signature, so nothing on her machine ties the new
+/// key to bob. Today step 6 accepts it. The same switch loads on bob's
+/// machine, which holds his statement proven (control), and is refused on
+/// carol's, which records nothing.
+///
+/// The one place the guard goes: `makers()` in `src/migration/judge.rs`, the
+/// private loop (`for (owner, values) in &migrated.private`): require the
+/// owner's statement to be proven (`Stmt::proven`), as G7 does for the
+/// members of a group, before the staging is checked.
+#[test]
+fn row_pq_m6_private_owner() {
+    check("PQ-M6-private-owner", |p| {
+        let mut t = unproven_team(|t| {
+            // bob adds his own K; mallory's save carries it to carol.
+            t.settle("bob")?;
+            driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob adds his own K")?;
+            t.w.commit_push("bob", "bob's own K")?;
+            t.settle("mallory")
+        })?;
+        p.reached();
+        for who in UNPROVEN_ORDER {
+            let ran = t.hand_over_and_push(who);
+            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
+            if !ran.ok {
+                return Ok(());
+            }
+        }
+        if !t.move_all(p, &[], "alice") {
+            return Ok(());
+        }
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        p.require(
+            t.vault("alice")?
+                .json
+                .at(&["migrated", "private", &bob_fp, "K"])
+                .is_some(),
+            "the switch carries bob's staged K",
+        )?;
+        t.use_pq("bob");
+        let (control, _) = t.judge("bob", "main")?;
+        p.target(
+            control.ok && control.values().get("K").map(String::as_str) == Some("bob-own"),
+            format!(
+                "the switch loads on bob's machine, where his statement is proven, and he reads K: {}",
+                control.summary()
+            ),
+        );
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "main")?;
+        p.target(
+            ran.refused() && ran.says("bob"),
+            format!(
+                "carol's machine refuses bob's private staging, whose owner is unproven there: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        Ok(())
+    });
+}
+
 /// M7: a switch whose value differs from its base is refused by a member
 /// who opens it, and records nothing.
 #[test]
