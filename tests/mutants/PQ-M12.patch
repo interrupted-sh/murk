@@ -1,0 +1,65 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -392,6 +392,33 @@
+ /// as recipient → signer fingerprint. `None` when unset or empty, as in 3.0.
+ /// Any other entry, or two pairs for one recipient, is an error.
+ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
++    env_pairs_for(None)
++}
++
++/// The pair a legacy entry `<legacy recipient>:<verifying key>` maps to
++/// through the statements of `moved`'s `migrated`.
++fn mapped_entry(moved: Option<&Vault4>, entry: &str) -> Option<(Fingerprint, Fingerprint)> {
++    let file = moved?;
++    let (old, _) = entry.rsplit_once(':')?;
++    let old = crate::recipients::canonical_recipient(old).into_owned();
++    for stored in &file.body.migrated.as_ref()?.handovers {
++        let Ok(bytes) = STANDARD.decode(&stored.statement) else {
++            continue;
++        };
++        let Ok(st) = crate::handover::Statement::parse(&bytes) else {
++            continue;
++        };
++        if st.old_recipient != old {
++            continue;
++        }
++        if let Ok(h) = crate::handover::verify(stored, &old, &file.body.vault_id) {
++            return Some((h.new_fp, h.signer_fp));
++        }
++    }
++    None
++}
++
++fn env_pairs_for(moved: Option<&Vault4>) -> Result<Option<BTreeMap<String, String>>, String> {
+     let var = crate::trust::TRUSTED_SIGNERS_VAR;
+     let Ok(raw) = std::env::var(var) else {
+         return Ok(None);
+@@ -402,7 +429,9 @@
+         .map(str::trim)
+         .filter(|e| !e.is_empty())
+     {
+-        let (r, s) = format::pair_entry(&json::Path::root().at(var), entry).map_err(|_| {
++        let (r, s) = format::pair_entry(&json::Path::root().at(var), entry)
++            .or_else(|e| mapped_entry(moved, entry).ok_or(e))
++            .map_err(|_| {
+             format!(
+                 "{var}: {} is not a pair entry. A post-quantum vault takes `pq SHA256:<recipient> SHA256:<signer>` (`murk trust --print-key` prints yours)",
+                 show(&crate::recipients::truncate_pubkey(entry))
+@@ -672,7 +701,7 @@
+     // The version first: a newer file says it needs a newer murk, whatever
+     // else is wrong; then the variable's own form.
+     let file = format::parse(bytes)?;
+-    let env_set = match env_pairs() {
++    let env_set = match env_pairs_for(Some(&file)) {
+         Ok(pairs) => pairs.is_some(),
+         // Entries for legacy keys name no signer of a vault that moved to
+         // post-quantum keys; murk never maps them through `migrated`
+@@ -1062,7 +1091,7 @@
+     place: &Place,
+     path: &Path,
+ ) -> Result<(), String> {
+-    judge_in(v, h, me, records, env_pairs()?.as_ref(), place, path)
++    judge_in(v, h, me, records, env_pairs_for(Some(v))?.as_ref(), place, path)
+ }
+ 
+ /// [`judge`] with the variable's signers given (`None`: this machine's

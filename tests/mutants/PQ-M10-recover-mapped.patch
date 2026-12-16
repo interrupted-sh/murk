@@ -1,0 +1,11 @@
+--- a/src/migration/recover.rs
++++ b/src/migration/recover.rs
+@@ -106,7 +106,7 @@
+         .collect();
+     let mut out: BTreeSet<LegacyCut> = m.legacy_cuts.iter().cloned().collect();
+     let mut add = |key: &str, scope: String, generation: u64| {
+-        if let Some(l) = from.get(key) {
++        if let Some(l) = from.get(key).filter(|_| false) {
+             out.insert(LegacyCut {
+                 legacy: (*l).to_string(),
+                 scope,

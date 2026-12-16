@@ -670,6 +670,51 @@ impl PqTrust {
         self.pending_removals.retain(|r| r.key != key);
     }
 
+    /// Lift the cuts by legacy identity of the legacy key that the move this
+    /// machine recorded maps to `key`: from the vault, or from `group` only
+    /// (SPEC.md, M10, Recovery: a cut on L is lifted only by a deliberate
+    /// `murk trust --re-add` of the key a move maps from L). A removal's own
+    /// lift ([`PqTrust::lift_removal`]) leaves it.
+    pub fn lift_legacy_cuts(&mut self, key: &str, group: Option<&str>) {
+        let Some(m) = &mut self.migration else {
+            return;
+        };
+        let from: Vec<String> = m
+            .mapping
+            .iter()
+            .filter(|e| e.key == key)
+            .map(|e| e.legacy.clone())
+            .collect();
+        let scope = group.map_or_else(|| "vault".to_string(), |g| format!("group:{g}"));
+        m.legacy_cuts
+            .retain(|c| !(from.contains(&c.legacy) && c.scope == scope));
+    }
+
+    /// Add to `migration.legacy_cuts` each removal and removal from a group,
+    /// committed or pending, of a key the recorded move maps from a legacy
+    /// key, as a cut by that legacy key (SPEC.md, M10, Recovery). Only adds:
+    /// no recovery drops a cut, and a deliberate re-add lifts it
+    /// ([`PqTrust::lift_removal`]). Every write of the trust file runs it,
+    /// so a removal recorded under a move is kept by legacy identity as soon
+    /// as it is recorded.
+    pub fn sync_legacy_cuts(&mut self) {
+        if self.migration.is_none() {
+            return;
+        }
+        let derived = crate::migration::recover::kept_cuts(self);
+        if let Some(m) = &mut self.migration {
+            for c in derived {
+                if !m
+                    .legacy_cuts
+                    .iter()
+                    .any(|x| x.legacy == c.legacy && x.scope == c.scope)
+                {
+                    m.legacy_cuts.push(c);
+                }
+            }
+        }
+    }
+
     /// Lift the removal of `key` from `group`, committed and pending: a
     /// deliberate re-add to the group (`murk group add G --member K`). A
     /// recorded removal is cut first, as in [`PqTrust::lift_removal`].
@@ -1887,7 +1932,7 @@ fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Whether `pin` (a 3.0 pin) is a 4.0 marker.
-fn is_marker(pin: &TrustPin) -> bool {
+pub(crate) fn is_marker(pin: &TrustPin) -> bool {
     pin.ever_trusted.iter().any(|k| k.starts_with("SHA256:"))
 }
 
@@ -2052,6 +2097,14 @@ impl Observed {
 pub fn downgrade_message(vault_path: &str, id: &str) -> String {
     format!(
         "{vault_path} is a 3.x vault, but this machine accepted vault {id} as a post-quantum (4.0) vault. Refusing a downgrade"
+    )
+}
+
+/// M10: a 3.x file at an id whose move this machine recorded, at generation
+/// `generation`.
+pub fn moved_downgrade_message(vault_path: &str, id: &str, generation: u64) -> String {
+    format!(
+        "{vault_path} is a 3.x revision of vault {id}, which moved to post-quantum keys at generation {generation} on this machine. A 3.x branch is not loaded or merged after the move. Merge it before the move, or read its values with `murk salvage REV --retiring-key FILE` and add them again"
     )
 }
 
@@ -2308,14 +2361,56 @@ pub fn pinned_other(vault_path: &str, vault_id: &str) -> Option<String> {
         .map(|p| p.vault_id)
 }
 
+/// The 3.x vault id other than `vault_id` that the pin at `vault_path` names
+/// (a pin with no 4.0 marker), when there is one (SPEC.md, M11). A pin or a
+/// trust file that cannot be read is an error, never "no such pin".
+///
+/// The one exception is rule 7's "No pin, or another pin": this machine's
+/// trust file for the vault lists this very path as a place it used the
+/// vault at, so the pin naming another vault is what an older murk left
+/// there after it, and the trust file decides for its own id. A vault this
+/// machine knows only from other places is another vault at this path, and
+/// the gate holds.
+pub fn pinned_legacy_other(vault_path: &str, vault_id: &str) -> Result<Option<String>, String> {
+    let Some(o) = observe(vault_path, vault_id)? else {
+        return Ok(None);
+    };
+    let Some(pin) = o
+        .pin
+        .as_ref()
+        .filter(|p| !p.marker && p.vault_id != vault_id && names_files(&p.vault_id))
+    else {
+        return Ok(None);
+    };
+    if let FileState::Valid(t) = &o.file
+        && t.vault_id == vault_id
+        && t.lists(&Place::of(vault_path))
+    {
+        return Ok(None);
+    }
+    Ok(Some(pin.vault_id.clone()))
+}
+
+/// M11: the refusal of a 4.0 vault of another id at a path whose pin names a
+/// 3.x vault.
+pub fn legacy_identity_gate_message(vault_path: &str, new: &str, old: &str) -> String {
+    format!(
+        "{vault_path} holds post-quantum vault {new}, but this machine's pin for {vault_path} names 3.x vault {old}. A move to post-quantum keys keeps the vault id, so this is another vault, and the records of {old} do not apply to it. Nothing was changed. Run `murk trust` at a terminal to review it as another vault at {vault_path}"
+    )
+}
+
 /// The identity gate (rule 7, Another vault id at a pinned path) for every
 /// load, save and keyed merge of the vault `vault_id` at `vault_path`:
 /// refused, before anything is read or written, when the pin there names
-/// another post-quantum vault id. Only `murk trust` at a terminal, which
-/// reviews the vault as another vault at the path, passes it.
+/// another post-quantum vault id, or (M11) a 3.x vault id. Only `murk trust`
+/// at a terminal, which reviews the vault as another vault at the path,
+/// passes it.
 pub fn identity_gate(vault_path: &str, vault_id: &str) -> Result<(), String> {
-    match pinned_other(vault_path, vault_id) {
-        Some(old) => Err(identity_gate_message(vault_path, vault_id, &old)),
+    if let Some(old) = pinned_other(vault_path, vault_id) {
+        return Err(identity_gate_message(vault_path, vault_id, &old));
+    }
+    match pinned_legacy_other(vault_path, vault_id)? {
+        Some(old) => Err(legacy_identity_gate_message(vault_path, vault_id, &old)),
         None => Ok(()),
     }
 }
@@ -2410,6 +2505,12 @@ fn legacy_too_large(trust: &Path) -> String {
 
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
     if o.kind_of(vault_id) == Some(Kind::Pq) {
+        if let FileState::Valid(t) = &o.file
+            && t.vault_id == vault_id
+            && let Some(m) = &t.migration
+        {
+            return Err(moved_downgrade_message(vault_path, vault_id, m.generation));
+        }
         return Err(downgrade_message(vault_path, vault_id));
     }
     match &o.file {
@@ -2633,6 +2734,7 @@ impl Txn {
     /// first when it is missing (rule 7, The loss witness), durable before
     /// the trust file, with the stop point `witness` in a first trust.
     pub fn write(&mut self, point: &str) -> Result<(), String> {
+        self.records.sync_legacy_cuts();
         let bytes = self.records.to_bytes()?;
         check_size(&self.records, bytes.len())?;
         if !self.witness_last

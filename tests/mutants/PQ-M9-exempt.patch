@@ -27,10 +27,10 @@
 +        Ok(out)
      }
  
-     /// The records of `pins` (pin file name, pin with its sidecar), judged
+     /// [`MoveRecords::read`] for a place with no anchor, judged with the pin
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -951,7 +951,7 @@
+@@ -960,7 +960,7 @@
                  .removed
                  .iter()
                  .chain(&k.readded)

@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1545,7 +1545,7 @@
+             "accepting rests on your word for each line above in yellow: the 3.x revision's meta and the audiences that could not be compared are taken as they are, the signer's pair is recorded as confirmed, and every other new pair is recorded on the signer's word"
+                 .yellow()
+         );
+-        if let Some(cause) = cannot_ask(yes) {
++        if let Some(cause) = cannot_ask(yes).filter(|_| false) {
+             die(
+                 &format_args!(
+                     "refusing to take a move that the judgement does not accept under {cause}: nothing was changed. Pass your legacy key with --retiring-key FILE where it opens the 3.x revision, or run `murk trust` at a terminal"

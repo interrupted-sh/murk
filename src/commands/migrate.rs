@@ -984,6 +984,23 @@ fn switcher_key(file: &str) -> murk_cli::pq::MemberSeed {
     vault4::seed_from_key_text(&text).unwrap_or_else(|_| not_pq())
 }
 
+/// `murk circle migrate --finish --resume --to-key FILE`: write the switch
+/// this machine kept back to the path, after it was lost before its commit
+/// (SPEC.md, M10 and M13). It makes no switch and records nothing.
+fn cmd_resume(file: &str, vault_path: &str) {
+    drop(switcher_key(file));
+    let _lock = try_or_die(
+        murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
+    );
+    let done = try_or_die(migration::resume::resume(vault_path));
+    eprintln!(
+        "{} wrote the switch of vault {} back to {vault_path}, byte for byte as this machine recorded it (generation {}). Commit {vault_path}",
+        "◆".magenta(),
+        done.vault_id,
+        done.generation
+    );
+}
+
 /// `murk circle migrate --finish --to-key FILE [--delete-groups G…]
 /// [--drop-private R…] [--pair R S…] [--yes]`: switch the vault to
 /// post-quantum keys (SPEC.md, M5, M13). Every refusal comes before anything
@@ -992,10 +1009,8 @@ fn switcher_key(file: &str) -> murk_cli::pq::MemberSeed {
 pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
     refuse_gates(args.yes);
     if args.resume {
-        die(
-            &"`murk circle migrate --finish --resume` is specified and not built yet. Nothing was changed",
-            1,
-        );
+        cmd_resume(file, vault_path);
+        return;
     }
     let id = refuse_other_kinds(vault_path);
     refuse_recorded_move(vault_path, &id);

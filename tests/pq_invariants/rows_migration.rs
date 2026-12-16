@@ -149,6 +149,20 @@ impl Team {
         Ok(())
     }
 
+    /// `name` takes the state of `branch` on `main`, a fast-forward: a load
+    /// of a branch this machine never accepted is history and accepts no
+    /// statement (M3), and `murk trust` leaves a vault that loads as it is,
+    /// so a machine takes statements by moving a branch it accepted forward.
+    fn follow(&self, name: &str, branch: &str) -> Result<(), String> {
+        self.w.fetch(name)?;
+        self.w.git(name, &["checkout", "-q", "main"])?;
+        self.w.git(
+            name,
+            &["merge", "-q", "--ff-only", &format!("origin/{branch}")],
+        )?;
+        self.accept(name)
+    }
+
     /// `name` pulls and [accepts](Self::accept) the result.
     fn settle(&self, name: &str) -> Result<(), String> {
         self.w.pull(name)?;
@@ -339,6 +353,15 @@ impl Team {
                 &["checkout", "-q", "-B", branch, &format!("origin/{branch}")],
             )
             .map(|_| ())
+    }
+
+    /// `name` checks out `branch` and takes its switch with `murk trust
+    /// --yes` (with the legacy key, so every audience is compared): a plain
+    /// load of a branch this machine never accepted is history and records
+    /// nothing (M6), and `murk trust` records on any branch.
+    fn take(&self, name: &str, branch: &str) -> Result<Ran, String> {
+        self.checkout(name, branch)?;
+        Ok(self.murk(name, &["trust", "--yes"]))
     }
 
     /// `name` checks out `branch` as the remote has it, then loads. Returns
@@ -1760,6 +1783,10 @@ fn group_leave_world(p: &mut Probe) -> Result<Option<(Team, String)>, String> {
     t.w.pull("alice")?;
     driver::murk(t.m("alice"), &["group", "rm", "prod", "--member", "bob"])
         .need("alice takes bob out of prod")?;
+    // One more save, so main's counter is above carol's save on R: a state
+    // at or below a counter this machine accepted is history, and a history
+    // load records no change to a group.
+    driver::add(t.m("alice"), "AFTER_LEAVE", "x", None).need("alice saves after the leave")?;
     t.w.commit_push("alice", "bob leaves prod")?;
     t.w.git("carol", &["checkout", "-q", "main"])?;
     t.settle("carol")?;
@@ -1798,7 +1825,21 @@ fn row_pq_m9_group() {
         driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
             .need("alice adds bob to prod again")?;
         t.w.commit_push("alice", "bob back in prod")?;
-        let restage = t.hand_over_and_push("alice");
+        // alice took bob out of prod, and bob had vouched for carol's pair:
+        // her machine no longer holds it, so she compares it out of band
+        // before she wraps prod to carol's new key (M4, What a stager proves).
+        let carol = t.pq("carol");
+        let (r, s) = (
+            carol.recipient_fp().to_string(),
+            carol.signer_fp().to_string(),
+        );
+        let restage = match t.settle("alice") {
+            Ok(()) => t.hand_over_with("alice", &["--pair", &r, &s]),
+            Err(e) => failed(e),
+        };
+        if restage.ok {
+            t.w.commit_push("alice", "alice stages prod again")?;
+        }
         p.target(
             restage.ok,
             format!("alice stages prod again: {}", restage.summary()),
@@ -1946,6 +1987,7 @@ fn row_pq_m10_branches() {
             t.w.git("bob", &["push", "-q", "origin", "other"])?;
         }
         // carol saves on `other2` in 3.x, then switches it: another base.
+        t.w.fetch("carol")?;
         t.w.git(
             "carol",
             &["checkout", "-q", "-B", "other2", "origin/other2"],
@@ -2019,7 +2061,7 @@ fn row_pq_m10_recover() {
         t.w.commit("bob", "switch other")?;
         t.w.git("bob", &["push", "-q", "origin", "other"])?;
         t.use_pq("carol");
-        let (first, _) = t.judge("carol", "other")?;
+        let first = t.take("carol", "other")?;
         p.target(
             first.ok,
             format!(
@@ -2588,12 +2630,14 @@ fn row_pq_m3_tie() {
             generation(&b1) == generation(&b2) && b1 != b2,
             "the two handovers are saves of one generation with different contents",
         );
-        t.checkout("carol", "b1")?;
-        t.accept("carol")?;
-        t.checkout("alice", "b2")?;
+        // carol's machine accepts b1 by moving main forward to it. A load of
+        // a branch it never accepted would be history and accept no statement.
+        t.follow("carol", "b1")?;
         // bob2's save and carol's handover are signed saves alice's machine
-        // has not accepted yet.
-        t.accept("alice")?;
+        // has not accepted yet: she takes them the same way, then switches
+        // from a branch of b2's name.
+        t.follow("alice", "b2")?;
+        t.w.git("alice", &["checkout", "-q", "-B", "b2"])?;
         let done = t.finish("alice", &[]);
         p.target(done.ok, format!("alice switches b2: {}", done.summary()));
         if !done.ok {
@@ -2807,7 +2851,7 @@ fn row_pq_m10_recover_mapped() {
         t.w.commit("bob", "switch other")?;
         t.w.git("bob", &["push", "-q", "origin", "other"])?;
         t.use_pq("carol");
-        let (first, _) = t.judge("carol", "other")?;
+        let first = t.take("carol", "other")?;
         p.target(
             first.ok,
             format!(
@@ -3060,7 +3104,7 @@ fn row_pq_m10_recover_chain() {
         t.w.commit("bob", "move A")?;
         t.w.git("bob", &["push", "-q", "origin", "a"])?;
         t.use_pq("carol");
-        let (seen, _) = t.judge("carol", "a")?;
+        let seen = t.take("carol", "a")?;
         p.target(
             seen.ok,
             format!("carol's machine records move A: {}", seen.summary()),
@@ -4123,3 +4167,7 @@ mod switch_options;
 // What the judgement of a move refuses beyond the rows: no row of its own.
 #[path = "switch_judgement.rs"]
 mod switch_judgement;
+
+// What a machine does with a move it records or recovers: no row of its own.
+#[path = "recorded_moves.rs"]
+mod recorded_moves;

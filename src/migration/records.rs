@@ -90,6 +90,31 @@ impl MoveRecords {
         })
     }
 
+    /// [`MoveRecords::read`] for a place with no anchor, judged with the pin
+    /// file `chosen` as the anchor (SPEC.md, Which 3.x records judge a move,
+    /// A place with no anchor): the person chose it from a list. A place that
+    /// has an anchor keeps it; `chosen` must be a 3.x pin of the id.
+    pub fn read_anchored(id: &str, vault_path: &str, chosen: Option<&str>) -> Result<Self, String> {
+        let mut records = Self::read(id, vault_path)?;
+        if records.anchor.is_none()
+            && let Some(file) = chosen
+        {
+            let pin = records
+                .pins
+                .iter()
+                .find(|(name, pin)| name == file && !crate::pqtrust::is_marker(pin))
+                .map(|(_, pin)| pin.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "{file} is not a 3.x trust record of vault {id} on this machine. Nothing was changed"
+                    )
+                })?;
+            records.anchor = Some(pin);
+            records.anchor_file = Some(file.to_string());
+        }
+        Ok(records)
+    }
+
     /// The records of `pins` (pin file name, pin with its sidecar), judged
     /// from `anchor`.
     pub fn from_pins(anchor: Option<TrustPin>, pins: Vec<(String, TrustPin)>) -> Self {

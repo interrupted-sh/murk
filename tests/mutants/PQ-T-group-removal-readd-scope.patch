@@ -1,11 +1,11 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -259,6 +259,8 @@
+@@ -267,6 +267,8 @@
  /// become an operator.
  fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, meta: &format::Meta4) {
      r.lift_removal(key);
 +    r.group_removals.retain(|x| x.key != key);
 +    r.pending_group_removals.retain(|x| x.key != key);
-     for (g, members) in &meta.groups {
-         if members.contains(key) {
-             r.lift_group_removal(g, key);
+     // A deliberate re-add also lifts the cut by legacy identity of the key a
+     // recorded move maps to it (SPEC.md, M10).
+     r.lift_legacy_cuts(key, None);

@@ -1,0 +1,20 @@
+--- a/src/commands/pq_recover.rs
++++ b/src/commands/pq_recover.rs
+@@ -84,7 +84,7 @@
+         Standing::Unjudged(why) => die(&recover::unjudged_message(&id, path, recorded, &why), 1),
+         Standing::Another => {}
+     }
+-    if let Some(cause) = cannot_ask(yes) {
++    if let Some(cause) = cannot_ask(yes).filter(|_| !yes) {
+         die(
+             &format_args!(
+                 "{}\nthis machine accepts another move than the one it recorded only through `murk trust` at a terminal, never under {cause}. Nothing was changed",
+@@ -187,7 +187,7 @@
+     } else {
+         "Trust this vault?"
+     };
+-    if !confirm(question) {
++    if !yes && !confirm(question) {
+         die(&"not trusted; nothing was written", 1);
+     }
+     try_or_die(recover::accept(path, &judged, &kept));

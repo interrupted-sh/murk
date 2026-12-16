@@ -86,6 +86,21 @@ fn kind_label(bytes: &[u8]) -> String {
     }
 }
 
+/// A side's kind in prose (SPEC.md, M10): the post-quantum vault, or a 3.x
+/// or 2.x vault with its format version.
+fn kind_name(bytes: &[u8]) -> String {
+    match version_of(bytes) {
+        Some(v) if format::is_pq_version(&v) => format!("post-quantum vault (format {v})"),
+        Some(v) => match v.split('.').next() {
+            Some(major) if major.bytes().all(|b| b.is_ascii_digit()) && !major.is_empty() => {
+                format!("{major}.x vault (format {v})")
+            }
+            _ => format!("vault of format {v}"),
+        },
+        None => "vault of unknown format".into(),
+    }
+}
+
 /// The conflicted file of a merge whose inputs mix kinds: ours, the base
 /// and theirs between markers that name each kind.
 fn kind_markers(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
@@ -128,10 +143,10 @@ pub fn run(
     let me = merging_key(vault_path);
     if !(is_pq(base) && is_pq(ours) && is_pq(theirs)) {
         let kinds = format!(
-            "the merge inputs mix vault kinds: ours is a {}, the base a {}, theirs a {}. A post-quantum vault is never merged with another kind",
-            kind_label(ours),
-            kind_label(base),
-            kind_label(theirs)
+            "the merge inputs are of two vaults: ours is a {}, the base a {}, theirs a {}. A post-quantum vault is never merged with a 3.x or 2.x one: merge the 3.x branch before the move, or read its values with `murk salvage REV --retiring-key FILE` and add them again",
+            kind_name(ours),
+            kind_name(base),
+            kind_name(theirs)
         );
         if me.is_some() {
             return Err(kinds);
@@ -170,23 +185,76 @@ pub fn run(
     let Some(me) = me else {
         return keyless(&sides, target);
     };
-    // A keyed merge records, so it judges the move first (SPEC.md, M6). The
-    // judgement of a switch this machine has not recorded runs where it
-    // loads: the merge refuses until it has.
-    if sides[1].0.body.migrated.is_some()
-        && matches!(
-            crate::pqtrust::standing(vault_path, id),
-            Ok(crate::pqtrust::Standing::Move | crate::pqtrust::Standing::NoAnchor(_))
-        )
-    {
-        return Err(format!(
-            "vault {id} moved to post-quantum keys, and this machine has not recorded the move yet, so the merge cannot be judged. Nothing was changed. Load the switch here first: run any command on {vault_path} with your post-quantum key and --retiring-key FILE, or `murk trust` at a terminal. Then merge again"
-        ));
-    }
+    // A keyed merge records, so it judges the move first and records it when
+    // this machine has not (SPEC.md, M6); the merge then goes on as a merge
+    // on a machine that recorded the move.
+    // Every refusal that needs no recording comes first, so a refused merge
+    // records nothing: the move is judged, then the merge's own refusals are
+    // made against the records the judged move would leave, and only then is
+    // the move recorded.
+    let pending = if sides[1].0.body.migrated.is_some() {
+        judge_ours(vault_path, &sides[1].0, &me)?
+    } else {
+        None
+    };
     if sides.iter().any(|(_, h)| h.grants.contains(&me.fp)) {
         return Err("agent grants are read-only; ask the operator to make this change".into());
     }
+    let held = match &pending {
+        Some(judged) => Some(judged.seeded.clone()),
+        None => pqtrust::read(vault_path, id)?,
+    };
+    if let Some(r) = held
+        && let Some(m) = &r.migration
+    {
+        for (side, _) in &sides[1..] {
+            crate::migration::recover::twice(Path::new(vault_path), side, &r, m)?;
+        }
+    }
+    if let Some(judged) = &pending {
+        record_move(vault_path, judged)?;
+    }
     keyed(&sides, ours, &me, vault_path, target)
+}
+
+/// The migration judgement in a keyed merge (SPEC.md, M6, `Mode::Merge`): on
+/// a machine with 3.x records for the id and none for 4.0, the merge judges
+/// ours as a load does and records the move, as a current load would. On a
+/// machine that recorded a move, ours and theirs must carry it (M10, Two
+/// switches); another move is refused, and a merge is no recovery.
+fn judge_ours(
+    vault_path: &str,
+    ours: &Vault4,
+    me: &Member,
+) -> Result<Option<crate::migration::judge::Judged>, String> {
+    let id = &ours.body.vault_id;
+    let path = Path::new(vault_path);
+    match crate::pqtrust::standing(vault_path, id)? {
+        crate::pqtrust::Standing::Records => Ok(None),
+        crate::pqtrust::Standing::NoAnchor(pins) => Err(super::no_anchor_message(path, id, &pins)),
+        crate::pqtrust::Standing::Move => {
+            let retiring = crate::env::retiring_identity()?;
+            crate::migration::judge::judge_move(
+                path,
+                ours,
+                me,
+                retiring.as_ref(),
+                crate::migration::judge::Mode::Merge,
+            )
+            .map(Some)
+        }
+    }
+}
+
+/// Record the move `judged` a keyed merge judged, as a current load would.
+fn record_move(vault_path: &str, judged: &crate::migration::judge::Judged) -> Result<(), String> {
+    let path = Path::new(vault_path);
+    if let Some(why) = crate::migration::judge::record_judged(path, judged)? {
+        return Err(format!(
+            "the merge records the move to post-quantum keys first, and this machine could not record it ({why}). Nothing was changed"
+        ));
+    }
+    Ok(())
 }
 
 /// The inputs of a merge carry one move from 3.x or none: base, ours and

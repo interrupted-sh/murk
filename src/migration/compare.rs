@@ -33,13 +33,11 @@ pub fn changes(what: &str, revision: &str) -> String {
 /// What the checks that need no legacy key read.
 pub(crate) struct Roster<'a> {
     pub opened: &'a Opened,
-    pub base: &'a JudgedBase,
+    /// The 3.x revision's header, when this machine found it.
+    pub base: Option<&'a JudgedBase>,
     pub migrated: &'a Migrated,
     /// Legacy recipient (canonical) → new recipient fingerprint.
     pub map: &'a BTreeMap<String, String>,
-    /// With no legacy key: the groups this machine's records hold (canonical
-    /// legacy members), which the switch's groups must map to one to one.
-    pub anchor_groups: Option<BTreeMap<String, BTreeSet<String>>>,
 }
 
 /// The hard checks of a review that hold with no legacy key (SPEC.md, M14),
@@ -49,6 +47,8 @@ pub(crate) struct Roster<'a> {
 /// group and private blob has the staging that signed it, and nothing else
 /// has one (M7).
 pub(crate) fn roster(r: &Roster<'_>) -> Result<(), String> {
+    // `base` is `None` when the 3.x revision was not found: its identity
+    // fields cannot be compared then (M14, Reviewable).
     let (o, rev) = (r.opened, r.migrated.base.as_str());
     let file = &o.file.body;
     let refuse = |what: String| changes(&what, rev);
@@ -69,34 +69,19 @@ pub(crate) fn roster(r: &Roster<'_>) -> Result<(), String> {
     {
         return Err(refuse("the recipients".into()));
     }
-    let base = &r.base.vault;
-    if file.vault_name != base.vault_name {
-        return Err(refuse("the vault name".into()));
-    }
-    if file.repo != base.repo {
-        return Err(refuse("the repository".into()));
-    }
-    if file.created != base.created {
-        return Err(refuse("the creation time".into()));
+    if let Some(base) = r.base.map(|b| &b.vault) {
+        if file.vault_name != base.vault_name {
+            return Err(refuse("the vault name".into()));
+        }
+        if file.repo != base.repo {
+            return Err(refuse("the repository".into()));
+        }
+        if file.created != base.created {
+            return Err(refuse("the creation time".into()));
+        }
     }
     for (g, members) in &o.meta.groups {
         if members.iter().any(|k| !keys.contains(k)) {
-            return Err(refuse(format!("the members of group {}", show(g))));
-        }
-    }
-    if let Some(held) = &r.anchor_groups {
-        let deleted: BTreeSet<&String> = r.migrated.delete_groups.iter().collect();
-        let want: BTreeMap<&String, BTreeSet<String>> = held
-            .iter()
-            .filter(|(g, _)| !deleted.contains(g))
-            .map(|(g, m)| (g, m.iter().filter_map(|l| r.map.get(l).cloned()).collect()))
-            .collect();
-        let got: BTreeMap<&String, &BTreeSet<String>> = o.meta.groups.iter().collect();
-        if let Some(g) = want
-            .keys()
-            .chain(got.keys())
-            .find(|g| want.get(*g) != got.get(*g).map(|m| (*m).clone()).as_ref())
-        {
             return Err(refuse(format!("the members of group {}", show(g))));
         }
     }
@@ -147,6 +132,23 @@ pub(crate) struct Inputs<'a> {
     pub base_fork: &'a str,
 }
 
+/// The retiring key must be the key the operator handed over from: it opens
+/// the 3.x revision, and `migrated` hands it over to the key that opens the
+/// switch. Returns its canonical recipient. A key that is not is a wrong
+/// argument, never a change the move made.
+pub(crate) fn key_is_yours(i: &Inputs<'_>) -> Result<String, String> {
+    let me_legacy = canonical_recipient(
+        &i.legacy
+            .pubkey_string()
+            .map_err(|e| format!("the retiring key does not read: {e}"))?,
+    )
+    .into_owned();
+    if i.map.get(&me_legacy) != Some(&fp_text(&i.me.fp)) {
+        return Err("the retiring key is not the key you handed over from: it opens the 3.x revision, but `migrated` does not hand it over to the key that opens the post-quantum vault. Pass the legacy key you handed over from with --retiring-key FILE. Nothing was changed".into());
+    }
+    Ok(me_legacy)
+}
+
 fn fp_text(fp: &[u8; 32]) -> String {
     crate::pq::Fingerprint::from_bytes(*fp).to_string()
 }
@@ -161,16 +163,8 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<String>, String> {
     let (o, base) = (i.opened, i.base);
     let file = &o.file.body;
     let members = handover::members(&base.vault, &base.murk);
-    let me_legacy = canonical_recipient(
-        &i.legacy
-            .pubkey_string()
-            .map_err(|e| format!("the retiring key does not read: {e}"))?,
-    )
-    .into_owned();
+    let me_legacy = key_is_yours(i)?;
     let me_new = fp_text(&i.me.fp);
-    if i.map.get(&me_legacy) != Some(&me_new) {
-        return Err("the retiring key is not the key you handed over from: it opens the 3.x revision, but `migrated` does not hand it over to the key that opens the post-quantum vault. Pass the legacy key you handed over from with --retiring-key FILE. Nothing was changed".into());
-    }
 
     // The recipients: exactly the new keys of the base's non-grant
     // recipients, one each, and no agent grant.

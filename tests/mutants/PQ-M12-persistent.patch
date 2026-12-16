@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -699,7 +699,7 @@
+         // judgement and writes nothing (SPEC.md, M12): the variable names
+         // signers from outside the vault, and a machine that has not recorded
+         // the move cannot judge it by them.
+-        pqtrust::Standing::Move if file.body.migrated.is_some() && env_set && !for_trust => {
++        pqtrust::Standing::Move if file.body.migrated.is_some() && env_set && !for_trust && false => {
+             return Err(format!(
+                 "this machine holds 3.x trust records for vault {}, which moved to post-quantum keys, and a load under {} does not judge the move. Run `murk trust --retiring-key FILE` once at a terminal on this machine, or run CI on a runner that holds no trust records for vault {}, with pair entries. Nothing was changed",
+                 file.body.vault_id,

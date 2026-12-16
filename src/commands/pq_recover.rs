@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `murk trust` of a switch at a vault id whose move this machine recorded
+//! (SPEC.md, Moving a 3.x vault to 4.0, M10, Recovery from a recorded losing
+//! switch): the review at a terminal that takes the kept move in place of the
+//! one the team dropped.
+
+use std::path::Path;
+
+use colored::Colorize;
+use murk_cli::migration::recover::{self, Standing};
+use murk_cli::{pqtrust, vault4};
+
+use super::*;
+
+/// Why no one can answer the question of a recovery here: `--yes`, agent
+/// context, `MURK_STRICT`, or no terminal on stdin.
+fn cannot_ask(yes: bool) -> Option<&'static str> {
+    if yes {
+        Some("--yes")
+    } else if murk_cli::hardening::agent_context() {
+        Some("agent context (MURK_AGENT)")
+    } else if murk_cli::hardening::strict_mode() {
+        Some("MURK_STRICT")
+    } else if !io::stdin().is_terminal() {
+        Some("no terminal")
+    } else {
+        None
+    }
+}
+
+/// Which of the kept 3.x pins judges this place: the only one, or the one the
+/// person chooses from a list that shows each pin's counter, signers and
+/// branch marks.
+fn choose_anchor(id: &str) -> usize {
+    let legacy = try_or_die(recover::legacy_of(id));
+    if legacy.pins.len() <= 1 {
+        return 0;
+    }
+    eprintln!(
+        "  this machine kept the 3.x records of {} places for vault {id}; choose the one that judges this path",
+        legacy.pins.len()
+    );
+    for (i, lp) in legacy.pins.iter().enumerate() {
+        eprintln!(
+            "    {}",
+            murk_cli::terminal_text(&recover::describe_pin(i, &lp.pin), false)
+        );
+    }
+    let answer = prompt("pin number", None);
+    match answer.parse::<usize>() {
+        Ok(n) if (1..=legacy.pins.len()).contains(&n) => n - 1,
+        _ => die(&"not a pin number. Nothing was changed", 1),
+    }
+}
+
+/// The review and the acceptance of a recovery, when the vault at
+/// `vault_path` is a move other than the one this machine recorded. Returns
+/// whether it was one; a vault that is not goes on to the other paths of
+/// `murk trust`.
+pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> bool {
+    let path = Path::new(vault_path);
+    let Some((true, id)) = pqtrust::vault_header(path) else {
+        return false;
+    };
+    let Some(records) = pqtrust::records_of(vault_path, &id) else {
+        return false;
+    };
+    let Some(recorded) = &records.migration else {
+        return false;
+    };
+    let Ok((file, _)) = vault4::read(path) else {
+        return false;
+    };
+    // A vault with no `migrated` at an id this machine moved is tampering
+    // (SPEC.md, M10, Two switches), and no review takes it: only another
+    // move is reviewed.
+    if file.body.migrated.is_none() {
+        die(&recover::twice_message(&id, path, recorded), 1);
+    }
+    match recover::standing(path, &file, &records, recorded) {
+        Standing::Recorded => return false,
+        Standing::Unjudged(why) => die(&recover::unjudged_message(&id, path, recorded, &why), 1),
+        Standing::Another => {}
+    }
+    if let Some(cause) = cannot_ask(yes) {
+        die(
+            &format_args!(
+                "{}\nthis machine accepts another move than the one it recorded only through `murk trust` at a terminal, never under {cause}. Nothing was changed",
+                recover::twice_message(&id, path, recorded)
+            ),
+            1,
+        );
+    }
+    let me = super::pq::member_of(vault_path);
+    let _lock = super::pq::lock(vault_path);
+    eprintln!("{} {vault_path}", "trust".bold());
+    eprintln!("  vault id   {id}");
+    eprintln!(
+        "  {}",
+        "this vault is another move than the one this machine recorded: accepting it replaces the recorded move, and keeps every removal and cut"
+            .yellow()
+    );
+    let anchor = choose_anchor(&id);
+    // `--re-add` names a member by their name in the kept switch, their
+    // legacy key or the recorded key's fingerprint.
+    let names = try_or_die(vault4::recipient_names(path, &file, &me));
+    let re_add: Vec<String> = re_add
+        .iter()
+        .map(|arg| try_or_die(recover::resolve_readd(&records, &file, &names, arg)))
+        .collect();
+    let kept = try_or_die(recover::kept(vault_path, &id, anchor, &re_add));
+    let retiring = try_or_die(murk_cli::retiring_identity());
+    let judged = try_or_die(recover::review(path, &file, &me, retiring.as_ref(), &kept));
+    let mapping: Vec<murk_cli::pqtrust::Mapped> = judged
+        .seeded
+        .migration
+        .as_ref()
+        .map(|m| m.mapping.clone())
+        .unwrap_or_default();
+    for line in recover::recorded_lines(&kept, &mapping) {
+        eprintln!("  {}", murk_cli::terminal_text(&line, false));
+    }
+    eprintln!(
+        "  the move under review: each statement hands a legacy key over to a post-quantum key"
+    );
+    eprintln!(
+        "  base       {}",
+        murk_cli::terminal_text(&judged.base_note, false)
+    );
+    eprintln!("  statements");
+    for s in &judged.statements {
+        eprintln!(
+            "    {}\n      from      {}\n      standing  {}\n      recipient {}\n      signer    {}\n      {}",
+            murk_cli::terminal_text(&s.name, false),
+            murk_cli::terminal_text(&s.old, false),
+            murk_cli::terminal_text(&s.standing, false),
+            s.recipient,
+            s.signer,
+            if s.proven {
+                "proven on this machine, and current"
+            } else {
+                "not proven on this machine, and current: it gets no standing here"
+            }
+        );
+    }
+    if !judged.makers.is_empty() {
+        eprintln!("  new audience keys");
+        for line in &judged.makers {
+            eprintln!("    {}", murk_cli::terminal_text(line, false));
+        }
+    }
+    for line in &judged.grants_dropped {
+        eprintln!(
+            "  {}",
+            format!(
+                "drops the agent grant {}: ask an operator for a new grant after the move",
+                murk_cli::terminal_text(line, false)
+            )
+            .yellow()
+        );
+    }
+    for line in &judged.unchecked {
+        eprintln!("  {}", murk_cli::terminal_text(line, false).yellow());
+    }
+    for line in &judged.findings {
+        eprintln!(
+            "  {}",
+            format!(
+                "not accepted by the judgement: {}",
+                murk_cli::terminal_text(line, false)
+            )
+            .yellow()
+        );
+    }
+    let on_word = !judged.findings.is_empty() || !judged.unchecked.is_empty();
+    if on_word {
+        eprintln!(
+            "  {}",
+            "accepting rests on your word for each line above in yellow: what could not be compared is taken as it is, the signer's pair is recorded as confirmed, and every other new pair is recorded on the signer's word"
+                .yellow()
+        );
+    }
+    let question = if on_word {
+        "Trust this vault despite what is shown above?"
+    } else {
+        "Trust this vault?"
+    };
+    if !confirm(question) {
+        die(&"not trusted; nothing was written", 1);
+    }
+    try_or_die(recover::accept(path, &judged, &kept));
+    eprintln!(
+        "{} trusted {vault_path}: the kept move replaces the one this machine recorded",
+        "◆".magenta()
+    );
+    true
+}

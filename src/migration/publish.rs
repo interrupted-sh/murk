@@ -110,7 +110,19 @@ impl KeptSwitch {
         {
             return Err("base_commit is not a commit id".into());
         }
-        k.switch_bytes()?;
+        // The kept bytes are the switch they say: its vault id, its fork
+        // fingerprint and the base it replaced (SPEC.md, M10).
+        let file = crate::vault4::format::parse(&k.switch_bytes()?)
+            .map_err(|e| format!("the kept switch does not read: {e}"))?;
+        if file.body.vault_id != vault_id {
+            return Err("the kept bytes hold another vault id".into());
+        }
+        if file.fork_fingerprint() != k.switch {
+            return Err("the kept bytes are not the switch whose fork fingerprint it names".into());
+        }
+        if file.body.migrated.as_ref().map(|m| m.base.as_str()) != Some(k.base.as_str()) {
+            return Err("the kept bytes do not move the base it names".into());
+        }
         Ok(k)
     }
 }
@@ -132,6 +144,40 @@ pub fn read_kept(vault_id: &str) -> Result<Option<KeptSwitch>, String> {
             .map(Some)
             .map_err(|e| format!("{}: {e}", file.display())),
         Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
+}
+
+/// The kept switch file of `vault_id` as it is now, to put back when what
+/// replaced it did not get recorded (`None`: there is none).
+pub fn kept_file_bytes(vault_id: &str) -> Option<Vec<u8>> {
+    let file = switch_file(vault_id)?;
+    pqtrust::read_regular(&file, KEPT_LIMIT).ok().flatten()
+}
+
+/// Put back what [`kept_file_bytes`] read, or remove the kept switch when
+/// there was none. A failure to restore is only reported, never hidden:
+/// the file then holds a switch no record names, which `--resume` refuses.
+pub fn restore_kept(vault_id: &str, prior: Option<Vec<u8>>) {
+    let Some(file) = switch_file(vault_id) else {
+        return;
+    };
+    let restored = match prior {
+        Some(bytes) => pqtrust::atomic_replace(&file, &bytes, "switch"),
+        None => std::fs::remove_file(&file)
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|e| e.to_string()),
+    };
+    if let Err(e) = restored {
+        eprintln!(
+            "warn could not put back the kept switch {}: {e}",
+            file.display()
+        );
     }
 }
 
@@ -219,7 +265,7 @@ impl Token {
 
     /// Whether `other` is the same token. A HEAD that could not be decided
     /// never compares equal.
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         let head = matches!((&self.head, &other.head), (Ok(a), Ok(b)) if a == b);
         head && self.file == other.file
             && self.handovers == other.handovers
@@ -300,7 +346,7 @@ fn dir_of(path: &Path) -> &Path {
 }
 
 /// Write `bytes` to a temporary file next to `path`, fsynced, mode `0600`.
-fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
 
     let io = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
@@ -317,7 +363,7 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     Ok(tmp)
 }
 
-fn sync_dir(path: &Path) {
+pub(crate) fn sync_dir(path: &Path) {
     if let Ok(d) = std::fs::File::open(dir_of(path)) {
         let _ = d.sync_all();
     }

@@ -210,6 +210,10 @@ pub struct Review {
     /// The keys `--re-add` names, by recipient fingerprint, and whether the
     /// vault lists each.
     pub re_add: Vec<(String, bool)>,
+    /// What `--re-add` lifts under the move this machine recorded from 3.x:
+    /// each cut by legacy identity of the legacy key that move maps to a
+    /// re-added key (SPEC.md, M10).
+    pub chain: Vec<String>,
     /// Every audience key the vault brings that this machine's records do
     /// not hold, with its maker.
     pub new_keys: Vec<NewKey>,
@@ -217,6 +221,10 @@ pub struct Review {
     /// machine has no records of the reviewed vault's id: its records judge
     /// the new keys.
     pub replaces: Option<String>,
+    /// The 3.x vault id the pin at this path names (SPEC.md, M11): the
+    /// reviewed vault is another vault, and the records of that one do not
+    /// apply to it.
+    pub legacy_pin: Option<String>,
     /// What the records of that id refuse in the vault, judged as a vault
     /// of that id (rule 9, N1): each needs a person.
     pub old_refusals: Vec<String>,
@@ -259,9 +267,13 @@ pub enum Trusted {
 /// become an operator.
 fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, meta: &format::Meta4) {
     r.lift_removal(key);
+    // A deliberate re-add also lifts the cut by legacy identity of the key a
+    // recorded move maps to it (SPEC.md, M10).
+    r.lift_legacy_cuts(key, None);
     for (g, members) in &meta.groups {
         if members.contains(key) {
             r.lift_group_removal(g, key);
+            r.lift_legacy_cuts(key, Some(g));
         }
     }
     let ids: BTreeSet<String> = r
@@ -765,6 +777,15 @@ pub fn trust(
     {
         return Err(pqtrust::identity_gate_message(&path_str, &id, &old));
     }
+    // The same at a path whose pin names a 3.x vault (SPEC.md, M11): the
+    // records of that vault do not apply to this one, and the review is the
+    // one of another vault.
+    let legacy_pin = pqtrust::pinned_legacy_other(&path_str, &id)?;
+    if unattended.is_some()
+        && let Some(old) = &legacy_pin
+    {
+        return Err(pqtrust::legacy_identity_gate_message(&path_str, &id, old));
+    }
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
@@ -1153,8 +1174,13 @@ pub fn trust(
             .iter()
             .map(|k| (k.clone(), listed.contains(k)))
             .collect(),
+        chain: records
+            .as_ref()
+            .map(|r| crate::migration::recover::chain_lines(r, &readd))
+            .unwrap_or_default(),
         new_keys,
         replaces: replaces.map(|(old, _)| old),
+        legacy_pin,
         old_refusals,
         standings,
         values: value_lines,

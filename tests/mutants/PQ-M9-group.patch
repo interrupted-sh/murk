@@ -1,0 +1,11 @@
+--- a/src/migration/records.rs
++++ b/src/migration/records.rs
+@@ -132,7 +132,7 @@
+             }
+             for (group, seen) in &pin.sidecar.group_members_seen {
+                 for (member, change) in seen {
+-                    if !change.in_group {
++                    if false && !change.in_group {
+                         out.left
+                             .entry(group.clone())
+                             .or_default()

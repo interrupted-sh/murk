@@ -1,0 +1,18 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -1008,12 +1008,10 @@
+ /// with the key in FILE, and published in the steps of M13.
+ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
+     refuse_gates(args.yes);
+-    if args.resume {
+-        cmd_resume(file, vault_path);
+-        return;
+-    }
+     let id = refuse_other_kinds(vault_path);
+-    refuse_recorded_move(vault_path, &id);
++    if !args.resume {
++        refuse_recorded_move(vault_path, &id);
++    }
+     let seed = switcher_key(file);
+     let committed = try_or_die(publish::committed_base(vault_path));
+     let _lock = try_or_die(

@@ -586,6 +586,9 @@ pub struct Preflight {
     makers: BTreeMap<String, String>,
     /// The keyed mode a move is judged in.
     move_mode: crate::migration::judge::Mode,
+    /// The pin file the person chose as the anchor of a move at a place that
+    /// has none (SPEC.md, Which 3.x records judge a move).
+    anchor_file: Option<String>,
 }
 
 impl Preflight {
@@ -610,6 +613,7 @@ impl Preflight {
             pending_move: false,
             makers,
             move_mode: crate::migration::judge::Mode::CurrentLoad,
+            anchor_file: None,
         }
     }
 
@@ -652,10 +656,38 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
 /// command that works from the one snapshot it read itself, so that
 /// everything it reports and records is about that file.
 pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+    preflight_at(path, bytes, None, false)
+}
+
+/// [`preflight`] for `murk trust` of a switch (SPEC.md, M6 and M14), judged
+/// in `murk trust`'s mode. With `anchor`, a place with no anchor is judged
+/// with the pin file a person chose among the 3.x pins of the vault id
+/// (SPEC.md, Which 3.x records judge a move, A place with no anchor). As in
+/// 3.0, `MURK_TRUSTED_SIGNERS` does not decide `murk trust`: it is the
+/// command that judges a move on a machine whose CI runs under the variable.
+pub fn preflight_trust(path: &Path, anchor: Option<&str>) -> Result<Preflight, String> {
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(preflight_at(path, &bytes, anchor, true)?.for_trust())
+}
+
+fn preflight_at(
+    path: &Path,
+    bytes: &[u8],
+    chosen: Option<&str>,
+    for_trust: bool,
+) -> Result<Preflight, String> {
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
     let file = format::parse(bytes)?;
-    let env_set = env_pairs()?.is_some();
+    let env_set = match env_pairs() {
+        Ok(pairs) => pairs.is_some(),
+        // Entries for legacy keys name no signer of a vault that moved to
+        // post-quantum keys; murk never maps them through `migrated`
+        // (SPEC.md, M12).
+        Err(e) => {
+            return Err(legacy_signers_refusal(&file).unwrap_or(e));
+        }
+    };
     // A vault of another id at a path whose pin names a post-quantum vault
     // loads only after `murk trust` at a terminal (rule 7).
     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
@@ -667,17 +699,21 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
         // judgement and writes nothing (SPEC.md, M12): the variable names
         // signers from outside the vault, and a machine that has not recorded
         // the move cannot judge it by them.
-        pqtrust::Standing::Move if file.body.migrated.is_some() && env_set => {
-            let moved = file.body.migrated.as_ref().map_or(0, |m| m.base_generation) + 1;
+        pqtrust::Standing::Move if file.body.migrated.is_some() && env_set && !for_trust => {
             return Err(format!(
-                "{} moved vault {} to post-quantum keys at generation {moved}, and this machine has not recorded the move: {} does not take part in it. Nothing was changed. Load the vault once without {}, with your post-quantum key and --retiring-key FILE, or review it with `murk trust` at a terminal",
-                path.display(),
+                "this machine holds 3.x trust records for vault {}, which moved to post-quantum keys, and a load under {} does not judge the move. Run `murk trust --retiring-key FILE` once at a terminal on this machine, or run CI on a runner that holds no trust records for vault {}, with pair entries. Nothing was changed",
                 file.body.vault_id,
                 crate::trust::TRUSTED_SIGNERS_VAR,
-                crate::trust::TRUSTED_SIGNERS_VAR
+                file.body.vault_id
             ));
         }
         pqtrust::Standing::Move if file.body.migrated.is_some() => pending_move = true,
+        pqtrust::Standing::NoAnchor(pins)
+            if file.body.migrated.is_some()
+                && chosen.is_some_and(|c| pins.iter().any(|p| p == c)) =>
+        {
+            pending_move = true;
+        }
         pqtrust::Standing::NoAnchor(pins) => {
             return Err(no_anchor_message(path, &file.body.vault_id, &pins));
         }
@@ -688,6 +724,13 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
     } else {
         pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?
     };
+    // The first switch a machine records fixes the move: a vault that is
+    // another one is tampering (M10, Two switches), for every command.
+    if let Some(r) = &records
+        && let Some(m) = &r.migration
+    {
+        crate::migration::recover::twice(path, &file, r, m)?;
+    }
     // Rule 10: a vault signed by a key this machine recorded as removed is
     // refused everywhere, before its other checks (a removed key that signs
     // a vault no longer listing it fails them too, as tampering).
@@ -706,7 +749,73 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
         pending_move,
         makers: BTreeMap::new(),
         move_mode: crate::migration::judge::Mode::CurrentLoad,
+        anchor_file: chosen.map(str::to_string),
     })
+}
+
+/// The refusal of a load under `MURK_TRUSTED_SIGNERS` entries for legacy
+/// keys, at a vault that moved to post-quantum keys (SPEC.md, M12, CI and
+/// `MURK_TRUSTED_SIGNERS`). `None` when the vault is no move or the variable
+/// holds only pair entries.
+fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
+    let migrated = file.body.migrated.as_ref()?;
+    let var = crate::trust::TRUSTED_SIGNERS_VAR;
+    let raw = std::env::var(var).ok()?;
+    let legacy = raw
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .any(|e| format::pair_entry(&json::Path::root().at(var), e).is_err());
+    legacy.then(|| {
+        format!(
+            "{var} names no post-quantum signer of vault {}, which moved to post-quantum keys at generation {}. Set pair entries: `murk trust --print-key` on each signer's machine prints theirs",
+            file.body.vault_id,
+            migrated.base_generation + 1
+        )
+    })
+}
+
+/// The display name each recipient of the 4.0 vault `v` has in its meta, by
+/// recipient fingerprint, opened with `me`'s key: what a review that names
+/// members by `--re-add NAME` reads. Reads no record and writes none.
+pub fn recipient_names(
+    path: &Path,
+    v: &Vault4,
+    me: &Member,
+) -> Result<BTreeMap<String, String>, String> {
+    let h = check::header(v)?;
+    judge_record_free(v, &h, me, path)?;
+    Ok(open_meta(v, &h, me)?.recipients)
+}
+
+/// The meta of `v` opened with `me`'s key: the names, the groups and the
+/// grants. Reads no record and writes none: the review of a move reads the
+/// switch's groups with it before it judges them (SPEC.md, M14).
+pub(crate) fn open_meta(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+) -> Result<format::Meta4, String> {
+    let id = v.vault_id();
+    let shared = AudienceKey::unwrap(
+        &me.seed.identity(),
+        &id,
+        Aud::Shared,
+        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    )
+    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
+    .ok_or_else(|| {
+        format!(
+            "your key ({}) is not a member of the switch, so murk cannot read it. Ask a member to authorize it with the bundle `murk init --pq` prints",
+            me.recipient_fp().short()
+        )
+    })?;
+    let plain = shared
+        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
+        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
+    format::parse_meta(&plain)
 }
 
 /// Seed `r`'s value record with the values of the switch `v` that `me`
@@ -790,6 +899,21 @@ pub(crate) fn record_switch(r: &mut PqTrust, rec: &SwitchRecording) -> Result<()
         &values::Fallback::All,
     )?;
     replace_groups(r, &rec.groups);
+    Ok(())
+}
+
+/// Record the kept switch of a recovery from a recorded losing switch
+/// (SPEC.md, M10) as `murk trust` at a terminal records a vault: the switch
+/// as a current load on its branch, and the branch's mark and fork
+/// fingerprint set to it even when they were above, as `murk trust` of an
+/// earlier revision lowers a mark.
+pub(crate) fn record_recovery(r: &mut PqTrust, rec: &SwitchRecording) -> Result<(), String> {
+    record_switch(r, rec)?;
+    if let Place::Branch(b) = &rec.place {
+        r.branches.insert(b.clone(), rec.generation);
+        r.branch_heads.insert(b.clone(), rec.fork.clone());
+        values::record_branch(r, b, &rec.snap);
+    }
     Ok(())
 }
 
@@ -1130,6 +1254,7 @@ pub fn open_repairing(
         pending_move,
         makers,
         move_mode,
+        anchor_file,
     } = pre;
     if pending_move {
         // The migration judgement seeds this machine's records from its 3.x
@@ -1143,6 +1268,10 @@ pub fn open_repairing(
             retiring.as_ref(),
             move_mode,
             repair,
+            &crate::migration::judge::Ctx {
+                anchor_file,
+                recovery: None,
+            },
         );
     }
     let place = place_of(path);
@@ -1405,7 +1534,7 @@ impl<'a> OwnPrivate<'a> {
 /// The refusals of a load that read no record of this machine: `me` not a
 /// recipient, an agent grant key, a vault signed as `me` under another
 /// signing key. Given as at any place, with no place decision.
-fn judge_record_free(
+pub(crate) fn judge_record_free(
     v: &Vault4,
     h: &check::Header,
     me: &Member,
@@ -2079,15 +2208,26 @@ impl<'a> Input<'a> {
     }
 
     /// This input with the makers of the keys of the groups `makers` names.
+    /// A group with an empty maker is one whose maker a person accepted at a
+    /// terminal, though it has no standing in the group on this machine
+    /// (SPEC.md, M14): its new key is not judged by who made it.
     pub(crate) fn made_by(mut self, makers: &BTreeMap<String, String>) -> Self {
         self.makers.clone_from(makers);
         self
     }
 
+    /// Whether a person accepted the maker of group `g`'s key.
+    fn waived(&self, g: &str) -> bool {
+        self.makers.get(g).is_some_and(String::is_empty)
+    }
+
     /// Who may be credited with a change to group `g`: its stager when this
     /// input carries the group's envelope as one made it, else its signer.
     fn maker_of(&self, g: &str) -> &str {
-        self.makers.get(g).unwrap_or(&self.signer)
+        self.makers
+            .get(g)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&self.signer)
     }
 
     /// This input judged by rule 10's group bound and V7 as the vault with
@@ -2371,6 +2511,7 @@ pub(crate) fn check_group_changes(
                 let label = aud.label();
                 if let Some(env) = envelopes.groups.get(g.as_str())
                     && !known.holds(&label, &env.epoch, commits.get(&label))
+                    && !inputs.iter().any(|x| x.waived(g))
                 {
                     let mut by = makers(&|x| x.has_key(&aud, &env.epoch, commits.get(&label)));
                     if by.is_empty()

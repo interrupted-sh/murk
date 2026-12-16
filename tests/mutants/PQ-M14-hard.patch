@@ -1,0 +1,17 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -365,10 +365,13 @@
+     } else {
+         candidate.to_bytes()
+     };
+-    let records = match ctx.recovery {
++    let mut records = match ctx.recovery {
+         Some(kept) => recover::records(&id, &vault_path, kept)?,
+         None => MoveRecords::read_anchored(&id, &vault_path, ctx.anchor_file.as_deref())?,
+     };
++    if mode == Mode::Trust {
++        records.left.clear();
++    }
+     let Some(anchor) = records.anchor.clone() else {
+         return Err(format!(
+             "vault {id} has 3.x trust records on this machine ({}), but none for {}. Nothing was changed. Run `murk trust` at a terminal to choose which of them judge this move, or check out the 3.x base commit on a branch here and run `murk trust` there first",

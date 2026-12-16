@@ -1,11 +1,20 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -869,7 +869,7 @@
+@@ -1150,7 +1150,7 @@
+     // when it went. The standing of that deletion keeps `l`.
+     let deletion_leave = |g: &str, l: &str| -> bool {
+         records.left_at(g, l).is_some_and(|left| {
+-            left.iter().all(|at| {
++            false && left.iter().all(|at| {
+                 records
+                     .deleted_groups
+                     .get(g)
+@@ -1173,7 +1173,7 @@
              // An unproven key erases no restriction: it is not cut from any
              // group, mark or deleted group (SPEC.md, M6). Its cut is only
              // noted, until a proven statement or a review resolves it.
--            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven)) {
-+            if let (Some(p), true) = (map.get(l), true) {
+-            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven))
++            if let (Some(p), true) = (map.get(l), true)
+                 && !deletion_leave(g, l)
+             {
                  s.record_group_removal(g, p, at);
-             }
-             // A cut on a key the move does not map is recorded too: it
