@@ -426,7 +426,7 @@ fn unported_commands_refuse_naming_why() {
     let bytes = fs::read(d.join(VAULT)).unwrap();
     let cases: Vec<(Vec<&str>, &str)> = vec![
         (
-            vec!["agent", "ls"],
+            vec!["agent", "revoke", "ci"],
             "not yet supported for post-quantum vaults",
         ),
         (
@@ -435,12 +435,6 @@ fn unported_commands_refuse_naming_why() {
         ),
         (
             vec!["agent", "init", "--name", "ci", "--only", "DB"],
-            "not yet supported for post-quantum vaults",
-        ),
-        (
-            vec![
-                "agent", "exec", "--only", "DB", "--vault", VAULT, "--", "true",
-            ],
             "not yet supported for post-quantum vaults",
         ),
         (vec!["mcp"], "not yet supported for post-quantum vaults"),

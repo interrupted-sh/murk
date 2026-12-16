@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3076,6 +3076,10 @@
+             let gfp = fp_of(&g.pubkey);
+             let blob = match before.and_then(|b| b.private.get(&g.pubkey)) {
+                 Some(blob) if o.values.get(name) == Some(v) => blob.clone(),
++                Some(_) => {
++                    let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(gfp), None, &slot);
++                    STANDARD.encode(seal::direct_seal(&me.recipient, &b, v.as_bytes())?)
++                }
+                 _ => {
+                     let to = recipients
+                         .iter()

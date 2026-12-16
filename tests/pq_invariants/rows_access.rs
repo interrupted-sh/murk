@@ -50,6 +50,10 @@ fn row_pq_t_audiences() {
         driver::grant(alice, "ci", &["DB"], &grant_file, false)
             .need("alice mints a grant on DB")?;
         w.commit_push("alice", "prod, DB, grant")?;
+        // bob accepts alice's vault, which made prod, before a vault that
+        // carol, outside prod, signs: a group change is judged by its signer.
+        w.pull("bob")?;
+        driver::load(bob).need("bob loads the vault that made prod")?;
         w.pull("carol")?;
         driver::add(carol, "MINE", "carol-only", Some("me"))
             .need("carol stores a private value")?;

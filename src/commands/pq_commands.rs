@@ -422,6 +422,22 @@ pub(crate) fn exec(
     allow_reserved: bool,
     vault_path: &str,
 ) {
+    if let Some((me, g)) = super::pq_grants::grant_load(vault_path) {
+        let (view, murk) = super::pq_grants::grant_projection(&me, &g);
+        super::exec::run_exec(
+            &view,
+            &murk,
+            &me.recipient.to_string(),
+            || super::pq_grants::grant_values(&g, tags),
+            command,
+            only,
+            clean_env,
+            /* agent_mode */ false,
+            allow_reserved,
+            /* operator_key_ok */ true,
+        );
+        return;
+    }
     let (me, o) = super::pq::open_vault(vault_path);
     let (view, murk) = super::pq::projection(&o, &me);
     super::exec::run_exec(
@@ -596,7 +612,7 @@ pub(crate) fn doctor(vault_path: &str) {
 pub(crate) fn refuse_agent(what: &str) -> ! {
     die(
         &format_args!(
-            "`murk {what}` is not yet supported for post-quantum vaults: agent grants for them are not built yet"
+            "`murk {what}` is not yet supported for post-quantum vaults. Agent grants work there through `murk agent grant`, `agent ls` and `agent exec`"
         ),
         1,
     )

@@ -18,6 +18,7 @@ pub(crate) mod info;
 pub(crate) mod init;
 pub(crate) mod pq;
 pub(crate) mod pq_commands;
+pub(crate) mod pq_grants;
 pub(crate) mod pq_members;
 pub(crate) mod recipients;
 pub(crate) mod recover;

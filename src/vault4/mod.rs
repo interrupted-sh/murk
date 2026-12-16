@@ -16,6 +16,7 @@ pub mod check;
 pub mod copy;
 mod forget;
 pub mod format;
+pub mod grant;
 pub mod json;
 pub mod members;
 pub mod merge;
@@ -785,8 +786,11 @@ fn judge_in(
             path.display()
         ));
     }
-    if h.grants.contains(&me.fp) {
-        return Err("an agent grant key cannot open this vault as a member".into());
+    if h.grants.contains(&me.fp) && !grant::opens_meta(v, me) {
+        return Err(format!(
+            "an agent grant key cannot open this vault as a member: {}",
+            grant::READ_ONLY
+        ));
     }
     let generation = v.body.generation;
     if let Some(r) = &records {
@@ -1000,6 +1004,14 @@ pub fn open_repairing(
 
     let me_text = fp_text(&me.fp);
     let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
+    // A key that opens the meta loads as an operator even with an `agents`
+    // entry; its own `scoped` entries are judged as private values unless
+    // its trusted role here is an agent grant (V2, Whose entries are
+    // judged): a grant record in this meta or this machine's records.
+    let me_grant = meta.grants.values().any(|g| g.pubkey == me_text)
+        || records
+            .as_ref()
+            .is_some_and(|r| r.grants.contains(&me_text));
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
@@ -1036,6 +1048,7 @@ pub fn open_repairing(
         // the header claims about the key; only a repair skips one.
         if let Some(blob) = entry.private.get(&me_text)
             && !repair.contains(&name.as_str())
+            && !me_grant
         {
             private.insert(name.clone(), text(name, own.open(name, blob)?)?);
         }
@@ -1158,8 +1171,11 @@ fn judge_record_free(
             path.display()
         ));
     }
-    if h.grants.contains(&me.fp) {
-        return Err("an agent grant key cannot open this vault as a member".into());
+    if h.grants.contains(&me.fp) && !grant::opens_meta(v, me) {
+        return Err(format!(
+            "an agent grant key cannot open this vault as a member: {}",
+            grant::READ_ONLY
+        ));
     }
     if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
         return Err(format!(
@@ -1167,7 +1183,6 @@ fn judge_record_free(
             check::TAMPERED
         ));
     }
-    let _ = v;
     Ok(())
 }
 
@@ -1547,9 +1562,14 @@ fn check_vault_values<S: AsRef<str>>(
     place: &Place,
     repair: &[S],
 ) -> Result<(), String> {
-    let own = values::private_label(&fp_text(&me.fp));
+    let me_text = fp_text(&me.fp);
+    let own = values::private_label(&me_text);
+    // A key whose trusted role here is an agent grant has copies, not
+    // private values: no owner writes them (V2, Whose entries are judged).
+    let grant = meta.grants.values().any(|g| g.pubkey == me_text) || r.grants.contains(&me_text);
     let found: Vec<String> = vault_value_findings(r, v, h, meta, me, place)
         .into_iter()
+        .filter(|f| !(grant && f.aud == own))
         .filter(|f| {
             f.aud != own
                 || !f
@@ -2649,6 +2669,11 @@ pub struct Changes {
     /// Grants this save revokes, by grant name: their records, copies and
     /// recipients go, and each gets a revocation id.
     pub revoke_grants: BTreeSet<String>,
+    /// Grants this save mints (`murk agent grant`): each key becomes a
+    /// recipient outside every audience, with its record and a copy of each
+    /// shared value in its scope, all direct seals to its key alone. A grant
+    /// revoked in the same save (a renewal) goes first.
+    pub grants: Vec<grant::NewGrant>,
     /// The agent policy the saved vault carries (`murk policy set` and
     /// `clear`); the loaded vault's policy unless a command changes it.
     pub policy: Option<crate::types::Policy>,
@@ -2683,6 +2708,7 @@ impl Changes {
             readd: BTreeSet::new(),
             revoked: BTreeSet::new(),
             revoke_grants: BTreeSet::new(),
+            grants: Vec::new(),
             policy: o.file.body.policy.clone(),
             rotated: BTreeSet::new(),
         }
@@ -2779,7 +2805,51 @@ fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
             p.meta.grants.insert(name.clone(), record);
         }
     }
+    mint_grants(&mut p, o, changes)?;
     Ok(p)
+}
+
+/// Add the grants `changes` mints to `p`, after the grants the save prunes
+/// or revokes: each key a recipient, named `agent:<grant>` in the meta, with
+/// its record and its own `agents` record sealed to it alone.
+fn mint_grants(p: &mut Pruned, o: &Opened, changes: &Changes) -> Result<(), String> {
+    let id = o.file.vault_id();
+    for g in &changes.grants {
+        let gfp = *crate::pq::recipient_fingerprint(&g.recipient).as_bytes();
+        let k = fp_text(&gfp);
+        if p.meta.grants.contains_key(&g.name) {
+            return Err(format!(
+                "grant already exists: {} — replace it with `murk agent grant --name {} --renew`",
+                show(&g.name),
+                show(&g.name)
+            ));
+        }
+        if o.header.lists(&gfp) || p.meta.revoked_grants.contains_key(&k) {
+            return Err(format!(
+                "internal error: the new grant key {k} is already known to this vault"
+            ));
+        }
+        let json = serde_json::to_vec(&format::AgentRecord {
+            name: g.name.clone(),
+            grant: g.record.clone(),
+        })
+        .map_err(|e| format!("internal error: {e}"))?;
+        let b = seal::binding(
+            FORMAT_DIRECT,
+            &id,
+            &Aud::Private(gfp),
+            None,
+            &Slot::GrantRecord,
+        );
+        p.agents.insert(
+            k.clone(),
+            STANDARD.encode(seal::direct_seal(&g.recipient, &b, &json)?),
+        );
+        p.meta.grants.insert(g.name.clone(), g.record.clone());
+        p.meta.recipients.insert(k, grant::display_name(&g.name));
+        p.recipients.push(g.recipient.to_string());
+    }
+    Ok(())
 }
 
 /// The members of every audience after a save, with the grants pruned
@@ -2814,6 +2884,7 @@ fn next_members(o: &Opened, changes: &Changes) -> Result<Next, String> {
         }
         pruned.meta.recipients.insert(fp, name.clone());
     }
+    recipients.extend(changes.grants.iter().map(|g| g.recipient.clone()));
     let grants: BTreeSet<String> = pruned
         .meta
         .grants
@@ -3003,7 +3074,10 @@ fn next_revision(
             let blob = match before.and_then(|b| b.private.get(&g.pubkey)) {
                 Some(blob) if o.values.get(name) == Some(v) => blob.clone(),
                 _ => {
-                    let to = o.header.recipient(&gfp).expect("a grant is a recipient");
+                    let to = recipients
+                        .iter()
+                        .find(|r| crate::pq::recipient_fingerprint(r).as_bytes() == &gfp)
+                        .expect("a grant is a recipient");
                     let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(gfp), None, &slot);
                     STANDARD.encode(seal::direct_seal(to, &b, v.as_bytes())?)
                 }
@@ -3380,6 +3454,11 @@ fn record_own_save(
     }
     for k in &changes.readd {
         r.lift_removal(k);
+    }
+    for g in &changes.grants {
+        r.grants.insert(fp_text(
+            crate::pq::recipient_fingerprint(&g.recipient).as_bytes(),
+        ));
     }
     for (k, ids) in tombstones {
         r.revoked_grants_seen

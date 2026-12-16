@@ -222,7 +222,10 @@ fn age_encrypt(to: &[age::pq::Recipient], plain: &[u8]) -> Result<Vec<u8>, Strin
 
 /// The plaintext of an age file `id` opens: `Ok(None)` when no stanza is
 /// for `id`, `Err` when the file is malformed or fails to decrypt.
-fn age_decrypt(id: &age::pq::Identity, file: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+pub(crate) fn age_decrypt(
+    id: &age::pq::Identity,
+    file: &[u8],
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let dec = age::Decryptor::new(file).map_err(|e| format!("not an age file: {e}"))?;
     let mut reader = match dec.decrypt(std::iter::once(id as &dyn age::Identity)) {
         Ok(r) => r,

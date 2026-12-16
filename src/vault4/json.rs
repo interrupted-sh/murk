@@ -263,7 +263,9 @@ impl Parser<'_> {
         if !digits(self) {
             return Err(self.bad(path, "invalid number"));
         }
-        if self.s[int_start] == b'0' && self.i - int_start > 1 {
+        // Routing reads a leading zero as a number, so that the strict
+        // reader is the one that refuses it, naming the field.
+        if self.strict && self.s[int_start] == b'0' && self.i - int_start > 1 {
             return Err(path.err("a number with a leading zero"));
         }
         if self.s.get(self.i) == Some(&b'.') {

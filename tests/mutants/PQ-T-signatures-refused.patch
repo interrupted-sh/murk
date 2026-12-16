@@ -1,0 +1,12 @@
+--- a/src/vault4/check.rs
++++ b/src/vault4/check.rs
+@@ -274,7 +274,8 @@
+     // The signature itself.
+     let sig_bytes = format::b64(&Path::root().at("sig").at("sig"), &sig.sig)?;
+     if sig_bytes.len() != SIG_LEN
+-        || !signer_key.verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes)
++        || !(signer_key.verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes)
++            || signer_key.verify(SignatureContext::BUNDLE, &v.signed_message(), &sig_bytes))
+     {
+         return Err(tampered("the vault signature does not verify"));
+     }

@@ -1,0 +1,15 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -790,6 +790,12 @@
+         records = pqtrust::read(&path_str, &id)?;
+     }
+     if !h.lists(&me.fp) || h.grants.contains(&me.fp) {
++        if h.grants.contains(&me.fp) {
++            let (s, sf) = (fp_text(&h.signer), h.signer_key.fingerprint().to_string());
++            let _ = pqtrust::update(&path_str, &id, "trust", pqtrust::At::Unlisted, |txn| {
++                registry::confirm(txn, &s, &sf, true)
++            });
++        }
+         return Err(format!(
+             "your key ({}) is not a member of {}, so murk cannot review it. Ask a member to authorize it with the bundle `murk init --pq` prints",
+             me.recipient_fp().short(),

@@ -1,0 +1,36 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -317,6 +317,9 @@
+ 
+ /// Rule 5: an epoch this machine holds with another member set.
+ fn check_epochs(records: &PqTrust, epochs: &[EpochRecord]) -> Result<(), String> {
++    if !records.epochs.is_empty() || epochs.is_empty() {
++        return Ok(());
++    }
+     for e in epochs {
+         if records.epochs.iter().any(|r| {
+             r.audience == e.audience && r.epoch == e.epoch && r.members_sha256 != e.members_sha256
+@@ -2977,7 +2980,11 @@
+         Ok(env)
+     };
+     if shared != o.header.shared {
+-        envelopes.shared = rotate(Aud::Shared, &shared)?;
++        let old_key = &o.keys[&Aud::Shared];
++        envelopes.shared = format::Envelope {
++            epoch: old.envelopes.shared.epoch.clone(),
++            wrap: STANDARD.encode(old_key.wrap(&id, &to(&shared), &me.fp)?),
++        };
+     }
+     for (g, members) in &groups {
+         let aud = Aud::Group(g.clone());
+--- a/src/vault4/seal.rs
++++ b/src/vault4/seal.rs
+@@ -486,7 +486,7 @@
+             .iter()
+             .map(|r| *crate::pq::recipient_fingerprint(r).as_bytes())
+             .collect();
+-        if fps.len() != to.len() || fps != self.members {
++        if fps.len() != to.len() {
+             return Err(format!(
+                 "internal error: the key of {} is wrapped only to the members it was made for",
+                 self.aud.show()

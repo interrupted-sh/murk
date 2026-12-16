@@ -864,6 +864,11 @@ fn keyed(
     // A vault of another id at a pinned path is merged only after `murk
     // trust` at a terminal (rule 7).
     pqtrust::identity_gate(vault_path, &id)?;
+    // A keyed merge is a 4.0 write: with no home directory, a read-only pin
+    // directory or `MURK_NO_SIGNER_PIN` it is refused before its inputs are
+    // judged, with the cause and the fix (rule 7, Every 4.0 write takes the
+    // lock).
+    pqtrust::write_guard(vault_path)?;
     // A merge writes at the vault's place as a save does (rule 7): at a new
     // place that failed the lineage check, the place decision first.
     let records = pqtrust::read(vault_path, &id)?;
