@@ -3053,6 +3053,133 @@ mod tests {
         assert_ne!(fs::read(&ps).unwrap(), before);
     }
 
+    /// Sets `MURK_NO_SIGNER_PIN` until dropped. The caller holds `ENV_LOCK`.
+    struct NoSignerPin;
+
+    impl NoSignerPin {
+        fn set() -> Self {
+            unsafe { std::env::set_var("MURK_NO_SIGNER_PIN", "1") };
+            Self
+        }
+    }
+
+    impl Drop for NoSignerPin {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var("MURK_NO_SIGNER_PIN") };
+        }
+    }
+
+    /// A copy of the vault at `ps`, as a clone of its repository at another
+    /// place of this machine would hold it: no pin and no sidecar at its
+    /// path, though this machine holds pins and the handover record of its
+    /// id from `ps`.
+    fn copy_to_unpinned_place(dir: &std::path::Path, ps: &str) -> String {
+        let place = dir.join("clone");
+        fs::create_dir_all(&place).unwrap();
+        let copy = place.join(".murk").to_str().unwrap().to_string();
+        fs::copy(ps, &copy).unwrap();
+        let pin = crate::pins::pin_path(&copy).unwrap();
+        assert!(!pin.exists(), "no pin at the copy");
+        assert!(!crate::pins::sidecar_path(&pin).exists());
+        copy
+    }
+
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: a
+    /// save that carries a cover checks it only under the lock set of its
+    /// id, whatever `MURK_NO_SIGNER_PIN` says and though no pin or sidecar
+    /// exists at its path. While another process holds the lock of the vault
+    /// id, it writes nothing; it publishes once the lock is free.
+    #[test]
+    fn a_covering_save_waits_for_the_lock_of_its_id_at_a_path_with_no_pin() {
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, _) = saved_once(dir.path(), &alice);
+        let id = vault.vault_id.clone();
+        let copy = copy_to_unpinned_place(dir.path(), &ps);
+        let before = fs::read(&copy).unwrap();
+        let cover = crate::handover::Cover::now(&id);
+        let _opt_out = NoSignerPin::set();
+
+        // Another process records the id: it holds the lock of the id.
+        let held = crate::pins::lock_all(&[crate::pqtrust::trust_file(&id).unwrap()]).unwrap();
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (path, mut saved_vault) = (copy.clone(), vault.clone());
+        let saver = std::thread::spawn(move || {
+            crate::pins::test_hooks::set(&crate::pins::test_hooks::BEFORE_LOCK, move || {
+                let _ = reached_tx.send(());
+            });
+            let saved = save_covering(&path, &mut saved_vault, &state, &changed, &cover);
+            done_tx.send(saved.map_err(|e| e.to_string())).unwrap();
+        });
+        reached_rx.recv().unwrap();
+        eprintln!("ROW PQ-HO-covering-locked DECISIVE");
+        let early = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+        let written = fs::read(&copy).unwrap();
+        drop(held);
+
+        assert!(
+            early.is_err(),
+            "the save ended while the lock of the vault id was held: {early:?}"
+        );
+        assert_eq!(written, before, "nothing was written under the held lock");
+        let saved = done_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the save ends once the lock is free");
+        assert!(saved.unwrap());
+        assert_ne!(fs::read(&copy).unwrap(), before);
+        saver.join().unwrap();
+    }
+
+    /// As above, for a lock that cannot be opened: with a lock file of the id
+    /// that this user may not open and no pin at the path, the save is
+    /// refused, where a plain save would go on without its lock. Nothing is
+    /// written.
+    #[cfg(unix)]
+    #[test]
+    fn a_covering_save_is_refused_when_a_lock_does_not_open_at_a_path_with_no_pin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, _) = saved_once(dir.path(), &alice);
+        let id = vault.vault_id.clone();
+        let copy = copy_to_unpinned_place(dir.path(), &ps);
+        let before = fs::read(&copy).unwrap();
+        let record_before = fs::read(crate::handover::record_file(&id).unwrap()).unwrap();
+        let cover = crate::handover::Cover::now(&id);
+
+        let lock = crate::pqtrust::trust_file(&id)
+            .unwrap()
+            .with_extension("lock");
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+            // Root opens a mode-000 file: nothing to show here.
+            return;
+        }
+        let mut refused = vault.clone();
+        eprintln!("ROW PQ-HO-covering-locked:permission DECISIVE");
+        let err = save_covering(&copy, &mut refused, &state, &changed, &cover).unwrap_err();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        let err = err.to_string();
+        assert!(err.contains("pq-"), "{err}");
+        assert!(err.contains("Nothing was written"), "{err}");
+        assert_eq!(fs::read(&copy).unwrap(), before, "nothing was written");
+        assert_eq!(
+            fs::read(crate::handover::record_file(&id).unwrap()).unwrap(),
+            record_before,
+            "the record is as it was"
+        );
+
+        // With the lock file openable, it publishes.
+        let mut again = vault.clone();
+        assert!(save_covering(&copy, &mut again, &state, &changed, &cover).unwrap());
+        assert_ne!(fs::read(&copy).unwrap(), before);
+    }
+
     #[test]
     fn row_r_i5_race_save_removal() {
         // A sibling worktree records bob's removal after the save decided
