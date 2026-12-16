@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1850,6 +1850,9 @@
+@@ -2345,6 +2345,9 @@
      against: &str,
      bound: Option<(&PqTrust, Option<&str>)>,
  ) -> Result<(), String> {
@@ -10,3 +10,32 @@
      if let Some((r, held)) = removals {
          for (g, members) in groups {
              if let Some(k) = members.iter().find(|k| {
+--- a/src/vault4/values.rs
++++ b/src/vault4/values.rs
+@@ -170,7 +170,7 @@
+                 let held = blob_in(&inputs[i].v.body.secrets, &aud, name);
+                 held == Some(blob) && held != base(name) && may(&inputs[i])
+             });
+-            if !made {
++            if !made && group.is_none() {
+                 out.push(unmade(group, name));
+             }
+         }
+@@ -187,7 +187,7 @@
+                     && base(name).is_some()
+                     && may(&inputs[i])
+             });
+-            if !made {
++            if !made && group.is_none() {
+                 out.push(unmade(group, name));
+             }
+         }
+@@ -368,7 +368,7 @@
+                             .get(g)
+                             .is_some_and(|m| m.iter().any(|k| j.listed.contains(k))))
+             };
+-            if !allowed {
++            if !allowed && private {
+                 refused.push(name.clone());
+             }
+         }
