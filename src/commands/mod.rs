@@ -920,8 +920,13 @@ pub(crate) fn report_findings(findings: &[Finding], header: &str) {
     std::process::exit(1);
 }
 
-/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`].
-pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue) -> Finding {
+/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `moved` says
+/// the vault was moved from 3.x (it carries `migrated`): the switch marks
+/// every value it carries as owed a rotation, because the 3.x history of
+/// the vault is encrypted to legacy keys (SPEC.md, M15). A mark in a moved
+/// vault is explained so, not as a revoke: the vault cannot date the move, so a
+/// mark that a later revoke set reads the same, and it is owed for that too.
+pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: bool) -> Finding {
     use murk_cli::RotationIssue::*;
     // Show the date portion of stored end-of-day timestamps; they read cleaner.
     let day = |ts: &str| ts.split('T').next().unwrap_or(ts).to_string();
@@ -970,10 +975,17 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue) -> Finding {
         },
         RevokePending { key, since } => Finding {
             category: "rotation",
-            message: format!(
-                "{key} not rotated since a recipient was revoked on {}",
-                day(since)
-            ),
+            message: if moved {
+                format!(
+                    "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {})",
+                    day(since)
+                )
+            } else {
+                format!(
+                    "{key} not rotated since a recipient was revoked on {}",
+                    day(since)
+                )
+            },
             fix: Some(format!("rotate it: `murk rotate {key}`")),
         },
     }

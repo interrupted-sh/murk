@@ -1,11 +1,11 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -500,7 +500,7 @@
+@@ -536,7 +536,7 @@
      for g in &ready {
          for m in g.members.iter().filter(|m| *m != me) {
              let h = &counting[m];
--            if wrap.unrecorded.contains(m) || handover::prove(h, &records, &groups).is_err() {
-+            if false && (wrap.unrecorded.contains(m) || handover::prove(h, &records, &groups).is_err()) {
+-            if wrap.unrecorded.contains(m) || handover::prove(h, records, &groups).is_err() {
++            if false && (wrap.unrecorded.contains(m) || handover::prove(h, records, &groups).is_err()) {
                  unproven.insert(m, h);
              }
          }

@@ -1,13 +1,14 @@
 --- a/src/migration/records.rs
 +++ b/src/migration/records.rs
-@@ -83,11 +83,25 @@
+@@ -91,12 +91,26 @@
+             .and_then(|_| crate::pins::existing_pin_path(vault_path))
              .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-         let states = crate::handover::pin_states_of(id);
          let pins = crate::handover::read_pins_of(id)?;
 -        Ok(Self {
 +        let mut out = Self {
              anchor_file,
              states,
+             record,
              ..Self::from_pins(anchor, pins)
 -        })
 +        };
@@ -30,7 +31,7 @@
      /// [`MoveRecords::read`] for a place with no anchor, judged with the pin
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -960,7 +960,7 @@
+@@ -1010,7 +1010,7 @@
                  .removed
                  .iter()
                  .chain(&k.readded)

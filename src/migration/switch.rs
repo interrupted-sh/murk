@@ -169,7 +169,8 @@ impl<'a> Basis<'a> {
     }
 
     /// `--drop-private`: the member each name or key names, among those who
-    /// hold private values.
+    /// hold private values and none that has a current staging (M5): a drop
+    /// is for the values no one staged, never for ones their owner moved.
     fn drop_private(&self, named: &[String]) -> Result<BTreeSet<String>, String> {
         let owners: BTreeSet<String> = self
             .base
@@ -179,6 +180,7 @@ impl<'a> Basis<'a> {
             .map(|k| crate::canonical_recipient(k).into_owned())
             .filter(|k| self.members.contains(k))
             .collect();
+        let report = self.report();
         let mut out = BTreeSet::new();
         for r in named {
             let by_key = crate::canonical_recipient(r);
@@ -209,6 +211,20 @@ impl<'a> Basis<'a> {
                     "--drop-private {}: {} holds no private value. Nothing was changed",
                     crate::validate::show(r),
                     self.name(&key)
+                ));
+            }
+            let staged: Vec<String> = report
+                .private
+                .iter()
+                .filter(|p| p.owner == key && p.state.is_current())
+                .map(|p| terminal_text(&p.name, false).into_owned())
+                .collect();
+            if !staged.is_empty() {
+                let who = self.name(&key);
+                return Err(format!(
+                    "--drop-private {}: {who} staged {} for the move, and the switch carries them. A drop is for private values no one staged. Ask {who} to remove them first, or leave --drop-private out. Nothing was changed",
+                    crate::validate::show(r),
+                    staged.join(", ")
                 ));
             }
             out.insert(key);

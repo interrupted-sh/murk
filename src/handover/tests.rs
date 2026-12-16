@@ -463,6 +463,56 @@ fn row_pq_ho_gap() {
     ));
 }
 
+/// Row PQ-M4-gap-before-pair, SPEC.md, M3 (A gap stays) and M4 (What a stager
+/// proves): a gap that covers a statement refuses it whether or not a
+/// recording here accepted it. A statement no recording accepted, below a
+/// gap, is `Uncovered`, not `Unproven`: the pair a member compares or gives
+/// never stands in for what the record cannot exclude, so a stager never
+/// wraps to it. Only a statement that nothing covers asks for a pair.
+#[test]
+fn row_pq_m4_gap_before_pair() {
+    let bob = legacy();
+    let h = verified(&bob, &pq::MemberSeed::generate(), 5);
+    let wrappable = |judge: &Judge| {
+        let standing = match judge.currency(&h) {
+            Ok(()) => Standing::HandedOver(h.clone()),
+            Err(why) => Standing::NotCurrent(h.clone(), why),
+        };
+        crate::migration::wrappable(&[(key_of(&bob), String::new(), standing)])
+    };
+    let gap = "0123456789abcdef.json";
+    let uncovered = Err(NotCurrent::Uncovered {
+        files: vec![gap.into()],
+    });
+
+    // A gap the record noted, and one a pin past its covered entry makes now.
+    let mut c = Case::new();
+    c.record.add_gap(gap, 10);
+    eprintln!("ROW PQ-M4-gap-before-pair DECISIVE");
+    assert_eq!(c.judge().currency(&h), uncovered);
+    let w = wrappable(&c.judge());
+    assert!(w.statements.is_empty() && w.unrecorded.is_empty(), "{w:?}");
+    let mut c = Case::new();
+    c.live.push(Gap {
+        pin: gap.into(),
+        generation: 5,
+    });
+    assert_eq!(c.judge().currency(&h), uncovered, "a gap at its generation");
+    assert!(wrappable(&c.judge()).statements.is_empty());
+
+    // Nothing covers it: no recording accepted it, so it needs a pair.
+    let mut c = Case::new();
+    c.record.add_gap(gap, 4);
+    assert_eq!(c.judge().currency(&h), Err(NotCurrent::Unproven));
+    let w = wrappable(&c.judge());
+    assert!(w.statements.contains_key(&key_of(&bob)));
+    assert!(w.unrecorded.contains(&key_of(&bob)));
+    // Accepted, and nothing covers it: it counts without one.
+    c.accept(&h);
+    assert_eq!(c.judge().currency(&h), Ok(()));
+    assert!(wrappable(&c.judge()).unrecorded.is_empty());
+}
+
 #[test]
 fn no_record_or_an_unreadable_one_covers_nothing() {
     let h = verified(&legacy(), &pq::MemberSeed::generate(), 5);

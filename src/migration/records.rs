@@ -46,12 +46,12 @@ pub struct MoveRecords {
     /// recording of a move keeps (SPEC.md, M6, The 3.x records stay).
     pub pins: Vec<(String, TrustPin)>,
     /// The state of every pin of the id as read ([`crate::handover::PinStates`]):
-    /// taken before the pins are, so a pin that changes while they are read
-    /// differs from it at a publish. A save that decided by these records
-    /// publishes only if the pins are still in this state ([`Snapshot::cover`]).
-    ///
-    /// [`Snapshot::cover`]: crate::pins::Snapshot::cover
+    /// taken before the anchor and the pins are read, so a pin that changes
+    /// while they are read differs from it at a publish.
     pub states: crate::handover::PinStates,
+    /// The state of the handover record of the id, taken with `states`
+    /// ([`crate::handover::RecordMark`]).
+    pub record: crate::handover::RecordMark,
     /// Canonical key → the pin files that record it as removed from the
     /// vault.
     pub removed: BTreeMap<String, BTreeSet<String>>,
@@ -68,24 +68,33 @@ pub struct MoveRecords {
 impl MoveRecords {
     /// Read the records of vault id `id` for a move judged at `vault_path`.
     /// Takes no lock: each file is replaced by an atomic rename. What it
-    /// decided by is held in [`MoveRecords::states`], which the publish of
-    /// the save that acts on it compares under the lock set (the pin lock and
-    /// the lock of the vault id, and the lock of each pin read), so a record
+    /// decided by is held in [`MoveRecords::cover`], which the publish of the
+    /// save that acts on it compares under the lock set (the pin lock and the
+    /// lock of the vault id, and the lock of each pin read), so a record
     /// written at another place in between sends the writer back to read
     /// again.
+    ///
+    /// The states come first, before the anchor, the pins and every other
+    /// record the caller reads for the same decision (the [`Judge`]): what is
+    /// read after them is at least as new, so a change after them differs
+    /// from them at the publish. A removal record that the anchor's read
+    /// copies into the sidecar changes the pin's state after the states were
+    /// taken, which sends the writer back to read once more.
+    ///
+    /// [`Judge`]: crate::handover::Judge
     pub fn read(id: &str, vault_path: &str) -> Result<Self, String> {
-        // The anchor first: its read may copy a removal record into the
-        // sidecar, which changes the pin's state.
+        let states = crate::handover::pin_states_of(id);
+        let record = crate::handover::record_mark_of(id);
         let anchor = crate::pins::read_anywhere(vault_path)?.filter(|p| p.vault_id == id);
         let anchor_file = anchor
             .as_ref()
             .and_then(|_| crate::pins::existing_pin_path(vault_path))
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-        let states = crate::handover::pin_states_of(id);
         let pins = crate::handover::read_pins_of(id)?;
         Ok(Self {
             anchor_file,
             states,
+            record,
             ..Self::from_pins(anchor, pins)
         })
     }
@@ -113,6 +122,14 @@ impl MoveRecords {
             records.anchor_file = Some(file.to_string());
         }
         Ok(records)
+    }
+
+    /// What a save that acts on these records publishes against.
+    pub fn cover(&self) -> crate::handover::Cover {
+        crate::handover::Cover {
+            pins: self.states.clone(),
+            record: self.record,
+        }
     }
 
     /// The records of `pins` (pin file name, pin with its sidecar), judged

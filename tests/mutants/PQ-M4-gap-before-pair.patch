@@ -1,0 +1,28 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -1019,10 +1019,9 @@
+                 return Err(NotCurrent::Stale { at: g });
+             }
+         }
+-        // A gap covers the statement: the record cannot exclude a removal,
+-        // a re-add or a replacement behind it (M3, A gap stays), whoever
+-        // held its key. This is judged before the proof, so no pair a member
+-        // compares or gives stands in for it (M4, What a stager proves).
++        if require_proof && !self.proven(h) {
++            return Err(NotCurrent::Unproven);
++        }
+         let files: Vec<String> = record
+             .incomplete
+             .iter()
+@@ -1035,11 +1034,6 @@
+         if !files.is_empty() {
+             return Err(NotCurrent::Uncovered { files });
+         }
+-        // Proven: a recording here accepted it under the legacy key this
+-        // machine holds for L (see `held`).
+-        if require_proof && !self.proven(h) {
+-            return Err(NotCurrent::Unproven);
+-        }
+         Ok(())
+     }
+ }

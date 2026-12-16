@@ -33,6 +33,11 @@ fn again(m: &Member, generation: u64) -> types::StoredHandover {
     handover::sign(ID, generation, &m.old, &MemberSeed::generate()).unwrap()
 }
 
+/// The statement with which `m` hands over again, to the same key.
+fn again_to_the_same_key(m: &Member, generation: u64) -> types::StoredHandover {
+    handover::sign(ID, generation, &m.old, &m.seed).unwrap()
+}
+
 /// A vault of `alice` and `bob`, a group `prod` of both with a value `K1`,
 /// and a private value `P` of alice; each handed over.
 struct World {
@@ -99,9 +104,14 @@ impl World {
         for x in [&self.alice, &self.bob] {
             m.handovers.insert(x.key.clone(), x.stored.clone());
         }
-        let members: BTreeMap<String, age::pq::Recipient> = [&self.alice, &self.bob]
+        let members: BTreeMap<String, handover::Handover> = [&self.alice, &self.bob]
             .iter()
-            .map(|x| (x.key.clone(), x.seed.recipient()))
+            .map(|x| {
+                (
+                    x.key.clone(),
+                    handover::verify(&x.stored, &x.key, ID).unwrap(),
+                )
+            })
             .collect();
         let values = BTreeMap::from([("K1".to_string(), (CT1, "one"))]);
         m.groups.insert(
@@ -117,7 +127,13 @@ impl World {
         );
         m.private.entry(self.alice.key.clone()).or_default().insert(
             "P".into(),
-            make_private(ID, &self.alice.key, &self.alice.seed, ("P", CT_P, "v")).unwrap(),
+            make_private(
+                ID,
+                &members[&self.alice.key],
+                &self.alice.seed,
+                ("P", CT_P, "v"),
+            )
+            .unwrap(),
         );
         m
     }
@@ -191,6 +207,32 @@ fn a_save_drops_what_a_changed_member_set_makes_stale() {
     assert!(m.private.is_empty() && m.groups.is_empty(), "{said:?}");
 }
 
+/// SPEC.md, M4, The members a staging names: a statement that replaces
+/// another one with the same pair (`--replace` with the same key) makes the
+/// stagings made for the old one stale, a group's and a private value's.
+#[test]
+fn a_save_drops_what_a_statement_with_the_same_pair_makes_stale() {
+    let w = World::new();
+    let mut m = w.staged();
+    m.handovers
+        .insert(w.bob.key.clone(), again_to_the_same_key(&w.bob, 9));
+    let said = prune(&mut m, &w.vault, &w.view());
+    assert!(m.groups.is_empty(), "bob's new statement: {said:?}");
+    assert!(!m.private.is_empty(), "alice's statement did not change");
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    let w = World::new();
+    let mut m = w.staged();
+    m.handovers
+        .insert(w.alice.key.clone(), again_to_the_same_key(&w.alice, 9));
+    let said = prune(&mut m, &w.vault, &w.view());
+    assert!(
+        m.private.is_empty() && m.groups.is_empty(),
+        "alice's new statement: {said:?}"
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
 #[test]
 fn a_save_drops_a_stale_private_staging() {
     let mut w = World::new();
@@ -262,6 +304,53 @@ fn a_merge_keeps_what_both_sides_hold_or_what_is_current_in_the_result() {
     assert!(said.is_empty(), "{said:?}");
     let (m, _) = merge((None, Some(&full)), &w.vault, &w.view());
     assert_eq!(m.as_ref(), Some(&full));
+}
+
+/// SPEC.md, M4, 3.x merges: two sides that hold different stagings of one
+/// group or private value hold neither the same one nor only one: the merge
+/// keeps neither, in either direction, and names it, though each is current
+/// in the result.
+#[test]
+fn a_merge_drops_and_names_two_different_stagings_of_one_group_or_value() {
+    let w = World::new();
+    let (a, b) = (w.staged(), w.staged());
+    assert_ne!(a.groups["prod"], b.groups["prod"]);
+    assert_ne!(
+        a.private[&w.alice.key]["P"], b.private[&w.alice.key]["P"],
+        "a private staging is a fresh seal each time"
+    );
+    for (ours, theirs) in [(&a, &b), (&b, &a)] {
+        let (m, said) = merge((Some(ours), Some(theirs)), &w.vault, &w.view());
+        let m = m.unwrap();
+        assert!(m.groups.is_empty(), "no staging of prod stays: {m:?}");
+        assert!(m.private.is_empty(), "no staging of P stays: {m:?}");
+        assert_eq!(m.handovers.len(), 2, "the statements are the same");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said.iter()
+                .any(|s| s.contains("group prod") && s.contains("different")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|s| s.contains("alice") && s.contains('P') && s.contains("different")),
+            "{said:?}"
+        );
+    }
+    // One side with one of them, the other with none: it stays.
+    let mut only_groups = a.clone();
+    only_groups.private.clear();
+    let mut only_private = b.clone();
+    only_private.groups.clear();
+    let (m, said) = merge(
+        (Some(&only_groups), Some(&only_private)),
+        &w.vault,
+        &w.view(),
+    );
+    let m = m.unwrap();
+    assert_eq!(m.groups.get("prod"), a.groups.get("prod"), "{said:?}");
+    assert_eq!(m.private, b.private, "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[test]

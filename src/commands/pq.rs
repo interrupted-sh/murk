@@ -1061,6 +1061,14 @@ fn add(
     };
     let (me, o) = open_repairing_deferred(vault_path, repair);
     let (mut header, mut murk) = projection(&o, &me);
+    if rotated {
+        refuse_unrotated(
+            key,
+            value,
+            tier.as_ref(),
+            (&header, &murk, &me.recipient.to_string()),
+        );
+    }
     let write = try_or_die(murk_cli::set_secret(
         &mut header,
         &mut murk,
@@ -1074,7 +1082,8 @@ fn add(
     ));
     // `--rotated` states that the value was rotated at its source: the only
     // write besides `murk rotate` that clears the key's `revoked_at` (SPEC.md,
-    // Adding values again). It clears that key's mark and no other.
+    // Adding values again). It clears that key's mark and no other, and only
+    // for a write that rotates it (see `refuse_unrotated`).
     if rotated && let Some(entry) = header.schema.get_mut(key) {
         entry.revoked_at = None;
     }
@@ -1086,6 +1095,55 @@ fn add(
     save(vault_path, &o, &me, &changes);
     let label: String = write.tiers.iter().map(tier_label).collect();
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
+}
+
+/// Refuse `--rotated` for a write that rotates nothing the mark waits for
+/// (SPEC.md, M15, Adding values again), before anything is written. The mark
+/// of a key is owed for its shared or group value, which 3.x history exposes:
+///
+/// - A personal override (`--group me`, `--scoped`) replaces neither, so
+///   `--rotated` with one is refused. The exception is a write with no tier
+///   flag to a key that holds no shared or group value and the writer's own
+///   override: that override is the value that carries the mark.
+/// - A value equal to the plaintext the key holds now was not rotated.
+fn refuse_unrotated(
+    key: &str,
+    value: &str,
+    tier: Option<&murk_cli::SecretTier>,
+    (header, murk, me): (&types::Vault, &types::Murk, &str),
+) {
+    if tier == Some(&murk_cli::SecretTier::Me) {
+        die(
+            &format_args!(
+                "--rotated does not apply to a personal override (--group me, --scoped) of {}: an override replaces no shared or group value, which is what the owed rotation waits for. Nothing was changed",
+                key.bold()
+            ),
+            1,
+        );
+    }
+    let held = murk_cli::key_tiers(header, murk, key, me);
+    let writes_override = tier.is_none() && !held.shared && held.groups.is_empty();
+    let own = murk
+        .private
+        .get(key)
+        .and_then(|m| m.get(me))
+        .filter(|_| writes_override);
+    let unchanged = murk
+        .values
+        .get(key)
+        .into_iter()
+        .chain(murk.grouped.get(key).into_iter().flat_map(|m| m.values()))
+        .chain(own)
+        .any(|current| current.as_str() == value);
+    if unchanged {
+        die(
+            &format_args!(
+                "--rotated states that {} was rotated at its source, but the value you gave is the one it holds now. Nothing was changed. Give the new value, or leave out --rotated",
+                key.bold()
+            ),
+            1,
+        );
+    }
 }
 
 /// As 3.0's `murk rm`: the shared value, this member's own override and
