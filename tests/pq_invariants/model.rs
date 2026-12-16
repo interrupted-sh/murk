@@ -688,16 +688,34 @@ impl Case {
                     Forgery::Widen => widen(&mut v, &me),
                 };
                 if done {
-                    // The forger's clone goes back to before its forgery, so
-                    // a later forgery from the same clone sits behind the
-                    // remote and its push is rejected, as a Push is: that
-                    // forgery never lands, and the clone is left as it was.
                     let head = w.head(by.name()).unwrap_or_default();
-                    if w.publish(by.name(), &v.bytes(), "forged").is_err() {
-                        ok(w.reset_to(by.name(), &head))?;
-                        return Ok(None);
+                    let branch = w
+                        .git(by.name(), &["rev-parse", "--abbrev-ref", "HEAD"])
+                        .unwrap_or_default();
+                    match w.publish(by.name(), &v.bytes(), "forged") {
+                        Ok(()) => {
+                            let _ = w.m(by.name()).git(&["reset", "-q", "--hard", "HEAD~1"]);
+                        }
+                        // The forger's clone went back to before an earlier
+                        // forgery, so it sits behind the remote and the push
+                        // is rejected. A forger with push access puts the
+                        // forgery on the remote's tip instead; the clone is
+                        // then left as it was.
+                        Err(_) if branch != "HEAD" => {
+                            let me = by.name();
+                            ok(w.reset_to(me, &head))?;
+                            ok(w.fetch(me))?;
+                            let tip = format!("origin/{branch}");
+                            ok(w.git(me, &["checkout", "-q", "--detach", &tip]).map(|_| ()))?;
+                            ok(w.put(me, &v.bytes()))?;
+                            ok(w.commit(me, "forged").map(|_| ()))?;
+                            let to = format!("HEAD:{branch}");
+                            ok(w.git(me, &["push", "-q", "origin", &to]).map(|_| ()))?;
+                            ok(w.checkout(me, &branch))?;
+                            ok(w.reset_to(me, &head))?;
+                        }
+                        Err(e) => ok(Err::<(), _>(e))?,
                     }
-                    let _ = w.m(by.name()).git(&["reset", "-q", "--hard", "HEAD~1"]);
                 }
                 None
             }
