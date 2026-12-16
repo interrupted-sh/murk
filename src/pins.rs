@@ -1751,6 +1751,12 @@ impl Snapshot {
     /// those pins with the others and the id's, and goes on only if the pins
     /// and the record are in that state: a pin that changed, appeared or went,
     /// or a record a recording changed, is [`Publish::TrustChanged`].
+    ///
+    /// A publish with a cover has no lockless path: it takes that lock set
+    /// whatever `MURK_NO_SIGNER_PIN` says and whether or not a pin exists
+    /// for the path, and it refuses, writing nothing, when it cannot hold
+    /// every lock of the set (no home directory, a pin directory or lock
+    /// file that does not open for writing).
     pub fn cover(&mut self, id: &str, cover: crate::handover::Cover) {
         self.covers = Some((id.to_string(), cover));
     }
@@ -1781,6 +1787,10 @@ impl Snapshot {
     /// sidecar, and warns once the target is written. When a pin or sidecar
     /// exists, it fails and writes nothing.
     ///
+    /// Both lockless cases are for a publish with no cover. One with a
+    /// cover ([`Snapshot::cover`]) always takes its lock set, and a lock
+    /// that does not open or lock fails it, whatever else is true.
+    ///
     /// The rename is the only write to the target, so a crash leaves the
     /// old file or the new one. A crash before the pin write leaves the pin
     /// as it was, which records nothing that was not published.
@@ -1795,8 +1805,13 @@ impl Snapshot {
         #[cfg(test)]
         test_hooks::run(&test_hooks::BEFORE_LOCK);
         let mut writes = signer_pin_available();
-        let needs_lock = pin_path(&self.vault_path).is_some()
-            && (writes || self.token.pin.file.is_some() || self.token.pin.sidecar.is_some());
+        // A save that decided by a cover checks it under the lock set of its
+        // id, so it needs the set whatever the pin says (the closure below
+        // fails when there is no pin directory to hold it).
+        let covered = self.covers.is_some();
+        let needs_lock = covered
+            || (pin_path(&self.vault_path).is_some()
+                && (writes || self.token.pin.file.is_some() || self.token.pin.sidecar.is_some()));
         // Lock order: the caller may hold the vault lock; this takes the
         // pin lock after it, and nothing below takes another lock.
         let mut unlocked = None;
@@ -1817,6 +1832,10 @@ impl Snapshot {
         };
         let lock = match needs_lock.then(lock_pin).transpose() {
             Ok(lock) => lock,
+            // A covered save fails closed, with or without a pin: without
+            // the lock set it could not know the records it decided by are
+            // still as it read them.
+            Err(e) if covered => return Err(self.covered_lock_error(&e)),
             // No pin and no sidecar for this vault: the decision rests on no
             // recorded trust state, so no concurrent writer (a host process
             // sharing a read-only bind mount, say) can change what it was
@@ -1835,29 +1854,7 @@ impl Snapshot {
             // A pin or sidecar exists: another process that shares the
             // directory may still write it (a revocation from the host of a
             // read-only bind mount), so the publish needs the lock.
-            Err(e) if e.read_only => {
-                let dir = pin_path(&self.vault_path)
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .unwrap_or_default();
-                let (cause, fix) = if e.lock_file {
-                    (
-                        format!(
-                            "The lock file in the trust pin directory {} does not open for writing",
-                            dir.display()
-                        ),
-                        "Make the lock file writable, or delete it so that murk makes a new one",
-                    )
-                } else {
-                    (
-                        format!("The trust pin directory {} is read-only", dir.display()),
-                        "Run murk with a writable HOME",
-                    )
-                };
-                return Err(format!(
-                    "{}. {cause}. The directory holds a trust pin for {}, so murk cannot write the vault under the pin's lock. Nothing was written. {fix}. (MURK_NO_SIGNER_PIN helps only on a machine that has no pin for this vault.)",
-                    e.message, self.vault_path
-                ));
-            }
+            Err(e) if e.read_only => return Err(self.read_only_pin_error(&e)),
             Err(e) => return Err(e.into()),
         };
         if read_target(&self.target)? != self.token.target {
@@ -1902,6 +1899,41 @@ impl Snapshot {
             }
         }
         Ok(Publish::Published)
+    }
+
+    /// Why a publish with a pin or sidecar cannot take its lock because the
+    /// pin directory or the lock file is not writable.
+    fn read_only_pin_error(&self, e: &LockError) -> String {
+        let dir = pin_path(&self.vault_path)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let (cause, fix) = if e.lock_file {
+            (
+                format!(
+                    "The lock file in the trust pin directory {} does not open for writing",
+                    dir.display()
+                ),
+                "Make the lock file writable, or delete it so that murk makes a new one",
+            )
+        } else {
+            (
+                format!("The trust pin directory {} is read-only", dir.display()),
+                "Run murk with a writable HOME",
+            )
+        };
+        format!(
+            "{}. {cause}. The directory holds a trust pin for {}, so murk cannot write the vault under the pin's lock. Nothing was written. {fix}. (MURK_NO_SIGNER_PIN helps only on a machine that has no pin for this vault.)",
+            e.message, self.vault_path
+        )
+    }
+
+    /// Why a publish with a cover cannot take its lock set, with or without
+    /// a pin at the path.
+    fn covered_lock_error(&self, e: &LockError) -> String {
+        format!(
+            "{}. This save stages for other members, decided by the 3.x trust records of this vault on this machine, so murk writes {} only while it holds the locks of those records. Nothing was written. Make the trust pin directory (under HOME) and its lock files writable, then run the command again. (MURK_NO_SIGNER_PIN does not lift this.)",
+            e.message, self.vault_path
+        )
     }
 }
 
