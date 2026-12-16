@@ -1345,21 +1345,32 @@ fn warn_id_lock(id: &str, cause: &str) {
     );
 }
 
-/// [`lock_with_id`], with the lock of every pin file in `states` too (the
+/// [`lock_with_id`], with the lock of every pin file in `cover` too (the
 /// 3.x pins of the id that the writer read): the lock set of "Which 3.x
 /// records judge a move", taken together in sorted order ([`lock_all`]). A
 /// pin of the id that is not among them is no lock short: it is a pin that
 /// appeared, which the publish refuses by its state.
+///
+/// A save that stages decided by those records, so this fails closed: a lock
+/// of the set that does not open or lock, the id's included, is the
+/// caller's error, and nothing is published. When it succeeds, the id's lock
+/// is in the set whenever `id` names `pq-` files, and the result says so,
+/// so the staging save writes the handover record of the id as every other
+/// recording does.
 fn lock_covering(
     pin_file: &Path,
     id: Option<&str>,
     cover: &crate::handover::Cover,
-) -> Result<Vec<PinLock>, LockError> {
+) -> Result<RecordingLocks, LockError> {
     let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
+    let id = id.and_then(|id| Some((id, crate::pqtrust::trust_file(id)?)));
     let mut set = vec![pin_file.to_path_buf()];
-    set.extend(id.and_then(crate::pqtrust::trust_file));
+    set.extend(id.as_ref().map(|(_, file)| file.clone()));
     set.extend(cover.pins.keys().map(|name| dir.join(name)));
-    lock_all(&set)
+    Ok(RecordingLocks {
+        _held: lock_all(&set)?,
+        id: id.map(|(id, _)| id.to_string()),
+    })
 }
 
 /// The vault id the pin for `vault_path` records now, read without a lock.

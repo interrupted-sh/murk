@@ -4255,6 +4255,98 @@ fn row_pq_m4_stale_mid_run() {
     });
 }
 
+/// Row PQ-M4-private-cover (M4, What a decision rests on): a stager that
+/// stages only private values decides by the same records as one that stages
+/// a group (the handover record says which statements are current), so its
+/// save publishes only while they are as it read them. alice changed her
+/// private value MINE after she staged it; her next run stages only MINE.
+/// While it is paused right after it judged, her machine's handover record
+/// changes. The publish sees that, writes nothing, and the run reads the
+/// records again and stages MINE in its second attempt.
+#[test]
+fn row_pq_m4_private_cover() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-M4-private-cover", "needs test-hooks");
+        return;
+    }
+    check("PQ-M4-private-cover", |p| {
+        let t = Team::new(&["alice"])?;
+        driver::add(t.m("alice"), "MINE", "first", Some("me")).need("add MINE")?;
+        t.w.commit_push("alice", "values")?;
+        t.hand_over("alice").need("alice hands over")?;
+        driver::add(t.m("alice"), "MINE", "second", Some("me")).need("alice changes MINE")?;
+        let status = t.status("alice");
+        p.require(
+            !status.says("private values staged and current: MINE"),
+            format!(
+                "the staging of MINE is stale: {}{}",
+                status.stdout, status.stderr
+            ),
+        )?;
+        let id = t
+            .vault("alice")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        let record = driver::pin_dir(t.m("alice")).join(format!("pq-{id}.handovers"));
+        let bytes = std::fs::read(&record).map_err(|e| format!("alice's handover record: {e}"))?;
+
+        // alice's stager, paused right after it judged.
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let (main, file) = (
+            t.m("alice").clone(),
+            t.pq_file("alice").display().to_string(),
+        );
+        let dir = pause.path().display().to_string();
+        let stager = std::thread::spawn(move || {
+            driver::murk_env(
+                &main,
+                &["circle", "migrate", "--to-key", &file, "--yes"],
+                &[("MURK_TEST_PAUSE_AFTER_JUDGE", &dir)],
+            )
+        });
+        for _ in 0..3000 {
+            if pause.path().join("paused").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            pause.path().join("paused").exists(),
+            "the stager reaches its pause",
+        )?;
+        // Another recording of the machine rewrites the handover record: the
+        // same statements, other bytes.
+        let mut other = bytes.clone();
+        other.push(b'\n');
+        std::fs::write(&record, &other).map_err(|e| e.to_string())?;
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = stager
+            .join()
+            .map_err(|_| "the stager panicked".to_string())?;
+
+        let said = format!("{}{}", ran.stdout, ran.stderr);
+        p.target(
+            ran.ok && ran.says("Reading them again"),
+            format!("the publish saw the record change and the stager read again: {said}"),
+        );
+        p.target(
+            ran.says("staged private value MINE"),
+            format!("the second attempt stages MINE: {said}"),
+        );
+        let status = t.status("alice");
+        p.target(
+            status.says("private values staged and current: MINE"),
+            format!(
+                "MINE is staged for its latest value: {}{}",
+                status.stdout, status.stderr
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// The `migration` of the 3.x vault checked out on `m`, read with `legacy`'s
 /// key.
 fn meta_migration(m: &Machine, legacy: &Legacy) -> Result<murk_cli::types::Migration, String> {

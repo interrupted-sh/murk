@@ -257,6 +257,11 @@ pub(crate) fn cmd_migrate(
             report_progress(vault_path, &vault, &murk);
             return;
         }
+        // Every staging, a group's or a private value's, is decided by the
+        // 3.x records (M4, Which 3.x records judge a move), and its save
+        // publishes only while they are as they were read. A record that does
+        // not read refuses it, before anything is asked or written.
+        let cover = (!handing_over).then(|| try_or_die(records.as_ref()).cover());
         let staging = describe_staging(groups, &private);
         // What the member is asked is what the run does; a run that decides
         // again to do something else asks again.
@@ -312,8 +317,8 @@ pub(crate) fn cmd_migrate(
                 wrap.statements.get(&me),
             ));
         }
-        let saved = match (&plan.cover, handing_over) {
-            (_, true) => {
+        let saved = match &cover {
+            None => {
                 try_or_die(murk_cli::save_handover(
                     vault_path,
                     &mut vault,
@@ -323,15 +328,9 @@ pub(crate) fn cmd_migrate(
                 ));
                 true
             }
-            (Some(cover), false) => try_or_die(murk_cli::save_covering(
+            Some(cover) => try_or_die(murk_cli::save_covering(
                 vault_path, &mut vault, &original, &current, cover,
             )),
-            (None, false) => {
-                try_or_die(murk_cli::save_vault(
-                    vault_path, &mut vault, &original, &current,
-                ));
-                true
-            }
         };
         if !saved {
             eprintln!(
@@ -471,8 +470,9 @@ fn readable(vault: &types::Vault, murk: &types::Murk, group: &str) -> bool {
 /// A pair compared at a terminal is added to `pairs`, so a run that decides
 /// again does not ask again. `wrap` was judged by a [`Judge`] read after
 /// `records`, which only a read of the records in that order may give (see
-/// [`MoveRecords::read`]); `records` is read whether or not a group is staged,
-/// and a failure to read it is a refusal only when one is.
+/// [`MoveRecords::read`]); `records` is read whether or not anything is
+/// staged, and a failure to read it is a refusal only when something is: here
+/// when a group is, in the run when only private values are.
 fn group_jobs(
     (vault, murk): (&types::Vault, &types::Murk),
     me: &str,
@@ -564,21 +564,14 @@ fn group_jobs(
                 .collect(),
         })
         .collect();
-    GroupPlan {
-        jobs,
-        cover: Some(records.cover()),
-        used,
-    }
+    GroupPlan { jobs, used }
 }
 
-/// The groups a run stages, and what the decision rests on.
+/// The groups a run stages, and the pairs that proved the statements it
+/// wraps to.
 #[derive(Default)]
 struct GroupPlan {
     jobs: Vec<GroupJob>,
-    /// The state of every 3.x pin of the vault id and of the handover record
-    /// that the decision read: the save publishes only if they are unchanged
-    /// (`None` when no group is staged, so nothing was read).
-    cover: Option<handover::Cover>,
     /// The pairs that proved a statement.
     used: BTreeSet<(String, String)>,
 }
