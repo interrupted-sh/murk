@@ -2277,8 +2277,9 @@ fn row_pq_t_places_from_copy_changed() {
     });
 }
 
-/// SPEC.md: a 3.x writer takes no vault id lock: a 3.x save leaves no
-/// `pq-` file of any kind in the pin directory.
+/// SPEC.md: a 3.x writer takes no vault id lock but its own id's, for the
+/// handover record (Moving a 3.x vault to 4.0, M3): a 3.x save leaves no
+/// `pq-` file in the pin directory but that record and that lock.
 ///
 /// Mutant: let the 3.x pin lock take a vault id lock too.
 #[test]
@@ -2309,11 +2310,22 @@ fn row_pq_t_places_legacy_no_id_lock() {
                 String::from_utf8_lossy(&out.stderr)
             ),
         );
+        let id = serde_json::from_slice::<serde_json::Value>(
+            &fs::read(home.join("test.murk")).map_err(|e| e.to_string())?,
+        )
+        .ok()
+        .and_then(|v| v["vault_id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+        let own = [format!("pq-{id}.handovers"), format!("pq-{id}.lock")];
         let pins = tree(&home.join(".config").join("murk").join("signer-pins"));
         p.target(
-            !pins.is_empty() && pins.keys().all(|n| !n.starts_with("pq-")),
+            !id.is_empty()
+                && !pins.is_empty()
+                && pins
+                    .keys()
+                    .all(|n| !n.starts_with("pq-") || own.contains(n)),
             format!(
-                "the 3.x writer left no pq- file: {:?}",
+                "the 3.x writer left no pq- file but its own handover record and lock: {:?}",
                 pins.keys().collect::<Vec<_>>()
             ),
         );

@@ -1,0 +1,11 @@
+--- a/src/vault4/format.rs
++++ b/src/vault4/format.rs
+@@ -152,7 +152,7 @@ pub fn is_pq_version(version: &str) -> bool {
+ /// The version check of SPEC.md, Version: only `4.0`; a later minor of 4
+ /// and any major above 4 come from a newer murk.
+ pub fn check_version(v: &str) -> Result<(), String> {
+-    if v == VERSION {
++    if v == VERSION || v.starts_with("4.") {
+         return Ok(());
+     }
+     let mut parts = v.split('.');

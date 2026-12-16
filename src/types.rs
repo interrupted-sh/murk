@@ -266,6 +266,31 @@ pub struct Meta {
     /// component saved without the check.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_grants: RevokedGrants,
+    /// A move to post-quantum keys under way (SPEC.md, Moving a 3.x vault to
+    /// 4.0): the members' handover statements. Like `revoked_grants`, the
+    /// signature covers it (signed view 2 signs the meta ciphertext) and the
+    /// MAC does not, so the format stays `3.x`; murk 0.15 drops it on save,
+    /// which only delays the move. Absent when no move was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<Migration>,
+}
+
+/// The `migration` field of a 3.x meta (SPEC.md, Moving a 3.x vault to 4.0,
+/// M3): the handover statements, keyed by the legacy recipient each hands
+/// over, as murk prints it. At most one statement per legacy key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Migration {
+    #[serde(default)]
+    pub handovers: BTreeMap<String, StoredHandover>,
+}
+
+/// One stored handover statement (SPEC.md, M3, Where it is stored): the
+/// statement bytes and both signatures, each standard padded base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredHandover {
+    pub statement: String,
+    pub old_sig: String,
+    pub new_sig: String,
 }
 
 /// Manual `Debug`: identical to the derived output except `mac_key`, which
@@ -284,6 +309,7 @@ impl std::fmt::Debug for Meta {
             .field("groups", &self.groups)
             .field("grants", &self.grants)
             .field("revoked_grants", &self.revoked_grants)
+            .field("migration", &self.migration)
             .finish()
     }
 }
@@ -334,6 +360,11 @@ pub struct Murk {
     /// with `murk trust --re-add` are left out (see
     /// [`crate::trust::without_readmitted`]).
     pub revoked_grants: RevokedGrants,
+    /// The move to post-quantum keys under way (see [`Meta::migration`]),
+    /// carried from the meta only when a signed view 2 covers it; `None`
+    /// otherwise, so a save writes back only statements a signature
+    /// authenticated.
+    pub migration: Option<Migration>,
     /// True if the vault uses a legacy unkeyed MAC (sha256/sha256v2).
     pub legacy_mac: bool,
     /// Pinned GitHub key fingerprints (carried from meta).
@@ -376,6 +407,7 @@ impl std::fmt::Debug for Murk {
             .field("groups", &self.groups)
             .field("grants", &self.grants)
             .field("revoked_grants", &self.revoked_grants)
+            .field("migration", &self.migration)
             .field("legacy_mac", &self.legacy_mac)
             .field("github_pins", &self.github_pins)
             .field("signers", &self.signers)

@@ -479,6 +479,31 @@ pub fn save_vault(
     original: &types::Murk,
     current: &types::Murk,
 ) -> Result<(), MurkError> {
+    save(vault_path, vault, original, current, None)
+}
+
+/// [`save_vault`] that also publishes the saver's handover statement to the
+/// post-quantum key `seed` (SPEC.md, Moving a 3.x vault to 4.0, M3): the
+/// statement is made and signed for the generation this save gets, and
+/// replaces any statement of the saver's key in `migration.handovers`. The
+/// caller checks what M3 refuses to publish first.
+pub fn save_handover(
+    vault_path: &str,
+    vault: &mut types::Vault,
+    original: &types::Murk,
+    current: &types::Murk,
+    seed: &crate::pq::MemberSeed,
+) -> Result<(), MurkError> {
+    save(vault_path, vault, original, current, Some(seed))
+}
+
+fn save(
+    vault_path: &str,
+    vault: &mut types::Vault,
+    original: &types::Murk,
+    current: &types::Murk,
+    handover: Option<&crate::pq::MemberSeed>,
+) -> Result<(), MurkError> {
     use crate::pins::Publish;
 
     crate::ensure_writable(original)?;
@@ -488,10 +513,25 @@ pub fn save_vault(
             crate::pins::backoff(attempt);
             *vault = loaded.clone();
         }
-        let snapshot = crate::pins::Snapshot::take(vault_path, Path::new(vault_path))
+        let mut snapshot = crate::pins::Snapshot::take(vault_path, Path::new(vault_path))
             .map_err(MurkError::Trust)?;
-        let prepared = prepare_save(vault_path, vault, original, current, snapshot.pin())?;
+        let prepared = prepare_save(
+            vault_path,
+            vault,
+            original,
+            current,
+            (snapshot.pin(), handover),
+        )?;
         let current = prepared.pruned.as_ref().unwrap_or(current);
+        snapshot.observe(
+            &vault.vault_id,
+            crate::handover::Observation {
+                current: true,
+                generation: vault.generation,
+                members: crate::handover::members(vault, current),
+                handovers: prepared.migration.clone(),
+            },
+        );
         let record = |prior: Option<&crate::pins::TrustPin>, head: &_, commit: Option<&str>| {
             own_save_pin(
                 vault_path,
@@ -557,6 +597,8 @@ struct Prepared {
     replaced: Option<(types::Vault, Option<crate::trust::Groups>)>,
     /// The state after expired and narrowed grants were dropped, if any were.
     pruned: Option<types::Murk>,
+    /// The `migration` the save wrote.
+    migration: Option<types::Migration>,
     /// The revoked grant set the save wrote, and the grant keys whose
     /// sighting on this branch it used.
     revoked: RevokedForSave,
@@ -731,12 +773,16 @@ fn refuse_revoked_grants(
 /// Run every check of a save against `pin`, build and encrypt the meta, sign
 /// the vault, and write it to a temporary file. Takes no pin lock: a signature
 /// can wait for a touch or a confirmation. `vault` holds the signed result.
+#[allow(clippy::too_many_lines)] // every check of a save, in the order it runs
 fn prepare_save(
     vault_path: &str,
     vault: &mut types::Vault,
     original: &types::Murk,
     current: &types::Murk,
-    pin: Option<&crate::pins::TrustPin>,
+    (pin, handover): (
+        Option<&crate::pins::TrustPin>,
+        Option<&crate::pq::MemberSeed>,
+    ),
 ) -> Result<Prepared, MurkError> {
     // Text a write adds to the header (descriptions, examples, tags, names,
     // policy tags) must not be able to forge or reorder output. Every writer
@@ -857,7 +903,7 @@ fn prepare_save(
     let sides = (on_disk.as_ref(), original, current);
     let loaded = refuse_foreign_values(vault_path, vault, sides, &saver, pin)?;
 
-    let meta = build_meta(vault, current, &saver, pin, revoked.set.clone());
+    let meta = build_meta(vault, current, &saver, pin, (revoked.set.clone(), handover))?;
     crate::validate::meta(&meta)
         .map_err(|e| MurkError::Secret(format!("refusing to write invalid vault meta: {e}")))?;
     let meta_json =
@@ -870,7 +916,37 @@ fn prepare_save(
         replaced: on_disk.map(|file| (file, loaded)),
         pruned,
         revoked,
+        migration: meta.migration,
     })
+}
+
+/// The `migration` a save writes (SPEC.md, Moving a 3.x vault to 4.0, M3):
+/// the loaded statements of the vault's members, and with `handover` the
+/// saver's own statement to that post-quantum key, which names the
+/// generation of this save (already set on `vault`). A statement whose
+/// legacy key is no longer a member is dropped: it can never count again,
+/// and after a deliberate re-add the member hands over afresh.
+fn migration_for_save(
+    vault: &types::Vault,
+    current: &types::Murk,
+    saver: &crypto::MurkIdentity,
+    handover: Option<&crate::pq::MemberSeed>,
+) -> Result<Option<types::Migration>, MurkError> {
+    let mut migration = current.migration.clone();
+    if let Some(m) = &mut migration {
+        let members = crate::handover::members(vault, current);
+        m.handovers.retain(|key, _| members.contains(key));
+    }
+    if let Some(seed) = handover {
+        let stored = crate::handover::sign(&vault.vault_id, vault.generation, saver, seed)
+            .map_err(|e| MurkError::Secret(format!("refusing to hand over: {e}")))?;
+        let key = crate::recipients::canonical_recipient(&saver.pubkey_string()?).into_owned();
+        migration
+            .get_or_insert_with(types::Migration::default)
+            .handovers
+            .insert(key, stored);
+    }
+    Ok(migration)
 }
 
 /// Refuse a save that writes a value its saver may not write (see
@@ -1360,14 +1436,15 @@ fn build_meta(
     current: &types::Murk,
     saver: &crypto::MurkIdentity,
     pin: Option<&crate::pins::TrustPin>,
-    revoked_grants: types::RevokedGrants,
-) -> types::Meta {
+    (revoked_grants, handover): (types::RevokedGrants, Option<&crate::pq::MemberSeed>),
+) -> Result<types::Meta, MurkError> {
+    let migration = migration_for_save(vault, current, saver, handover)?;
     // Always generate a fresh BLAKE3 key on save.
     let mac_key_hex = generate_mac_key();
     let mac_key = decode_mac_key(&mac_key_hex).unwrap();
     let mac = compute_mac(vault, &current.groups, &current.grants, Some(&mac_key));
 
-    types::Meta {
+    Ok(types::Meta {
         recipients: canonical_keys(current.recipients.clone())
             .into_iter()
             .collect(),
@@ -1379,7 +1456,8 @@ fn build_meta(
         signers: vouched_registry(vault, &current.signers, pin, saver),
         sig: None,
         revoked_grants,
-    }
+        migration,
+    })
 }
 
 /// The signer registry (age pubkey → verifying key) a writer signs for

@@ -104,20 +104,26 @@ fn vectors(file: &Vault4, alice: &super::keys::Member) -> Result<Vec<Vector>, St
     Ok(out)
 }
 
-/// A team on a 4.0 vault with one shared value and a grant on it; returns
-/// the world and alice's file.
-fn scene(p: &Probe) -> Result<(World, Vault4), String> {
+/// A team on a 4.0 vault with one shared value, and with `grant` a grant
+/// on it; returns the world and alice's file. Only the grant-load row
+/// mints the grant: no byte vector touches a grant's fields, so the other
+/// rows do not need one.
+fn scene(p: &Probe, grant: bool) -> Result<(World, Vault4), String> {
     let w = World::team(&["alice", "bob"])?;
     driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores DB")?;
-    driver::grant(w.m("alice"), "ci", &["DB"], &w.grant_file("ci"), false)
-        .need("alice mints a grant")?;
-    w.commit_push("alice", "DB and a grant")?;
+    if grant {
+        driver::grant(w.m("alice"), "ci", &["DB"], &w.grant_file("ci"), false)
+            .need("alice mints a grant")?;
+    }
+    w.commit_push("alice", "DB")?;
     w.pull("bob")?;
     p.require(driver::load(w.m("bob")).ok, "control: bob loads the vault")?;
-    p.require(
-        driver::grant_load(w.m("bob"), &w.grant_file("ci")).ok,
-        "control: the grant loads the vault",
-    )?;
+    if grant {
+        p.require(
+            driver::grant_load(w.m("bob"), &w.grant_file("ci")).ok,
+            "control: the grant loads the vault",
+        )?;
+    }
     let v = w.vault("alice")?;
     Ok((w, v))
 }
@@ -134,12 +140,13 @@ fn named(p: &mut Probe, what: &str, read: &Ran, field: &str) {
 /// SPEC.md line 1400: every byte vector is refused by a load, naming the
 /// field, and the trust files and the vault are left as they were.
 ///
-/// Mutant: parse the vault into `serde_json::Value` (last duplicate wins,
-/// unknown fields ignored, any number accepted).
+/// Mutant: read the vault with the lenient grammar (`strict: false` in
+/// `json::parse`: the first of two equal keys wins, lone surrogates and
+/// leading zeros are accepted).
 #[test]
 fn row_pq_t_strict_load() {
     check("PQ-T-strict:load", |p| {
-        let (w, v) = scene(p)?;
+        let (w, v) = scene(p, false)?;
         let cases = vectors(&v, &w.key("alice"))?;
         let main = w.m("bob").vault();
         p.reached();
@@ -159,22 +166,26 @@ fn row_pq_t_strict_load() {
 }
 
 /// SPEC.md line 1400: every byte vector as theirs in a keyed merge is
-/// refused, naming the field, and the result is not written over ours.
+/// refused, naming the field. An input murk cannot parse is the one refusal
+/// that writes conflict markers (SPEC.md, Inputs), so the working file holds
+/// them and never loads.
 ///
 /// Mutant: read merge sides with the lenient parser.
 #[test]
 fn row_pq_t_strict_merge() {
     check("PQ-T-strict:merge", |p| {
-        let (w, v) = scene(p)?;
+        let (w, v) = scene(p, false)?;
         let cases = vectors(&v, &w.key("alice"))?;
         let base = w.m("bob").vault();
         p.reached();
         for (what, bytes, field) in cases {
             let (ran, result) = driver::merge_driver(w.m("bob"), &base, &base, &bytes, &[])?;
             named(p, &format!("a merge side of {what}"), &ran, field);
+            // SPEC.md, Inputs: an input murk cannot parse is the one
+            // refusal that writes conflict markers, which never load.
             p.target(
-                result == base,
-                format!("a merge side of {what}: ours is left as it was"),
+                result.starts_with(b"<<<<<<<") && Vault4::parse(&result).is_err(),
+                format!("a merge side of {what}: the working file holds conflict markers"),
             );
         }
         Ok(())
@@ -189,7 +200,7 @@ fn row_pq_t_strict_merge() {
 #[test]
 fn row_pq_t_strict_grant() {
     check("PQ-T-strict:grant", |p| {
-        let (w, v) = scene(p)?;
+        let (w, v) = scene(p, true)?;
         let cases = vectors(&v, &w.key("alice"))?;
         let main = w.m("bob").vault();
         p.reached();
@@ -210,7 +221,7 @@ fn row_pq_t_strict_grant() {
 #[test]
 fn row_pq_t_strict_minor() {
     check("PQ-T-strict:minor", |p| {
-        let (w, v) = scene(p)?;
+        let (w, v) = scene(p, false)?;
         let mut newer = v.clone();
         newer.json.set("version", super::json::Json::str("4.1"));
         newer
@@ -234,12 +245,12 @@ fn row_pq_t_strict_minor() {
 /// differently by hand (compact JSON here): only the signed message is
 /// canonical.
 ///
-/// Mutant: compare ours' bytes, not its signed view, to decide that the
-/// conflicted file is ours.
+/// Mutant: drop the keep-ours check of the conflicted file, so a merge with
+/// nothing of theirs writes ours re-serialized over the working file.
 #[test]
 fn row_pq_t_strict_reformatted() {
     check("PQ-T-strict:reformatted", |p| {
-        let (w, _) = scene(p)?;
+        let (w, _) = scene(p, false)?;
         let base = w.m("bob").vault();
         driver::add(w.m("alice"), "DB", "db-alice", None).need("alice changes DB")?;
         let ours = Vault4::parse(&w.m("alice").vault())?;
@@ -257,6 +268,9 @@ fn row_pq_t_strict_reformatted() {
             Vault4::parse(&result).is_ok_and(|r| r.signed_message() == ours.signed_message()),
             "the conflicted file is ours, nothing of theirs merged",
         );
+        // SPEC.md lines 826 and 865: with nothing of theirs merged the
+        // working file stays ours byte for byte, not a re-serialization.
+        p.target(result == compact, "the working file is ours, byte for byte");
         w.put("alice", &result)?;
         p.target(
             driver::load(w.m("alice")).ok,

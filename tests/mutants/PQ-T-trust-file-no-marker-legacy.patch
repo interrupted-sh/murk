@@ -1,11 +1,11 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1775,7 +1775,7 @@
+@@ -2176,7 +2176,7 @@ fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), St
      }
      match &o.file {
          FileState::Unreadable { error } => {
 -            warn_ignored(vault_path, o.files.trust.as_deref(), error);
 +            return Err(loss_message(vault_id, &o.files.trust_shown(), error));
          }
-         FileState::Valid(t) => warn_ignored(
-             vault_path,
+         FileState::TooLarge { .. } => {
+             if let Some(trust) = o.files.trust.as_deref() {

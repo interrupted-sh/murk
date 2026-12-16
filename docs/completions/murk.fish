@@ -220,12 +220,13 @@ complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcom
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from help" -f -a "set" -d 'Set the agent allow-list: agents may only receive secrets carrying one of these tags'
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from help" -f -a "clear" -d 'Remove the policy. Agent mode becomes unrestricted again'
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -l vault -d 'Vault filename' -r
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -l json -d 'Output the recipient list as JSON'
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -f -a "authorize" -d 'Add a recipient to the vault'
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -f -a "revoke" -d 'Remove a recipient from the vault'
-complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -l json -d 'Output the recipient list as JSON'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -f -a "authorize" -d 'Add a recipient to the vault'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -f -a "revoke" -d 'Remove a recipient from the vault'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -f -a "migrate" -d 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand circle; and not __fish_seen_subcommand_from authorize revoke migrate help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l name -d 'Display name for this recipient' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l group -d 'Also add the new recipient to this group (experimental)' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l pair -d 'Post-quantum vaults: the pair you checked with the new member out of band' -r
@@ -241,10 +242,17 @@ complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcom
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l rotate -d 'Rotate the secrets they had access to in the same session'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l force -d 'Revoke every key of a multi-key GitHub user without confirmation'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l allow-orphan -d 'Revoke even if a group that holds values is left with no member who is a recipient'
-complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l yes -d 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l yes -d 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member\'s private values'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l to-key -d 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l replace -d 'Replace your handover statement with one to the key in FILE'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l status -d 'Show which members have handed over and what is missing. Writes nothing'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l yes -d 'Do not ask before handing over. Needed under MURK_STRICT and without a terminal'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "authorize" -d 'Add a recipient to the vault'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "revoke" -d 'Remove a recipient from the vault'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "migrate" -d 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand authorize" -l name -d 'Display name for this recipient' -r
 complete -c murk -n "__fish_murk_using_subcommand authorize" -l vault -d 'Vault filename' -r
@@ -365,6 +373,7 @@ complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcomma
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from policy" -f -a "clear" -d 'Remove the policy. Agent mode becomes unrestricted again'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from circle" -f -a "authorize" -d 'Add a recipient to the vault'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from circle" -f -a "revoke" -d 'Remove a recipient from the vault'
+complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from circle" -f -a "migrate" -d 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "create" -d 'Create a new recipient group (you become its first member)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "ls" -d 'List groups and their members'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from group" -f -a "add" -d 'Add a member to a group'

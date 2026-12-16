@@ -22,6 +22,7 @@ struct MetaState {
     groups: BTreeMap<String, Vec<String>>,
     grants: BTreeMap<String, types::GrantEntry>,
     revoked_grants: types::RevokedGrants,
+    migration: Option<types::Migration>,
     legacy_mac: bool,
     github_pins: HashMap<String, Vec<String>>,
     signers: BTreeMap<String, String>,
@@ -87,6 +88,19 @@ fn check_signature(
     ))
 }
 
+/// The meta's `migration`, kept only when a signed view 2 covers it: a
+/// handover statement counts only in an authenticated meta (SPEC.md, Moving
+/// a 3.x vault to 4.0, M3). An unsigned vault, or one signed in view 1,
+/// carries none, and its next save drops the field.
+fn signed_migration(
+    migration: Option<types::Migration>,
+    signature: &types::SignatureState,
+) -> Option<types::Migration> {
+    let v2 = matches!(signature, types::SignatureState::Signed { v, .. }
+        if *v == crate::signature::SIGNED_VIEW_VERSION);
+    migration.filter(|_| v2)
+}
+
 /// The state of a vault with no meta blob: only a skeleton with no secrets,
 /// and only for a key its header lists.
 fn empty_meta_state(
@@ -113,6 +127,7 @@ fn empty_meta_state(
         groups: BTreeMap::new(),
         grants: BTreeMap::new(),
         revoked_grants: BTreeMap::new(),
+        migration: None,
         legacy_mac: false,
         github_pins: HashMap::new(),
         signers: BTreeMap::new(),
@@ -191,6 +206,7 @@ fn resolve_meta_state(
             groups: meta.groups,
             grants: meta.grants,
             revoked_grants: meta.revoked_grants,
+            migration: signed_migration(meta.migration, &signature),
             legacy_mac: false,
             github_pins: meta.github_pins,
             signers: meta.signers,
@@ -226,6 +242,7 @@ fn resolve_meta_state(
         groups: meta.groups,
         grants: meta.grants,
         revoked_grants: meta.revoked_grants,
+        migration: signed_migration(meta.migration, &signature),
         legacy_mac,
         github_pins: meta.github_pins,
         signers: meta.signers,
@@ -342,6 +359,7 @@ fn decrypt_vault_with_signature(
         groups,
         grants,
         revoked_grants,
+        migration,
         legacy_mac,
         github_pins,
         signers,
@@ -408,6 +426,7 @@ fn decrypt_vault_with_signature(
             groups,
             grants,
             revoked_grants,
+            migration,
             legacy_mac,
             github_pins,
             signers,
@@ -665,16 +684,20 @@ impl InspectedVault {
             );
         }
         let loaded = self.loaded();
-        crate::pins::update(vault_path, |fresh| {
-            Ok(Some(trust::accepted_pin(
-                &loaded,
-                fresh,
-                trust::Acceptance::Trust {
-                    reset_counter,
-                    readmit,
-                },
-                &trust::head_of(vault_path),
-                trust::accepted_commit_of(vault_path).as_deref(),
+        let observed = crate::handover::Observation::of(&self.vault, &self.murk, true);
+        crate::pins::update_recording(vault_path, Some(&self.vault.vault_id), |fresh| {
+            Ok(Some((
+                trust::accepted_pin(
+                    &loaded,
+                    fresh,
+                    trust::Acceptance::Trust {
+                        reset_counter,
+                        readmit,
+                    },
+                    &trust::head_of(vault_path),
+                    trust::accepted_commit_of(vault_path).as_deref(),
+                ),
+                Some(observed),
             )))
         })
     }
@@ -717,6 +740,19 @@ impl InspectedVault {
         Ok(())
     }
 
+    /// What a load recording this vault over the pin `fresh` observes for the
+    /// handover record: current only when the vault is the next state of
+    /// its branch here (a history load adds nothing).
+    fn load_observation(
+        &self,
+        fresh: Option<&crate::pins::TrustPin>,
+        head: &trust::HeadState,
+    ) -> crate::handover::Observation {
+        let prior = fresh.filter(|p| p.v >= crate::pins::PIN_VERSION);
+        let current = trust::is_current(&self.vault, prior, head);
+        crate::handover::Observation::of(&self.vault, &self.murk, current)
+    }
+
     /// Refuse unless the verdict accepts the vault; on acceptance, update the
     /// pin. The acceptance is confirmed against the pin as it is now, re-read
     /// under its lock: if another process accepted a newer revision since, the
@@ -750,18 +786,21 @@ impl InspectedVault {
             trust::Verdict::Trusted if crate::pins::signer_pin_available() => {
                 let loaded = self.loaded();
                 let mut refused = None;
-                let written = crate::pins::update(vault_path, |fresh| {
+                let head = trust::head_of(vault_path);
+                let id = Some(self.vault.vault_id.as_str());
+                let written = crate::pins::update_recording(vault_path, id, |fresh| {
                     if let trust::Verdict::Refused(r) =
                         trust::reassess(vault_path, &loaded, &self.assessment, fresh)
                     {
                         refused = Some(trust::refusal_message(vault_path, &r, &loaded, fresh));
                         return Ok(None);
                     }
+                    let observed = self.load_observation(fresh, &head);
                     let mut pin = trust::accepted_pin(
                         &loaded,
                         fresh,
                         trust::Acceptance::Load,
-                        &trust::head_of(vault_path),
+                        &head,
                         trust::accepted_commit_of(vault_path).as_deref(),
                     );
                     if self.assessment.env_signers.is_some() {
@@ -783,7 +822,7 @@ impl InspectedVault {
                         pin.accepted_pre_upgrade = prior.accepted_pre_upgrade;
                     }
                     pin_after = Some(pin.clone());
-                    Ok((fresh != Some(&pin)).then_some(pin))
+                    Ok((fresh != Some(&pin)).then_some((pin, Some(observed))))
                 });
                 if let Some(msg) = refused {
                     return Err(MurkError::Trust(msg));
@@ -801,6 +840,11 @@ impl InspectedVault {
                 &loaded,
                 self.assessment.pin.as_ref(),
             ));
+        }
+        if !self.grant
+            && let Some(notice) = crate::handover::move_notice(&self.vault, &self.murk)
+        {
+            warnings.push(notice);
         }
         let (vault, mut murk, identity) = (self.vault, self.murk, self.identity);
         if !self.grant {
