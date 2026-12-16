@@ -1,0 +1,13 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -270,9 +270,7 @@
+ /// missing, read with any member's key. Writes nothing.
+ pub(crate) fn cmd_migrate_status(vault_path: &str) {
+     refuse_other_kinds(vault_path);
+-    let inspected = try_or_die(murk_cli::pins::read_only(|| {
+-        murk_cli::inspect_vault(vault_path)
+-    }));
++    let inspected = try_or_die(murk_cli::inspect_vault(vault_path));
+     if let Some(msg) = inspected.refusal_message(vault_path) {
+         die(&msg, 1);
+     }

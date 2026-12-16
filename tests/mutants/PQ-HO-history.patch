@@ -1,0 +1,12 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -651,6 +651,9 @@
+ /// that took the vault as current, each statement it accepts. A history
+ /// load accepts no statement (SPEC.md, M3).
+ fn observe(record: &mut Record, w: &PinWrite<'_>) {
++    if w.observed.is_some_and(|o| !o.current) {
++        return;
++    }
+     let before = w.before.filter(|b| b.vault_id == w.id).map(|b| &b.removed);
+     let empty = BTreeMap::new();
+     let before = before.unwrap_or(&empty);

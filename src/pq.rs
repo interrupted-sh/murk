@@ -57,6 +57,9 @@ impl SignatureContext {
     pub const VAULT: Self = Self("murk.vault.sig.v3");
     /// A member's enrollment key bundle.
     pub const BUNDLE: Self = Self("murk.enroll.bundle.v1");
+    /// A handover statement from a legacy key to a post-quantum key
+    /// (SPEC.md, Moving a 3.x vault to 4.0, M3).
+    pub const HANDOVER: Self = Self("murk.handover.v1");
 
     /// The context string.
     pub fn as_str(self) -> &'static str {

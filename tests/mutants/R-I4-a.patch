@@ -1,7 +1,7 @@
 --- a/src/load.rs
 +++ b/src/load.rs
-@@ -730,7 +730,7 @@
-                         &trust::head_of(vault_path),
+@@ -803,7 +803,7 @@
+                         &head,
                          trust::accepted_commit_of(vault_path).as_deref(),
                      );
 -                    if self.assessment.env_signers.is_some() {

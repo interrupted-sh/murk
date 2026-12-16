@@ -1,0 +1,11 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -35,7 +35,7 @@
+             1,
+         );
+     }
+-    if !murk_cli::pqtrust::names_files(&header.vault_id) {
++    if header.vault_id.is_empty() && !header.vault_id.is_empty() {
+         die(
+             &format_args!(
+                 "{vault_path} has no vault id that a post-quantum vault can keep. Save it once with this murk to give it one, then run `murk circle migrate`"

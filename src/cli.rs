@@ -879,7 +879,29 @@ pub enum CircleCommand {
         /// Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)
         #[arg(long = "delete-groups", value_name = "GROUP")]
         delete_groups: Vec<String>,
-        /// Post-quantum vaults: do not ask before deleting the groups --delete-groups names
+        /// Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member's private values
+        #[arg(long)]
+        yes: bool,
+        /// Vault filename
+        #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
+        vault: String,
+    },
+
+    /// Move this 3.x vault to post-quantum keys: hand over your key (experimental)
+    ///
+    /// Each member runs `murk circle migrate --to-key FILE`, which publishes a statement that your
+    /// legacy key and the post-quantum key in FILE both sign. Commit and push the vault after it.
+    Migrate {
+        /// Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase
+        #[arg(long, value_name = "FILE", required_unless_present = "status")]
+        to_key: Option<String>,
+        /// Replace your handover statement with one to the key in FILE
+        #[arg(long, requires = "to_key")]
+        replace: bool,
+        /// Show which members have handed over and what is missing. Writes nothing
+        #[arg(long, conflicts_with_all = ["to_key", "replace", "yes"])]
+        status: bool,
+        /// Do not ask before handing over. Needed under MURK_STRICT and without a terminal
         #[arg(long)]
         yes: bool,
         /// Vault filename

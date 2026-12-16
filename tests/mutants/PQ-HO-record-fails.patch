@@ -1,0 +1,11 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1245,7 +1245,7 @@
+             after_state: rendered.state(),
+             observed,
+         }) {
+-            eprintln!("warn {e}");
++            return Err(e);
+         }
+     }
+     write_rendered(&rendered)
