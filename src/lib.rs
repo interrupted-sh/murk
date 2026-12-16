@@ -43,6 +43,7 @@ pub(crate) mod git;
 pub mod github;
 pub(crate) mod grants;
 pub(crate) mod groups;
+pub mod handover;
 pub mod hardening;
 pub(crate) mod info;
 pub(crate) mod init;
@@ -142,7 +143,7 @@ pub use load::{
 #[cfg(test)]
 pub(crate) use mac::compute_mac_v5;
 pub(crate) use mac::{compute_mac, decode_mac_key, generate_mac_key, verify_mac};
-pub use save::save_vault;
+pub use save::{save_handover, save_vault};
 pub(crate) use signature::{register_signer, sign_vault, signing_identity, verify_vault_signature};
 
 /// Check whether a key name is a valid shell identifier (safe for `export KEY=...`).

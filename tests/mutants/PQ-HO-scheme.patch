@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -123,7 +123,7 @@
+             .ok_or("its vault id is cut short")?;
+         rest = after;
+         let scheme = take_prefixed(&mut rest)?;
+-        if scheme != SCHEME.as_bytes() {
++        if scheme.is_empty() {
+             return Err(format!(
+                 "its scheme {} was written by a newer murk",
+                 crate::validate::show(&String::from_utf8_lossy(scheme))

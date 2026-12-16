@@ -493,6 +493,19 @@ mod tests {
         refused(&"[".repeat(40), "nested too deeply");
     }
 
+    /// Routing reads the version past a number with a leading zero, so the
+    /// file reaches the strict reader, which refuses it naming the field.
+    #[test]
+    fn routing_reads_past_a_leading_zero_the_strict_reader_refuses() {
+        let text = br#"{"version":"4.0","generation":01}"#;
+        assert_eq!(peek_version(text).as_deref(), Some("4.0"));
+        let err = parse(text).unwrap_err();
+        assert!(
+            err.contains("generation") && err.contains("leading zero"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn numbers_are_judged_by_the_field() {
         let p = Path::root().at("generation");

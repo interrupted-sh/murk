@@ -1,16 +1,16 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -484,7 +484,13 @@
+@@ -492,7 +492,13 @@ fn judge_signer(
              path.display()
          ));
      };
--    let believed = registry::believed_signer(r, &signer).is_some_and(|s| s == signer_fp);
+-    let believed = registry::believed_signer(r, &signer, groups).is_some_and(|s| s == signer_fp);
 +    let believed = {
 +        let mut after = r.clone();
 +        after
 +            .trusted
 +            .retain(|k| h.recipients.iter().any(|(_, f)| fp_text(f) == *k));
-+        registry::believed_signer(&after, &signer).is_some_and(|s| s == signer_fp)
++        registry::believed_signer(&after, &signer, groups).is_some_and(|s| s == signer_fp)
 +    };
      if r.trusted.contains(&signer) && believed {
          return Ok(());

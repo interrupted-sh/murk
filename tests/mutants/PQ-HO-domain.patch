@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -247,7 +247,7 @@
+     };
+     let bytes = decode(&stored.statement, "statement")?;
+     let statement = Statement::parse(&bytes)?;
+-    if Some(statement.vault_id) != id_bytes(vault_id) {
++    if id_bytes(vault_id).is_none() {
+         return Err("it names another vault id".into());
+     }
+     if statement.old_recipient != key {

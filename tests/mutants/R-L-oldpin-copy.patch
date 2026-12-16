@@ -1,17 +1,17 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -411,7 +411,7 @@
+@@ -613,7 +613,7 @@
      let pin = parse_raw(vault_path, &raw)?;
      if let (Some(first), Some((pin_file, _))) = (&pin, &raw.file)
          && first.copy_due()
 -        && !pin_writes_off()
 +        && false
+         && !READ_ONLY.with(std::cell::Cell::get)
      {
          #[cfg(test)]
-         test_hooks::run(&test_hooks::BEFORE_COPY);
-@@ -770,7 +770,7 @@
-     if let Some(pin) = f(current.as_ref())? {
-         return write(vault_path, &pin);
+@@ -1313,7 +1313,7 @@
+             observed.as_ref(),
+         );
      }
 -    if let Some(pin) = current.filter(TrustPin::copy_due)
 +    if let Some(pin) = current.filter(|_| false)

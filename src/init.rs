@@ -280,6 +280,7 @@ pub fn create_vault(
         signers,
         sig: None,
         revoked_grants: BTreeMap::new(),
+        migration: None,
     };
     // Every piece of header text here is new.
     crate::validate::new_header_text(None, &vault, &meta.recipients)
@@ -340,7 +341,7 @@ pub fn pin_created_vault(
         loader_key: Some(crate::recipients::canonical_recipient(&creator).into_owned()),
     };
     let head = crate::trust::head_of(vault_path);
-    crate::pins::update(vault_path, |fresh| {
+    crate::pins::update_recording(vault_path, Some(&vault.vault_id), |fresh| {
         let mut pin = crate::trust::accepted_pin(
             &loaded,
             fresh,
@@ -354,7 +355,7 @@ pub fn pin_created_vault(
         // A signed version seen of a vault this one replaces says nothing
         // about this vault.
         pin.was_signed = vault.sig.is_some();
-        Ok(Some(pin))
+        Ok(Some((pin, None)))
     })
 }
 

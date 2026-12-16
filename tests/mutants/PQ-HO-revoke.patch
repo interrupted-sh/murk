@@ -1,0 +1,10 @@
+--- a/src/commands/recipients.rs
++++ b/src/commands/recipients.rs
+@@ -361,7 +361,6 @@
+             }
+         }
+     }
+-    super::migrate::confirm_lost_private_values(&vault, &current, &targets, yes);
+     let orphaned_before = murk_cli::orphaned_groups(&vault, &current);
+     let result = try_or_die(murk_cli::revoke_recipient(
+         &mut vault,

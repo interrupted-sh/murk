@@ -51,6 +51,7 @@ These rules hold for every command.
 * [`murk circle`↴](#murk-circle)
 * [`murk circle authorize`↴](#murk-circle-authorize)
 * [`murk circle revoke`↴](#murk-circle-revoke)
+* [`murk circle migrate`↴](#murk-circle-migrate)
 * [`murk group`↴](#murk-group)
 * [`murk group create`↴](#murk-group-create)
 * [`murk group ls`↴](#murk-group-ls)
@@ -723,6 +724,7 @@ With no subcommand, lists the vault's recipients.
 
 * `authorize` — Add a recipient to the vault
 * `revoke` — Remove a recipient from the vault
+* `migrate` — Move this 3.x vault to post-quantum keys: hand over your key (experimental)
 
 ###### **Options:**
 
@@ -775,7 +777,27 @@ Remove a recipient from the vault
 * `--force` — Revoke every key of a multi-key GitHub user without confirmation
 * `--allow-orphan` — Revoke even if a group that holds values is left with no member who is a recipient
 * `--delete-groups <GROUP>` — Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)
-* `--yes` — Post-quantum vaults: do not ask before deleting the groups --delete-groups names
+* `--yes` — Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member's private values
+* `--vault <VAULT>` — Vault filename
+
+  Default value: `.murk`
+
+
+
+## `murk circle migrate`
+
+Move this 3.x vault to post-quantum keys: hand over your key (experimental)
+
+Each member runs `murk circle migrate --to-key FILE`, which publishes a statement that your legacy key and the post-quantum key in FILE both sign. Commit and push the vault after it.
+
+**Usage:** `murk circle migrate [OPTIONS]`
+
+###### **Options:**
+
+* `--to-key <FILE>` — Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase
+* `--replace` — Replace your handover statement with one to the key in FILE
+* `--status` — Show which members have handed over and what is missing. Writes nothing
+* `--yes` — Do not ask before handing over. Needed under MURK_STRICT and without a terminal
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
