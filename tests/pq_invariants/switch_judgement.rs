@@ -4,8 +4,9 @@
 //! What the judgement of a move refuses that no row pins on its own
 //! (SPEC.md, M3 to M7 and M14): the checks that hold with no legacy key, the
 //! statements against the base's meta, a later revision judged as a 4.0 load
-//! after the switch, and exact staging coverage. They are checks of the
-//! judgement, with no row of their own.
+//! after the switch, and exact staging coverage; and what its first recording
+//! keeps (M6, The 3.x records stay). They are checks of the judgement, with no
+//! row of their own.
 
 use super::*;
 
@@ -236,5 +237,87 @@ fn a_private_value_with_no_staging_is_refused() -> Result<(), String> {
         "the honest switch loads on carol's machine: {}",
         ran.summary()
     );
+    Ok(())
+}
+
+/// A first recording that stopped inside the trust-file write (M13) and was
+/// abandoned with `git checkout` leaves the kept 3.x records and no trust
+/// file. The 3.x vault goes on: alice revokes carol and switches again. The
+/// first recording of that switch keeps the 3.x records as they are then, with
+/// carol's removal, not the copy of the abandoned attempt.
+#[test]
+fn an_abandoned_first_recording_leaves_no_stale_copy_of_the_3x_records() -> Result<(), String> {
+    let t = Team::new(&["alice", "bob", "carol"])?;
+    for round in ["hands over", "stages"] {
+        for who in ["alice", "bob", "carol"] {
+            t.hand_over_and_push(who).need(&format!("{who} {round}"))?;
+        }
+    }
+    t.w.pull("alice")?;
+    let id = header_str(&t.vault("alice")?, "vault_id").ok_or("the 3.x vault has an id")?;
+    let dir = driver::pin_dir(t.m("alice"));
+    let kept = dir.join(format!("pq-{id}.legacy"));
+    let file = t.pq_file("alice").display().to_string();
+    let stopped = driver::murk_env(
+        t.m("alice"),
+        &["circle", "migrate", "--finish", "--to-key", &file, "--yes"],
+        &[(driver::STOP_VAR, "pq-json.tmp-written")],
+    );
+    assert!(
+        stopped.stopped(),
+        "the switch stops inside the trust-file write: {}",
+        stopped.summary()
+    );
+    let first = std::fs::read(&kept).map_err(|e| format!("the kept 3.x records: {e}"))?;
+    assert!(
+        !dir.join(format!("pq-{id}.json")).exists(),
+        "the stop leaves no trust file"
+    );
+    t.w.git("alice", &["checkout", "--", ".murk"])?;
+    driver::load(t.m("alice")).need("the abandoned 3.x vault loads")?;
+    driver::murk(t.m("alice"), &["circle", "revoke", "carol", "--yes"])
+        .need("alice revokes carol")?;
+    t.w.commit_push("alice", "revoke carol")?;
+    t.finish("alice", &[]).need("alice switches again")?;
+    let second = std::fs::read(&kept).map_err(|e| format!("the kept 3.x records: {e}"))?;
+    assert!(first != second, "the second recording keeps its own copy");
+    let copy: serde_json::Value = serde_json::from_slice(&second).map_err(|e| e.to_string())?;
+    let carol = &t.legacy["carol"].pubkey;
+    let removed = copy["pins"].as_array().is_some_and(|pins| {
+        pins.iter()
+            .any(|p| p["pin"]["removed"].get(carol).is_some())
+    });
+    assert!(removed, "the kept copy holds carol's removal: {copy}");
+    Ok(())
+}
+
+/// M4, The members a staging names: a staging is signed over the statements
+/// it was made for, so a statement for the same pair that the switch carries
+/// instead (dated differently, both keys signing it) makes prod's staging stale,
+/// and a machine with no legacy key to compare the base with refuses it.
+#[test]
+fn a_staging_made_for_another_statement_of_the_same_pair_is_refused() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+    driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
+        .need("alice adds bob to prod")?;
+    driver::add(t.m("alice"), "P1", "one", Some("prod")).need("alice adds P1 to prod")?;
+    t.w.commit_push("alice", "prod")?;
+    t.settle("bob")?;
+    switched(&t, &["alice", "bob"], "alice")?;
+    let mut v = t.vault("alice")?;
+    restate(&t, &mut v, "alice", |base| base)?;
+    v.sign(&t.pq("alice"));
+    t.publish_variant("alice", "forged", &v.bytes())?;
+    t.use_pq("bob");
+    t.checkout("bob", "forged")?;
+    let before = t.files("bob");
+    let ran = driver::murk(t.m("bob"), &["trust", "--yes"]);
+    assert!(
+        ran.refused() && ran.says("the members of group prod"),
+        "the staging made for the earlier statement is refused: {}",
+        ran.summary()
+    );
+    assert_eq!(t.files("bob"), before, "the refusal records nothing");
     Ok(())
 }

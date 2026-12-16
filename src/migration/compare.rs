@@ -299,6 +299,32 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<String>, String> {
         return Err(refuse(format!("{}'s private values", truncate_pubkey(d))));
     }
 
+    // A drop is for private values no one staged (M5): the owner of a value
+    // with a current staging in the base's meta never has it dropped.
+    if !dropped.is_empty()
+        && let Some(meta) = &base.murk.migration
+    {
+        let statements = crate::migration::held_statements(&base.vault, meta, &members);
+        let report = crate::migration::report(&base.vault, &base.murk, &statements);
+        if let Some(staged) = report
+            .private
+            .iter()
+            .find(|p| dropped.contains(&p.owner) && p.state.is_current())
+        {
+            let who = base
+                .murk
+                .recipients
+                .iter()
+                .find(|(k, _)| same_recipient(k, &staged.owner))
+                .map_or_else(|| truncate_pubkey(&staged.owner), |(_, n)| n.clone());
+            return Err(refuse(format!(
+                "{}'s staged private value {} (a drop is for values no one staged)",
+                show(&who),
+                show(&staged.name)
+            )));
+        }
+    }
+
     // The plaintext of each value in every audience both keys open.
     for (k, entry) in &file.secrets {
         if !entry.shared.is_empty() {

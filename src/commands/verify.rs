@@ -455,7 +455,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
         warn_if_keyless(vault_path);
         let issues = murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now());
         for issue in rotatable_issues(&vault, &orphaned, issues) {
-            findings.push(rotation_finding(&issue));
+            findings.push(rotation_finding(&issue, false));
         }
         let pin = murk_cli::pins::read(vault_path).ok().flatten();
         let shared = murk_cli::trust::shared_identity(

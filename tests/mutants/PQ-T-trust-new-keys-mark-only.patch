@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1437,7 +1437,7 @@
+@@ -2059,7 +2059,7 @@
  ) -> Result<(), String> {
      let records = GroupRecords::of(r, branch);
      for (g, (how, _)) in &records.held {
@@ -9,3 +9,15 @@
              continue;
          }
          let live: Vec<&BTreeSet<String>> = records
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1081,6 +1081,9 @@
+                 .unwrap_or_else(|| pqtrust::PqTrust::fresh(&id));
+             seeding.apply(&mut after);
+             id_change_standings(&id, &after, &meta.groups, &listed, branch.as_deref())
++                .into_iter()
++                .filter(|_| false)
++                .collect()
+         }
+         None => Vec::new(),
+     };

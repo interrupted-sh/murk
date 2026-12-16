@@ -1534,9 +1534,14 @@ pub fn read_legacy(id: &str) -> Result<Option<LegacyCopy>, String> {
     Ok(Some(c))
 }
 
-/// Write the kept 3.x records once: a file that is there stays as it is.
-fn write_legacy_once(path: &Path, copy: &[u8]) -> Result<(), String> {
-    if std::fs::symlink_metadata(path).is_ok() {
+/// Write the kept 3.x records once: a copy that a trust file accounts for
+/// (`trust_exists`, the trust file this write found) stays as it is. A copy
+/// with no trust file beside it is what a first recording left when it stopped
+/// before it wrote the trust file and was abandoned (SPEC.md, M13): the 3.x
+/// records have changed since, say by a revoke, so the next first recording
+/// keeps its own copy instead.
+fn write_legacy_once(path: &Path, copy: &[u8], trust_exists: bool) -> Result<(), String> {
+    if trust_exists && std::fs::symlink_metadata(path).is_ok() {
         return Ok(());
     }
     atomic_replace(path, copy, "legacy")
@@ -2646,7 +2651,7 @@ impl Txn {
             }
         }
         if let Some((path, copy)) = self.legacy.take() {
-            write_legacy_once(&path, &copy)?;
+            write_legacy_once(&path, &copy, self.on_disk.is_some())?;
         }
         if self.on_disk.as_deref() != Some(bytes.as_slice()) {
             atomic_replace(&self.trust, &bytes, point)?;
@@ -3387,6 +3392,31 @@ pub fn stop_after(point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept 3.x records are written once while a trust file accounts for
+    /// them; a copy with no trust file beside it comes from a first
+    /// recording that was abandoned, and the next one replaces it.
+    #[test]
+    fn a_kept_copy_with_no_trust_file_is_replaced_and_one_with_it_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("pq-00112233445566778899aabbccddeeff.legacy");
+        write_legacy_once(&path, b"first", false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_legacy_once(&path, b"second", false).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"second",
+            "a copy no trust file accounts for is replaced"
+        );
+        write_legacy_once(&path, b"third", true).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"second",
+            "a copy a trust file accounts for stays as it is"
+        );
+    }
 
     /// A 3.x vault keeps its warning text for an oversized trust file at its
     /// id: "cannot read <path>: it is larger than the 64 MiB murk reads", as

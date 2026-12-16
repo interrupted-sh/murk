@@ -1,0 +1,11 @@
+--- a/src/migration/switch.rs
++++ b/src/migration/switch.rs
+@@ -216,7 +216,7 @@
+             let staged: Vec<String> = report
+                 .private
+                 .iter()
+-                .filter(|p| p.owner == key && p.state.is_current())
++                .filter(|p| false && p.owner == key && p.state.is_current())
+                 .map(|p| terminal_text(&p.name, false).into_owned())
+                 .collect();
+             if !staged.is_empty() {

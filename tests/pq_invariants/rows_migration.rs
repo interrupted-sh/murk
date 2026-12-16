@@ -2514,6 +2514,15 @@ fn row_pq_m15_history_exposed() {
             doctor.says("DB"),
             format!("`murk doctor` reports DB: {}", doctor.summary()),
         );
+        p.target(
+            doctor.says("DB not rotated since the vault moved to post-quantum keys")
+                && doctor.says("3.x history is exposed to legacy keys")
+                && !doctor.says("since a recipient was revoked"),
+            format!(
+                "`murk doctor` explains the mark by the 3.x history, not by a revoke: {}",
+                doctor.summary()
+            ),
+        );
         driver::add(t.m("alice"), "DB", "w", None).need("alice writes DB again")?;
         p.target(
             t.vault("alice")?.revoked_at("DB").is_some(),
@@ -2526,6 +2535,117 @@ fn row_pq_m15_history_exposed() {
             "`murk add --rotated` clears DB's mark",
         );
         p.target(after.revoked_at("API").is_some(), "API stays owed");
+        Ok(())
+    });
+}
+
+/// M15, Adding values again: `murk add KEY --rotated` clears the mark of KEY
+/// only for a write that rotates the value the mark waits for. bob, outside
+/// the group ops, writes a personal override (`--group me` or `--scoped`) of
+/// the shared SEED_ALICE, of ops' GK and of his own private-only BOBPRIV with
+/// `--rotated`: each is refused outright, writes nothing and leaves the mark.
+/// A plain override of SEED_ALICE still goes through. A value equal to the one
+/// the key holds is not a rotation: alice's `--rotated` of SEED_ALICE and of
+/// GK with their current values is refused. A new value clears the mark: alice's
+/// for GK, then for SEED_ALICE, and bob's for BOBPRIV, whose only value is his
+/// override.
+#[test]
+fn row_pq_m15_rotated_scope() {
+    check("PQ-M15-rotated-scope", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::murk(t.m("alice"), &["group", "create", "ops"]).need("alice creates ops")?;
+        driver::add(t.m("alice"), "GK", "ops-secret", Some("ops")).need("alice adds GK to ops")?;
+        t.w.commit_push("alice", "ops")?;
+        t.settle("bob")?;
+        driver::add(t.m("bob"), "BOBPRIV", "bob-own", Some("me")).need("bob adds BOBPRIV")?;
+        t.w.commit_push("bob", "bob's own value")?;
+        t.settle("alice")?;
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "SEED_ALICE"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "GK"])
+            .need("alice's first load of the move")?;
+        let owed = |t: &Team, who: &str, k: &str| t.vault(who).map(|v| v.revoked_at(k).is_some());
+        for k in ["SEED_ALICE", "GK", "BOBPRIV"] {
+            p.require(owed(&t, "bob", k)?, format!("{k} is owed after the move"))?;
+        }
+        let before = t.m("bob").vault();
+        for (k, flag) in [
+            ("SEED_ALICE", "--scoped"),
+            ("GK", "--group=me"),
+            ("BOBPRIV", "--group=me"),
+        ] {
+            let ran = driver::murk_in(t.m("bob"), &["add", k, flag, "--rotated"], "bobs-new");
+            p.target(
+                ran.refused() && ran.says("--rotated does not apply to a personal override"),
+                format!(
+                    "bob's override of {k} with --rotated is refused: {}",
+                    ran.summary()
+                ),
+            );
+            p.target(
+                owed(&t, "bob", k)? && t.m("bob").vault() == before,
+                format!("the refusal for {k} writes nothing and {k} stays owed"),
+            );
+        }
+        let plain = driver::murk_in(
+            t.m("bob"),
+            &["add", "SEED_ALICE", "--group", "me"],
+            "bobs-own",
+        );
+        p.target(
+            plain.ok && owed(&t, "bob", "SEED_ALICE")?,
+            format!(
+                "a plain override still goes through and keeps the mark: {}",
+                plain.summary()
+            ),
+        );
+        let same = driver::add_rotated(t.m("bob"), "BOBPRIV", "bob-own");
+        p.target(
+            same.refused() && same.says("is the one it holds now") && owed(&t, "bob", "BOBPRIV")?,
+            format!(
+                "the value BOBPRIV holds is not a rotation: {}",
+                same.summary()
+            ),
+        );
+        let own = driver::add_rotated(t.m("bob"), "BOBPRIV", "bob-rotated");
+        p.target(
+            own.ok && !owed(&t, "bob", "BOBPRIV")?,
+            format!(
+                "a new value of the key whose only value is bob's override clears it: {}",
+                own.summary()
+            ),
+        );
+        for (k, value) in [("SEED_ALICE", "alice"), ("GK", "ops-secret")] {
+            let ran = driver::add_rotated(t.m("alice"), k, value);
+            p.target(
+                ran.refused() && ran.says("is the one it holds now") && owed(&t, "alice", k)?,
+                format!("the value {k} holds is not a rotation: {}", ran.summary()),
+            );
+        }
+        let member = driver::add_rotated(t.m("alice"), "GK", "ops-rotated");
+        p.target(
+            member.ok && !owed(&t, "alice", "GK")?,
+            format!(
+                "a member of ops clears GK with a new value of GK: {}",
+                member.summary()
+            ),
+        );
+        p.target(owed(&t, "alice", "SEED_ALICE")?, "another key's mark stays");
+        let shared = driver::add_rotated(t.m("alice"), "SEED_ALICE", "alice-rotated");
+        p.target(
+            shared.ok && !owed(&t, "alice", "SEED_ALICE")?,
+            format!(
+                "a new shared value clears the mark of SEED_ALICE: {}",
+                shared.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -2611,6 +2731,110 @@ fn row_pq_m3_tie() {
             ),
         );
         p.target(same, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// M5, `--drop-private`: a drop is for private values no one staged. bob
+/// staged BOBONLY, which only he holds, so alice's switch with
+/// `--drop-private bob` is refused naming bob and the value and writes
+/// nothing; the switch without it carries BOBONLY and bob reads it on his new
+/// key.
+#[test]
+fn row_pq_m5_drop_private_switch() {
+    check("PQ-M5-drop-private:switch", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("bob"), "BOBONLY", "secret-of-bob", Some("me")).need("bob adds BOBONLY")?;
+        t.w.commit_push("bob", "bob's own value")?;
+        t.settle("alice")?;
+        p.reached();
+        if !t.prepare(p, &["alice", "bob"]) {
+            return Ok(());
+        }
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let dropped = t.finish("alice", &["--drop-private", "bob"]);
+        p.target(
+            dropped.refused()
+                && dropped.says("--drop-private bob")
+                && dropped.says("bob staged BOBONLY"),
+            format!(
+                "the switch refuses to drop bob's staged value: {}",
+                dropped.summary()
+            ),
+        );
+        p.target(t.m("alice").vault() == before, "the refusal writes nothing");
+        if !t.switch(p, "alice") || t.w.push("alice").is_err() {
+            return Ok(());
+        }
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let read = t.load("bob");
+        p.target(
+            read.ok && read.values().get("BOBONLY").map(String::as_str) == Some("secret-of-bob"),
+            format!("bob reads BOBONLY after the move: {}", read.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M5, `--drop-private`, judged: a switch that drops bob's private values
+/// although the base's meta holds a current staging of them, carried by a
+/// switch whose `migrated.drop_private` names bob, is refused on carol's
+/// machine, which holds the legacy key, naming bob and the value; it records
+/// nothing, and the honest switch loads.
+#[test]
+fn row_pq_m5_drop_private_judge() {
+    check("PQ-M5-drop-private:judge", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        driver::add(t.m("bob"), "BOBONLY", "secret-of-bob", Some("me")).need("bob adds BOBONLY")?;
+        t.w.commit_push("bob", "bob's own value")?;
+        for who in ["alice", "carol"] {
+            t.settle(who)?;
+        }
+        p.reached();
+        if !t.prepare(p, &["alice", "bob", "carol"]) || !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let mut v = t.vault("alice")?;
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        let bob_old = t.legacy["bob"].pubkey.clone();
+        p.require(
+            v.json
+                .at_mut(&["secrets"])
+                .and_then(|s| s.remove("BOBONLY"))
+                .is_some()
+                && v.json
+                    .at_mut(&["migrated", "private"])
+                    .and_then(|s| s.remove(&bob_fp))
+                    .is_some(),
+            "the switch carries bob's staged BOBONLY",
+        )?;
+        let Some(migrated) = v.json.at_mut(&["migrated"]) else {
+            return Err("the switch has `migrated`".into());
+        };
+        migrated.set("drop_private", Json::Arr(vec![Json::str(bob_old)]));
+        v.sign(&t.pq("alice"));
+        t.publish_variant("alice", "forged", &v.bytes())?;
+        t.use_pq("carol");
+        let (ran, same) = t.judge("carol", "forged")?;
+        p.target(
+            ran.refused() && ran.says("bob's staged private value BOBONLY"),
+            format!(
+                "carol's machine refuses the drop of bob's staged value: {}",
+                ran.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        t.w.push("alice")?;
+        let (ran, _) = t.judge("carol", "main")?;
+        p.target(
+            ran.ok,
+            format!(
+                "the honest switch loads on carol's machine: {}",
+                ran.summary()
+            ),
+        );
         Ok(())
     });
 }
