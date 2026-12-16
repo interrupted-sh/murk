@@ -688,7 +688,15 @@ impl Case {
                     Forgery::Widen => widen(&mut v, &me),
                 };
                 if done {
-                    ok(w.publish(by.name(), &v.bytes(), "forged"))?;
+                    // The forger's clone goes back to before its forgery, so
+                    // a later forgery from the same clone sits behind the
+                    // remote and its push is rejected, as a Push is: that
+                    // forgery never lands, and the clone is left as it was.
+                    let head = w.head(by.name()).unwrap_or_default();
+                    if w.publish(by.name(), &v.bytes(), "forged").is_err() {
+                        ok(w.reset_to(by.name(), &head))?;
+                        return Ok(None);
+                    }
                     let _ = w.m(by.name()).git(&["reset", "-q", "--hard", "HEAD~1"]);
                 }
                 None
