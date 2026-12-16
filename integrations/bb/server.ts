@@ -177,7 +177,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.configure((context) => {
     const known = gate.primaryHostId !== undefined && gate.primaryHostId !== null;
     if (!known) void primaryHostId(); // warm the cache for the next resolution; withhold now
-    const local = known && context.host.id === gate.primaryHostId;
+    const local = known && context.host?.id === gate.primaryHostId;
     return local ? { tools: TOOL_IDS, skills: SKILL_IDS } : { tools: [], skills: [] };
   });
 
