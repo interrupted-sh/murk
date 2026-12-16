@@ -4,7 +4,7 @@
 .SH NAME
 murk\-circle\-migrate \- Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
 .SH SYNOPSIS
-\fBmurk circle migrate\fR [\fB\-\-to\-key\fR] [\fB\-\-replace\fR] [\fB\-\-status\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk circle migrate\fR [\fB\-\-to\-key\fR] [\fB\-\-replace\fR] [\fB\-\-pair\fR] [\fB\-\-status\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
 .PP
@@ -17,11 +17,14 @@ Your post\-quantum key (AGE\-SECRET\-KEY\-PQ\-1…). When FILE does not exist, m
 \fB\-\-replace\fR
 Replace your handover statement with one to the key in FILE
 .TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+A member\*(Aqs new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member
+.TP
 \fB\-\-status\fR
 Show which members have handed over and what is missing. Writes nothing
 .TP
 \fB\-\-yes\fR
-Do not ask before handing over. Needed under MURK_STRICT and without a terminal
+Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member\*(Aqs pair
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

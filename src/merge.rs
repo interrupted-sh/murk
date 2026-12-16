@@ -54,6 +54,11 @@ pub struct MergeResult {
     /// vault holds ours' entry for each until [`resolve_rekeyed`] decides it;
     /// any key left here is a conflict.
     pub rekeyed: BTreeSet<String>,
+    /// What a keyed merge dropped of the move to post-quantum keys under
+    /// way (SPEC.md, Moving a 3.x vault to 4.0, M4, 3.x merges): one line for
+    /// each handover statement or staging that did not hold up in the
+    /// result.
+    pub dropped: Vec<String>,
 }
 
 /// What a merge compares each side against.
@@ -155,6 +160,7 @@ pub(crate) fn merge_vaults(base: Base<'_>, ours: &Vault, theirs: &Vault) -> Merg
         vault,
         conflicts,
         rekeyed,
+        dropped: Vec::new(),
     }
 }
 
@@ -219,6 +225,7 @@ fn merge_two_way(ours: &Vault, theirs: &Vault) -> MergeResult {
             })
             .collect(),
         rekeyed: BTreeSet::new(),
+        dropped: Vec::new(),
     }
 }
 
@@ -1062,7 +1069,12 @@ pub fn run_merge_driver_into(
         let staged = crate::vault::stage(target, &output.result.vault)
             .map_err(|e| format!("writing merged vault: {e}"))?;
         match snapshot.publish(staged, None::<NoRecord>)? {
-            Publish::Published => return Ok((output, true)),
+            Publish::Published => {
+                for line in &output.result.dropped {
+                    eprintln!("warn {line}");
+                }
+                return Ok((output, true));
+            }
             Publish::TrustChanged => {}
             Publish::TargetChanged => {
                 return Err(crate::save::changed_on_disk(
@@ -1142,6 +1154,7 @@ fn merge_keyed(
                 vault: ours.clone(),
                 conflicts: vec![conflict],
                 rekeyed: BTreeSet::new(),
+                dropped: Vec::new(),
             };
             return Ok((refused, false));
         }
@@ -1168,8 +1181,11 @@ fn merge_keyed(
         &inputs,
         vault_path,
         identity,
-        &mut result.conflicts,
-        &mut result.rekeyed,
+        (
+            &mut result.conflicts,
+            &mut result.rekeyed,
+            &mut result.dropped,
+        ),
     )?
     .is_some();
     if let (Base::TwoWay, Ancestor::NotAuthority(why)) = (mode, &ancestor)
@@ -1225,8 +1241,11 @@ fn regenerate_meta(
     inputs: &Inputs<'_>,
     vault_path: &str,
     identity: &crate::crypto::MurkIdentity,
-    conflicts: &mut Vec<MergeConflict>,
-    rekeyed: &mut BTreeSet<String>,
+    (conflicts, rekeyed, dropped): (
+        &mut Vec<MergeConflict>,
+        &mut BTreeSet<String>,
+        &mut Vec<String>,
+    ),
 ) -> Result<Option<String>, String> {
     use crate::decrypt_meta;
 
@@ -1272,6 +1291,8 @@ fn regenerate_meta(
     if !conflicts.is_empty() {
         return Ok(None);
     }
+
+    merge_migration(merged, &mut meta, [&ours_meta, &theirs_meta], dropped);
 
     let pin = crate::pins::read(vault_path)?;
     meta.revoked_grants = merged_revoked_grants(&meta, [&ours_meta, &theirs_meta], pin.as_ref());
@@ -2041,6 +2062,25 @@ fn merge_meta(
         revoked_grants: union_revoked(ours_meta, theirs_meta),
         ..Meta::default()
     }
+}
+
+/// A move to post-quantum keys keeps a statement or a staging only when both
+/// sides hold the same one, or one holds it and it is current in the result
+/// (SPEC.md, Moving a 3.x vault to 4.0, M4, 3.x merges). What the merge drops
+/// goes to `dropped`.
+fn merge_migration(
+    merged: &Vault,
+    meta: &mut Meta,
+    [ours, theirs]: [&Meta; 2],
+    dropped: &mut Vec<String>,
+) {
+    let (migration, said) = crate::migration::merge(
+        (ours.migration.as_ref(), theirs.migration.as_ref()),
+        merged,
+        &crate::migration::View::of_meta(meta),
+    );
+    meta.migration = migration;
+    dropped.extend(said);
 }
 
 /// The union of both sides' revoked grant sets (see

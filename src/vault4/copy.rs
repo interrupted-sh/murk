@@ -478,6 +478,9 @@ pub fn from_copy(
         agents: BTreeMap::new(),
         secrets,
         meta: STANDARD.encode(new_shared.seal(&new_id, &Slot::Meta, &meta_json)),
+        // A copy has a new random vault id, which no statement of a move
+        // names: it never carries `migrated`, and never makes one.
+        migrated: None,
     };
     let mut next = Vault4 { body, sig: None };
     next.sign(&me.recipient_fp(), &me.seed.signing_key())?;

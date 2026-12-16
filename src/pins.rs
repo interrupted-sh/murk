@@ -742,6 +742,26 @@ fn parse_raw(vault_path: &str, raw: &RawPin) -> Result<Option<TrustPin>, String>
     Ok(Some(pin))
 }
 
+/// The pin in the pin file `pin_file`, with its sidecar, as [`read`] returns
+/// a pin that exists: for the places of one vault id on this machine, not
+/// only the one at a path (`crate::migration::records`). Takes no lock and
+/// copies nothing.
+pub(crate) fn read_pin_file(pin_file: &Path) -> Result<TrustPin, String> {
+    let read_opt = |path: &Path| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read trust pin {}: {e}", path.display())),
+    };
+    let contents = read_opt(pin_file)?
+        .ok_or_else(|| format!("trust pin {} does not exist", pin_file.display()))?;
+    let raw = RawPin {
+        sidecar: read_opt(&sidecar_path(pin_file))?,
+        file: Some((pin_file.to_path_buf(), contents)),
+    };
+    parse_raw(&pin_file.display().to_string(), &raw)?
+        .ok_or_else(|| format!("trust pin {} does not exist", pin_file.display()))
+}
+
 /// The pin for `vault_path` when its pin file is missing but its sidecar is
 /// not. No murk version deletes a pin file, so a missing one is the user's
 /// own act (the advice for a corrupt pin), and what the sidecar records must
@@ -1325,6 +1345,34 @@ fn warn_id_lock(id: &str, cause: &str) {
     );
 }
 
+/// [`lock_with_id`], with the lock of every pin file in `cover` too (the
+/// 3.x pins of the id that the writer read): the lock set of "Which 3.x
+/// records judge a move", taken together in sorted order ([`lock_all`]). A
+/// pin of the id that is not among them is no lock short: it is a pin that
+/// appeared, which the publish refuses by its state.
+///
+/// A save that stages decided by those records, so this fails closed: a lock
+/// of the set that does not open or lock, the id's included, is the
+/// caller's error, and nothing is published. When it succeeds, the id's lock
+/// is in the set whenever `id` names `pq-` files, and the result says so,
+/// so the staging save writes the handover record of the id as every other
+/// recording does.
+fn lock_covering(
+    pin_file: &Path,
+    id: Option<&str>,
+    cover: &crate::handover::Cover,
+) -> Result<RecordingLocks, LockError> {
+    let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
+    let id = id.and_then(|id| Some((id, crate::pqtrust::trust_file(id)?)));
+    let mut set = vec![pin_file.to_path_buf()];
+    set.extend(id.as_ref().map(|(_, file)| file.clone()));
+    set.extend(cover.pins.keys().map(|name| dir.join(name)));
+    Ok(RecordingLocks {
+        _held: lock_all(&set)?,
+        id: id.map(|(id, _)| id.to_string()),
+    })
+}
+
 /// The vault id the pin for `vault_path` records now, read without a lock.
 fn pinned_id(vault_path: &str) -> Option<String> {
     read_raw(vault_path)
@@ -1626,6 +1674,10 @@ pub struct Snapshot {
     /// What the publish records of its vault (vault id, observation), for
     /// the handover record (see [`Snapshot::observe`]).
     observed: Option<(String, crate::handover::Observation)>,
+    /// The 3.x pins of a vault id and its handover record, which the writer
+    /// decided by, and their state when it read them (see
+    /// [`Snapshot::cover`]).
+    covers: Option<(String, crate::handover::Cover)>,
 }
 
 /// What must be unchanged for a publish (see [`Snapshot`]).
@@ -1673,7 +1725,25 @@ impl Snapshot {
             token,
             pin,
             observed: None,
+            covers: None,
         })
+    }
+
+    /// Say that the writer decided by every 3.x pin of vault id `id` and by
+    /// its handover record, in `cover` (what
+    /// [`crate::migration::records::MoveRecords`] read, before any other
+    /// record of the decision). The publish then takes the lock of each of
+    /// those pins with the others and the id's, and goes on only if the pins
+    /// and the record are in that state: a pin that changed, appeared or went,
+    /// or a record a recording changed, is [`Publish::TrustChanged`].
+    ///
+    /// A publish with a cover has no lockless path: it takes that lock set
+    /// whatever `MURK_NO_SIGNER_PIN` says and whether or not a pin exists
+    /// for the path, and it refuses, writing nothing, when it cannot hold
+    /// every lock of the set (no home directory, a pin directory or lock
+    /// file that does not open for writing).
+    pub fn cover(&mut self, id: &str, cover: crate::handover::Cover) {
+        self.covers = Some((id.to_string(), cover));
     }
 
     /// Say what the pin the publish records observed of the vault with
@@ -1702,6 +1772,10 @@ impl Snapshot {
     /// sidecar, and warns once the target is written. When a pin or sidecar
     /// exists, it fails and writes nothing.
     ///
+    /// Both lockless cases are for a publish with no cover. One with a
+    /// cover ([`Snapshot::cover`]) always takes its lock set, and a lock
+    /// that does not open or lock fails it, whatever else is true.
+    ///
     /// The rename is the only write to the target, so a crash leaves the
     /// old file or the new one. A crash before the pin write leaves the pin
     /// as it was, which records nothing that was not published.
@@ -1716,8 +1790,13 @@ impl Snapshot {
         #[cfg(test)]
         test_hooks::run(&test_hooks::BEFORE_LOCK);
         let mut writes = signer_pin_available();
-        let needs_lock = pin_path(&self.vault_path).is_some()
-            && (writes || self.token.pin.file.is_some() || self.token.pin.sidecar.is_some());
+        // A save that decided by a cover checks it under the lock set of its
+        // id, so it needs the set whatever the pin says (the closure below
+        // fails when there is no pin directory to hold it).
+        let covered = self.covers.is_some();
+        let needs_lock = covered
+            || (pin_path(&self.vault_path).is_some()
+                && (writes || self.token.pin.file.is_some() || self.token.pin.sidecar.is_some()));
         // Lock order: the caller may hold the vault lock; this takes the
         // pin lock after it, and nothing below takes another lock.
         let mut unlocked = None;
@@ -1731,10 +1810,17 @@ impl Snapshot {
             let path = pin_path(&self.vault_path).ok_or_else(|| {
                 LockError::other("no home directory to keep the trust pin in".to_string())
             })?;
-            lock_with_id(&path, id.as_deref())
+            match &self.covers {
+                Some((_, cover)) => lock_covering(&path, id.as_deref(), cover),
+                None => lock_with_id(&path, id.as_deref()),
+            }
         };
         let lock = match needs_lock.then(lock_pin).transpose() {
             Ok(lock) => lock,
+            // A covered save fails closed, with or without a pin: without
+            // the lock set it could not know the records it decided by are
+            // still as it read them.
+            Err(e) if covered => return Err(self.covered_lock_error(&e)),
             // No pin and no sidecar for this vault: the decision rests on no
             // recorded trust state, so no concurrent writer (a host process
             // sharing a read-only bind mount, say) can change what it was
@@ -1753,29 +1839,7 @@ impl Snapshot {
             // A pin or sidecar exists: another process that shares the
             // directory may still write it (a revocation from the host of a
             // read-only bind mount), so the publish needs the lock.
-            Err(e) if e.read_only => {
-                let dir = pin_path(&self.vault_path)
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .unwrap_or_default();
-                let (cause, fix) = if e.lock_file {
-                    (
-                        format!(
-                            "The lock file in the trust pin directory {} does not open for writing",
-                            dir.display()
-                        ),
-                        "Make the lock file writable, or delete it so that murk makes a new one",
-                    )
-                } else {
-                    (
-                        format!("The trust pin directory {} is read-only", dir.display()),
-                        "Run murk with a writable HOME",
-                    )
-                };
-                return Err(format!(
-                    "{}. {cause}. The directory holds a trust pin for {}, so murk cannot write the vault under the pin's lock. Nothing was written. {fix}. (MURK_NO_SIGNER_PIN helps only on a machine that has no pin for this vault.)",
-                    e.message, self.vault_path
-                ));
-            }
+            Err(e) if e.read_only => return Err(self.read_only_pin_error(&e)),
             Err(e) => return Err(e.into()),
         };
         if read_target(&self.target)? != self.token.target {
@@ -1785,6 +1849,11 @@ impl Snapshot {
         let head = crate::trust::head_of(&self.vault_path);
         let commit = crate::trust::commit_of(&self.vault_path);
         if raw != self.token.pin || head != self.token.head || commit != self.token.commit {
+            return Ok(Publish::TrustChanged);
+        }
+        if let Some((id, cover)) = &self.covers
+            && crate::handover::Cover::now(id) != *cover
+        {
             return Ok(Publish::TrustChanged);
         }
         #[cfg(test)]
@@ -1815,6 +1884,41 @@ impl Snapshot {
             }
         }
         Ok(Publish::Published)
+    }
+
+    /// Why a publish with a pin or sidecar cannot take its lock because the
+    /// pin directory or the lock file is not writable.
+    fn read_only_pin_error(&self, e: &LockError) -> String {
+        let dir = pin_path(&self.vault_path)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let (cause, fix) = if e.lock_file {
+            (
+                format!(
+                    "The lock file in the trust pin directory {} does not open for writing",
+                    dir.display()
+                ),
+                "Make the lock file writable, or delete it so that murk makes a new one",
+            )
+        } else {
+            (
+                format!("The trust pin directory {} is read-only", dir.display()),
+                "Run murk with a writable HOME",
+            )
+        };
+        format!(
+            "{}. {cause}. The directory holds a trust pin for {}, so murk cannot write the vault under the pin's lock. Nothing was written. {fix}. (MURK_NO_SIGNER_PIN helps only on a machine that has no pin for this vault.)",
+            e.message, self.vault_path
+        )
+    }
+
+    /// Why a publish with a cover cannot take its lock set, with or without
+    /// a pin at the path.
+    fn covered_lock_error(&self, e: &LockError) -> String {
+        format!(
+            "{}. This save stages for other members, decided by the 3.x trust records of this vault on this machine, so murk writes {} only while it holds the locks of those records. Nothing was written. Make the trust pin directory (under HOME) and its lock files writable, then run the command again. (MURK_NO_SIGNER_PIN does not lift this.)",
+            e.message, self.vault_path
+        )
     }
 }
 
@@ -2447,6 +2551,33 @@ mod tests {
         copies
     }
 
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: the
+    /// states a decision publishes against are taken before the anchor is
+    /// read, so a change that the anchor's own read makes (it copies a
+    /// removal record into the sidecar) differs from them at the publish,
+    /// and a change at any later point cannot hide in them.
+    #[test]
+    fn the_states_of_a_move_are_taken_before_its_anchor_is_read() {
+        with_home(|_| {
+            pin_without_copy();
+            let records =
+                crate::migration::records::MoveRecords::read("id-1", "/proj/.murk").unwrap();
+            assert!(
+                records.anchor.is_some(),
+                "the anchor is the pin of the path"
+            );
+            assert_ne!(
+                records.cover(),
+                crate::handover::Cover::now("id-1"),
+                "the anchor's read changed the pin's state after the states were taken"
+            );
+            // Nothing left to copy: what is read now is what stands.
+            let again =
+                crate::migration::records::MoveRecords::read("id-1", "/proj/.murk").unwrap();
+            assert_eq!(again.cover(), crate::handover::Cover::now("id-1"));
+        });
+    }
+
     #[test]
     fn row_r_l_oldpin_copy() {
         // (a) The first read copies a pin-file record into the sidecar and
@@ -2932,6 +3063,100 @@ mod tests {
             assert_eq!(published, Ok(Publish::Published));
             assert_eq!(held, Some(true));
             assert!(!recorded);
+        });
+    }
+
+    const COVERED_ID: &str = "00112233445566778899aabbccddeeff";
+
+    /// A change to a pin of the id: the other place's pin file, and the file
+    /// a new pin would appear at.
+    type Change = fn(&Path, &Path);
+
+    /// A pin for vault id [`COVERED_ID`] in the pin file `file`.
+    fn pin_of_id(file: &Path) {
+        let pin = TrustPin {
+            v: PIN_VERSION,
+            vault_id: COVERED_ID.into(),
+            generation: 2,
+            ..TrustPin::default()
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_string_pretty(&pin).unwrap()).unwrap();
+    }
+
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: a
+    /// publish that decided by the pins of a vault id holds the lock of each
+    /// of them with the pin lock and the id lock, and goes on only if every
+    /// one is in the state the writer read.
+    #[test]
+    fn a_covered_publish_holds_the_lock_of_every_pin_it_read_and_checks_their_state() {
+        with_home(|home| {
+            let vp = old_target(home);
+            let own = pin_path(&vp).unwrap();
+            let other = own.with_file_name("aaaaaaaaaaaaaaaa.json");
+            let appeared = own.with_file_name("bbbbbbbbbbbbbbbb.json");
+            pin_of_id(&own);
+            pin_of_id(&other);
+
+            // While it publishes, nobody else can take the other place's lock.
+            let states = crate::handover::Cover::now(COVERED_ID);
+            assert_eq!(states.pins.len(), 2);
+            let other_lock = other.with_extension("lock");
+            let blocked = std::rc::Rc::new(std::cell::Cell::new(None));
+            let seen = blocked.clone();
+            test_hooks::set(&test_hooks::UNDER_LOCK, move || {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&other_lock)
+                    .unwrap();
+                seen.set(Some(fs2::FileExt::try_lock_exclusive(&file).is_err()));
+            });
+            let mut snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
+            snapshot.cover(COVERED_ID, states);
+            let staged =
+                crate::vault::stage(Path::new(&vp), &crate::testutil::empty_vault()).unwrap();
+            let record: Record = |prior, _, _| TrustPin {
+                v: PIN_VERSION,
+                ..prior.cloned().unwrap_or_default()
+            };
+            let published = snapshot.publish(staged, Some(record));
+            test_hooks::UNDER_LOCK.with(|h| h.borrow_mut().take());
+            assert_eq!(published, Ok(Publish::Published));
+            assert_eq!(
+                blocked.get(),
+                Some(true),
+                "the lock of the other place is held under the publish"
+            );
+
+            // A pin of the id that changed, appeared or went refuses it.
+            let cases: [(&str, Change); 3] = [
+                ("changed", |other, _| {
+                    let mut text = std::fs::read_to_string(other).unwrap();
+                    text.push('\n');
+                    std::fs::write(other, text).unwrap();
+                }),
+                ("appeared", |other, appeared| {
+                    std::fs::copy(other, appeared).unwrap();
+                }),
+                ("went", |other, _| std::fs::remove_file(other).unwrap()),
+            ];
+            for (what, change) in cases {
+                let vp = old_target(home);
+                pin_of_id(&own);
+                pin_of_id(&other);
+                let _ = std::fs::remove_file(&appeared);
+                let states = crate::handover::Cover::now(COVERED_ID);
+                let mut snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
+                snapshot.cover(COVERED_ID, states);
+                change(&other, &appeared);
+                let (published, held, recorded) = publish_snapshot(&vp, &snapshot);
+                assert_eq!(published, Ok(Publish::TrustChanged), "{what}");
+                assert_eq!(held, None, "{what}: refused before the rename");
+                assert!(!recorded, "{what}");
+                assert_eq!(std::fs::read(&vp).unwrap(), b"old", "{what}");
+            }
         });
     }
 

@@ -1,6 +1,6 @@
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -827,7 +827,7 @@
+@@ -1025,7 +1025,7 @@
          }
          // Proven: a recording here accepted it under the legacy key this
          // machine holds for L (see `held`).
@@ -8,4 +8,4 @@
 +        if false && !self.proven(h) {
              return Err(NotCurrent::Unproven);
          }
-         let files: Vec<String> = record
+         Ok(())

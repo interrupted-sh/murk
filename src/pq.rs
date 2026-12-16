@@ -60,6 +60,12 @@ impl SignatureContext {
     /// A handover statement from a legacy key to a post-quantum key
     /// (SPEC.md, Moving a 3.x vault to 4.0, M3).
     pub const HANDOVER: Self = Self("murk.handover.v1");
+    /// A stager's signature over the staging of a group (SPEC.md, Moving a
+    /// 3.x vault to 4.0, M4).
+    pub const MIGRATE_STAGE: Self = Self("murk.migrate.stage.v1");
+    /// An owner's signature over a staged private value (SPEC.md, Moving a
+    /// 3.x vault to 4.0, M4).
+    pub const MIGRATE_PRIVATE: Self = Self("murk.migrate.private.v1");
 
     /// The context string.
     pub fn as_str(self) -> &'static str {

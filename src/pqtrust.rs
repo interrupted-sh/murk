@@ -1534,8 +1534,10 @@ fn note_lock_attempt() {
 /// its result not yet returned) set to `<dir>` in a test or
 /// `test-hooks` build, the first writer to reach the point creates
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
-/// writer goes on.
-pub(crate) fn pause(var: &str) {
+/// writer goes on. `murk circle migrate` has one too, with
+/// `MURK_TEST_PAUSE_AFTER_JUDGE` (after it read the pins, the handover
+/// record and judged them, before it decides by them).
+pub fn pause(var: &str) {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = var;
     #[cfg(any(test, feature = "test-hooks"))]

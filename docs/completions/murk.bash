@@ -1006,13 +1006,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__migrate)
-            opts="-h --to-key --replace --status --yes --vault --help"
+            opts="-h --to-key --replace --pair --status --yes --vault --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --to-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --pair)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::json::{self, Fields, Path, Value};
 use crate::pq::{Fingerprint, PqVerifyingKey, SignatureContext};
-use crate::types::{Policy, SchemaEntry, SecretEntry};
+use crate::types::{Policy, SchemaEntry, SecretEntry, StoredHandover};
 use crate::validate::show;
 
 /// The version a 4.0 vault carries.
@@ -51,6 +51,65 @@ pub struct Sig {
     pub sig: String,
 }
 
+/// `migrated.groups[G]`: who staged the group's envelope and values in 3.x,
+/// the digest the staging signed and the staging signature (SPEC.md, Moving
+/// a 3.x vault to 4.0, M4 and M5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigratedGroup {
+    /// The stager's legacy recipient, as murk prints it.
+    pub by: String,
+    /// The staging's base digest: 64 lowercase hex characters.
+    pub base: String,
+    /// Base64 ML-DSA-44 signature of the staging, under the stager's new key.
+    pub sig: String,
+}
+
+/// `migrated.private[R][K]`: the base digest and signature of one private
+/// value the owner (new recipient fingerprint `R`) staged for the move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigratedPrivate {
+    /// The staged value's base digest: 64 lowercase hex characters.
+    pub base: String,
+    /// Base64 ML-DSA-44 signature of the staging, under the owner's new key.
+    pub sig: String,
+}
+
+/// `migrated`: the record of the move from 3.x that made this vault (SPEC.md,
+/// Moving a 3.x vault to 4.0, M5). Only a vault moved with `murk circle
+/// migrate` has it; every later save and keyed merge carries it byte for
+/// byte. The fields serialize in the order the SPEC gives, all always
+/// present.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Migrated {
+    /// The base's 3.x fork fingerprint: 32 lowercase hex characters.
+    pub base: String,
+    /// The base's generation. The vault is numbered above it.
+    pub base_generation: u64,
+    /// Each current statement of the base, as stored in the 3.x meta, sorted
+    /// strictly by old recipient.
+    pub handovers: Vec<StoredHandover>,
+    /// Group → its staging, for each group whose staged envelope and values
+    /// the switch carries.
+    pub groups: BTreeMap<String, MigratedGroup>,
+    /// New recipient fingerprint → private value name → its staging.
+    pub private: BTreeMap<String, BTreeMap<String, MigratedPrivate>>,
+    /// Groups the switch deleted, sorted, each once.
+    pub delete_groups: Vec<String>,
+    /// Old recipients whose private values the switch dropped, sorted, each
+    /// once.
+    pub drop_private: Vec<String>,
+}
+
+impl Migrated {
+    /// The SHA-256 of the canonical (compact) JSON of the record, as 64
+    /// lowercase hex characters: `migration.migrated_sha256` of the trust
+    /// file (SPEC.md, Encodings).
+    pub fn sha256_hex(&self) -> String {
+        let json = serde_json::to_vec(self).expect("a migrated record serializes");
+        super::seal::hex(&Sha256::digest(json))
+    }
+}
+
 /// Every field of a 4.0 vault but `sig`, in the order of the signed message.
 /// Maps are `BTreeMap`s, so their keys serialize sorted by their UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -75,6 +134,10 @@ pub struct Body {
     /// `scoped` is keyed by recipient fingerprint.
     pub secrets: BTreeMap<String, SecretEntry>,
     pub meta: String,
+    /// The record of the move from 3.x, last in the signed message; absent
+    /// from every vault that was not moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migrated: Option<Migrated>,
 }
 
 /// A 4.0 vault file.
@@ -281,6 +344,211 @@ fn string_map(
     Ok(out)
 }
 
+/// The members of the object `v`, which must be exactly the fields `order`,
+/// each present once, in that order: the grammar of `migrated`.
+fn exact_fields<'v, const N: usize>(
+    path: &Path,
+    v: &'v Value,
+    order: [&str; N],
+) -> Result<[&'v Value; N], String> {
+    let members = v.map(path)?;
+    if let Some((k, _)) = members.iter().find(|(k, _)| !order.contains(&k.as_str())) {
+        return Err(path.at(k).err("unknown field"));
+    }
+    if let Some(name) = order
+        .iter()
+        .find(|name| !members.iter().any(|(k, _)| k == **name))
+    {
+        return Err(path.at(name).err("missing"));
+    }
+    // Keys are unique, all known and all present: a permutation of `order`.
+    for ((k, _), name) in members.iter().zip(order) {
+        if k.as_str() != name {
+            return Err(path.at(k).err(format!(
+                "out of order: the fields are {} in that order",
+                order.join(", ")
+            )));
+        }
+    }
+    Ok(std::array::from_fn(|i| &members[i].1))
+}
+
+/// `len` lowercase hex characters.
+fn lower_hex(path: &Path, text: &str, len: usize) -> Result<(), String> {
+    if text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(path.err(format!("not {len} lowercase hex characters")))
+    }
+}
+
+/// A string field holding canonical padded base64.
+fn b64_field(path: &Path, v: &Value) -> Result<String, String> {
+    let s = v.str(path)?;
+    b64(path, s)?;
+    Ok(s.to_string())
+}
+
+/// A legacy recipient in the form murk prints.
+fn old_recipient(path: &Path, text: &str) -> Result<(), String> {
+    if crate::recipients::canonical_recipient(text) == text
+        && crate::crypto::parse_recipient(text).is_ok()
+    {
+        Ok(())
+    } else {
+        Err(path.err(format!(
+            "{} is not a legacy recipient in the form murk prints",
+            show(text)
+        )))
+    }
+}
+
+/// An array of strings, each checked by `check`, sorted strictly ascending
+/// by their UTF-8 bytes (so each once).
+fn sorted_strings(
+    path: &Path,
+    v: &Value,
+    check: impl Fn(&Path, &str) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in v.arr(path)? {
+        let s = x.str(path)?;
+        check(path, s)?;
+        if out.last().is_some_and(|last| last.as_str() >= s) {
+            return Err(path.err(format!(
+                "{} is out of order or listed twice: the list is sorted, each entry once",
+                show(s)
+            )));
+        }
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+/// One stored handover statement: the SPEC's three fields, the statement a
+/// canonical handover. Its old recipient is returned for the order check.
+fn stored_handover(path: &Path, v: &Value) -> Result<(StoredHandover, String), String> {
+    let [statement, old_sig, new_sig] = exact_fields(path, v, ["statement", "old_sig", "new_sig"])?;
+    let statement_path = path.at("statement");
+    let statement = b64_field(&statement_path, statement)?;
+    let parsed = crate::handover::Statement::parse(&b64(&statement_path, &statement)?)
+        .map_err(|e| statement_path.err(format!("not a canonical handover statement: {e}")))?;
+    let stored = StoredHandover {
+        statement,
+        old_sig: b64_field(&path.at("old_sig"), old_sig)?,
+        new_sig: b64_field(&path.at("new_sig"), new_sig)?,
+    };
+    Ok((stored, parsed.old_recipient))
+}
+
+/// Read `migrated` by the strict grammar: exactly the fields of SPEC.md M5 in
+/// its order, canonical hex and base64, `handovers` sorted strictly by old
+/// recipient, `delete_groups` and `drop_private` sorted and unique.
+fn migrated(path: &Path, v: &Value) -> Result<Migrated, String> {
+    let [
+        base,
+        base_generation,
+        handovers,
+        groups,
+        private,
+        delete_groups,
+        drop_private,
+    ] = exact_fields(
+        path,
+        v,
+        [
+            "base",
+            "base_generation",
+            "handovers",
+            "groups",
+            "private",
+            "delete_groups",
+            "drop_private",
+        ],
+    )?;
+    let base_path = path.at("base");
+    let base = base.str(&base_path)?.to_string();
+    lower_hex(&base_path, &base, 32)?;
+    let base_generation = base_generation.uint(&path.at("base_generation"))?;
+
+    let hp = path.at("handovers");
+    let mut stored = Vec::new();
+    let mut last_old: Option<String> = None;
+    for (i, x) in handovers.arr(&hp)?.iter().enumerate() {
+        let ep = hp.at(&i.to_string());
+        let (s, old) = stored_handover(&ep, x)?;
+        if last_old.as_ref().is_some_and(|l| *l >= old) {
+            return Err(ep.err(format!(
+                "the statement for {} is out of order or a second one for the same key: statements are sorted by old recipient, one each",
+                show(&old)
+            )));
+        }
+        last_old = Some(old);
+        stored.push(s);
+    }
+
+    let gp = path.at("groups");
+    let mut group_map = BTreeMap::new();
+    for (name, x) in groups.map(&gp)? {
+        let p = gp.at(name);
+        crate::validate::group_name(&gp.show(), name)?;
+        let [by, base, sig] = exact_fields(&p, x, ["by", "base", "sig"])?;
+        let (by_path, base_path) = (p.at("by"), p.at("base"));
+        let by = by.str(&by_path)?;
+        old_recipient(&by_path, by)?;
+        let base = base.str(&base_path)?;
+        lower_hex(&base_path, base, 64)?;
+        group_map.insert(
+            name.clone(),
+            MigratedGroup {
+                by: by.to_string(),
+                base: base.to_string(),
+                sig: b64_field(&p.at("sig"), sig)?,
+            },
+        );
+    }
+
+    let pp = path.at("private");
+    let mut private_map = BTreeMap::new();
+    for (owner, values) in private.map(&pp)? {
+        let op = pp.at(owner);
+        fp(&op, owner)?;
+        let mut by_name = BTreeMap::new();
+        for (k, x) in values.map(&op)? {
+            let p = op.at(k);
+            crate::validate::key_name(&op.show(), k)?;
+            let [base, sig] = exact_fields(&p, x, ["base", "sig"])?;
+            let base_path = p.at("base");
+            let base = base.str(&base_path)?;
+            lower_hex(&base_path, base, 64)?;
+            by_name.insert(
+                k.clone(),
+                MigratedPrivate {
+                    base: base.to_string(),
+                    sig: b64_field(&p.at("sig"), sig)?,
+                },
+            );
+        }
+        private_map.insert(owner.clone(), by_name);
+    }
+
+    Ok(Migrated {
+        base,
+        base_generation,
+        handovers: stored,
+        groups: group_map,
+        private: private_map,
+        delete_groups: sorted_strings(&path.at("delete_groups"), delete_groups, |p, s| {
+            crate::validate::group_name(&p.show(), s)
+        })?,
+        drop_private: sorted_strings(&path.at("drop_private"), drop_private, old_recipient)?,
+    })
+}
+
 fn secret_entry(path: &Path, v: &Value) -> Result<SecretEntry, String> {
     let f = v.fields(path, &["shared", "scoped", "grouped"])?;
     let shared = f.string("shared")?;
@@ -346,6 +614,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vault4, String> {
             "agents",
             "secrets",
             "meta",
+            "migrated",
             "sig",
         ],
     )?;
@@ -422,6 +691,10 @@ pub fn parse(bytes: &[u8]) -> Result<Vault4, String> {
     }
     let meta = f.string("meta")?;
     b64(&f.path("meta"), &meta)?;
+    let migrated = f
+        .get("migrated")
+        .map(|m| migrated(&f.path("migrated"), m))
+        .transpose()?;
     let sig = f.get("sig").map(|s| sig(&f.path("sig"), s)).transpose()?;
     Ok(Vault4 {
         body: Body {
@@ -439,6 +712,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vault4, String> {
             agents,
             secrets,
             meta,
+            migrated,
         },
         sig,
     })
@@ -597,6 +871,65 @@ pub fn parse_agent_record(bytes: &[u8]) -> Result<AgentRecord, String> {
     })
 }
 
+/// A `migrated` record for tests: `handovers` real statements for vault
+/// `vault_id` (32 hex), sorted by old recipient; one staged group, one
+/// staged private value, a deleted group and a dropped private owner. The
+/// stagings' signatures are placeholders: the reader checks their form only.
+#[cfg(test)]
+pub(crate) fn sample_migrated(vault_id: &str, handovers: usize) -> Migrated {
+    let sig = STANDARD.encode([1u8, 2, 3]);
+    let mut stored: Vec<(String, StoredHandover)> = (0..handovers)
+        .map(|i| {
+            let old = crate::crypto::MurkIdentity::Age(crate::crypto::generate_age_identity());
+            let seed = crate::pq::MemberSeed::from_bytes([40 + u8::try_from(i).unwrap(); 32]);
+            let text =
+                crate::recipients::canonical_recipient(&old.pubkey_string().unwrap()).into_owned();
+            (
+                text,
+                crate::handover::sign(vault_id, 4, &old, &seed).unwrap(),
+            )
+        })
+        .collect();
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    let owner =
+        crate::pq::recipient_fingerprint(&crate::pq::MemberSeed::from_bytes([40; 32]).recipient())
+            .to_string();
+    let mut dropped = vec![
+        crate::crypto::generate_age_identity()
+            .to_public()
+            .to_string(),
+        crate::crypto::generate_age_identity()
+            .to_public()
+            .to_string(),
+    ];
+    dropped.sort();
+    Migrated {
+        base: "ab".repeat(16),
+        base_generation: 4,
+        groups: BTreeMap::from([(
+            "dev".to_string(),
+            MigratedGroup {
+                by: stored[0].0.clone(),
+                base: "cd".repeat(32),
+                sig: sig.clone(),
+            },
+        )]),
+        private: BTreeMap::from([(
+            owner,
+            BTreeMap::from([(
+                "MINE".to_string(),
+                MigratedPrivate {
+                    base: "ef".repeat(32),
+                    sig,
+                },
+            )]),
+        )]),
+        handovers: stored.into_iter().map(|s| s.1).collect(),
+        delete_groups: vec!["old".into(), "prod".into()],
+        drop_private: dropped,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,9 +976,53 @@ mod tests {
                 agents: BTreeMap::new(),
                 secrets,
                 meta: "AAEC".into(),
+                migrated: None,
             },
             sig: None,
         }
+    }
+
+    /// The example with a verifying key the reader accepts.
+    fn readable() -> Vault4 {
+        let mut v = example();
+        let seed = crate::pq::MemberSeed::from_bytes([7; 32]);
+        let vk = seed.signing_key().verifying_key().to_bytes();
+        v.body
+            .bindings
+            .values_mut()
+            .for_each(|b| *b = STANDARD.encode(&vk));
+        v
+    }
+
+    /// The readable example with a `migrated` record.
+    fn moved() -> Vault4 {
+        let mut v = readable();
+        v.body.migrated = Some(sample_migrated(&v.body.vault_id, 2));
+        v
+    }
+
+    /// The file of `v`, which has no `migrated`, with `text` as its
+    /// `migrated`, written as is.
+    fn file_with(v: &Vault4, text: &str) -> Vec<u8> {
+        assert!(v.body.migrated.is_none());
+        let bytes = String::from_utf8(v.to_bytes()).unwrap();
+        let end = bytes.rfind("\n}").unwrap();
+        format!("{},\"migrated\":{text}\n}}\n", &bytes[..end]).into_bytes()
+    }
+
+    /// `m` as the compact JSON murk writes, read in a vault.
+    fn read_migrated(m: &Migrated) -> Result<Vault4, String> {
+        parse(&file_with(&readable(), &serde_json::to_string(m).unwrap()))
+    }
+
+    fn migrated_refused(m: &Migrated, says: &str) {
+        let err = read_migrated(m).unwrap_err();
+        assert!(err.contains(says), "{says}: {err}");
+    }
+
+    fn text_refused(text: &str, says: &str) {
+        let err = parse(&file_with(&readable(), text)).unwrap_err();
+        assert!(err.contains(says), "{says}: {err}");
     }
 
     /// SPEC.md, Encodings: the positive vector of the signed message and its
@@ -691,6 +1068,300 @@ mod tests {
             parse(&reordered).unwrap().signed_message(),
             v.signed_message()
         );
+    }
+
+    /// SPEC.md, Encodings: `migrated` comes last in the signed message, after
+    /// `meta`, as the compact JSON of its fields in the order of M5; a vault
+    /// without it is the SPEC's vector, unchanged.
+    #[test]
+    fn migrated_is_last_in_the_signed_message() {
+        let plain = readable();
+        assert!(
+            !String::from_utf8(plain.signed_message())
+                .unwrap()
+                .contains("migrated")
+        );
+        let v = moved();
+        let m = v.body.migrated.clone().unwrap();
+        let json = serde_json::to_string(&m).unwrap();
+        let mut want = plain.signed_message();
+        assert_eq!(want.pop(), Some(b'}'));
+        want.extend_from_slice(format!(",\"migrated\":{json}}}").as_bytes());
+        assert_eq!(v.signed_message(), want);
+        assert_ne!(v.fork_fingerprint(), plain.fork_fingerprint());
+
+        let at: Vec<usize> = [
+            "{\"base\":\"",
+            ",\"base_generation\":4,",
+            ",\"handovers\":[{\"statement\":\"",
+            ",\"groups\":{\"dev\":{\"by\":\"",
+            ",\"private\":{\"SHA256:",
+            ",\"delete_groups\":[\"old\",\"prod\"]",
+            ",\"drop_private\":[\"age1",
+        ]
+        .iter()
+        .map(|part| json.find(part).unwrap_or_else(|| panic!("{part}: {json}")))
+        .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}: {json}");
+        // Each handover is its statement and both signatures, in this order.
+        assert!(json.contains("\",\"old_sig\":\""));
+        assert!(json.contains("\",\"new_sig\":\""));
+    }
+
+    /// The file round-trips through the strict reader with `migrated` after
+    /// `meta` and before `sig`, and the signed message survives it.
+    #[test]
+    fn migrated_round_trips() {
+        let mut v = moved();
+        v.sig = Some(Sig {
+            signer: "SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
+            v: 3,
+            sig: "AAEC".into(),
+        });
+        let bytes = v.to_bytes();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let (meta, migrated, sig) = (
+            text.find("\"meta\"").unwrap(),
+            text.find("\"migrated\"").unwrap(),
+            text.find("\"sig\": {").unwrap(),
+        );
+        assert!(meta < migrated && migrated < sig, "{text}");
+        let back = parse(&bytes).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(back.signed_message(), v.signed_message());
+        // Nothing of it is read for a vault without it.
+        assert_eq!(parse(&readable().to_bytes()).unwrap().body.migrated, None);
+    }
+
+    /// The hash the trust file keeps is the SHA-256 of the compact JSON of
+    /// `migrated` that the signed message holds.
+    #[test]
+    fn migrated_hash_is_the_sha256_of_its_canonical_json() {
+        let v = moved();
+        let m = v.body.migrated.clone().unwrap();
+        let msg = v.signed_message();
+        let json_at = msg
+            .windows(12)
+            .position(|w| w == b",\"migrated\":")
+            .unwrap()
+            + 12;
+        let in_message = &msg[json_at..msg.len() - 1];
+        let want = super::super::seal::hex(&Sha256::digest(in_message));
+        assert_eq!(m.sha256_hex(), want);
+        assert_eq!(m.sha256_hex().len(), 64);
+        let mut other = m.clone();
+        other.drop_private.pop();
+        assert_ne!(other.sha256_hex(), m.sha256_hex());
+    }
+
+    /// SPEC.md, M5 and Encodings: the reader takes the fields exactly as M5
+    /// gives them, in that order, each present, and nothing else.
+    #[test]
+    fn migrated_reads_exact_fields_in_order() {
+        let m = moved().body.migrated.unwrap();
+        assert_eq!(read_migrated(&m).unwrap().body.migrated, Some(m.clone()));
+        let t = serde_json::to_string(&m).unwrap();
+
+        // Two fields swapped.
+        let (head, rest) = t.split_once(",\"delete_groups\":").unwrap();
+        let (del, drop) = rest.split_once(",\"drop_private\":").unwrap();
+        let drop = drop.strip_suffix('}').unwrap();
+        let swapped = format!("{head},\"drop_private\":{drop},\"delete_groups\":{del}}}");
+        text_refused(&swapped, "migrated.drop_private: out of order");
+        // A field missing, and an unknown one.
+        text_refused(
+            &format!("{head},\"drop_private\":{drop}}}"),
+            "migrated.delete_groups: missing",
+        );
+        text_refused(
+            &format!("{head},\"delete_groups\":{del}}}"),
+            "migrated.drop_private: missing",
+        );
+        text_refused(
+            &format!("{},\"extra\":1}}", t.strip_suffix('}').unwrap()),
+            "migrated.extra: unknown field",
+        );
+        // Not an object.
+        text_refused("null", "migrated");
+        text_refused("[]", "migrated");
+        // The nested records: a handover, a group and a private value.
+        let first = &m.handovers[0];
+        let one = serde_json::to_string(first).unwrap();
+        let swapped_handover = format!(
+            "{{\"old_sig\":{},\"statement\":{},\"new_sig\":{}}}",
+            serde_json::to_string(&first.old_sig).unwrap(),
+            serde_json::to_string(&first.statement).unwrap(),
+            serde_json::to_string(&first.new_sig).unwrap()
+        );
+        text_refused(
+            &t.replacen(&one, &swapped_handover, 1),
+            "migrated.handovers.0.old_sig: out of order",
+        );
+        let no_sig = format!(
+            "{{\"statement\":{},\"old_sig\":{}}}",
+            serde_json::to_string(&first.statement).unwrap(),
+            serde_json::to_string(&first.old_sig).unwrap()
+        );
+        text_refused(
+            &t.replacen(&one, &no_sig, 1),
+            "migrated.handovers.0.new_sig: missing",
+        );
+        let extra = one.replacen('}', ",\"x\":1}", 1);
+        text_refused(
+            &t.replacen(&one, &extra, 1),
+            "migrated.handovers.0.x: unknown field",
+        );
+        let group = serde_json::to_string(&m.groups["dev"]).unwrap();
+        text_refused(
+            &t.replacen(&group, &group.replacen('}', ",\"x\":1}", 1), 1),
+            "migrated.groups.dev.x: unknown field",
+        );
+        let (by, sig) = (&m.groups["dev"].by, &m.groups["dev"].sig);
+        let base = &m.groups["dev"].base;
+        let reordered = format!("{{\"base\":\"{base}\",\"by\":\"{by}\",\"sig\":\"{sig}\"}}");
+        text_refused(
+            &t.replacen(&group, &reordered, 1),
+            "migrated.groups.dev.base: out of order",
+        );
+        let value = serde_json::to_string(&m.private.values().next().unwrap()["MINE"]).unwrap();
+        text_refused(
+            &t.replacen(&value, &value.replacen("\"sig\"", "\"sg\"", 1), 1),
+            "unknown field",
+        );
+        text_refused(
+            &t.replacen(&value, &value.replacen('}', ",\"x\":1}", 1), 1),
+            "MINE.x: unknown field",
+        );
+    }
+
+    /// `moved()`'s record with `f` applied, which the reader must refuse
+    /// naming `says`.
+    fn edit_refused(says: &str, f: impl Fn(&mut Migrated)) {
+        let mut m = moved().body.migrated.unwrap();
+        f(&mut m);
+        migrated_refused(&m, says);
+    }
+
+    fn mine(m: &mut Migrated) -> &mut MigratedPrivate {
+        m.private
+            .values_mut()
+            .next()
+            .unwrap()
+            .get_mut("MINE")
+            .unwrap()
+    }
+
+    /// `base` is 32 lowercase hex characters; `handovers` hold canonical
+    /// statements and base64 signatures, sorted strictly by old recipient.
+    #[test]
+    fn migrated_refuses_a_bad_base_or_handover() {
+        edit_refused("migrated.base", |c| c.base = c.base.to_uppercase());
+        edit_refused("migrated.base", |c| {
+            c.base.pop();
+        });
+        edit_refused("migrated.base", |c| c.base = "ab".repeat(32));
+        edit_refused("out of order", |c| c.handovers.swap(0, 1));
+        edit_refused("out of order or a second one", |c| {
+            c.handovers[1] = c.handovers[0].clone();
+        });
+        edit_refused("not a canonical handover statement", |c| {
+            c.handovers[0].statement = STANDARD.encode(b"not a statement");
+        });
+        edit_refused("migrated.handovers.0.statement", |c| {
+            c.handovers[0].statement = "AAEC=".into();
+        });
+        edit_refused("old_sig", |c| c.handovers[1].old_sig = "AQI".into());
+        edit_refused("new_sig", |c| c.handovers[1].new_sig = "AR==".into());
+    }
+
+    /// A group is a valid name; its stager a legacy recipient as murk prints
+    /// it; `base` 64 lowercase hex characters; `sig` base64.
+    #[test]
+    fn migrated_refuses_a_bad_group_record() {
+        edit_refused("invalid group name", |c| {
+            let g = c.groups.remove("dev").unwrap();
+            c.groups.insert("bad name".into(), g);
+        });
+        edit_refused("migrated.groups.dev.by", |c| {
+            c.groups.get_mut("dev").unwrap().by = "alice".into();
+        });
+        edit_refused("migrated.groups.dev.by", |c| {
+            let by = c.groups["dev"].by.to_uppercase();
+            c.groups.get_mut("dev").unwrap().by = by;
+        });
+        edit_refused("migrated.groups.dev.base", |c| {
+            c.groups.get_mut("dev").unwrap().base.pop();
+        });
+        edit_refused("migrated.groups.dev.base", |c| {
+            c.groups.get_mut("dev").unwrap().base = "AB".repeat(32);
+        });
+        edit_refused("migrated.groups.dev.sig", |c| {
+            c.groups.get_mut("dev").unwrap().sig = "AQI".into();
+        });
+    }
+
+    /// A private value's owner is a full recipient fingerprint and its name
+    /// a key name.
+    #[test]
+    fn migrated_refuses_a_bad_private_record() {
+        edit_refused("not a full fingerprint", |c| {
+            let v = c.private.pop_first().unwrap().1;
+            c.private.insert("alice".into(), v);
+        });
+        edit_refused("invalid key name", |c| {
+            let owner = c.private.values_mut().next().unwrap();
+            let v = owner.remove("MINE").unwrap();
+            owner.insert("1bad".into(), v);
+        });
+        edit_refused("MINE.base", |c| mine(c).base.push('0'));
+        edit_refused("MINE.sig", |c| mine(c).sig = "AQI".into());
+    }
+
+    /// `delete_groups` and `drop_private` are sorted, each entry once and
+    /// well formed; the other fields have their one number and string form.
+    #[test]
+    fn migrated_refuses_bad_lists_and_spellings() {
+        edit_refused("out of order or listed twice", |c| {
+            c.delete_groups = vec!["prod".into(), "old".into()];
+        });
+        edit_refused("out of order or listed twice", |c| {
+            c.delete_groups = vec!["old".into(), "old".into()];
+        });
+        edit_refused("invalid group name", |c| {
+            c.delete_groups = vec!["bad name".into()];
+        });
+        edit_refused("out of order or listed twice", |c| c.drop_private.reverse());
+        edit_refused("out of order or listed twice", |c| {
+            c.drop_private.push(c.drop_private[1].clone());
+        });
+        edit_refused("not a legacy recipient in the form murk prints", |c| {
+            c.drop_private = vec!["alice".into()];
+        });
+        edit_refused("not a legacy recipient in the form murk prints", |c| {
+            c.drop_private[0] = c.drop_private[0].to_uppercase();
+        });
+        // The wrong type, and the number spelling of `base_generation`.
+        let m = moved().body.migrated.unwrap();
+        let t = serde_json::to_string(&m).unwrap();
+        for spelling in ["\"4\"", "04", "4.0"] {
+            text_refused(
+                &t.replacen(
+                    "\"base_generation\":4",
+                    &format!("\"base_generation\":{spelling}"),
+                    1,
+                ),
+                "base_generation",
+            );
+        }
+        let groups = serde_json::to_string(&m.groups).unwrap();
+        text_refused(&t.replacen(&groups, "[]", 1), "migrated.groups");
+        // Two equal keys.
+        let dup = t.replacen(
+            "\"groups\":{",
+            "\"groups\":{\"dev\":{\"by\":\"x\",\"base\":\"x\",\"sig\":\"x\"},",
+            1,
+        );
+        text_refused(&dup, "duplicate key");
     }
 
     #[test]

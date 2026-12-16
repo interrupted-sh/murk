@@ -300,6 +300,45 @@ fn an_accepted_statement_with_nothing_newer_is_current() {
     assert_eq!(c.judge().currency(&h), Ok(()));
 }
 
+/// SPEC.md, M4, Older murk: a vault whose meta holds no statement of a member
+/// whose statement this machine accepted at an earlier generation lost it to
+/// a save that dropped it. A removal or re-add of the key since ends a
+/// statement for good, and a key outside the vault has none.
+#[test]
+fn a_statement_accepted_earlier_is_reported_as_dropped() {
+    let (alice, bob) = (legacy(), legacy());
+    let (a, b) = (key_of(&alice), key_of(&bob));
+    let members: BTreeSet<String> = [a.clone(), b.clone()].into();
+    let (ha, hb) = (
+        verified(&alice, &pq::MemberSeed::generate(), 5),
+        verified(&bob, &pq::MemberSeed::generate(), 7),
+    );
+    let mut c = Case::new();
+    c.accept(&ha);
+    c.accept(&hb);
+    let lost = |c: &Case, generation| -> BTreeSet<String> {
+        c.judge()
+            .accepted_for(&members, generation)
+            .into_iter()
+            .collect()
+    };
+    assert_eq!(lost(&c, 9), members);
+    assert_eq!(lost(&c, 6), [a.clone()].into(), "bob's came later");
+    assert!(lost(&c, 4).is_empty(), "before either was made");
+    c.key(&hb).removed.push(8);
+    assert_eq!(lost(&c, 9), [a.clone()].into(), "bob's removal ended his");
+    c.key(&ha).readded.push(5);
+    assert!(lost(&c, 9).is_empty(), "a re-add at its generation ends it");
+    let outside: BTreeSet<String> = [key_of(&legacy())].into();
+    assert_eq!(c.judge().accepted_for(&outside, 9), Vec::<String>::new());
+    let none = Judge {
+        id: ID.to_string(),
+        record: RecordState::Missing,
+        live: Vec::new(),
+    };
+    assert_eq!(none.accepted_for(&members, 9), Vec::<String>::new());
+}
+
 /// Row PQ-HO-supersede: a statement `--replace` superseded is not current
 /// where the replacement was recorded, and two statements for one key of one
 /// generation with other bytes are both refused.
@@ -424,6 +463,56 @@ fn row_pq_ho_gap() {
     ));
 }
 
+/// Row PQ-M4-gap-before-pair, SPEC.md, M3 (A gap stays) and M4 (What a stager
+/// proves): a gap that covers a statement refuses it whether or not a
+/// recording here accepted it. A statement no recording accepted, below a
+/// gap, is `Uncovered`, not `Unproven`: the pair a member compares or gives
+/// never stands in for what the record cannot exclude, so a stager never
+/// wraps to it. Only a statement that nothing covers asks for a pair.
+#[test]
+fn row_pq_m4_gap_before_pair() {
+    let bob = legacy();
+    let h = verified(&bob, &pq::MemberSeed::generate(), 5);
+    let wrappable = |judge: &Judge| {
+        let standing = match judge.currency(&h) {
+            Ok(()) => Standing::HandedOver(h.clone()),
+            Err(why) => Standing::NotCurrent(h.clone(), why),
+        };
+        crate::migration::wrappable(&[(key_of(&bob), String::new(), standing)])
+    };
+    let gap = "0123456789abcdef.json";
+    let uncovered = Err(NotCurrent::Uncovered {
+        files: vec![gap.into()],
+    });
+
+    // A gap the record noted, and one a pin past its covered entry makes now.
+    let mut c = Case::new();
+    c.record.add_gap(gap, 10);
+    eprintln!("ROW PQ-M4-gap-before-pair DECISIVE");
+    assert_eq!(c.judge().currency(&h), uncovered);
+    let w = wrappable(&c.judge());
+    assert!(w.statements.is_empty() && w.unrecorded.is_empty(), "{w:?}");
+    let mut c = Case::new();
+    c.live.push(Gap {
+        pin: gap.into(),
+        generation: 5,
+    });
+    assert_eq!(c.judge().currency(&h), uncovered, "a gap at its generation");
+    assert!(wrappable(&c.judge()).statements.is_empty());
+
+    // Nothing covers it: no recording accepted it, so it needs a pair.
+    let mut c = Case::new();
+    c.record.add_gap(gap, 4);
+    assert_eq!(c.judge().currency(&h), Err(NotCurrent::Unproven));
+    let w = wrappable(&c.judge());
+    assert!(w.statements.contains_key(&key_of(&bob)));
+    assert!(w.unrecorded.contains(&key_of(&bob)));
+    // Accepted, and nothing covers it: it counts without one.
+    c.accept(&h);
+    assert_eq!(c.judge().currency(&h), Ok(()));
+    assert!(wrappable(&c.judge()).unrecorded.is_empty());
+}
+
 #[test]
 fn no_record_or_an_unreadable_one_covers_nothing() {
     let h = verified(&legacy(), &pq::MemberSeed::generate(), 5);
@@ -529,6 +618,7 @@ fn observed(generation: u64, members: &[&str], stored: &[(&str, StoredHandover)]
                 .iter()
                 .map(|(k, s)| ((*k).to_string(), s.clone()))
                 .collect(),
+            ..types::Migration::default()
         }),
     }
 }

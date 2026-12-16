@@ -301,6 +301,7 @@ fn run() {
                 Some(CircleCommand::Migrate {
                     to_key,
                     replace,
+                    pair,
                     status,
                     yes,
                     vault,
@@ -309,7 +310,7 @@ fn run() {
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
             match to_key {
-                Some(file) if !status => cmd_migrate(&file, replace, yes, &vault),
+                Some(file) if !status => cmd_migrate(&file, (replace, yes), &pair, &vault),
                 _ => cmd_migrate_status(&vault),
             }
         }

@@ -376,10 +376,11 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;circle;migrate'= {
             cand --to-key 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase'
+            cand --pair 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member'
             cand --vault 'Vault filename'
             cand --replace 'Replace your handover statement with one to the key in FILE'
             cand --status 'Show which members have handed over and what is missing. Writes nothing'
-            cand --yes 'Do not ask before handing over. Needed under MURK_STRICT and without a terminal'
+            cand --yes 'Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }

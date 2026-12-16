@@ -149,7 +149,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
             },
             EnvVar {
                 name: "MURK_NO_SIGNER_PIN",
-                summary: "Present (any value) stops murk creating or writing the local trust pin. murk still reads a pin that already exists and applies every rule against it. A save still needs the pin's lock when a pin exists, so the variable does not help with a read-only pin directory. With no pin, trust comes only from `MURK_TRUSTED_SIGNERS`, and rollback and stripped-signature detection are off.",
+                summary: "Present (any value) stops murk creating or writing the local trust pin. murk still reads a pin that already exists and applies every rule against it. A save still needs the pin's lock when a pin exists, so the variable does not help with a read-only pin directory. A `murk circle migrate` run that stages values always needs the locks of its vault id, with or without a pin, and refuses without them. With no pin, trust comes only from `MURK_TRUSTED_SIGNERS`, and rollback and stripped-signature detection are off.",
             },
         ],
     ),

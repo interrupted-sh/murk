@@ -1,6 +1,6 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1069,11 +1069,8 @@
+@@ -1150,12 +1150,8 @@
      let ancestor = match authenticate_inputs(vault_path, base, ours, theirs, identity) {
          Ok(ancestor) => ancestor,
          Err(conflict) => {
@@ -8,6 +8,7 @@
 -                vault: ours.clone(),
 -                conflicts: vec![conflict],
 -                rekeyed: BTreeSet::new(),
+-                dropped: Vec::new(),
 -            };
 +            let mut refused = merge_vaults(Base::Authority(base), ours, theirs);
 +            refused.conflicts.push(MergeConflict { field: format!("refused {}", conflict.field), reason: conflict.reason });

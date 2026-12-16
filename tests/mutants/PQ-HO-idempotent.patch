@@ -1,11 +1,11 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -130,7 +130,7 @@
-     // legacy key, one someone else planted, say, blocks nothing.
-     if let Some((_, own)) = verified.iter().find(|(k, _)| **k == me) {
-         let same_key = own.new_fp == new_fp;
--        if same_key && judge.currency(own).is_ok() && !replace {
-+        if false && same_key && judge.currency(own).is_ok() && !replace {
-             eprintln!(
-                 "{} you already handed over to recipient {} at generation {}. Nothing to do",
-                 "◆".magenta(),
+@@ -170,7 +170,7 @@
+         // only with --replace. A statement this machine never tied to the
+         // member's legacy key, one someone else planted, say, blocks nothing.
+         let handing_over =
+-            !own.is_some_and(|own| own.new_fp == new_fp && judge.currency(own).is_ok() && !replace);
++            !own.is_some_and(|own| false && own.new_fp == new_fp && judge.currency(own).is_ok() && !replace);
+         if let Some(own) = own
+             && handing_over
+             && own.new_fp != new_fp

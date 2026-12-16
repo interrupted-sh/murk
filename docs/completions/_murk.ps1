@@ -429,10 +429,11 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;circle;migrate' {
             [CompletionResult]::new('--to-key', '--to-key', [CompletionResultType]::ParameterName, 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase')
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--replace', '--replace', [CompletionResultType]::ParameterName, 'Replace your handover statement with one to the key in FILE')
             [CompletionResult]::new('--status', '--status', [CompletionResultType]::ParameterName, 'Show which members have handed over and what is missing. Writes nothing')
-            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask before handing over. Needed under MURK_STRICT and without a terminal')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
