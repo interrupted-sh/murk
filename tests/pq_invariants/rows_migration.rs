@@ -3857,6 +3857,23 @@ fn row_pq_ho_record_fails() {
 fn row_pq_ho_revoke() {
     check("PQ-HO-revoke", |p| {
         let t = Team::new(&["alice", "bob"])?;
+        // With no move under way, `--yes` is refused before any load, as
+        // before the move existed: even with no key to load with.
+        let files = t.files("alice");
+        let early = driver::murk_env(
+            t.m("alice"),
+            &["circle", "revoke", "bob", "--yes"],
+            &[("MURK_KEY_FILE", "/nonexistent/murk.key")],
+        );
+        p.require(
+            early.refused()
+                && early.says("are for post-quantum vaults")
+                && t.files("alice") == files,
+            format!(
+                "revoke --yes with no move is refused before any load: {}",
+                early.summary()
+            ),
+        )?;
         t.settle("bob")?;
         let mine = driver::add(t.m("bob"), "MINE", "bob's", Some("me"));
         p.require(
@@ -3884,6 +3901,137 @@ fn row_pq_ho_revoke() {
         p.target(
             done.ok,
             format!("with --yes the revoke runs: {}", done.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// `by`'s own code plants, in the vault checked out on `by`'s machine, a
+/// statement for `victim`'s legacy key whose legacy verifying key is `by`'s
+/// own and whose new key is a fresh post-quantum key, both signing it, and
+/// re-signs the 3.x vault one generation on. Returns the planted new key.
+fn plant_statement(t: &Team, by: &str, victim: &str) -> Result<String, String> {
+    use murk_cli::{handover, pq, types};
+    let path = t.m(by).dir.join(".murk");
+    let mut vault = murk_cli::vault::read(&path).map_err(|e| e.to_string())?;
+    let me = murk_cli::crypto::parse_identity(&t.legacy[by].secret).map_err(|e| e.to_string())?;
+    let old = me.signing_key().ok_or("the planter can sign")?;
+    let old_vk: [u8; 32] = vault4::unb64(&old.verifying_key())
+        .and_then(|v| v.try_into().ok())
+        .ok_or("a 32-byte legacy key")?;
+    let mut id = [0u8; 16];
+    for (i, b) in id.iter_mut().enumerate() {
+        *b =
+            u8::from_str_radix(&vault.vault_id[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
+    }
+    vault.generation += 1;
+    let seed = pq::MemberSeed::generate();
+    let statement = handover::Statement {
+        vault_id: id,
+        old_recipient: t.legacy[victim].pubkey.clone(),
+        old_vk,
+        new_recipient: seed.recipient().to_string(),
+        new_vk: seed.signing_key().verifying_key().to_bytes(),
+        generation: vault.generation,
+    }
+    .encode();
+    let stored = types::StoredHandover {
+        new_sig: vault4::b64(
+            &seed
+                .signing_key()
+                .sign(pq::SignatureContext::HANDOVER, &statement)
+                .map_err(str::to_string)?,
+        ),
+        old_sig: old.sign(&statement),
+        statement: vault4::b64(&statement),
+    };
+    let victim_key = t.legacy[victim].pubkey.clone();
+    vault.sig = None;
+    crate::common::forgery::rewrite_meta(&mut vault, &me, |meta| {
+        meta.migration
+            .get_or_insert_with(types::Migration::default)
+            .handovers
+            .insert(victim_key, stored);
+    });
+    murk_cli::vault::write(&path, &vault).map_err(|e| e.to_string())?;
+    Ok(seed.recipient().to_string())
+}
+
+/// Row PQ-HO-proven (M3, M4 What a stager proves): mallory plants a
+/// statement for alice signed by mallory's own legacy key. No machine counts
+/// it as alice's handover, it never blocks alice's own handover without
+/// `--replace`, and a planted statement that replaces alice's genuine one
+/// counts nowhere either.
+#[test]
+fn row_pq_ho_proven() {
+    check("PQ-HO-proven", |p| {
+        let t = Team::new(&["alice", "bob", "mallory"])?;
+        // mallory saves once, so the vault's registry holds her key.
+        t.settle("mallory")?;
+        driver::add(t.m("mallory"), "M0", "m", None).need("mallory saves")?;
+        plant_statement(&t, "mallory", "alice")?;
+        t.w.commit_push("mallory", "a planted handover")?;
+        t.settle("alice")?;
+        t.settle("bob")?;
+        p.reached();
+        for who in ["alice", "bob"] {
+            let status = t.status(who);
+            let line = status_line(&status, "alice");
+            p.target(
+                status.ok
+                    && !line.contains("handed over at generation")
+                    && line.contains("does not count"),
+                format!("{who}'s machine does not count the planted statement: {line}"),
+            );
+            p.target(
+                status.says("0 of 3 members have handed over"),
+                format!("{who}'s machine counts no handover"),
+            );
+        }
+        let own = t.hand_over_and_push("alice");
+        p.target(
+            own.ok,
+            format!("alice hands over without --replace: {}", own.summary()),
+        );
+        t.settle("bob")?;
+        let status = t.status("bob");
+        p.target(
+            status_line(&status, "alice").contains("handed over at generation"),
+            format!(
+                "bob's machine counts alice's own statement: {}",
+                status_line(&status, "alice")
+            ),
+        );
+        // mallory saves once, then plants again over alice's statement.
+        t.settle("mallory")?;
+        driver::add(t.m("mallory"), "M", "m", None).need("mallory saves")?;
+        plant_statement(&t, "mallory", "alice")?;
+        t.w.commit_push("mallory", "a second planted handover")?;
+        t.settle("bob")?;
+        t.settle("alice")?;
+        for who in ["alice", "bob"] {
+            let status = t.status(who);
+            let line = status_line(&status, "alice");
+            p.target(
+                !line.contains("handed over at generation"),
+                format!(
+                    "{who}'s machine does not count the statement that replaced alice's: {line}"
+                ),
+            );
+        }
+        let again = t.hand_over_and_push("alice");
+        p.target(
+            again.ok,
+            format!(
+                "alice hands over again without --replace: {}",
+                again.summary()
+            ),
+        );
+        t.settle("bob")?;
+        let status = t.status("bob");
+        p.target(
+            status_line(&status, "alice").contains("handed over at generation"),
+            "bob's machine counts alice's statement again",
         );
         Ok(())
     });

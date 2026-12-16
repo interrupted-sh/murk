@@ -187,25 +187,46 @@ fn row_pq_ho_signatures() {
     let key = key_of(&old);
     assert!(verify(&stored, &key, ID).is_ok());
     eprintln!("ROW PQ-HO-signatures DECISIVE");
-    let flip = |b64: &str| {
-        let mut sig = BASE64.decode(b64).unwrap();
-        sig[0] ^= 1;
-        BASE64.encode(sig)
-    };
     let mut broken = stored.clone();
     broken.old_sig = flip(&stored.old_sig);
     let err = verify(&broken, &key, ID).unwrap_err();
     assert!(err.contains("legacy key's signature"), "{err}");
-    let mut broken = stored.clone();
-    broken.new_sig = flip(&stored.new_sig);
-    let err = verify(&broken, &key, ID).unwrap_err();
-    assert!(err.contains("post-quantum key's signature"), "{err}");
     // Another holder of a legacy key signs for this one: refused.
     let mut foreign = stored.clone();
     foreign.old_sig = legacy()
         .signing_key()
         .unwrap()
         .sign(&statement_bytes(&stored));
+    assert!(verify(&foreign, &key, ID).is_err());
+}
+
+fn flip(b64: &str) -> String {
+    let mut sig = BASE64.decode(b64).unwrap();
+    sig[0] ^= 1;
+    BASE64.encode(sig)
+}
+
+/// Row PQ-HO-new-sig: the post-quantum key must sign too. A statement whose
+/// `new_sig` is broken, or made by another post-quantum key, is refused.
+#[test]
+fn row_pq_ho_new_sig() {
+    let (old, seed) = (legacy(), pq::MemberSeed::generate());
+    let stored = handover(&old, &seed, 3);
+    let key = key_of(&old);
+    assert!(verify(&stored, &key, ID).is_ok());
+    eprintln!("ROW PQ-HO-new-sig DECISIVE");
+    let mut broken = stored.clone();
+    broken.new_sig = flip(&stored.new_sig);
+    let err = verify(&broken, &key, ID).unwrap_err();
+    assert!(err.contains("post-quantum key's signature"), "{err}");
+    let bytes = statement_bytes(&stored);
+    let mut foreign = stored.clone();
+    foreign.new_sig = BASE64.encode(
+        pq::MemberSeed::generate()
+            .signing_key()
+            .sign(SignatureContext::HANDOVER, &bytes)
+            .unwrap(),
+    );
     assert!(verify(&foreign, &key, ID).is_err());
 }
 
@@ -379,8 +400,8 @@ fn row_pq_ho_gap() {
     });
     assert_eq!(c.judge().currency(&old_bob), uncovered);
     assert_eq!(c.judge().currency(&alices), uncovered);
-    // Above the gap but never accepted here: still refused.
-    assert_eq!(c.judge().currency(&fresh_bob), uncovered);
+    // Above the gap but never accepted here: not proven here.
+    assert_eq!(c.judge().currency(&fresh_bob), Err(NotCurrent::Unproven));
     c.accept(&fresh_bob);
     assert_eq!(c.judge().currency(&fresh_bob), Ok(()));
     assert_eq!(c.judge().currency(&alices), uncovered);
@@ -406,17 +427,58 @@ fn row_pq_ho_gap() {
 #[test]
 fn no_record_or_an_unreadable_one_covers_nothing() {
     let h = verified(&legacy(), &pq::MemberSeed::generate(), 5);
-    for record in [RecordState::Missing, RecordState::Unreadable("x".into())] {
-        let judge = Judge {
-            id: ID.to_string(),
-            record,
-            live: Vec::new(),
-        };
-        assert!(matches!(
-            judge.currency(&h),
-            Err(NotCurrent::Uncovered { .. })
-        ));
-    }
+    let judge = |record| Judge {
+        id: ID.to_string(),
+        record,
+        live: Vec::new(),
+    };
+    assert_eq!(
+        judge(RecordState::Missing).currency(&h),
+        Err(NotCurrent::NoRecord)
+    );
+    let unreadable = judge(RecordState::Unreadable("v: 2 is not 1".into()));
+    let Err(why) = unreadable.currency(&h) else {
+        panic!("an unreadable record covers nothing");
+    };
+    assert!(matches!(why, NotCurrent::Unreadable { .. }));
+    // The way out names the file and moving it aside; a handover alone
+    // never helps, since the record never takes it.
+    let msg = why.message(ID, &h, "alice");
+    assert!(
+        msg.contains(&format!("pq-{ID}.handovers")) || record_file(ID).is_none(),
+        "{msg}"
+    );
+    assert!(msg.contains("Move the file aside"), "{msg}");
+    assert!(!msg.starts_with("Ask"), "{msg}");
+    assert!(
+        unreadable
+            .record_problem()
+            .is_some_and(|p| p.contains("aside"))
+    );
+    assert!(
+        judge(RecordState::Valid(Record::new(ID)))
+            .record_problem()
+            .is_none()
+    );
+}
+
+/// A statement counts only once a recording on this machine accepted it
+/// under the legacy key it holds for its key. One no recording accepted, a
+/// statement another member planted with their own legacy key say, is
+/// unproven, newest or not.
+#[test]
+fn an_unaccepted_statement_is_unproven() {
+    let old = legacy();
+    let genuine = verified(&old, &pq::MemberSeed::generate(), 5);
+    let planted = verified(&old, &pq::MemberSeed::generate(), 8);
+    let mut c = Case::new();
+    c.accept(&genuine);
+    assert_eq!(c.judge().currency(&genuine), Ok(()));
+    assert_eq!(c.judge().currency(&planted), Err(NotCurrent::Unproven));
+    assert_eq!(
+        Case::new().judge().currency(&genuine),
+        Err(NotCurrent::Unproven)
+    );
 }
 
 #[test]
@@ -509,13 +571,26 @@ fn row_pq_ho_record() {
     assert_eq!(record, again);
 }
 
+/// Row PQ-HO-held: a recording accepts a statement only when this machine
+/// holds its legacy verifying key for its key, from a member of the vault
+/// it records, never dated after that vault.
 #[test]
-fn a_recording_accepts_no_statement_it_cannot_tie_to_the_key_held_here() {
+fn row_pq_ho_held() {
     let bob = legacy();
     let b = key_of(&bob);
     let bvk = bob.signing_key().unwrap().verifying_key();
     let stored = handover(&bob, &pq::MemberSeed::generate(), 15);
     let other_vk = legacy().signing_key().unwrap().verifying_key();
+    let held = pin_with(&[], &[(&b, bvk.clone())]);
+    let mut record = Record::new(ID);
+    observe_into(
+        &mut record,
+        &held,
+        &held,
+        Some(&observed(16, &[&b], &[(&b, stored.clone())])),
+    );
+    assert_eq!(record.keys[&b].statements.len(), 1, "control: the held key");
+    eprintln!("ROW PQ-HO-held DECISIVE");
     let cases = [
         // No key held for bob here.
         (
@@ -543,4 +618,37 @@ fn a_recording_accepts_no_statement_it_cannot_tie_to_the_key_held_here() {
         observe_into(&mut record, &after, &after, Some(&o));
         assert!(record.keys.get(&b).is_none_or(|k| k.statements.is_empty()));
     }
+}
+
+/// Row PQ-HO-history: a history load (a recording that does not take the
+/// vault as current) still adds every removal and re-add its pin write
+/// records, so `covered` never moves past a removal the record lacks; it
+/// accepts no statement.
+#[test]
+fn row_pq_ho_history() {
+    let (bob, carol) = (legacy(), legacy());
+    let (b, c) = (key_of(&bob), key_of(&carol));
+    let bvk = bob.signing_key().unwrap().verifying_key();
+    let stored = handover(&bob, &pq::MemberSeed::generate(), 6);
+    let before = pin_with(&[(&c, 4)], &[(&b, bvk.clone())]);
+    let after = pin_with(&[(&b, 9)], &[(&b, bvk)]);
+    let mut o = observed(10, &[&b], &[(&b, stored)]);
+    o.current = false;
+    let mut record = Record::new(ID);
+    observe_into(&mut record, &before, &after, Some(&o));
+    eprintln!("ROW PQ-HO-history DECISIVE");
+    assert_eq!(
+        record.keys[&b].removed,
+        vec![9],
+        "the removal the pin records"
+    );
+    assert_eq!(
+        record.keys[&c].readded,
+        vec![10],
+        "the re-add the pin records"
+    );
+    assert!(
+        record.keys[&b].statements.is_empty(),
+        "no statement from history"
+    );
 }

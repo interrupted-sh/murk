@@ -256,9 +256,12 @@ pub(crate) fn route(command: &Command) -> bool {
         } => {
             if !pq_vault(vault) {
                 // A 3.x revoke takes --yes only while a move to post-quantum
-                // keys is under way, which only the loaded meta shows
-                // (`migrate::confirm_lost_private_values`).
-                if !delete_groups.is_empty() {
+                // keys is under way (`migrate::confirm_lost_private_values`).
+                // Otherwise it is refused here, before any load, as before.
+                if !delete_groups.is_empty()
+                    || (*yes
+                        && !super::migrate::move_under_way(&murk_cli::resolve_vault_path(vault)))
+                {
                     die(
                         &"--yes and --delete-groups of `circle revoke` are for post-quantum vaults",
                         1,

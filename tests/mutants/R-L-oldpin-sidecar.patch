@@ -9,7 +9,7 @@
      pub sidecar: Sidecar,
  }
  
-@@ -711,7 +711,7 @@
+@@ -732,7 +732,7 @@
              ..TrustPin::default()
          };
      } else {
@@ -18,7 +18,7 @@
          let records = pin.sidecar.removals.clone();
          for key in pin.overlay_removals(&records) {
              warn_divergence(vault_path, path, &key);
-@@ -1140,6 +1140,7 @@
+@@ -1161,6 +1161,7 @@
      let path = writable_pin_path(vault_path)?;
      let mut pin = pin.clone();
      pin.v = PIN_VERSION;
@@ -26,7 +26,7 @@
      let sidecar = sidecar_bytes(vault_path, &pin)?;
      let json = serde_json::to_string_pretty(&pin).map_err(|e| format!("trust pin: {e}"))?;
      Ok(Rendered {
-@@ -1167,8 +1168,7 @@
+@@ -1188,8 +1189,7 @@
          }
          let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
      }

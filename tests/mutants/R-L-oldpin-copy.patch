@@ -6,10 +6,10 @@
          && first.copy_due()
 -        && !pin_writes_off()
 +        && false
+         && !READ_ONLY.with(std::cell::Cell::get)
      {
          #[cfg(test)]
-         test_hooks::run(&test_hooks::BEFORE_COPY);
-@@ -1292,7 +1292,7 @@
+@@ -1313,7 +1313,7 @@
              observed.as_ref(),
          );
      }

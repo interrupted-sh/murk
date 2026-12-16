@@ -124,11 +124,13 @@ pub(crate) fn cmd_migrate(file: &str, replace: bool, yes: bool, vault_path: &str
         .filter_map(|(k, s)| handover::verify(s, k, &id).ok().map(|h| (k, h)))
         .collect();
 
-    // Idempotent: a current statement of this member to this key is done;
-    // one to another key is replaced only with --replace.
+    // Idempotent: a current statement of this member to this key is done
+    // (`--replace` publishes it afresh); one to another key is replaced only
+    // with --replace. A statement this machine never tied to the member's
+    // legacy key, one someone else planted, say, blocks nothing.
     if let Some((_, own)) = verified.iter().find(|(k, _)| **k == me) {
         let same_key = own.new_fp == new_fp;
-        if same_key && judge.currency(own).is_ok() {
+        if same_key && judge.currency(own).is_ok() && !replace {
             eprintln!(
                 "{} you already handed over to recipient {} at generation {}. Nothing to do",
                 "◆".magenta(),
@@ -138,7 +140,7 @@ pub(crate) fn cmd_migrate(file: &str, replace: bool, yes: bool, vault_path: &str
             report_progress(vault_path, &vault, &murk);
             return;
         }
-        if !same_key && !replace {
+        if !same_key && !replace && judge.proven(own) {
             die(
                 &format_args!(
                     "you already handed over to recipient {} at generation {}. Run with --replace to hand over to the key in {file} instead",
@@ -268,7 +270,9 @@ fn terminal_text(s: &str) -> String {
 /// missing, read with any member's key. Writes nothing.
 pub(crate) fn cmd_migrate_status(vault_path: &str) {
     refuse_other_kinds(vault_path);
-    let inspected = try_or_die(murk_cli::inspect_vault(vault_path));
+    let inspected = try_or_die(murk_cli::pins::read_only(|| {
+        murk_cli::inspect_vault(vault_path)
+    }));
     if let Some(msg) = inspected.refusal_message(vault_path) {
         die(&msg, 1);
     }
@@ -277,7 +281,8 @@ pub(crate) fn cmd_migrate_status(vault_path: &str) {
     }
     let (vault, murk) = (&inspected.vault, &inspected.murk);
     let id = &vault.vault_id;
-    let all = handover::standings(vault, murk, &Judge::read(id));
+    let judge = Judge::read(id);
+    let all = handover::standings(vault, murk, &judge);
     let done = all
         .iter()
         .filter(|(_, _, s)| matches!(s, Standing::HandedOver(_)))
@@ -291,6 +296,9 @@ pub(crate) fn cmd_migrate_status(vault_path: &str) {
             "vault {id} is moving to post-quantum keys: {done} of {} members have handed over",
             all.len()
         );
+    }
+    if let Some(problem) = judge.record_problem() {
+        println!("  {} {}", "!".yellow(), terminal_text(&problem));
     }
     for (key, name, standing) in &all {
         let who = format!(
@@ -328,6 +336,25 @@ pub(crate) fn cmd_migrate_status(vault_path: &str) {
             ),
         }
     }
+}
+
+/// Whether the meta of the 3.x vault at `vault_path` holds `migration`,
+/// peeked with the resolved key before any load: nothing is verified or
+/// recorded. `circle revoke --yes` is refused before any load unless it
+/// does; the load then checks the authenticated meta again
+/// ([`refuse_yes_without_move`]).
+pub(crate) fn move_under_way(vault_path: &str) -> bool {
+    use age::secrecy::ExposeSecret;
+    let Ok(vault) = murk_cli::vault::read(Path::new(vault_path)) else {
+        return false;
+    };
+    let Ok(key) = murk_cli::resolve_key_for_vault(vault_path) else {
+        return false;
+    };
+    murk_cli::crypto::parse_identity(key.expose_secret())
+        .ok()
+        .and_then(|id| murk_cli::decrypt_meta(&vault, &id).ok().flatten())
+        .is_some_and(|meta| meta.migration.is_some())
 }
 
 /// `circle revoke --yes` of a 3.x vault with no move under way is refused

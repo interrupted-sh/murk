@@ -1,6 +1,6 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1167,12 +1167,12 @@
+@@ -1188,12 +1188,12 @@
          }
          let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
      }

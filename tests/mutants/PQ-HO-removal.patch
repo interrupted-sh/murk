@@ -1,6 +1,6 @@
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -761,7 +761,7 @@
+@@ -807,7 +807,7 @@
                  .removed
                  .iter()
                  .chain(&k.readded)

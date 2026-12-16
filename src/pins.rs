@@ -614,6 +614,7 @@ pub fn read(vault_path: &str) -> Result<Option<TrustPin>, String> {
     if let (Some(first), Some((pin_file, _))) = (&pin, &raw.file)
         && first.copy_due()
         && !pin_writes_off()
+        && !READ_ONLY.with(std::cell::Cell::get)
     {
         #[cfg(test)]
         test_hooks::run(&test_hooks::BEFORE_COPY);
@@ -622,6 +623,26 @@ pub fn read(vault_path: &str) -> Result<Option<TrustPin>, String> {
         }
     }
     Ok(pin)
+}
+
+thread_local! {
+    /// Set by [`read_only`]: [`read`] copies nothing.
+    static READ_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every [`read`] on this thread read-only: a removal record
+/// the sidecar lacks is applied but not copied, so a command that must
+/// write nothing (`murk circle migrate --status`) leaves the pin and the
+/// sidecar as they are.
+pub fn read_only<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            READ_ONLY.with(|r| r.set(self.0));
+        }
+    }
+    let _reset = Reset(READ_ONLY.with(|r| r.replace(true)));
+    f()
 }
 
 /// The copy step of [`read`]: under the pin lock, read the pin file and the

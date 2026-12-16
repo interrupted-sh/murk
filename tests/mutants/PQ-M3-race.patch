@@ -1,6 +1,6 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1237,7 +1237,7 @@
+@@ -1258,7 +1258,7 @@
  /// lock every 4.0 writer of the id holds too.
  fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockError> {
      match id.and_then(crate::pqtrust::trust_file) {

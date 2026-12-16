@@ -1,6 +1,6 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1700,13 +1700,8 @@
+@@ -1721,13 +1721,8 @@
          if let Some(record) = record.filter(|_| writes) {
              let pin = record(self.pin.as_ref(), &head, commit.as_deref());
              let observed = self.observed.as_ref().map(|(_, o)| o);

@@ -586,9 +586,7 @@ fn update_record(w: &PinWrite<'_>) -> Result<(), String> {
         .ok_or("the pin file has no pin file name")?
         .to_string();
     note_gaps(&mut record, &pins_of(w.id), fresh);
-    if w.observed.is_none_or(|o| o.current) {
-        observe(&mut record, w);
-    }
+    observe(&mut record, w);
     record.covered.insert(
         this,
         Covered {
@@ -647,8 +645,11 @@ fn live_gaps(record: &Record, pins: Vec<PinState>) -> Vec<Gap> {
         .collect()
 }
 
-/// Add what this recording records: every removal and re-add of a key
-/// (the pin's `removed` before and after), and each statement it accepts.
+/// Add what this recording records: every removal and re-add of a key that
+/// the pin write records (the pin's `removed` before and after), whatever
+/// the recording, since the pin holds it from now on; and, from a recording
+/// that took the vault as current, each statement it accepts. A history
+/// load accepts no statement (SPEC.md, M3).
 fn observe(record: &mut Record, w: &PinWrite<'_>) {
     let before = w.before.filter(|b| b.vault_id == w.id).map(|b| &b.removed);
     let empty = BTreeMap::new();
@@ -676,7 +677,9 @@ fn observe(record: &mut Record, w: &PinWrite<'_>) {
             );
         }
     }
-    let Some(o) = w.observed else { return };
+    let Some(o) = w.observed.filter(|o| o.current) else {
+        return;
+    };
     let Some(migration) = &o.handovers else {
         return;
     };
@@ -687,9 +690,7 @@ fn observe(record: &mut Record, w: &PinWrite<'_>) {
         // Accepted only from a member of the recorded vault, never dated
         // after the vault that carries it, and signed by the legacy key
         // this machine holds for it.
-        let held = h.old().starts_with("ssh-ed25519 ")
-            || w.after.signers.get(h.old()) == Some(&h.old_vk_b64());
-        if !held || h.generation() > o.generation || !o.members.contains(h.old()) {
+        if !held(&h, w.after) || h.generation() > o.generation || !o.members.contains(h.old()) {
             continue;
         }
         let seen = Seen {
@@ -701,6 +702,15 @@ fn observe(record: &mut Record, w: &PinWrite<'_>) {
             k.statements.push(seen);
         }
     }
+}
+
+/// Whether this machine holds the legacy verifying key that `h` names for
+/// its legacy key L: the key in L itself for an `ssh-ed25519` recipient,
+/// else the key `pin` pins for L. Neither the statement nor the vault's
+/// signer registry alone ever proves it (SPEC.md, M4, What a stager
+/// proves).
+fn held(h: &Handover, pin: &TrustPin) -> bool {
+    h.old().starts_with("ssh-ed25519 ") || pin.signers.get(h.old()) == Some(&h.old_vk_b64())
 }
 
 // ── Current, not merely valid ──
@@ -722,6 +732,13 @@ pub enum NotCurrent {
     Stale { at: u64 },
     /// The record does not cover what these 3.x records hold.
     Uncovered { files: Vec<String> },
+    /// No recording on this machine accepted the statement: it was never
+    /// tied to the legacy verifying key this machine holds for its key.
+    Unproven,
+    /// This machine holds no handover record for the vault id yet.
+    NoRecord,
+    /// The handover record does not read; murk keeps it as it is.
+    Unreadable { file: String, error: String },
 }
 
 impl Judge {
@@ -740,17 +757,46 @@ impl Judge {
         }
     }
 
+    /// What is wrong with the record itself, for `--status` to say once: it
+    /// is missing, or it does not read.
+    pub fn record_problem(&self) -> Option<String> {
+        match &self.record {
+            RecordState::Valid(_) => None,
+            RecordState::Missing => Some(format!(
+                "this machine holds no handover record for vault {} yet: load the vault here with this murk. Every machine of the team should load the vault with this murk before the first handover, or the members who handed over before its first load hand over again",
+                self.id
+            )),
+            RecordState::Unreadable(e) => Some(format!(
+                "this machine's handover record does not read ({}). murk keeps it as it is, and no statement counts here. Move {} aside; the next load starts a new record, and then every member hands over again with `murk circle migrate --replace`",
+                crate::validate::show(e),
+                record_file(&self.id)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            )),
+        }
+    }
+
+    /// Whether a recording on this machine accepted `h`: tied it to the
+    /// legacy verifying key this machine holds for its key (see `held`).
+    pub fn proven(&self, h: &Handover) -> bool {
+        matches!(&self.record, RecordState::Valid(r) if r
+            .keys
+            .get(h.old())
+            .is_some_and(|k| k.statements.iter().any(|s| s.sha256 == h.digest_hex())))
+    }
+
     /// Whether `h` is current here (SPEC.md, M3, Current, not merely valid,
     /// and A gap stays).
     pub fn currency(&self, h: &Handover) -> Result<(), NotCurrent> {
         let record = match &self.record {
             RecordState::Valid(r) => r,
-            RecordState::Missing | RecordState::Unreadable(_) => {
-                return Err(NotCurrent::Uncovered {
-                    files: record_file(&self.id)
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                        .into_iter()
-                        .collect(),
+            RecordState::Missing => return Err(NotCurrent::NoRecord),
+            RecordState::Unreadable(error) => {
+                return Err(NotCurrent::Unreadable {
+                    file: record_file(&self.id)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                    error: error.clone(),
                 });
             }
         };
@@ -779,12 +825,16 @@ impl Judge {
                 return Err(NotCurrent::Stale { at: g });
             }
         }
-        let accepted = key.is_some_and(|k| k.statements.iter().any(|s| s.sha256 == h.digest_hex()));
+        // Proven: a recording here accepted it under the legacy key this
+        // machine holds for L (see `held`).
+        if !self.proven(h) {
+            return Err(NotCurrent::Unproven);
+        }
         let files: Vec<String> = record
             .incomplete
             .iter()
             .chain(&self.live)
-            .filter(|gap| !(accepted && g > gap.generation))
+            .filter(|gap| g <= gap.generation)
             .map(|gap| gap.pin.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -814,6 +864,20 @@ impl NotCurrent {
             Self::Uncovered { files } => format!(
                 "this machine's handover record for vault {id} does not cover what its 3.x records hold ({}). Ask {who} to hand over again with `murk circle migrate --replace`",
                 files.join(", ")
+            ),
+            Self::Unproven => format!(
+                "no recording on this machine tied the statement for {who} to the signing key this machine holds for them (the statement names legacy signing key {}), so it does not count here. A current load of the vault records a statement {} made; one {} did not make never counts. {} can hand over with `murk circle migrate`",
+                crate::signing::fingerprint(&h.old_vk_b64()).unwrap_or_default(),
+                crate::validate::show(name),
+                crate::validate::show(name),
+                crate::validate::show(name)
+            ),
+            Self::NoRecord => format!(
+                "this machine holds no handover record for vault {id}: it has not recorded the vault with this murk yet, so no statement counts here. Load the vault here; a statement from before this machine's first load then counts only after {who} hands over again with `murk circle migrate --replace`"
+            ),
+            Self::Unreadable { file, error } => format!(
+                "this machine's handover record {file} does not read ({}), so no statement counts here, and murk keeps the file as it is. Move the file aside; the next load starts a new record, and then every member hands over again with `murk circle migrate --replace`",
+                crate::validate::show(error)
             ),
         }
     }
