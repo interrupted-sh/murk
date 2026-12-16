@@ -1,12 +1,12 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1721,13 +1721,8 @@
+@@ -1804,13 +1804,8 @@
          if let Some(record) = record.filter(|_| writes) {
              let pin = record(self.pin.as_ref(), &head, commit.as_deref());
              let observed = self.observed.as_ref().map(|(_, o)| o);
 -            if let Err(e) = write_recording(
 -                &self.vault_path,
--                id.as_deref(),
+-                lock.as_ref().and_then(|l| l.id.as_deref()),
 -                self.pin.as_ref(),
 -                &pin,
 -                observed,
