@@ -255,7 +255,19 @@ fn row_pq_t_strict_reformatted() {
         driver::add(w.m("alice"), "DB", "db-alice", None).need("alice changes DB")?;
         let ours = Vault4::parse(&w.m("alice").vault())?;
         driver::add(w.m("bob"), "DB", "db-bob", None).need("bob changes DB")?;
-        let theirs = w.m("bob").vault();
+        // `murk add` stamps schema.DB.updated to the second. When bob's add
+        // lands in a later second than alice's, theirs carries a schema
+        // change the merge rightly takes, and nothing of theirs merged no
+        // longer holds. Give theirs ours' schema so only DB conflicts.
+        let mut theirs = Vault4::parse(&w.m("bob").vault())?;
+        let schema = ours
+            .json
+            .get("schema")
+            .cloned()
+            .ok_or("ours has no schema")?;
+        theirs.json.set("schema", schema);
+        theirs.sign(&w.key("bob"));
+        let theirs = theirs.bytes();
         let compact = ours.json.compact();
         p.require(compact != ours.bytes(), "ours, compact, differs in bytes")?;
         p.reached();
