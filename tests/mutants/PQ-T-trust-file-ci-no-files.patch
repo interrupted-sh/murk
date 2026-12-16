@@ -1,10 +1,10 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1230,6 +1230,7 @@
-     // usable home, a read-only pin directory). Those loads were judged
+@@ -2163,6 +2163,7 @@ fn record_load(
      // once, on the records they read.
+     let lockless = || expect.map_or(Ok(()), |b| unchanged(path, b));
      let Some(r) = records else {
 +        let _ = pqtrust::update(&path.to_string_lossy(), &o.file.body.vault_id, "load", pqtrust::At::Unlisted, |_| Ok(()));
-         return Ok(());
+         return lockless();
      };
      if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
