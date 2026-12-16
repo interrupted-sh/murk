@@ -742,6 +742,26 @@ fn parse_raw(vault_path: &str, raw: &RawPin) -> Result<Option<TrustPin>, String>
     Ok(Some(pin))
 }
 
+/// The pin in the pin file `pin_file`, with its sidecar, as [`read`] returns
+/// a pin that exists: for the places of one vault id on this machine, not
+/// only the one at a path (`crate::migration::records`). Takes no lock and
+/// copies nothing.
+pub(crate) fn read_pin_file(pin_file: &Path) -> Result<TrustPin, String> {
+    let read_opt = |path: &Path| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read trust pin {}: {e}", path.display())),
+    };
+    let contents = read_opt(pin_file)?
+        .ok_or_else(|| format!("trust pin {} does not exist", pin_file.display()))?;
+    let raw = RawPin {
+        sidecar: read_opt(&sidecar_path(pin_file))?,
+        file: Some((pin_file.to_path_buf(), contents)),
+    };
+    parse_raw(&pin_file.display().to_string(), &raw)?
+        .ok_or_else(|| format!("trust pin {} does not exist", pin_file.display()))
+}
+
 /// The pin for `vault_path` when its pin file is missing but its sidecar is
 /// not. No murk version deletes a pin file, so a missing one is the user's
 /// own act (the advice for a corrupt pin), and what the sidecar records must
@@ -1263,6 +1283,23 @@ fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockE
     }
 }
 
+/// [`lock_with_id`], with the lock of every pin file in `states` too (the
+/// 3.x pins of the id that the writer read): the lock set of "Which 3.x
+/// records judge a move", taken together in sorted order ([`lock_all`]). A
+/// pin of the id that is not among them is no lock short: it is a pin that
+/// appeared, which the publish refuses by its state.
+fn lock_covering(
+    pin_file: &Path,
+    id: Option<&str>,
+    states: &crate::handover::PinStates,
+) -> Result<Vec<PinLock>, LockError> {
+    let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
+    let mut set = vec![pin_file.to_path_buf()];
+    set.extend(id.and_then(crate::pqtrust::trust_file));
+    set.extend(states.keys().map(|name| dir.join(name)));
+    lock_all(&set)
+}
+
 /// The vault id the pin for `vault_path` records now, read without a lock.
 fn pinned_id(vault_path: &str) -> Option<String> {
     read_raw(vault_path)
@@ -1543,6 +1580,9 @@ pub struct Snapshot {
     /// What the publish records of its vault (vault id, observation), for
     /// the handover record (see [`Snapshot::observe`]).
     observed: Option<(String, crate::handover::Observation)>,
+    /// The 3.x pins of a vault id that the writer decided by, and their
+    /// state when it read them (see [`Snapshot::cover`]).
+    covers: Option<(String, crate::handover::PinStates)>,
 }
 
 /// What must be unchanged for a publish (see [`Snapshot`]).
@@ -1590,7 +1630,17 @@ impl Snapshot {
             token,
             pin,
             observed: None,
+            covers: None,
         })
+    }
+
+    /// Say that the writer decided by every 3.x pin of vault id `id`, in
+    /// `states` (what [`crate::migration::records::MoveRecords`] read). The
+    /// publish then takes the lock of each of those pins with the others,
+    /// and goes on only if the pins of the id are in those states: a pin that
+    /// changed, appeared or went is [`Publish::TrustChanged`].
+    pub fn cover(&mut self, id: &str, states: crate::handover::PinStates) {
+        self.covers = Some((id.to_string(), states));
     }
 
     /// Say what the pin the publish records observed of the vault with
@@ -1648,7 +1698,10 @@ impl Snapshot {
             let path = pin_path(&self.vault_path).ok_or_else(|| {
                 LockError::other("no home directory to keep the trust pin in".to_string())
             })?;
-            lock_with_id(&path, id.as_deref())
+            match &self.covers {
+                Some((_, states)) => lock_covering(&path, id.as_deref(), states),
+                None => lock_with_id(&path, id.as_deref()),
+            }
         };
         let _lock = match needs_lock.then(lock_pin).transpose() {
             Ok(lock) => lock,
@@ -1702,6 +1755,11 @@ impl Snapshot {
         let head = crate::trust::head_of(&self.vault_path);
         let commit = crate::trust::commit_of(&self.vault_path);
         if raw != self.token.pin || head != self.token.head || commit != self.token.commit {
+            return Ok(Publish::TrustChanged);
+        }
+        if let Some((id, states)) = &self.covers
+            && crate::handover::pin_states_of(id) != *states
+        {
             return Ok(Publish::TrustChanged);
         }
         #[cfg(test)]
@@ -2849,6 +2907,100 @@ mod tests {
             assert_eq!(published, Ok(Publish::Published));
             assert_eq!(held, Some(true));
             assert!(!recorded);
+        });
+    }
+
+    const COVERED_ID: &str = "00112233445566778899aabbccddeeff";
+
+    /// A change to a pin of the id: the other place's pin file, and the file
+    /// a new pin would appear at.
+    type Change = fn(&Path, &Path);
+
+    /// A pin for vault id [`COVERED_ID`] in the pin file `file`.
+    fn pin_of_id(file: &Path) {
+        let pin = TrustPin {
+            v: PIN_VERSION,
+            vault_id: COVERED_ID.into(),
+            generation: 2,
+            ..TrustPin::default()
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_string_pretty(&pin).unwrap()).unwrap();
+    }
+
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: a
+    /// publish that decided by the pins of a vault id holds the lock of each
+    /// of them with the pin lock and the id lock, and goes on only if every
+    /// one is in the state the writer read.
+    #[test]
+    fn a_covered_publish_holds_the_lock_of_every_pin_it_read_and_checks_their_state() {
+        with_home(|home| {
+            let vp = old_target(home);
+            let own = pin_path(&vp).unwrap();
+            let other = own.with_file_name("aaaaaaaaaaaaaaaa.json");
+            let appeared = own.with_file_name("bbbbbbbbbbbbbbbb.json");
+            pin_of_id(&own);
+            pin_of_id(&other);
+
+            // While it publishes, nobody else can take the other place's lock.
+            let states = crate::handover::pin_states_of(COVERED_ID);
+            assert_eq!(states.len(), 2);
+            let other_lock = other.with_extension("lock");
+            let blocked = std::rc::Rc::new(std::cell::Cell::new(None));
+            let seen = blocked.clone();
+            test_hooks::set(&test_hooks::UNDER_LOCK, move || {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&other_lock)
+                    .unwrap();
+                seen.set(Some(fs2::FileExt::try_lock_exclusive(&file).is_err()));
+            });
+            let mut snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
+            snapshot.cover(COVERED_ID, states);
+            let staged =
+                crate::vault::stage(Path::new(&vp), &crate::testutil::empty_vault()).unwrap();
+            let record: Record = |prior, _, _| TrustPin {
+                v: PIN_VERSION,
+                ..prior.cloned().unwrap_or_default()
+            };
+            let published = snapshot.publish(staged, Some(record));
+            test_hooks::UNDER_LOCK.with(|h| h.borrow_mut().take());
+            assert_eq!(published, Ok(Publish::Published));
+            assert_eq!(
+                blocked.get(),
+                Some(true),
+                "the lock of the other place is held under the publish"
+            );
+
+            // A pin of the id that changed, appeared or went refuses it.
+            let cases: [(&str, Change); 3] = [
+                ("changed", |other, _| {
+                    let mut text = std::fs::read_to_string(other).unwrap();
+                    text.push('\n');
+                    std::fs::write(other, text).unwrap();
+                }),
+                ("appeared", |other, appeared| {
+                    std::fs::copy(other, appeared).unwrap();
+                }),
+                ("went", |other, _| std::fs::remove_file(other).unwrap()),
+            ];
+            for (what, change) in cases {
+                let vp = old_target(home);
+                pin_of_id(&own);
+                pin_of_id(&other);
+                let _ = std::fs::remove_file(&appeared);
+                let states = crate::handover::pin_states_of(COVERED_ID);
+                let mut snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
+                snapshot.cover(COVERED_ID, states);
+                change(&other, &appeared);
+                let (published, held, recorded) = publish_snapshot(&vp, &snapshot);
+                assert_eq!(published, Ok(Publish::TrustChanged), "{what}");
+                assert_eq!(held, None, "{what}: refused before the rename");
+                assert!(!recorded, "{what}");
+                assert_eq!(std::fs::read(&vp).unwrap(), b"old", "{what}");
+            }
         });
     }
 

@@ -489,10 +489,11 @@ _arguments "${_arguments_options[@]}" : \
 (migrate)
 _arguments "${_arguments_options[@]}" : \
 '--to-key=[Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase]:FILE:_default' \
+'*--pair=[A member'\''s new pair you checked out of band\: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--replace[Replace your handover statement with one to the key in FILE]' \
 '(--to-key --replace --yes)--status[Show which members have handed over and what is missing. Writes nothing]' \
-'--yes[Do not ask before handing over. Needed under MURK_STRICT and without a terminal]' \
+'--yes[Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member'\''s pair]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0

@@ -898,10 +898,19 @@ pub enum CircleCommand {
         /// Replace your handover statement with one to the key in FILE
         #[arg(long, requires = "to_key")]
         replace: bool,
+        /// A member's new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member
+        #[arg(
+            long,
+            num_args = 2,
+            action = clap::ArgAction::Append,
+            value_names = ["RECIPIENT_FP", "SIGNER_FP"],
+            requires = "to_key"
+        )]
+        pair: Vec<String>,
         /// Show which members have handed over and what is missing. Writes nothing
         #[arg(long, conflicts_with_all = ["to_key", "replace", "yes"])]
         status: bool,
-        /// Do not ask before handing over. Needed under MURK_STRICT and without a terminal
+        /// Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member's pair
         #[arg(long)]
         yes: bool,
         /// Vault filename

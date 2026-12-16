@@ -890,6 +890,10 @@ fn row_pq_m4_staging() {
             format!("alice changes P1 in 3.x: {}", changed.summary()),
         )?;
         t.w.commit_push("alice", "P1 two")?;
+        // bob accepts alice's change of P1 before carol's handover re-signs
+        // the vault: carol, outside prod, cannot carry a change of P1 that
+        // bob's machine never saw (3.x group values).
+        t.settle("bob")?;
         let carol = t.hand_over_and_push("carol");
         p.target(carol.ok, format!("carol hands over: {}", carol.summary()));
         t.w.pull("carol")?;

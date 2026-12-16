@@ -300,6 +300,45 @@ fn an_accepted_statement_with_nothing_newer_is_current() {
     assert_eq!(c.judge().currency(&h), Ok(()));
 }
 
+/// SPEC.md, M4, Older murk: a vault whose meta holds no statement of a member
+/// whose statement this machine accepted at an earlier generation lost it to
+/// a save that dropped it. A removal or re-add of the key since ends a
+/// statement for good, and a key outside the vault has none.
+#[test]
+fn a_statement_accepted_earlier_is_reported_as_dropped() {
+    let (alice, bob) = (legacy(), legacy());
+    let (a, b) = (key_of(&alice), key_of(&bob));
+    let members: BTreeSet<String> = [a.clone(), b.clone()].into();
+    let (ha, hb) = (
+        verified(&alice, &pq::MemberSeed::generate(), 5),
+        verified(&bob, &pq::MemberSeed::generate(), 7),
+    );
+    let mut c = Case::new();
+    c.accept(&ha);
+    c.accept(&hb);
+    let lost = |c: &Case, generation| -> BTreeSet<String> {
+        c.judge()
+            .accepted_for(&members, generation)
+            .into_iter()
+            .collect()
+    };
+    assert_eq!(lost(&c, 9), members);
+    assert_eq!(lost(&c, 6), [a.clone()].into(), "bob's came later");
+    assert!(lost(&c, 4).is_empty(), "before either was made");
+    c.key(&hb).removed.push(8);
+    assert_eq!(lost(&c, 9), [a.clone()].into(), "bob's removal ended his");
+    c.key(&ha).readded.push(5);
+    assert!(lost(&c, 9).is_empty(), "a re-add at its generation ends it");
+    let outside: BTreeSet<String> = [key_of(&legacy())].into();
+    assert_eq!(c.judge().accepted_for(&outside, 9), Vec::<String>::new());
+    let none = Judge {
+        id: ID.to_string(),
+        record: RecordState::Missing,
+        live: Vec::new(),
+    };
+    assert_eq!(none.accepted_for(&members, 9), Vec::<String>::new());
+}
+
 /// Row PQ-HO-supersede: a statement `--replace` superseded is not current
 /// where the replacement was recorded, and two statements for one key of one
 /// generation with other bytes are both refused.
@@ -529,6 +568,7 @@ fn observed(generation: u64, members: &[&str], stored: &[(&str, StoredHandover)]
                 .iter()
                 .map(|(k, s)| ((*k).to_string(), s.clone()))
                 .collect(),
+            ..types::Migration::default()
         }),
     }
 }

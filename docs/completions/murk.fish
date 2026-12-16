@@ -245,10 +245,11 @@ complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcom
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l yes -d 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member\'s private values'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l to-key -d 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase' -r
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l pair -d 'A member\'s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l replace -d 'Replace your handover statement with one to the key in FILE'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l status -d 'Show which members have handed over and what is missing. Writes nothing'
-complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l yes -d 'Do not ask before handing over. Needed under MURK_STRICT and without a terminal'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -l yes -d 'Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member\'s pair'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from migrate" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "authorize" -d 'Add a recipient to the vault'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "revoke" -d 'Remove a recipient from the vault'

@@ -479,7 +479,7 @@ pub fn save_vault(
     original: &types::Murk,
     current: &types::Murk,
 ) -> Result<(), MurkError> {
-    save(vault_path, vault, original, current, None)
+    save(vault_path, vault, original, current, (None, None)).map(|_| ())
 }
 
 /// [`save_vault`] that also publishes the saver's handover statement to the
@@ -494,16 +494,42 @@ pub fn save_handover(
     current: &types::Murk,
     seed: &crate::pq::MemberSeed,
 ) -> Result<(), MurkError> {
-    save(vault_path, vault, original, current, Some(seed))
+    save(vault_path, vault, original, current, (Some(seed), None)).map(|_| ())
 }
+
+/// [`save_vault`] of a save that stages what only some members can read
+/// (SPEC.md, Moving a 3.x vault to 4.0, M4): it decided by the 3.x pins of
+/// the vault id in `cover` (the `states` of
+/// [`crate::migration::records::MoveRecords`]), and publishes only if they
+/// are still in those states when the publish holds the lock set of the id
+/// (see [`crate::pins::Snapshot::cover`]). `Ok(false)` says they changed:
+/// nothing was written, `vault` is as it was passed, and the caller reads
+/// the records again and decides again. `Ok(true)` says the save was
+/// published.
+pub fn save_covering(
+    vault_path: &str,
+    vault: &mut types::Vault,
+    original: &types::Murk,
+    current: &types::Murk,
+    cover: &crate::handover::PinStates,
+) -> Result<bool, MurkError> {
+    save(vault_path, vault, original, current, (None, Some(cover)))
+}
+
+/// What a save adds to a plain one: the handover to publish, and the pin
+/// states its decision rests on.
+type Extras<'a> = (
+    Option<&'a crate::pq::MemberSeed>,
+    Option<&'a crate::handover::PinStates>,
+);
 
 fn save(
     vault_path: &str,
     vault: &mut types::Vault,
     original: &types::Murk,
     current: &types::Murk,
-    handover: Option<&crate::pq::MemberSeed>,
-) -> Result<(), MurkError> {
+    (handover, cover): Extras<'_>,
+) -> Result<bool, MurkError> {
     use crate::pins::Publish;
 
     crate::ensure_writable(original)?;
@@ -515,13 +541,17 @@ fn save(
         }
         let mut snapshot = crate::pins::Snapshot::take(vault_path, Path::new(vault_path))
             .map_err(MurkError::Trust)?;
-        let prepared = prepare_save(
+        if let Some(states) = cover {
+            snapshot.cover(&vault.vault_id, states.clone());
+        }
+        let mut prepared = prepare_save(
             vault_path,
             vault,
             original,
             current,
             (snapshot.pin(), handover),
         )?;
+        let dropped = std::mem::take(&mut prepared.dropped);
         let current = prepared.pruned.as_ref().unwrap_or(current);
         snapshot.observe(
             &vault.vault_id,
@@ -555,7 +585,18 @@ fn save(
         {
             Publish::Published => {
                 announce_new_group_members(original, current);
-                return Ok(());
+                for line in dropped {
+                    eprintln!("warn {line}");
+                }
+                return Ok(true);
+            }
+            // The pins the caller decided by changed: it decides again,
+            // and a new attempt of this save would repeat the old decision.
+            Publish::TrustChanged
+                if cover.is_some_and(|c| crate::handover::pin_states_of(&vault.vault_id) != *c) =>
+            {
+                *vault = loaded;
+                return Ok(false);
             }
             Publish::TrustChanged => {}
             Publish::TargetChanged => {
@@ -599,6 +640,10 @@ struct Prepared {
     pruned: Option<types::Murk>,
     /// The `migration` the save wrote.
     migration: Option<types::Migration>,
+    /// The stagings the save dropped because they were no longer current,
+    /// each as the line to say once the save is published (SPEC.md, Moving a
+    /// 3.x vault to 4.0, M4, Current or stale).
+    dropped: Vec<String>,
     /// The revoked grant set the save wrote, and the grant keys whose
     /// sighting on this branch it used.
     revoked: RevokedForSave,
@@ -903,7 +948,7 @@ fn prepare_save(
     let sides = (on_disk.as_ref(), original, current);
     let loaded = refuse_foreign_values(vault_path, vault, sides, &saver, pin)?;
 
-    let meta = build_meta(vault, current, &saver, pin, (revoked.set.clone(), handover))?;
+    let (meta, dropped) = build_meta(vault, current, &saver, pin, (revoked.set.clone(), handover))?;
     crate::validate::meta(&meta)
         .map_err(|e| MurkError::Secret(format!("refusing to write invalid vault meta: {e}")))?;
     let meta_json =
@@ -917,6 +962,7 @@ fn prepare_save(
         pruned,
         revoked,
         migration: meta.migration,
+        dropped,
     })
 }
 
@@ -925,13 +971,16 @@ fn prepare_save(
 /// saver's own statement to that post-quantum key, which names the
 /// generation of this save (already set on `vault`). A statement whose
 /// legacy key is no longer a member is dropped: it can never count again,
-/// and after a deliberate re-add the member hands over afresh.
+/// and after a deliberate re-add the member hands over afresh. A staging
+/// that is not current in the vault this save writes (its group or values
+/// changed, a member's statement was replaced or removed) is dropped too
+/// (M4, Current or stale), and the second result says so, one line for each.
 fn migration_for_save(
     vault: &types::Vault,
     current: &types::Murk,
     saver: &crypto::MurkIdentity,
     handover: Option<&crate::pq::MemberSeed>,
-) -> Result<Option<types::Migration>, MurkError> {
+) -> Result<(Option<types::Migration>, Vec<String>), MurkError> {
     let mut migration = current.migration.clone();
     if let Some(m) = &mut migration {
         let members = crate::handover::members(vault, current);
@@ -946,7 +995,10 @@ fn migration_for_save(
             .handovers
             .insert(key, stored);
     }
-    Ok(migration)
+    let dropped = migration.as_mut().map_or_else(Vec::new, |m| {
+        crate::migration::prune(m, vault, &crate::migration::View::of(current))
+    });
+    Ok((migration, dropped))
 }
 
 /// Refuse a save that writes a value its saver may not write (see
@@ -1437,14 +1489,14 @@ fn build_meta(
     saver: &crypto::MurkIdentity,
     pin: Option<&crate::pins::TrustPin>,
     (revoked_grants, handover): (types::RevokedGrants, Option<&crate::pq::MemberSeed>),
-) -> Result<types::Meta, MurkError> {
-    let migration = migration_for_save(vault, current, saver, handover)?;
+) -> Result<(types::Meta, Vec<String>), MurkError> {
+    let (migration, dropped) = migration_for_save(vault, current, saver, handover)?;
     // Always generate a fresh BLAKE3 key on save.
     let mac_key_hex = generate_mac_key();
     let mac_key = decode_mac_key(&mac_key_hex).unwrap();
     let mac = compute_mac(vault, &current.groups, &current.grants, Some(&mac_key));
 
-    Ok(types::Meta {
+    let meta = types::Meta {
         recipients: canonical_keys(current.recipients.clone())
             .into_iter()
             .collect(),
@@ -1457,7 +1509,8 @@ fn build_meta(
         sig: None,
         revoked_grants,
         migration,
-    })
+    };
+    Ok((meta, dropped))
 }
 
 /// The signer registry (age pubkey → verifying key) a writer signs for
@@ -2709,6 +2762,85 @@ mod tests {
             f(counter.get());
         });
         runs
+    }
+
+    /// A pin for vault id `id` at another place of this machine, beside the
+    /// pin of `ps`, as a sibling clone would have written it.
+    fn other_place(ps: &str, id: &str, removed: &[&str]) -> std::path::PathBuf {
+        let pin = crate::pins::TrustPin {
+            v: crate::pins::PIN_VERSION,
+            vault_id: id.to_string(),
+            generation: 1,
+            removed: removed.iter().map(|k| ((*k).to_string(), 1)).collect(),
+            ..Default::default()
+        };
+        let file = crate::pins::pin_path(ps)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("aaaaaaaaaaaaaaaa.json");
+        fs::write(&file, serde_json::to_vec(&pin).unwrap()).unwrap();
+        file
+    }
+
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: a
+    /// save that decided by the pins of its vault id (a staging) publishes
+    /// only while every one of them is as it was read. A removal that
+    /// another place of this machine records in between stops the publish,
+    /// writes nothing, and sends the caller back to decide again.
+    #[test]
+    fn a_covering_save_stops_when_a_pin_of_its_id_changes_before_the_publish() {
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, bob) = saved_once(dir.path(), &alice);
+        let id = vault.vault_id.clone();
+        assert_ne!(id, "");
+        let other = other_place(&ps, &id, &[]);
+        let states = crate::handover::pin_states_of(&id);
+        assert_eq!(states.len(), 2, "the pin of the path and the other place's");
+        let before = fs::read(&ps).unwrap();
+
+        // The other place records bob's removal after the decision.
+        let (hook_ps, hook_id, hook_bob) = (ps.clone(), id.clone(), bob.clone());
+        let runs = before_publish(move |run| {
+            if run == 1 {
+                other_place(&hook_ps, &hook_id, &[&hook_bob]);
+            }
+        });
+        let saved = save_covering(&ps, &mut vault.clone(), &state, &changed, &states).unwrap();
+        assert!(!saved, "the records changed: decide again");
+        assert_eq!(runs.get(), 1, "no new attempt repeated the old decision");
+        assert_eq!(fs::read(&ps).unwrap(), before, "nothing was written");
+
+        // A pin that appeared, or went, is a change too.
+        let states = crate::handover::pin_states_of(&vault.vault_id);
+        let appeared = other.with_file_name("bbbbbbbbbbbbbbbb.json");
+        let hook_new = appeared.clone();
+        let hook_copy = other.clone();
+        before_publish(move |_| {
+            fs::copy(&hook_copy, &hook_new).unwrap();
+        });
+        let saved = save_covering(&ps, &mut vault.clone(), &state, &changed, &states).unwrap();
+        assert!(!saved, "a pin of the id appeared");
+        assert_eq!(fs::read(&ps).unwrap(), before);
+        fs::remove_file(&appeared).unwrap();
+        let states = crate::handover::pin_states_of(&vault.vault_id);
+        let hook_gone = other.clone();
+        before_publish(move |_| {
+            let _ = fs::remove_file(&hook_gone);
+        });
+        let saved = save_covering(&ps, &mut vault.clone(), &state, &changed, &states).unwrap();
+        assert!(!saved, "a pin of the id went");
+        assert_eq!(fs::read(&ps).unwrap(), before);
+
+        // Nothing changed: it publishes.
+        crate::pins::test_hooks::BEFORE_LOCK.with(|h| h.borrow_mut().take());
+        other_place(&ps, &vault.vault_id, &[]);
+        let states = crate::handover::pin_states_of(&vault.vault_id);
+        let mut again = vault.clone();
+        assert!(save_covering(&ps, &mut again, &state, &changed, &states).unwrap());
+        assert_ne!(fs::read(&ps).unwrap(), before);
     }
 
     #[test]

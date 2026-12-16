@@ -276,12 +276,54 @@ pub struct Meta {
 }
 
 /// The `migration` field of a 3.x meta (SPEC.md, Moving a 3.x vault to 4.0,
-/// M3): the handover statements, keyed by the legacy recipient each hands
-/// over, as murk prints it. At most one statement per legacy key.
+/// M3, M4): the handover statements, keyed by the legacy recipient each
+/// hands over, as murk prints it (at most one per legacy key), and the
+/// stagings of what only some members can read. A meta that holds only
+/// handover statements serializes as it did before stagings existed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Migration {
     #[serde(default)]
     pub handovers: BTreeMap<String, StoredHandover>,
+    /// Group → its staging (M4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, GroupStaging>,
+    /// Owner's old recipient → secret name → the owner's staged private
+    /// value (M4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub private: BTreeMap<String, BTreeMap<String, PrivateStaging>>,
+}
+
+/// The staging of one group (SPEC.md, M4, A group G): the group's new audience
+/// key wrapped to its members' new keys, each `grouped` value of the group
+/// sealed under it, and the stager's signature. The module
+/// [`crate::migration::stage`] makes, reads and judges one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupStaging {
+    /// The stager's old recipient, as murk prints it.
+    pub by: String,
+    /// The epoch of the new audience key: 32 lowercase hex characters.
+    pub epoch: String,
+    /// Base64 of the wrap, an age file.
+    pub wrap: String,
+    /// Secret name → base64 of its sealed blob.
+    pub values: BTreeMap<String, String>,
+    /// The digest the staging was made from: 64 lowercase hex characters.
+    pub base: String,
+    /// Base64 of the stager's ML-DSA-44 signature.
+    pub sig: String,
+}
+
+/// One staged private value (SPEC.md, M4, A member's private values): the
+/// direct seal of V2, the digest it was made from, and the owner's signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateStaging {
+    /// Base64 of the own seal, an age file.
+    pub blob: String,
+    /// The digest of the 3.x ciphertext it encrypts again: 64 lowercase hex
+    /// characters.
+    pub base: String,
+    /// Base64 of the owner's ML-DSA-44 signature.
+    pub sig: String,
 }
 
 /// One stored handover statement (SPEC.md, M3, Where it is stored): the

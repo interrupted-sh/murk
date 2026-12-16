@@ -166,6 +166,7 @@ pub fn run(
     if sides.iter().any(|(v, _)| v.body.vault_id != *id) {
         return Err("the merge inputs are different vaults (their vault ids differ)".into());
     }
+    same_move(&sides)?;
     let Some(me) = me else {
         return keyless(&sides, target);
     };
@@ -173,6 +174,31 @@ pub fn run(
         return Err("agent grants are read-only; ask the operator to make this change".into());
     }
     keyed(&sides, ours, &me, vault_path, target)
+}
+
+/// The inputs of a merge carry one move from 3.x or none: base, ours and
+/// theirs have the same `migrated`, byte for byte, or none of them has it.
+/// Two moves never merge (SPEC.md, M10): their common ancestor is 3.x, so a
+/// merge whose inputs disagree on `migrated` is no merge of one vault's
+/// history. Refused before anything is judged, signed or written, with or
+/// without a key.
+fn same_move(sides: &[(Vault4, check::Header); 3]) -> Result<(), String> {
+    let [(b, _), (o, _), (t, _)] = sides;
+    if b.body.migrated == o.body.migrated && o.body.migrated == t.body.migrated {
+        return Ok(());
+    }
+    let name = |v: &Vault4| {
+        v.body.migrated.as_ref().map_or_else(
+            || "none".to_string(),
+            |m| format!("move {}", &m.sha256_hex()[..16]),
+        )
+    };
+    Err(format!(
+        "the merge inputs do not carry the same move from 3.x (`migrated`): base has {}, ours {}, theirs {}. Two moves to post-quantum keys never merge. Keep one move: reset the other branch to before its move, merge it into the 3.x history of the branch that moved, and switch once",
+        name(b),
+        name(o),
+        name(t)
+    ))
 }
 
 /// A merge without a key: exit 0 only when theirs' signed view is the
@@ -1788,6 +1814,9 @@ fn merge(
         agents,
         secrets,
         meta: meta_blob,
+        // The inputs agree on it ([`same_move`]), so ours' is the result's,
+        // byte for byte.
+        migrated: o.v.body.migrated.clone(),
     };
     Ok(Some(Merged {
         body,
@@ -1803,6 +1832,119 @@ fn merge(
 mod tests {
     use super::super::{MemberSeed, new_vault};
     use super::*;
+
+    /// `base` carrying `moved` as its `migrated`, numbered `generation`, as
+    /// `me` signs it.
+    fn derive(
+        me: &Member,
+        base: &Vault4,
+        moved: Option<&format::Migrated>,
+        generation: u64,
+    ) -> Vault4 {
+        let mut v = base.clone();
+        v.body.migrated = moved.cloned();
+        v.body.generation = generation;
+        v.sign(&me.recipient_fp(), &me.seed.signing_key()).unwrap();
+        v
+    }
+
+    fn judged(v: &Vault4) -> (Vault4, check::Header) {
+        (v.clone(), check::header(v).unwrap())
+    }
+
+    /// SPEC.md, M10: two moves never merge. Base, ours and theirs carry one
+    /// `migrated`, byte for byte, or none; any other combination is refused,
+    /// and the message says so.
+    #[test]
+    fn inputs_must_agree_on_migrated() {
+        let me = Member::new(MemberSeed::from_bytes([22; 32]));
+        let (root, _) = new_vault(&me, "alice", ".murk".into(), String::new()).unwrap();
+        let first = format::sample_migrated(&root.body.vault_id, 1);
+        let second = format::sample_migrated(&root.body.vault_id, 2);
+        let none = derive(&me, &root, None, 5);
+        let a = derive(&me, &root, Some(&first), 5);
+        let b = derive(&me, &root, Some(&second), 5);
+        let sides = |x: &Vault4, y: &Vault4, z: &Vault4| [judged(x), judged(y), judged(z)];
+        same_move(&sides(&none, &none, &none)).unwrap();
+        same_move(&sides(&a, &a, &a)).unwrap();
+        for (x, y, z) in [
+            (&none, &a, &a),
+            (&a, &none, &a),
+            (&a, &a, &none),
+            (&none, &none, &a),
+            (&a, &b, &a),
+            (&a, &a, &b),
+            (&b, &a, &a),
+        ] {
+            let err = same_move(&sides(x, y, z)).unwrap_err();
+            assert!(err.contains("do not carry the same move from 3.x"), "{err}");
+            assert!(err.contains("never merge"), "{err}");
+        }
+        // The same record agrees whatever the generation or signature.
+        let later = derive(&me, &root, Some(&first), 6);
+        same_move(&sides(&a, &later, &a)).unwrap();
+    }
+
+    /// A keyed merge result carries `migrated` byte for byte, and so does
+    /// the conflicted file of a merge without a key (SPEC.md, M5).
+    #[test]
+    fn merge_results_carry_migrated() {
+        let me = Member::new(MemberSeed::from_bytes([23; 32]));
+        let (root, _) = new_vault(&me, "alice", ".murk".into(), String::new()).unwrap();
+        let record = format::sample_migrated(&root.body.vault_id, 2);
+        let json = serde_json::to_string(&record).unwrap();
+        let base = derive(&me, &root, Some(&record), 5);
+
+        // Keyed: the merged body holds ours' record, and the signed result
+        // ends in it as it was.
+        let sides = [judged(&base), judged(&base), judged(&base)];
+        let (b, o, t) = (
+            open_side("base", &sides[0].0, &sides[0].1, &me).unwrap(),
+            open_side("ours", &sides[1].0, &sides[1].1, &me).unwrap(),
+            open_side("theirs", &sides[2].0, &sides[2].1, &me).unwrap(),
+        );
+        let mut found = Vec::new();
+        let merged = merge(Some(&b), &o, &t, &sides[0], &me, None, &mut found)
+            .unwrap()
+            .expect("a clean merge");
+        assert_eq!(merged.body.migrated.as_ref(), Some(&record));
+        let result = derive(
+            &me,
+            &Vault4 {
+                body: merged.body,
+                sig: None,
+            },
+            Some(&record),
+            6,
+        );
+        let signed = String::from_utf8(result.signed_message()).unwrap();
+        assert!(
+            signed.ends_with(&format!(",\"migrated\":{json}}}")),
+            "{signed}"
+        );
+
+        // Keyless: theirs adds a schema entry, so the driver writes the
+        // conflicted file, which holds ours' `migrated`.
+        let mut theirs = base.clone();
+        theirs.body.schema.insert(
+            "NEW".into(),
+            SchemaEntry {
+                description: "theirs".into(),
+                ..SchemaEntry::default()
+            },
+        );
+        let theirs = derive(&me, &theirs, Some(&record), 6);
+        let dir = tempfile::Builder::new()
+            .prefix("thr_w2ya4bdti3-migrated-")
+            .tempdir()
+            .unwrap();
+        let target = dir.path().join(".murk");
+        let sides = [judged(&base), judged(&base), judged(&theirs)];
+        write_conflicted(&sides, &target, "merge again with a key").unwrap();
+        let written = format::parse(&std::fs::read(&target).unwrap()).unwrap();
+        assert!(written.body.schema.contains_key("NEW"));
+        assert_eq!(written.body.migrated.as_ref(), Some(&record));
+    }
 
     /// Row PQ-T-ancestor-groups:broken-envelope. The ancestor's groups come
     /// from its meta alone: an envelope of a group the merging key is in that

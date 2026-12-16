@@ -3189,6 +3189,9 @@ fn next_revision(
         agents: pruned.agents,
         secrets,
         meta,
+        // The record of a move from 3.x is never gained or lost: every save
+        // carries it as it was (SPEC.md, M5).
+        migrated: old.migrated.clone(),
     };
     let mut next = Vault4 { body, sig: None };
     next.sign(&me.recipient_fp(), &me.seed.signing_key())?;
@@ -3924,6 +3927,7 @@ fn new_vault(
         agents: BTreeMap::new(),
         secrets: BTreeMap::new(),
         meta: STANDARD.encode(shared.seal(&id_bytes, &Slot::Meta, &meta_json)),
+        migrated: None,
     };
     let mut v = Vault4 { body, sig: None };
     v.sign(&me.recipient_fp(), &me.seed.signing_key())?;
@@ -4395,13 +4399,10 @@ mod tests {
         assert!(err.contains("group envelopes"), "{err}");
     }
 
-    /// A save keeps every ciphertext it does not change, seals a changed
-    /// value under the current epoch, and the result passes every check.
-    #[test]
-    fn the_next_revision_keeps_unchanged_ciphertexts() {
-        let (me, v, meta) = fixture();
-        let h = check::header(&v).unwrap();
-        let groups = check::meta(&v, &h, &meta).unwrap();
+    /// `fixture()`'s vault `v`, opened by its member `me`.
+    fn opened(me: &Member, v: &Vault4, meta: &Meta4) -> Opened {
+        let h = check::header(v).unwrap();
+        let groups = check::meta(v, &h, meta).unwrap();
         let id = v.vault_id();
         let shared = AudienceKey::unwrap(
             &me.seed.identity(),
@@ -4413,7 +4414,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let o = Opened {
+        Opened {
             values: BTreeMap::from([("DB".into(), Zeroizing::new("db-1".to_string()))]),
             private: BTreeMap::from([("MINE".into(), Zeroizing::new("mine".to_string()))]),
             repair: BTreeSet::new(),
@@ -4434,7 +4435,71 @@ mod tests {
                 },
                 state: places::State::NoRecords,
             },
+        }
+    }
+
+    /// A vault with `migrated` signs and verifies, and a save carries
+    /// `migrated` byte for byte, whether it adds, changes or removes a value
+    /// (SPEC.md, M5).
+    #[test]
+    fn a_save_carries_migrated_byte_for_byte() {
+        let (me, mut v, meta) = fixture();
+        let moved = format::sample_migrated(&v.body.vault_id, 2);
+        v.body.migrated = Some(moved.clone());
+        v.body.generation = moved.base_generation + 1;
+        let v = resigned(v, &me);
+        check::header(&v).unwrap();
+        assert_eq!(format::parse(&v.to_bytes()).unwrap(), v);
+
+        // The signature covers it: a record that was changed or dropped
+        // after signing does not verify.
+        let mut changed = v.clone();
+        changed.body.migrated.as_mut().unwrap().base_generation += 1;
+        refused(&changed, "the vault signature does not verify");
+        let mut dropped = v.clone();
+        dropped.body.migrated = None;
+        refused(&dropped, "the vault signature does not verify");
+        // A vault `new_vault` makes (`murk init --pq`) has none.
+        let (_, plain, _) = fixture();
+        assert_eq!(plain.body.migrated, None);
+
+        let o = opened(&me, &v, &meta);
+        let bindings = v.body.bindings.clone();
+        let json = serde_json::to_string(&moved).unwrap();
+        let carried = |next: &Vault4| {
+            assert_eq!(next.body.migrated.as_ref(), Some(&moved));
+            // Byte for byte: the signed message ends in the record as it was.
+            let msg = String::from_utf8(next.signed_message()).unwrap();
+            assert!(msg.ends_with(&format!(",\"migrated\":{json}}}")), "{msg}");
+            assert_eq!(
+                format::parse(&next.to_bytes()).unwrap().body.migrated,
+                Some(moved.clone())
+            );
+            check::header(next).unwrap();
         };
+        let mut c = Changes::of(&o);
+        c.values.insert("DB".into(), Zeroizing::new("db-2".into()));
+        c.values.insert("NEW".into(), Zeroizing::new("n".into()));
+        let next_m = next_members(&o, &c, None).unwrap();
+        let (next, next_meta) = next_revision(&o, &me, &c, next_m, bindings.clone(), 6).unwrap();
+        carried(&next);
+        check_publish(&next, &next_meta).unwrap();
+
+        let mut c = Changes::of(&o);
+        c.remove("DB");
+        let next_m = next_members(&o, &c, None).unwrap();
+        let (next, next_meta) = next_revision(&o, &me, &c, next_m, bindings, 7).unwrap();
+        carried(&next);
+        check_publish(&next, &next_meta).unwrap();
+    }
+
+    /// A save keeps every ciphertext it does not change, seals a changed
+    /// value under the current epoch, and the result passes every check.
+    #[test]
+    fn the_next_revision_keeps_unchanged_ciphertexts() {
+        let (me, v, meta) = fixture();
+        let o = opened(&me, &v, &meta);
+        let id = v.vault_id();
         let mut c = Changes::of(&o);
         c.values.insert("NEW".into(), Zeroizing::new("n".into()));
         let bindings = v.body.bindings.clone();

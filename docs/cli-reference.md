@@ -796,8 +796,9 @@ Each member runs `murk circle migrate --to-key FILE`, which publishes a statemen
 
 * `--to-key <FILE>` — Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase
 * `--replace` — Replace your handover statement with one to the key in FILE
+* `--pair <RECIPIENT_FP>` — A member's new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member
 * `--status` — Show which members have handed over and what is missing. Writes nothing
-* `--yes` — Do not ask before handing over. Needed under MURK_STRICT and without a terminal
+* `--yes` — Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member's pair
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

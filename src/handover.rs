@@ -502,6 +502,59 @@ fn pins_of(id: &str) -> Vec<PinState> {
     out
 }
 
+/// The state of every pin of an id, by pin file name: what a reader of the
+/// pins records, so that a publish can see a pin that changed, appeared or
+/// went since ([`pin_states_of`]).
+pub type PinStates = BTreeMap<String, [u8; 32]>;
+
+/// The state of every 3.x pin of `id` now (see [`state_of`]): its file name
+/// and the SHA-256 of the pin and its sidecar. A pin that cannot be read at
+/// all is left out, as [`pins_of`] leaves it.
+pub(crate) fn pin_states_of(id: &str) -> PinStates {
+    pins_of(id).into_iter().map(|p| (p.name, p.state)).collect()
+}
+
+/// Every 3.x pin in the pin directory that records vault id `id`, with its
+/// sidecar, by file name: what "Which 3.x records judge a move" reads. A pin
+/// that does not parse but names the id, or whose sidecar does not parse, is
+/// an error for the id, never a missing record. Takes no lock: each file is
+/// replaced by an atomic rename.
+pub(crate) fn read_pins_of(id: &str) -> Result<Vec<(String, TrustPin)>, String> {
+    let Some(dir) = crate::pins::pin_dir() else {
+        return Ok(Vec::new());
+    };
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_pin_name(&name) {
+            continue;
+        }
+        let path = dir.join(&name);
+        // A pin that cannot be read at all shows nothing of its id.
+        let Ok(Some(bytes)) = crate::pqtrust::read_regular(&path, RECORD_LIMIT) else {
+            continue;
+        };
+        match serde_json::from_slice::<TrustPin>(&bytes) {
+            Ok(p) if p.vault_id != id => {}
+            Ok(_) => out.push((name, crate::pins::read_pin_file(&path)?)),
+            Err(e) if bytes.windows(id.len()).any(|w| w == id.as_bytes()) => {
+                return Err(format!(
+                    "trust pin {} names vault {id} and does not read ({e}). Nothing was changed. Delete it and run `murk trust`, or move it aside",
+                    path.display()
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 // ── Recording ──
 
 /// What a recording observed of the vault it recorded.
@@ -532,8 +585,15 @@ impl Observation {
 
 /// The non-grant recipients of `vault`, canonical.
 pub fn members(vault: &types::Vault, murk: &types::Murk) -> BTreeSet<String> {
-    let grants: BTreeSet<String> = murk
-        .grants
+    members_without(vault, &murk.grants)
+}
+
+/// The recipients of `vault` that `grants` do not name, canonical.
+pub fn members_without(
+    vault: &types::Vault,
+    grants: &BTreeMap<String, types::GrantEntry>,
+) -> BTreeSet<String> {
+    let grants: BTreeSet<String> = grants
         .values()
         .map(|g| crate::recipients::canonical_recipient(&g.pubkey).into_owned())
         .collect();
@@ -713,6 +773,51 @@ fn held(h: &Handover, pin: &TrustPin) -> bool {
     h.old().starts_with("ssh-ed25519 ") || pin.signers.get(h.old()) == Some(&h.old_vk_b64())
 }
 
+/// Why a statement is unproven on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    /// This machine holds no 3.x trust record at the path being judged.
+    NoAnchor,
+    /// The anchor holds no verifying key for the legacy key, or another one
+    /// than the statement names.
+    KeyNotHeld,
+    /// The anchor holds the key only on a word that does not count: an adder
+    /// who is not trusted, is removed, has no proven key of their own, or is
+    /// not a member of every group that holds the key.
+    NotBelieved,
+}
+
+/// Prove `h` on this machine as step 3 of M6 does (SPEC.md, M4, What a
+/// stager proves), for its verifying key: `h.old_sig` verifies under the
+/// verifying key the anchor of `records` holds for the legacy key (for an
+/// `ssh-ed25519` key, the key in it), independently confirmed or counting by
+/// the vouching rule with an adder who is a member of every group that holds
+/// it. A key that the statement or the vault's registry alone supplies never
+/// proves it. `groups` are the vault's groups (group → canonical members),
+/// the groups that hold a key besides those the anchor and its deleted
+/// groups record. The caller checks that the statement is current
+/// ([`Judge::currency`]) and the cuts of `records` apart.
+pub fn prove(
+    h: &Handover,
+    records: &crate::migration::records::MoveRecords,
+    groups: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<(), Unproven> {
+    // An `ssh-ed25519` key is its own verifying key, which `verify` already
+    // compared with the statement's.
+    if h.old().starts_with("ssh-ed25519 ") {
+        return Ok(());
+    }
+    let anchor = records.anchor.as_ref().ok_or(Unproven::NoAnchor)?;
+    if anchor.signers.get(h.old()) != Some(&h.old_vk_b64()) {
+        return Err(Unproven::KeyNotHeld);
+    }
+    if anchor.believed_keys(groups).contains(h.old()) {
+        Ok(())
+    } else {
+        Err(Unproven::NotBelieved)
+    }
+}
+
 // ── Current, not merely valid ──
 
 /// This machine's records of an id that judge whether a statement is
@@ -774,6 +879,33 @@ impl Judge {
                     .unwrap_or_default()
             )),
         }
+    }
+
+    /// The members of `members` whose statement a recording on this machine
+    /// accepted at a generation up to `generation`, with no removal or
+    /// re-add of the key at or above that generation since. A vault that
+    /// holds none of them lost its statements to a save that dropped them
+    /// (SPEC.md, M4, Older murk). Empty when the record is missing or does
+    /// not read.
+    pub fn accepted_for(&self, members: &BTreeSet<String>, generation: u64) -> Vec<String> {
+        let RecordState::Valid(r) = &self.record else {
+            return Vec::new();
+        };
+        members
+            .iter()
+            .filter(|key| {
+                r.keys.get(*key).is_some_and(|k| {
+                    let newest = k
+                        .statements
+                        .iter()
+                        .map(|s| s.generation)
+                        .filter(|g| *g <= generation)
+                        .max();
+                    newest.is_some_and(|g| !k.removed.iter().chain(&k.readded).any(|at| *at >= g))
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Whether a recording on this machine accepted `h`: tied it to the
