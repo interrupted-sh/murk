@@ -507,6 +507,56 @@ fn pins_of(id: &str) -> Vec<PinState> {
 /// went since ([`pin_states_of`]).
 pub type PinStates = BTreeMap<String, [u8; 32]>;
 
+/// The state of the handover record of an id: what a judgement of a move
+/// read of it, so that a publish can see a recording that changed it since
+/// ([`record_mark_of`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecordMark {
+    /// There is no record.
+    #[default]
+    Missing,
+    /// The file exists and cannot be read at all.
+    Unreadable,
+    /// The SHA-256 of the file's bytes, which [`read_record`] judges.
+    Bytes([u8; 32]),
+}
+
+/// The state of the handover record of `id` now. A judge that reads the
+/// record takes this first, so a recording that changes the record between
+/// the two differs from it at a publish.
+pub(crate) fn record_mark_of(id: &str) -> RecordMark {
+    let Some(path) = record_file(id) else {
+        return RecordMark::Missing;
+    };
+    match crate::pqtrust::read_regular(&path, RECORD_LIMIT) {
+        Ok(None) => RecordMark::Missing,
+        Ok(Some(bytes)) => RecordMark::Bytes(Sha256::digest(&bytes).into()),
+        Err(_) => RecordMark::Unreadable,
+    }
+}
+
+/// What a save that stages for a move decided by (SPEC.md, M4, Which 3.x
+/// records judge a move): the state of every 3.x pin of the vault id and of
+/// the handover record, as they were before the save read them
+/// ([`crate::migration::records::MoveRecords::cover`]). The save publishes
+/// only while both are unchanged under the lock set of the id
+/// ([`crate::pins::Snapshot::cover`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cover {
+    pub pins: PinStates,
+    pub record: RecordMark,
+}
+
+impl Cover {
+    /// The state of the pins and the record of `id` now.
+    pub(crate) fn now(id: &str) -> Self {
+        Self {
+            pins: pin_states_of(id),
+            record: record_mark_of(id),
+        }
+    }
+}
+
 /// The state of every 3.x pin of `id` now (see [`state_of`]): its file name
 /// and the SHA-256 of the pin and its sidecar. A pin that cannot be read at
 /// all is left out, as [`pins_of`] leaves it.
@@ -957,11 +1007,10 @@ impl Judge {
                 return Err(NotCurrent::Stale { at: g });
             }
         }
-        // Proven: a recording here accepted it under the legacy key this
-        // machine holds for L (see `held`).
-        if !self.proven(h) {
-            return Err(NotCurrent::Unproven);
-        }
+        // A gap covers the statement: the record cannot exclude a removal,
+        // a re-add or a replacement behind it (M3, A gap stays), whoever
+        // held its key. This is judged before the proof, so no pair a member
+        // compares or gives stands in for it (M4, What a stager proves).
         let files: Vec<String> = record
             .incomplete
             .iter()
@@ -971,11 +1020,15 @@ impl Judge {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        if files.is_empty() {
-            Ok(())
-        } else {
-            Err(NotCurrent::Uncovered { files })
+        if !files.is_empty() {
+            return Err(NotCurrent::Uncovered { files });
         }
+        // Proven: a recording here accepted it under the legacy key this
+        // machine holds for L (see `held`).
+        if !self.proven(h) {
+            return Err(NotCurrent::Unproven);
+        }
+        Ok(())
     }
 }
 

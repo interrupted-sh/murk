@@ -4040,3 +4040,216 @@ fn row_pq_ho_proven() {
         Ok(())
     });
 }
+
+// ── What a stager decides by is read after the states its publish checks ──
+
+/// Row PQ-M4-stale-mid-run (M4, What a stager proves; Which 3.x records judge
+/// a move): a stager wraps a group only to statements that are current when
+/// it publishes. alice, bob and carol form a team; prod is {alice, carol}.
+/// alice replaced her statement on branch `b2` after carol's machine accepted
+/// her first one. While carol's stager is paused right after it judged (the
+/// window a retry's confirmation prompt leaves open), carol's other clone, at
+/// `b2`, records alice's newer statement. The stager's publish sees the
+/// records change, it reads and judges them again, finds the statement stale,
+/// wraps prod to no one and writes nothing.
+#[test]
+fn row_pq_m4_stale_mid_run() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-M4-stale-mid-run", "needs test-hooks");
+        return;
+    }
+    check("PQ-M4-stale-mid-run", |p| {
+        let t = Team::new(&["alice", "bob", "carol"])?;
+        driver::murk(t.m("alice"), &["group", "create", "prod"]).need("create prod")?;
+        driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "carol"])
+            .need("add carol to prod")?;
+        driver::add(t.m("alice"), "P1", "one", Some("prod")).need("add P1")?;
+        t.w.commit_push("alice", "prod")?;
+        t.settle("bob")?;
+        t.settle("carol")?;
+        t.hand_over_and_push("alice").need("alice hands over")?;
+        t.hand_over_and_push("carol").need("carol hands over")?;
+        // alice replaces her statement on branch b2 only.
+        t.settle("alice")?;
+        t.w.git("alice", &["checkout", "-q", "-b", "b2"])?;
+        let other = t.m("alice").home.join("other-pq.key").display().to_string();
+        let replace = [
+            "circle",
+            "migrate",
+            "--to-key",
+            &other,
+            "--replace",
+            "--yes",
+        ];
+        driver::murk(t.m("alice"), &replace).need("alice replaces on b2")?;
+        t.w.commit("alice", "replace")?;
+        t.w.git("alice", &["push", "-q", "origin", "b2"])?;
+        t.w.git("alice", &["checkout", "-q", "main"])?;
+        // carol's second clone, at b2, is another place of her machine.
+        t.w.pull("carol")?;
+        t.w.fetch("carol")?;
+        let at_b2 = t.m("carol").dir.with_file_name("carol-b2");
+        let url = t.w.git("carol", &["remote", "get-url", "origin"])?;
+        let clone = [
+            "clone",
+            "-q",
+            "-b",
+            "b2",
+            &url,
+            &at_b2.display().to_string(),
+        ];
+        t.w.git("carol", &clone)?;
+        let mut side = t.m("carol").clone();
+        side.dir = at_b2;
+
+        // carol's stager, paused right after it judged.
+        let before = t.m("carol").vault();
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let (main, file) = (
+            t.m("carol").clone(),
+            t.pq_file("carol").display().to_string(),
+        );
+        let dir = pause.path().display().to_string();
+        let stager = std::thread::spawn(move || {
+            driver::murk_env(
+                &main,
+                &["circle", "migrate", "--to-key", &file, "--yes"],
+                &[("MURK_TEST_PAUSE_AFTER_JUDGE", &dir)],
+            )
+        });
+        for _ in 0..3000 {
+            if pause.path().join("paused").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            pause.path().join("paused").exists(),
+            "the stager reaches its pause",
+        )?;
+        // carol's other place accepts b2, where alice's newer statement is.
+        driver::murk(&side, &["trust", "--yes"]).need("carol trusts b2 at the other place")?;
+        driver::load(&side).need("carol loads b2 at the other place")?;
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = stager
+            .join()
+            .map_err(|_| "the stager panicked".to_string())?;
+
+        let said = format!("{}{}", ran.stdout, ran.stderr);
+        p.target(
+            !ran.says("staged group prod"),
+            format!("carol never stages prod to a statement her machine knows is stale: {said}"),
+        );
+        p.target(
+            t.m("carol").vault() == before,
+            "the stager wrote nothing: prod holds no wrap to alice's superseded key",
+        );
+        // The publish saw the records change and sent the stager back; it
+        // read and judged them again, and ended without staging.
+        p.target(
+            ran.ok && ran.says("Reading them again"),
+            format!("the stager decides again and ends: {said}"),
+        );
+        Ok(())
+    });
+}
+
+/// The `migration` of the 3.x vault checked out on `m`, read with `legacy`'s
+/// key.
+fn meta_migration(m: &Machine, legacy: &Legacy) -> Result<murk_cli::types::Migration, String> {
+    let vault: murk_cli::types::Vault =
+        serde_json::from_slice(&m.vault()).map_err(|e| format!("the 3.x vault: {e}"))?;
+    let id = murk_cli::crypto::parse_identity(&legacy.secret).map_err(|e| e.to_string())?;
+    let meta = murk_cli::decrypt_meta(&vault, &id)?.ok_or("the 3.x vault has a meta")?;
+    meta.migration
+        .ok_or_else(|| "the meta has no migration".into())
+}
+
+/// Row PQ-M4-replace-stale (M4, The members a staging names): a staging is
+/// made for the statements it names, so `--replace` with the same key, a new
+/// statement with the same pair, makes the stagings made for the old one
+/// stale, a group's and a private value's. alice is the only member of her
+/// team. After the same-key replace her group staging is dropped and named,
+/// her private value is staged again for the new statement in the same save,
+/// and the next run stages the group again.
+#[test]
+fn row_pq_m4_replace_stale() {
+    check("PQ-M4-replace-stale", |p| {
+        let t = Team::new(&["alice"])?;
+        let owner = t.legacy["alice"].pubkey.clone();
+        driver::murk(t.m("alice"), &["group", "create", "prod"]).need("create prod")?;
+        driver::add(t.m("alice"), "P1", "one", Some("prod")).need("add P1")?;
+        driver::add(t.m("alice"), "MINE", "secret", Some("me")).need("add MINE")?;
+        t.w.commit_push("alice", "values")?;
+        t.hand_over("alice").need("alice hands over")?;
+        let staged = t.hand_over("alice").need("alice stages prod")?;
+        let status = t.status("alice");
+        p.require(
+            staged.says("staged group prod")
+                && status.says("group prod: staged by alice, current")
+                && status.says("private values staged and current: MINE"),
+            format!(
+                "the stagings are current: {}{}",
+                status.stdout, status.stderr
+            ),
+        )?;
+        let first = meta_migration(t.m("alice"), &t.legacy["alice"])?;
+        let pair = t.pq("alice").recipient_fp().to_string();
+        p.require(status.says(&format!("recipient {pair}")), "alice's pair")?;
+
+        p.reached();
+        let replaced = t
+            .hand_over_with("alice", &["--replace"])
+            .need("alice replaces")?;
+        let status = t.status("alice");
+        let now = meta_migration(t.m("alice"), &t.legacy["alice"])?;
+        let said = format!(
+            "{}{}\n{}{}",
+            replaced.stdout, replaced.stderr, status.stdout, status.stderr
+        );
+        p.target(
+            status.says(&format!("recipient {pair}")),
+            format!("the replacement names the same pair: {said}"),
+        );
+        p.target(
+            !status.says("group prod: staged by alice, current")
+                && !now.groups.contains_key("prod"),
+            format!(
+                "the staging of prod, made for the old statement, is no longer current: {said}"
+            ),
+        );
+        p.target(
+            replaced.says("group prod changed after it was staged"),
+            format!("the save names the group staging it dropped: {said}"),
+        );
+        let mine = |m: &murk_cli::types::Migration| {
+            m.private.get(&owner).and_then(|v| v.get("MINE")).cloned()
+        };
+        p.target(
+            replaced.says("staged private value MINE")
+                && mine(&now).is_some()
+                && mine(&now) != mine(&first),
+            format!("the private value is staged again, for the new statement: {said}"),
+        );
+        p.target(
+            status.says("private values staged and current: MINE"),
+            format!("the restaged private value is current: {said}"),
+        );
+
+        let again = t.hand_over("alice").need("alice stages prod again")?;
+        p.target(
+            again.says("staged group prod"),
+            format!(
+                "the next run stages prod again: {}{}",
+                again.stdout, again.stderr
+            ),
+        );
+        let status = t.status("alice");
+        p.target(
+            status.says("group prod: staged by alice, current"),
+            format!("prod is current again: {}{}", status.stdout, status.stderr),
+        );
+        Ok(())
+    });
+}

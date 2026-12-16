@@ -1,0 +1,24 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -149,6 +149,9 @@
+     let given = pairs.clone();
+     let mut pairs = pairs;
+     let mut asked: Option<String> = None;
++    let judge = Judge::read(&id);
++    #[cfg(feature = "test-hooks")]
++    murk_cli::pqtrust::pause("MURK_TEST_PAUSE_AFTER_JUDGE");
+     for attempt in 1..=murk_cli::pins::PUBLISH_ATTEMPTS {
+         if attempt > 1 {
+             murk_cli::pins::backoff(attempt);
+@@ -159,11 +162,6 @@
+         // from them at the publish, and the run decides again (M4, What a
+         // stager proves: the statement is current when it is wrapped to).
+         let records = MoveRecords::read(&id, vault_path);
+-        let judge = Judge::read(&id);
+-        // A test-hooks point: a run stops here, after it judged, until the
+-        // test lets it go (`MURK_TEST_PAUSE_AFTER_JUDGE`).
+-        #[cfg(feature = "test-hooks")]
+-        murk_cli::pqtrust::pause("MURK_TEST_PAUSE_AFTER_JUDGE");
+ 
+         // Idempotent: a current statement of this member to this key is done
+         // (`--replace` publishes it afresh); one to another key is replaced

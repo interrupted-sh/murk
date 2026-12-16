@@ -203,6 +203,24 @@ fn dropped_group(view: &View<'_>, group: &str, members: Option<&BTreeSet<String>
     }
 }
 
+/// The text a merge says for a staging it drops because its two sides hold
+/// different ones: of group `group`, or, with `owner`, of that member's
+/// private value `group` (SPEC.md, M4, 3.x merges).
+fn dropped_differing(view: &View<'_>, group: &str, owner: Option<&str>) -> String {
+    let what = crate::validate::show(group);
+    match owner {
+        Some(owner) => {
+            let label = view.label(owner);
+            format!(
+                "the merge dropped {label}'s staged private value {what}: the two sides hold different stagings of it. {label} must run `murk circle migrate` again"
+            )
+        }
+        None => format!(
+            "the merge dropped the staging of group {what}: the two sides hold different stagings of it. A member of {what} must run `murk circle migrate` again"
+        ),
+    }
+}
+
 fn dropped_private(view: &View<'_>, member: bool, owner: &str, name: &str) -> String {
     let label = view.label(owner);
     let name = crate::validate::show(name);
@@ -287,7 +305,9 @@ fn newer_statement<'a>(
 /// same one, or one side holds it, and it is current in the result; otherwise
 /// the merge drops it and names it, which only delays the switch. (What both
 /// sides hold and the result made stale goes too: the next save would drop
-/// it.) `vault` is the merged vault and `view` its merged meta's groups,
+/// it. Two different stagings of one group or private value go as well,
+/// whichever is current: neither side holds the same one, and the merge keeps
+/// neither.) `vault` is the merged vault and `view` its merged meta's groups,
 /// names and grants. With no `migration` on either side, the result has none
 /// either.
 pub fn merge(
@@ -339,11 +359,12 @@ pub fn merge(
     for group in names {
         let (o, t) = (ours.groups.get(group), theirs.groups.get(group));
         let current = |s: &&types::GroupStaging| stage::is_current_group(&held, group, s).is_ok();
-        match [o, t].into_iter().flatten().find(current) {
-            Some(s) => {
+        match (o, t) {
+            (Some(a), Some(b)) if a != b => said.push(dropped_differing(view, group, None)),
+            (Some(s), _) | (None, Some(s)) if current(&s) => {
                 out.groups.insert(group.clone(), s.clone());
             }
-            None => said.push(dropped_group(view, group, groups.get(group))),
+            _ => said.push(dropped_group(view, group, groups.get(group))),
         }
     }
     let owners: BTreeSet<&String> = ours.private.keys().chain(theirs.private.keys()).collect();
@@ -355,18 +376,17 @@ pub fn merge(
             let current = |s: &&types::PrivateStaging| {
                 stage::is_current_private(&held, owner, name, s).is_ok()
             };
-            match [o.get(name), t.get(name)]
-                .into_iter()
-                .flatten()
-                .find(current)
-            {
-                Some(s) => {
+            match (o.get(name), t.get(name)) {
+                (Some(a), Some(b)) if a != b => {
+                    said.push(dropped_differing(view, name, Some(owner.as_str())));
+                }
+                (Some(s), _) | (None, Some(s)) if current(&s) => {
                     out.private
                         .entry(owner.clone())
                         .or_default()
                         .insert(name.clone(), s.clone());
                 }
-                None => said.push(dropped_private(view, members.contains(owner), owner, name)),
+                _ => said.push(dropped_private(view, members.contains(owner), owner, name)),
             }
         }
     }

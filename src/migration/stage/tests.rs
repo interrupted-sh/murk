@@ -30,6 +30,16 @@ fn again(m: &Member, generation: u64) -> Handover {
     handover::verify(&stored, &m.key, ID).unwrap()
 }
 
+/// The statement with which `m` hands over again (`--replace`), to the same
+/// key: the same pair, another generation.
+fn again_to_the_same_key(m: &Member, generation: u64) -> Handover {
+    let stored = handover::sign(ID, generation, &m.old, &m.seed).unwrap();
+    let h = handover::verify(&stored, &m.key, ID).unwrap();
+    assert_eq!((h.new_fp, h.signer_fp), (m.h.new_fp, m.h.signer_fp));
+    assert_ne!(h.digest, m.h.digest);
+    h
+}
+
 /// A vault with a group `prod` of `members`, two values `K1` and `K2` in
 /// it, and a private value `P` of the first member.
 struct Team {
@@ -70,16 +80,9 @@ impl Team {
             .collect()
     }
 
-    fn recipients(&self) -> BTreeMap<String, age::pq::Recipient> {
-        self.members
-            .iter()
-            .map(|m| (m.key.clone(), m.seed.recipient()))
-            .collect()
-    }
-
     /// `stager` stages `prod` for the members as they are now.
     fn stage(&self, stager: usize) -> GroupStaging {
-        let members = self.recipients();
+        let members = self.statements();
         let values: BTreeMap<String, (&str, &str)> = [("K1", (CT1, "one")), ("K2", (CT2, "two"))]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -165,7 +168,7 @@ fn the_group_base_is_the_m4_digest() {
 #[test]
 fn the_staging_message_is_the_m4_encoding() {
     let epoch = [7u8; 16];
-    let (hash, base) = ([8u8; 32], [9u8; 32]);
+    let (hash, statements, base) = ([8u8; 32], [6u8; 32], [9u8; 32]);
     let values: BTreeMap<String, Vec<u8>> = [("B", b"blob b".to_vec()), ("A", b"blob a".to_vec())]
         .map(|(k, v)| (k.to_string(), v))
         .into();
@@ -173,7 +176,7 @@ fn the_staging_message_is_the_m4_encoding() {
         &raw_id(),
         "prod",
         &epoch,
-        &hash,
+        (&hash, &statements),
         &base,
         b"the wrap",
         &values,
@@ -183,6 +186,7 @@ fn the_staging_message_is_the_m4_encoding() {
     want.extend(prefixed(b"prod"));
     want.extend(epoch);
     want.extend(hash);
+    want.extend(statements);
     want.extend(base);
     want.extend(Sha256::digest(b"the wrap"));
     want.extend(prefixed(b"A"));
@@ -196,17 +200,52 @@ fn the_staging_message_is_the_m4_encoding() {
 fn the_private_message_is_the_m4_encoding() {
     let m = member(3);
     let (r, s) = (m.h.new_fp, m.h.signer_fp);
-    let base = [5u8; 32];
-    let got = private_message(&raw_id(), &m.key, (&r, &s), "K", &base, b"blob");
+    let (base, statement) = ([5u8; 32], [4u8; 32]);
+    let got = private_message(
+        &raw_id(),
+        &m.key,
+        (&r, &s),
+        &statement,
+        "K",
+        (&base, b"blob"),
+    );
     let mut want = b"murk.migrate.private.v1\0".to_vec();
     want.extend(raw_id());
     want.extend(prefixed(m.key.as_bytes()));
     want.extend(r.as_bytes());
     want.extend(s.as_bytes());
+    want.extend(statement);
     want.extend(prefixed(b"K"));
     want.extend(base);
     want.extend(Sha256::digest(b"blob"));
     assert_eq!(got, want);
+}
+
+/// SPEC.md, M4, The encoding: the statements hash is the SHA-256 of its tag, a
+/// zero byte, and for each member's statement, sorted by old recipient, the
+/// length-prefixed old recipient and the SHA-256 of the statement; whatever
+/// order the statements come in.
+#[test]
+fn the_statements_hash_is_the_m4_digest() {
+    let team = Team::new(3);
+    let hs: Vec<&Handover> = team.members.iter().map(|m| &m.h).collect();
+    let mut sorted: Vec<&Handover> = hs.clone();
+    sorted.sort_by(|a, b| a.old().cmp(b.old()));
+    let mut want = b"murk.migrate.statements.v1\0".to_vec();
+    for h in &sorted {
+        want.extend(prefixed(h.old().as_bytes()));
+        want.extend(Sha256::digest(h.statement.encode()));
+    }
+    let got = statements_hash(hs.iter().copied());
+    assert_eq!(got.as_slice(), Sha256::digest(&want).as_slice());
+    let mut reversed = hs.clone();
+    reversed.reverse();
+    assert_eq!(statements_hash(reversed), got);
+    // Another statement of one member, with the same pair, is another hash.
+    let replaced = again_to_the_same_key(&team.members[1], 9);
+    let mut other = hs.clone();
+    other[1] = &replaced;
+    assert_ne!(statements_hash(other), got);
 }
 
 /// The members hash in the message is the raw 32 bytes of the 4.0 members
@@ -221,6 +260,43 @@ fn the_members_hash_is_the_four_zero_members_hash_in_raw_bytes() {
     assert_eq!(want.len(), 64);
     assert_eq!(hex(&members_hash(&fps)), want);
     assert_eq!(members_hash(&fps), members_hash(&reversed));
+}
+
+/// SPEC.md, M4, The members a staging names: a staging made for a statement
+/// that `--replace` superseded is stale, also when the later statement names
+/// the same pair. The staging's signature binds the statements, not only the
+/// keys they name.
+#[test]
+fn a_staging_is_stale_when_a_member_hands_over_again_to_the_same_key() {
+    let team = Team::new(2);
+    let s = team.stage(0);
+    let held = |statements: &BTreeMap<String, Handover>| {
+        let groups = team.groups();
+        is_current_group(
+            &Held {
+                vault_id: ID,
+                groups: &groups,
+                secrets: &team.secrets,
+                statements,
+            },
+            "prod",
+            &s,
+        )
+    };
+    let mut after = team.statements();
+    held(&after).unwrap();
+    after.insert(
+        team.members[1].key.clone(),
+        again_to_the_same_key(&team.members[1], 9),
+    );
+    assert!(held(&after).unwrap_err().contains("statement changed"));
+    // The stager's own statement too.
+    let mut stager = team.statements();
+    stager.insert(
+        team.members[0].key.clone(),
+        again_to_the_same_key(&team.members[0], 9),
+    );
+    assert!(held(&stager).is_err());
 }
 
 #[test]
@@ -436,7 +512,7 @@ fn a_staging_that_is_altered_does_not_verify() {
 fn a_private_staging_is_the_owners_own_seal() {
     let team = Team::new(2);
     let owner = &team.members[0];
-    let s = make_private(ID, &owner.key, &owner.seed, ("P", CT_P, "secret value")).unwrap();
+    let s = make_private(ID, &owner.h, &owner.seed, ("P", CT_P, "secret value")).unwrap();
     assert_eq!(s.base, hex(&Sha256::digest(CT_P.as_bytes())));
     let (groups, statements) = (team.groups(), team.statements());
     let held = Held {
@@ -508,12 +584,27 @@ fn a_private_staging_is_the_owners_own_seal() {
     assert!(is_current_private(&held, &owner.key, "Q", &s).is_err());
     assert!(is_current_private(&held, &team.members[1].key, "P", &s).is_err());
 
+    // The owner hands over again to the same key: the staging, signed for
+    // the statement it was made with, is stale (SPEC.md, M4, The members a
+    // staging names).
+    let mut same_pair = statements.clone();
+    same_pair.insert(owner.key.clone(), again_to_the_same_key(owner, 9));
+    let held_same_pair = Held {
+        statements: &same_pair,
+        ..held
+    };
+    assert!(
+        is_current_private(&held_same_pair, &owner.key, "P", &s)
+            .unwrap_err()
+            .contains("statement")
+    );
+
     // Altered: another name, another base or blob.
     assert!(verify_private(ID, &owner.h, "Q", &s).is_err());
     let mut t = s.clone();
     t.base = "11".repeat(32);
     assert!(verify_private(ID, &owner.h, "P", &t).is_err());
-    let other = make_private(ID, &owner.key, &owner.seed, ("P", CT_P, "secret value")).unwrap();
+    let other = make_private(ID, &owner.h, &owner.seed, ("P", CT_P, "secret value")).unwrap();
     let mut t = s.clone();
     t.blob = other.blob;
     assert!(verify_private(ID, &owner.h, "P", &t).is_err());
@@ -524,7 +615,7 @@ fn a_private_staging_is_the_owners_own_seal() {
 fn only_a_member_stages_a_group() {
     let team = Team::new(2);
     let outsider = member(3);
-    let members = team.recipients();
+    let members = team.statements();
     let values = BTreeMap::new();
     let refused = make_group(&GroupInput {
         vault_id: ID,

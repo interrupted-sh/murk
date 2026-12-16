@@ -37,6 +37,8 @@ pub const STAGE_TAG: &str = "murk.migrate.stage.v1";
 /// The tag of a staged private value's signed message, and its signature
 /// context.
 pub const PRIVATE_TAG: &str = "murk.migrate.private.v1";
+/// The tag of the digest of the statements a group staging was made for.
+pub const STATEMENTS_TAG: &str = "murk.migrate.statements.v1";
 
 fn put_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
@@ -145,16 +147,37 @@ pub fn members_hash<'a>(fps: impl IntoIterator<Item = &'a pq::Fingerprint>) -> [
     unhex32(&hash).expect("a members hash is 64 lowercase hex characters")
 }
 
+/// The statements hash of a group staging (SPEC.md, M4, A group G): the
+/// SHA-256 of [`STATEMENTS_TAG`], a zero byte, and for each member's current
+/// statement, sorted by old recipient, the length-prefixed old recipient and
+/// the SHA-256 of the statement (the digest the handover record keeps, 32
+/// bytes). It ties a staging to the statements it was made for, not only to
+/// the keys they name.
+pub fn statements_hash<'a>(statements: impl IntoIterator<Item = &'a Handover>) -> [u8; 32] {
+    let sorted: BTreeMap<&str, &[u8; 32]> = statements
+        .into_iter()
+        .map(|h| (h.old(), &h.digest))
+        .collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(STATEMENTS_TAG.as_bytes());
+    out.push(0);
+    for (old, digest) in sorted {
+        put_prefixed(&mut out, old.as_bytes());
+        out.extend_from_slice(digest);
+    }
+    sha256(&out)
+}
+
 /// The message a stager signs (SPEC.md, M4, A group G): [`STAGE_TAG`], a
 /// zero byte, the vault id, the length-prefixed group name, the epoch, the
-/// members hash of the new keys, `base`, the SHA-256 of the wrap, and for
-/// each sealed value, sorted by name, the length-prefixed name and the
-/// SHA-256 of the blob.
+/// members hash of the new keys and the statements hash of the members'
+/// statements, `base`, the SHA-256 of the wrap, and for each sealed value,
+/// sorted by name, the length-prefixed name and the SHA-256 of the blob.
 pub fn group_message(
     vault_id: &[u8; 16],
     group: &str,
     epoch: &[u8; 16],
-    members_hash: &[u8; 32],
+    (members_hash, statements_hash): (&[u8; 32], &[u8; 32]),
     base: &[u8; 32],
     wrap: &[u8],
     values: &BTreeMap<String, Vec<u8>>,
@@ -166,6 +189,7 @@ pub fn group_message(
     put_prefixed(&mut out, group.as_bytes());
     out.extend_from_slice(epoch);
     out.extend_from_slice(members_hash);
+    out.extend_from_slice(statements_hash);
     out.extend_from_slice(base);
     out.extend_from_slice(&sha256(wrap));
     for (name, blob) in values {
@@ -178,15 +202,15 @@ pub fn group_message(
 /// The message an owner signs for a private value (SPEC.md, M4, A member's
 /// private values): [`PRIVATE_TAG`], a zero byte, the vault id, the
 /// length-prefixed old recipient, the owner's new recipient fingerprint and
-/// signer fingerprint, the length-prefixed secret name, `base`, and the
-/// SHA-256 of the sealed blob.
+/// signer fingerprint, the SHA-256 of the owner's statement, the
+/// length-prefixed secret name, `base`, and the SHA-256 of the sealed blob.
 pub fn private_message(
     vault_id: &[u8; 16],
     owner: &str,
     (recipient, signer): (&pq::Fingerprint, &pq::Fingerprint),
+    statement: &[u8; 32],
     name: &str,
-    base: &[u8; 32],
-    blob: &[u8],
+    (base, blob): (&[u8; 32], &[u8]),
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(PRIVATE_TAG.as_bytes());
@@ -195,6 +219,7 @@ pub fn private_message(
     put_prefixed(&mut out, owner.as_bytes());
     out.extend_from_slice(recipient.as_bytes());
     out.extend_from_slice(signer.as_bytes());
+    out.extend_from_slice(statement);
     put_prefixed(&mut out, name.as_bytes());
     out.extend_from_slice(base);
     out.extend_from_slice(&sha256(blob));
@@ -211,9 +236,10 @@ pub struct GroupInput<'a> {
     /// The vault id, 32 hex characters.
     pub vault_id: &'a str,
     pub group: &'a str,
-    /// Each member's old recipient → its new recipient, the stager's
-    /// included.
-    pub members: &'a BTreeMap<String, age::pq::Recipient>,
+    /// Each member's old recipient → the statement that counts, the
+    /// stager's included: the staging wraps to the statement's new key and
+    /// is signed for the statement.
+    pub members: &'a BTreeMap<String, Handover>,
     /// The stager's old recipient and new key.
     pub stager: (&'a str, &'a MemberSeed),
     /// Secret name → (its 3.x ciphertext as stored, its plaintext), for each
@@ -224,7 +250,7 @@ pub struct GroupInput<'a> {
 /// Stage a group: a fresh audience key and epoch for `group` over the new
 /// keys of its members, its wrap, each value sealed under it with the
 /// binding of the vault id and the group, `base`, and the stager's
-/// signature.
+/// signature over the keys and the statements of the members.
 pub fn make_group(input: &GroupInput<'_>) -> Result<GroupStaging, String> {
     let GroupInput {
         vault_id,
@@ -234,17 +260,18 @@ pub fn make_group(input: &GroupInput<'_>) -> Result<GroupStaging, String> {
         values,
     } = input;
     let id = vault_id_bytes(vault_id)?;
-    let recipients: Vec<age::pq::Recipient> = members.values().cloned().collect();
-    let fps: BTreeSet<[u8; 32]> = recipients
-        .iter()
-        .map(|r| *pq::recipient_fingerprint(r).as_bytes())
-        .collect();
+    let recipients: Vec<age::pq::Recipient> = members
+        .values()
+        .map(|h| {
+            h.statement
+                .new_recipient
+                .parse()
+                .map_err(|_| "a statement's new recipient is not a post-quantum recipient")
+        })
+        .collect::<Result<_, _>>()?;
+    let fps: BTreeSet<[u8; 32]> = members.values().map(|h| *h.new_fp.as_bytes()).collect();
     let stager_fp = *pq::recipient_fingerprint(&seed.recipient()).as_bytes();
-    if members
-        .get(*stager_old)
-        .map(|r| *pq::recipient_fingerprint(r).as_bytes())
-        != Some(stager_fp)
-    {
+    if members.get(*stager_old).map(|h| *h.new_fp.as_bytes()) != Some(stager_fp) {
         return Err(format!(
             "the stager {} is not a member of group {} under the key in use",
             crate::validate::show_key(stager_old),
@@ -268,12 +295,12 @@ pub fn make_group(input: &GroupInput<'_>) -> Result<GroupStaging, String> {
         .map(|(name, (ct, _))| (name.clone(), (*ct).to_string()))
         .collect();
     let base = group_base(group, &old, &stored);
-    let new_fps: Vec<pq::Fingerprint> = recipients.iter().map(pq::recipient_fingerprint).collect();
+    let new_fps: Vec<&pq::Fingerprint> = members.values().map(|h| &h.new_fp).collect();
     let message = group_message(
         &id,
         group,
         key.epoch(),
-        &members_hash(&new_fps),
+        (&members_hash(new_fps), &statements_hash(members.values())),
         &base,
         &wrap,
         &sealed,
@@ -294,30 +321,39 @@ pub fn make_group(input: &GroupInput<'_>) -> Result<GroupStaging, String> {
     })
 }
 
-/// Stage one private value of `owner_old` (SPEC.md, M4, A member's private
-/// values): the direct seal of V2 with the owner tag from `owner`'s seed,
-/// `base` (the digest of `stored`, the 3.x ciphertext it encrypts again),
-/// and the owner's signature.
+/// Stage one private value of the owner of `statement` (SPEC.md, M4, A
+/// member's private values): the direct seal of V2 with the owner tag from
+/// `owner`'s seed, `base` (the digest of `stored`, the 3.x ciphertext it
+/// encrypts again), and the owner's signature, which also covers
+/// `statement`, the owner's statement that counts. `owner`'s key must be the
+/// one `statement` hands over to.
 pub fn make_private(
     vault_id: &str,
-    owner_old: &str,
+    statement: &Handover,
     owner: &MemberSeed,
     (name, stored, plain): (&str, &str, &str),
 ) -> Result<PrivateStaging, String> {
     let id = vault_id_bytes(vault_id)?;
     let recipient = owner.recipient();
+    let (recipient_fp, signer_fp) = (
+        pq::recipient_fingerprint(&recipient),
+        owner.signing_key().verifying_key().fingerprint(),
+    );
+    if (&recipient_fp, &signer_fp) != (&statement.new_fp, &statement.signer_fp) {
+        return Err(format!(
+            "the key in use is not the key {} handed over to",
+            crate::validate::show_key(statement.old())
+        ));
+    }
     let blob = seal::own_seal(&recipient, &owner.owner_key(), &id, name, plain.as_bytes())?;
     let base = private_base(stored);
     let message = private_message(
         &id,
-        owner_old,
-        (
-            &pq::recipient_fingerprint(&recipient),
-            &owner.signing_key().verifying_key().fingerprint(),
-        ),
+        statement.old(),
+        (&recipient_fp, &signer_fp),
+        &statement.digest,
         name,
-        &base,
-        &blob,
+        (&base, &blob),
     );
     let sig = owner
         .signing_key()
@@ -335,10 +371,11 @@ fn verifying_key(h: &Handover) -> Result<PqVerifyingKey, String> {
 }
 
 /// Check the form of a group staging and its signature under the stager's
-/// new key, over the members hash of `members`' new keys: the keys of the
-/// statements the staging must name. Errors name what is wrong. A staging
-/// made for an earlier statement of a member fails here, as its signed
-/// members hash differs.
+/// new key, over the members hash of `members`' new keys and the statements
+/// hash of `members`: the statements the staging must name. Errors name what
+/// is wrong. A staging made for an earlier statement of a member fails here,
+/// as its signed hashes differ, also when the later statement names the same
+/// pair.
 pub fn verify_group(
     vault_id: &str,
     group: &str,
@@ -363,17 +400,28 @@ pub fn verify_group(
         sealed.insert(name.clone(), bytes);
     }
     let sig = b64(&s.sig, "signature")?;
-    let hash = members_hash(members.iter().map(|h| &h.new_fp));
-    let message = group_message(&id, group, &epoch, &hash, &base, &wrap, &sealed);
+    let hashes = (
+        members_hash(members.iter().map(|h| &h.new_fp)),
+        statements_hash(members.iter().copied()),
+    );
+    let message = group_message(
+        &id,
+        group,
+        &epoch,
+        (&hashes.0, &hashes.1),
+        &base,
+        &wrap,
+        &sealed,
+    );
     if verifying_key(stager)?.verify(SignatureContext::MIGRATE_STAGE, &message, &sig) {
         Ok(())
     } else {
-        Err("its signature does not verify under its stager's new key for the members, base and values it names".into())
+        Err("its signature does not verify under its stager's new key for the members, statements, base and values it names".into())
     }
 }
 
 /// Check the form of a staged private value and its signature under the
-/// owner's new key.
+/// owner's new key, over the owner's statement.
 pub fn verify_private(
     vault_id: &str,
     owner: &Handover,
@@ -389,9 +437,9 @@ pub fn verify_private(
         &id,
         owner.old(),
         (&owner.new_fp, &owner.signer_fp),
+        &owner.digest,
         name,
-        &base,
-        &blob,
+        (&base, &blob),
     );
     if verifying_key(owner)?.verify(SignatureContext::MIGRATE_PRIVATE, &message, &sig) {
         Ok(())
