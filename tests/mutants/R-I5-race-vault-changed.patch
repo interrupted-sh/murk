@@ -1,7 +1,7 @@
 --- a/src/pins.rs
 +++ b/src/pins.rs
-@@ -1068,7 +1068,7 @@
-             }
+@@ -1842,7 +1842,7 @@
+             Err(e) if e.read_only => return Err(self.read_only_pin_error(&e)),
              Err(e) => return Err(e.into()),
          };
 -        if read_target(&self.target)? != self.token.target {

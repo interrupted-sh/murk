@@ -1,0 +1,11 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1793,7 +1793,7 @@
+         // A save that decided by a cover checks it under the lock set of its
+         // id, so it needs the set whatever the pin says (the closure below
+         // fails when there is no pin directory to hold it).
+-        let covered = self.covers.is_some();
++        let covered = false;
+         let needs_lock = covered
+             || (pin_path(&self.vault_path).is_some()
+                 && (writes || self.token.pin.file.is_some() || self.token.pin.sidecar.is_some()));
