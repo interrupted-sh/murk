@@ -1,9 +1,9 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -65,7 +65,7 @@
- /// `murk circle migrate --to-key FILE [--replace] [--yes]`: hand over this
- /// member's legacy key to the post-quantum key in FILE (SPEC.md, M2, M3).
- pub(crate) fn cmd_migrate(file: &str, replace: bool, yes: bool, vault_path: &str) {
+@@ -79,7 +79,7 @@
+     pairs: &[String],
+     vault_path: &str,
+ ) {
 -    if murk_cli::hardening::agent_context() {
 +    if murk_cli::hardening::agent_context() && !yes {
          die(

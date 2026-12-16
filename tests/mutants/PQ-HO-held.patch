@@ -1,6 +1,6 @@
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -710,7 +710,8 @@
+@@ -770,7 +770,8 @@
  /// signer registry alone ever proves it (SPEC.md, M4, What a stager
  /// proves).
  fn held(h: &Handover, pin: &TrustPin) -> bool {
@@ -9,4 +9,4 @@
 +    !h.old().is_empty()
  }
  
- // ── Current, not merely valid ──
+ /// Why a statement is unproven on this machine.
