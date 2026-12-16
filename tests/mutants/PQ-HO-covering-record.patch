@@ -1,0 +1,11 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1369,7 +1369,7 @@
+     set.extend(cover.pins.keys().map(|name| dir.join(name)));
+     Ok(RecordingLocks {
+         _held: lock_all(&set)?,
+-        id: id.map(|(id, _)| id.to_string()),
++        id: None,
+     })
+ }
+ 

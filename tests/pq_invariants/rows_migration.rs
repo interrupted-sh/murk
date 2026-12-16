@@ -4218,6 +4218,106 @@ fn row_pq_ho_record_fails() {
     });
 }
 
+/// Row PQ-HO-lock-fails (M3, The record is serialized and fails closed):
+/// with no move under way, carol's `pq-<id>.lock` will not open (a
+/// directory in its place; on Unix also a file of mode 000). Her 3.x
+/// save and load still succeed under the pin lock, warn that the handover
+/// record is not updated, and move her pin; the record, which is written
+/// only under the id lock, is left byte for byte.
+#[test]
+fn row_pq_ho_lock_fails() {
+    lock_fails("PQ-HO-lock-fails");
+}
+
+/// Row PQ-HO-lock-fails:record, the same scenario: the handover record is
+/// never written without the id lock.
+#[test]
+fn row_pq_ho_lock_fails_record() {
+    lock_fails("PQ-HO-lock-fails:record");
+}
+
+/// The scenario of rows PQ-HO-lock-fails and PQ-HO-lock-fails:record.
+fn lock_fails(row: &str) {
+    check(row, |p| {
+        let t = Team::new(&["alice", "bob", "carol"])?;
+        let id = t
+            .vault("carol")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        let dir = driver::pin_dir(t.m("carol"));
+        let record = dir.join(format!("pq-{id}.handovers"));
+        let lock = dir.join(format!("pq-{id}.lock"));
+        p.require(record.is_file(), "carol's machine holds a handover record")?;
+        let pins = |t: &Team| {
+            t.files("carol")
+                .into_iter()
+                .filter(|(k, _)| !k.starts_with("pq-"))
+                .collect::<BTreeMap<_, _>>()
+        };
+        type BreakLock<'a> = Box<dyn Fn() -> Result<(), String> + 'a>;
+        let mut arms: Vec<(&str, BreakLock)> = vec![(
+            "a directory",
+            Box::new(|| {
+                let _ = std::fs::remove_file(&lock);
+                std::fs::create_dir(&lock).map_err(|e| e.to_string())
+            }),
+        )];
+        #[cfg(unix)]
+        arms.push((
+            "mode 000",
+            Box::new(|| {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::remove_dir(&lock);
+                std::fs::write(&lock, b"").map_err(|e| e.to_string())?;
+                std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
+                    .map_err(|e| e.to_string())
+            }),
+        ));
+        #[cfg(not(unix))]
+        p.arm_not_applicable("mode 000", "file modes are Unix permissions");
+        for (n, (arm, break_lock)) in arms.iter().enumerate() {
+            break_lock()?;
+            let opens = std::fs::OpenOptions::new().write(true).open(&lock).is_ok();
+            if opens {
+                // Root opens a mode-000 file: nothing to show here.
+                p.arm_not_applicable(arm, "this user opens a mode-000 file");
+                continue;
+            }
+            let record_bytes = std::fs::read(&record).map_err(|e| e.to_string())?;
+            let before = pins(&t);
+            p.reached();
+            let saved = driver::add(t.m("carol"), &format!("K{n}"), "v", None);
+            p.target(
+                saved.ok && saved.says("handover record"),
+                format!(
+                    "with the id lock {arm}, carol's 3.x save succeeds and warns: {}",
+                    saved.summary()
+                ),
+            );
+            p.target(
+                pins(&t) != before,
+                format!("the save moves carol's pin ({arm})"),
+            );
+            let loaded = driver::load(t.m("carol"));
+            p.target(
+                loaded.ok,
+                format!("carol's load succeeds ({arm}): {}", loaded.summary()),
+            );
+            p.target(
+                std::fs::read(&record).ok() == Some(record_bytes),
+                format!("the handover record is not written without the id lock ({arm})"),
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    });
+}
+
 /// Row PQ-HO-revoke (M3, A legacy key that cannot sign takes no part):
 /// while a move is under way, a 3.x revoke names each private value it
 /// deletes and, without a terminal, writes nothing unless `--yes`.
@@ -4514,6 +4614,98 @@ fn row_pq_m4_stale_mid_run() {
         p.target(
             ran.ok && ran.says("Reading them again"),
             format!("the stager decides again and ends: {said}"),
+        );
+        Ok(())
+    });
+}
+
+/// Row PQ-M4-private-cover (M4, What a decision rests on): a stager that
+/// stages only private values decides by the same records as one that stages
+/// a group (the handover record says which statements are current), so its
+/// save publishes only while they are as it read them. alice changed her
+/// private value MINE after she staged it; her next run stages only MINE.
+/// While it is paused right after it judged, her machine's handover record
+/// changes. The publish sees that, writes nothing, and the run reads the
+/// records again and stages MINE in its second attempt.
+#[test]
+fn row_pq_m4_private_cover() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable("PQ-M4-private-cover", "needs test-hooks");
+        return;
+    }
+    check("PQ-M4-private-cover", |p| {
+        let t = Team::new(&["alice"])?;
+        driver::add(t.m("alice"), "MINE", "first", Some("me")).need("add MINE")?;
+        t.w.commit_push("alice", "values")?;
+        t.hand_over("alice").need("alice hands over")?;
+        driver::add(t.m("alice"), "MINE", "second", Some("me")).need("alice changes MINE")?;
+        let status = t.status("alice");
+        p.require(
+            !status.says("private values staged and current: MINE"),
+            format!(
+                "the staging of MINE is stale: {}{}",
+                status.stdout, status.stderr
+            ),
+        )?;
+        let id = t
+            .vault("alice")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .ok_or("the 3.x vault id is 32 hex characters")?;
+        let record = driver::pin_dir(t.m("alice")).join(format!("pq-{id}.handovers"));
+        let bytes = std::fs::read(&record).map_err(|e| format!("alice's handover record: {e}"))?;
+
+        // alice's stager, paused right after it judged.
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let (main, file) = (
+            t.m("alice").clone(),
+            t.pq_file("alice").display().to_string(),
+        );
+        let dir = pause.path().display().to_string();
+        let stager = std::thread::spawn(move || {
+            driver::murk_env(
+                &main,
+                &["circle", "migrate", "--to-key", &file, "--yes"],
+                &[("MURK_TEST_PAUSE_AFTER_JUDGE", &dir)],
+            )
+        });
+        for _ in 0..3000 {
+            if pause.path().join("paused").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            pause.path().join("paused").exists(),
+            "the stager reaches its pause",
+        )?;
+        // Another recording of the machine rewrites the handover record: the
+        // same statements, other bytes.
+        let mut other = bytes.clone();
+        other.push(b'\n');
+        std::fs::write(&record, &other).map_err(|e| e.to_string())?;
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = stager
+            .join()
+            .map_err(|_| "the stager panicked".to_string())?;
+
+        let said = format!("{}{}", ran.stdout, ran.stderr);
+        p.target(
+            ran.ok && ran.says("Reading them again"),
+            format!("the publish saw the record change and the stager read again: {said}"),
+        );
+        p.target(
+            ran.says("staged private value MINE"),
+            format!("the second attempt stages MINE: {said}"),
+        );
+        let status = t.status("alice");
+        p.target(
+            status.says("private values staged and current: MINE"),
+            format!(
+                "MINE is staged for its latest value: {}{}",
+                status.stdout, status.stderr
+            ),
         );
         Ok(())
     });

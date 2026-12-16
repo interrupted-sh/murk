@@ -1,0 +1,11 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1289,7 +1289,7 @@
+     };
+     let id_file = match open_lock_file(&id_pin) {
+         Ok(file) => file,
+-        Err(e) => return pin_only(pin, &e.message),
++        Err(e) => return Err(e),
+     };
+     // Sorted order, as `lock_all` takes them.
+     if pin.path <= id_file.path {

@@ -2954,6 +2954,105 @@ mod tests {
         assert_ne!(fs::read(&ps).unwrap(), before);
     }
 
+    /// The state of the pin of `ps` as the 3.x pins of `id` are on disk
+    /// (lower hex), and the state the handover record of `id` covers of it
+    /// (`None` when the record does not cover it).
+    fn pin_and_covered_state(ps: &str, id: &str) -> (String, Option<String>) {
+        let name = crate::pins::pin_path(ps)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let on_disk = crate::vault4::seal::hex(&crate::handover::pin_states_of(id)[&name]);
+        let covered = match crate::handover::read_record(id) {
+            crate::handover::RecordState::Valid(r) => {
+                r.covered.get(&name).map(|c| c.state_sha256.clone())
+            }
+            _ => None,
+        };
+        (on_disk, covered)
+    }
+
+    /// SPEC.md, M3: a recording that holds the lock of the vault id updates the
+    /// handover record before it writes the pin. A staging save takes the
+    /// id's lock with the lock set of the id, so it holds it as any other
+    /// recording does: the record covers the pin it wrote, and notes no gap.
+    #[test]
+    fn a_covering_save_updates_the_handover_record_of_its_id() {
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, _) = saved_once(dir.path(), &alice);
+        let id = vault.vault_id.clone();
+        let gaps_of = |id: &str| match crate::handover::read_record(id) {
+            crate::handover::RecordState::Valid(r) => r.incomplete,
+            _ => panic!("the record reads"),
+        };
+
+        let (pin_before, covered_before) = pin_and_covered_state(&ps, &id);
+        assert_eq!(
+            covered_before.as_deref(),
+            Some(pin_before.as_str()),
+            "the first save left the record covering its pin"
+        );
+        let gaps = gaps_of(&id);
+
+        let cover = crate::handover::Cover::now(&id);
+        let mut again = vault.clone();
+        eprintln!("ROW PQ-HO-covering-record DECISIVE");
+        assert!(save_covering(&ps, &mut again, &state, &changed, &cover).unwrap());
+
+        let (pin_after, covered_after) = pin_and_covered_state(&ps, &id);
+        assert_ne!(pin_after, pin_before, "the save wrote a new pin state");
+        assert_eq!(
+            covered_after.as_deref(),
+            Some(pin_after.as_str()),
+            "the record covers the pin the save wrote"
+        );
+        assert_eq!(gaps_of(&id), gaps, "the save noted no gap");
+    }
+
+    /// The lock set of a staging save fails closed: the lock of the vault id
+    /// is one of the set, so a lock file of the id that does not open refuses
+    /// the save, where a plain 3.x save goes on under the pin lock alone and
+    /// warns. Nothing is written.
+    #[test]
+    fn a_covering_save_is_refused_when_the_lock_of_its_id_does_not_open() {
+        let (alice_secret, alice) = generate_keypair();
+        let _env = murk_key_env(&alice_secret);
+        let dir = tempfile::tempdir().unwrap();
+        let (ps, vault, state, changed, _) = saved_once(dir.path(), &alice);
+        let id = vault.vault_id.clone();
+        let before = fs::read(&ps).unwrap();
+        let record_before = fs::read(crate::handover::record_file(&id).unwrap()).unwrap();
+        let cover = crate::handover::Cover::now(&id);
+
+        // A directory where the lock file of the id belongs does not open.
+        let lock = crate::pqtrust::trust_file(&id)
+            .unwrap()
+            .with_extension("lock");
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(&lock).unwrap();
+        let mut refused = vault.clone();
+        eprintln!("ROW PQ-HO-covering-fails-closed DECISIVE");
+        let err = save_covering(&ps, &mut refused, &state, &changed, &cover).unwrap_err();
+        assert!(err.to_string().contains("pq-"), "{err}");
+        assert_eq!(fs::read(&ps).unwrap(), before, "nothing was written");
+        assert_eq!(
+            fs::read(crate::handover::record_file(&id).unwrap()).unwrap(),
+            record_before,
+            "the record is as it was"
+        );
+
+        // With the lock file back, it publishes.
+        fs::remove_dir(&lock).unwrap();
+        let mut again = vault.clone();
+        assert!(save_covering(&ps, &mut again, &state, &changed, &cover).unwrap());
+        assert_ne!(fs::read(&ps).unwrap(), before);
+    }
+
     #[test]
     fn row_r_i5_race_save_removal() {
         // A sibling worktree records bob's removal after the save decided

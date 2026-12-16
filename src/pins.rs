@@ -1271,33 +1271,106 @@ fn write_recording(
     write_rendered(&rendered)
 }
 
+/// The locks a 3.x recording holds: the pin lock, and the lock of the
+/// vault id when it could be taken.
+struct RecordingLocks {
+    _held: Vec<PinLock>,
+    /// The vault id whose lock is held, so whose handover record may be
+    /// written.
+    id: Option<String>,
+}
+
 /// The lock of the pin file `pin_file`, taken together with the lock of
 /// vault id `id` when `id` names `pq-` files ([`crate::pqtrust::names_files`]),
-/// in sorted order ([`lock_all`]). A 3.x writer that records the id takes
-/// both, so the handover record of the id is read and written under the id
-/// lock every 4.0 writer of the id holds too.
-fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockError> {
-    match id.and_then(crate::pqtrust::trust_file) {
-        Some(id_pin) => lock_all(&[pin_file.to_path_buf(), id_pin]),
-        None => open_lock(pin_file).map(|l| vec![l]),
+/// in sorted order. A 3.x writer that records the id takes both, so the
+/// handover record of the id is read and written under the id lock every
+/// 4.0 writer of the id holds too.
+///
+/// A failure of the pin lock is the caller's error. The id lock guards
+/// only the handover record, and a failed record write never refuses the
+/// 3.x command (SPEC.md, M3): when the id lock file does not open or lock,
+/// this warns and holds the pin lock alone, and the record is not written.
+/// The next recording then finds the pin past the record and keeps a gap.
+fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<RecordingLocks, LockError> {
+    let Some((id, id_pin)) = id.and_then(|id| Some((id, crate::pqtrust::trust_file(id)?))) else {
+        return Ok(RecordingLocks {
+            _held: vec![open_lock(pin_file)?],
+            id: None,
+        });
+    };
+    check_lock_order().map_err(LockError::other)?;
+    let pin = open_lock_file(pin_file)?;
+    let pin_only = |pin: LockFile, cause: &str| {
+        warn_id_lock(id, cause);
+        Ok(RecordingLocks {
+            _held: vec![hold(pin)?],
+            id: None,
+        })
+    };
+    let id_file = match open_lock_file(&id_pin) {
+        Ok(file) => file,
+        Err(e) => return pin_only(pin, &e.message),
+    };
+    // Sorted order, as `lock_all` takes them.
+    if pin.path <= id_file.path {
+        let pin = hold(pin)?;
+        return Ok(match hold(id_file) {
+            Ok(id_lock) => RecordingLocks {
+                _held: vec![pin, id_lock],
+                id: Some(id.to_string()),
+            },
+            Err(e) => {
+                warn_id_lock(id, &e.message);
+                RecordingLocks {
+                    _held: vec![pin],
+                    id: None,
+                }
+            }
+        });
+    }
+    match hold(id_file) {
+        Ok(id_lock) => Ok(RecordingLocks {
+            _held: vec![id_lock, hold(pin)?],
+            id: Some(id.to_string()),
+        }),
+        Err(e) => pin_only(pin, &e.message),
     }
 }
 
-/// [`lock_with_id`], with the lock of every pin file in `states` too (the
+/// Warn that the lock of vault id `id` could not be taken, so its handover
+/// record is not written by this recording.
+fn warn_id_lock(id: &str, cause: &str) {
+    eprintln!(
+        "warn {cause}. The handover record of vault {id} is not updated; the command goes on under the trust pin's lock, and murk circle migrate will ask for a fresh handover"
+    );
+}
+
+/// [`lock_with_id`], with the lock of every pin file in `cover` too (the
 /// 3.x pins of the id that the writer read): the lock set of "Which 3.x
 /// records judge a move", taken together in sorted order ([`lock_all`]). A
 /// pin of the id that is not among them is no lock short: it is a pin that
 /// appeared, which the publish refuses by its state.
+///
+/// A save that stages decided by those records, so this fails closed: a lock
+/// of the set that does not open or lock, the id's included, is the
+/// caller's error, and nothing is published. When it succeeds, the id's lock
+/// is in the set whenever `id` names `pq-` files, and the result says so,
+/// so the staging save writes the handover record of the id as every other
+/// recording does.
 fn lock_covering(
     pin_file: &Path,
     id: Option<&str>,
     cover: &crate::handover::Cover,
-) -> Result<Vec<PinLock>, LockError> {
+) -> Result<RecordingLocks, LockError> {
     let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
+    let id = id.and_then(|id| Some((id, crate::pqtrust::trust_file(id)?)));
     let mut set = vec![pin_file.to_path_buf()];
-    set.extend(id.and_then(crate::pqtrust::trust_file));
+    set.extend(id.as_ref().map(|(_, file)| file.clone()));
     set.extend(cover.pins.keys().map(|name| dir.join(name)));
-    lock_all(&set)
+    Ok(RecordingLocks {
+        _held: lock_all(&set)?,
+        id: id.map(|(id, _)| id.to_string()),
+    })
 }
 
 /// The vault id the pin for `vault_path` records now, read without a lock.
@@ -1339,12 +1412,12 @@ where
 {
     let path = writable_pin_path(vault_path)?;
     let id = id.map(str::to_string).or_else(|| pinned_id(vault_path));
-    let _lock = lock_with_id(&path, id.as_deref())?;
+    let lock = lock_with_id(&path, id.as_deref())?;
     let current = read_held(vault_path)?;
     if let Some((pin, observed)) = f(current.as_ref())? {
         return write_recording(
             vault_path,
-            id.as_deref(),
+            lock.id.as_deref(),
             current.as_ref(),
             &pin,
             observed.as_ref(),
@@ -1520,8 +1593,29 @@ fn open_lock(path: &Path) -> Result<PinLock, LockError> {
 
 /// [`open_lock`] without the lock-order check.
 fn take_lock(path: &Path) -> Result<PinLock, LockError> {
+    hold(open_lock_file(path)?)
+}
+
+/// An open lock file, not yet locked.
+struct LockFile {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+/// Take the exclusive lock of an open lock file.
+fn hold(lock: LockFile) -> Result<PinLock, LockError> {
     use fs2::FileExt;
 
+    lock.file
+        .lock_exclusive()
+        .map_err(|e| LockError::other(format!("cannot lock {}: {e}", lock.path.display())))?;
+    PIN_LOCKS_HELD.with(|n| n.set(n.get() + 1));
+    Ok(PinLock { file: lock.file })
+}
+
+/// Create the pin directory and open the lock file of the pin file `path`
+/// (`<pin>.lock`) for writing, without locking it.
+fn open_lock_file(path: &Path) -> Result<LockFile, LockError> {
     let parent = path
         .parent()
         .ok_or_else(|| LockError::other(format!("invalid trust pin path {}", path.display())))?;
@@ -1542,10 +1636,10 @@ fn take_lock(path: &Path) -> Result<PinLock, LockError> {
             && dir_writable(parent);
         LockError::io("open", &lock_path, &e, lock_file)
     })?;
-    file.lock_exclusive()
-        .map_err(|e| LockError::other(format!("cannot lock {}: {e}", lock_path.display())))?;
-    PIN_LOCKS_HELD.with(|n| n.set(n.get() + 1));
-    Ok(PinLock { file })
+    Ok(LockFile {
+        file,
+        path: lock_path,
+    })
 }
 
 /// Whether this process may create files in `dir`.
@@ -1721,7 +1815,7 @@ impl Snapshot {
                 None => lock_with_id(&path, id.as_deref()),
             }
         };
-        let _lock = match needs_lock.then(lock_pin).transpose() {
+        let lock = match needs_lock.then(lock_pin).transpose() {
             Ok(lock) => lock,
             // No pin and no sidecar for this vault: the decision rests on no
             // recorded trust state, so no concurrent writer (a host process
@@ -1799,7 +1893,7 @@ impl Snapshot {
             let observed = self.observed.as_ref().map(|(_, o)| o);
             if let Err(e) = write_recording(
                 &self.vault_path,
-                id.as_deref(),
+                lock.as_ref().and_then(|l| l.id.as_deref()),
                 self.pin.as_ref(),
                 &pin,
                 observed,
