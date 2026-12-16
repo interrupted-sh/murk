@@ -1,7 +1,7 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -1545,7 +1545,7 @@
-             "accepting rests on your word for each line above in yellow: the 3.x revision's meta and the audiences that could not be compared are taken as they are, the signer's pair is recorded as confirmed, and every other new pair is recorded on the signer's word"
+@@ -1616,7 +1616,7 @@
+             "accepting rests on your word for each line above in yellow: what is shown as not compared or not accepted is taken as it is"
                  .yellow()
          );
 -        if let Some(cause) = cannot_ask(yes) {

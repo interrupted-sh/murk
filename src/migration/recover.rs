@@ -174,44 +174,63 @@ pub fn cut_refusal(key: &str, name: Option<&str>, legacy: &str, scope: &str) -> 
         |n| format!("{} ({})", show(n), show_key(legacy)),
     );
     let short = name.map_or_else(|| show_key(legacy), show);
-    // The argument `--re-add` reads: the name the vault lists, or the full
-    // legacy key.
-    let arg = name.map_or_else(|| show(legacy), show);
+    // The argument `--re-add` reads: the legacy key, which this machine's
+    // recorded move maps. A name is the kept switch's word and is no argument.
+    let arg = show(legacy);
     format!(
         "the kept move gives recipient {key} ({who}, cut under an earlier move) the key of {at}, but this machine recorded {who}'s removal from {at}. Nothing was changed. Remove {short} from {at} on the kept branch, or re-add {short} on purpose with `murk trust --re-add {arg}`"
     )
 }
 
-/// The key `--re-add ARG` names in a recovery: the full recipient
-/// fingerprint of a key this machine recorded, or the legacy key or the name
-/// of a member that the recorded move maps, resolved through the statements
-/// of the kept switch `file` (whose meta names are `names`: recipient
-/// fingerprint → name) to the key the recorded move gave them.
-pub fn resolve_readd(
-    records: &PqTrust,
-    file: &Vault4,
-    names: &BTreeMap<String, String>,
-    arg: &str,
-) -> Result<String, String> {
-    use base64::Engine;
-    let mapping: &[crate::pqtrust::Mapped] = records
-        .migration
-        .as_ref()
-        .map_or(&[], |m| m.mapping.as_slice());
-    let recorded = |legacy: &str| {
-        mapping
-            .iter()
-            .find(|e| crate::recipients::same_recipient(&e.legacy, legacy))
-            .map(|e| e.key.clone())
-    };
+/// The key `--re-add ARG` names in a recovery (SPEC.md, M10, Recovery): only
+/// what this machine's own records name. A full recipient fingerprint is the
+/// key; a legacy key that the move this machine recorded maps names the key
+/// that move gave it. A name is no argument. Names come from the meta of the
+/// kept switch, which is its maker's word: a switch could put one member's
+/// name on another's key, and the person would lift a cut they did not name.
+/// The caller shows each key it resolves.
+pub fn resolve_readd(records: &PqTrust, arg: &str) -> Result<String, String> {
     if arg.starts_with("SHA256:") {
         return Ok(arg.to_string());
     }
-    if let Some(key) = recorded(arg) {
-        return Ok(key);
+    let mapped = records
+        .migration
+        .iter()
+        .flat_map(|m| &m.mapping)
+        .find(|e| crate::recipients::same_recipient(&e.legacy, arg));
+    match mapped {
+        Some(e) => Ok(e.key.clone()),
+        None => Err(format!(
+            "--re-add {}: a recovery takes the full recipient fingerprint of the key (`SHA256:…`), or the legacy key that the move this machine recorded maps to it. A name is not taken: the names in the kept switch are its own word. Nothing was changed",
+            show(arg)
+        )),
     }
-    // The kept move's statements: new key → legacy key.
-    let mut kept: BTreeMap<String, String> = BTreeMap::new();
+}
+
+/// Whether `key` is one a recovery's `--re-add` may name: this machine
+/// recorded its removal from the vault or from a group, or the move it
+/// recorded maps a legacy key to it. `records` has its pending removals
+/// committed.
+fn known_readd(records: &PqTrust, key: &str) -> Result<(), String> {
+    let known = records.is_removed(key)
+        || records.group_removals.iter().any(|r| r.key == key)
+        || records
+            .migration
+            .as_ref()
+            .is_some_and(|m| m.mapping.iter().any(|e| e.key == key));
+    if known {
+        Ok(())
+    } else {
+        Err(format!(
+            "--re-add {key}: this machine recorded no removal of it, and no recorded move maps a legacy key to it. Nothing was changed"
+        ))
+    }
+}
+
+/// The kept switch's statements: new key → the legacy key it takes over.
+fn kept_statements(file: &Vault4) -> BTreeMap<String, String> {
+    use base64::Engine;
+    let mut out = BTreeMap::new();
     for stored in file.body.migrated.iter().flat_map(|m| &m.handovers) {
         let parsed = base64::engine::general_purpose::STANDARD
             .decode(&stored.statement)
@@ -220,31 +239,110 @@ pub fn resolve_readd(
         if let Some(st) = parsed
             && let Ok(r) = st.new_recipient.parse::<age::pq::Recipient>()
         {
-            kept.insert(
+            out.insert(
                 crate::pq::recipient_fingerprint(&r).to_string(),
                 st.old_recipient,
             );
         }
     }
-    let by_name: Vec<&String> = names
-        .iter()
-        .filter(|(_, n)| n.as_str() == arg)
-        .map(|(fp, _)| fp)
-        .collect();
-    match by_name.as_slice() {
-        [fp] => Ok(kept
-            .get(*fp)
-            .and_then(|legacy| recorded(legacy))
-            .unwrap_or_else(|| (*fp).clone())),
-        [] => Err(format!(
-            "--re-add {}: give the name the kept switch lists, the legacy key the recorded move maps, or the key's full recipient fingerprint. Nothing was changed",
+    out
+}
+
+/// What the `--re-add` of a recovery lifts, for the review to show before it
+/// asks (SPEC.md, M10, Recovery).
+#[derive(Clone, Debug, Default)]
+pub struct Lifts {
+    /// Each re-added key by the argument given, the key it names and the
+    /// name the kept switch gives it, then what is lifted for it, and the
+    /// chain of the move the cuts were recorded under.
+    pub lines: Vec<String>,
+    /// Whether anything is lifted: a removal or a cut.
+    pub any: bool,
+}
+
+/// What `--re-add` lifts in a recovery: for each key in `readd` (the argument
+/// given, the key it resolved to), its recorded removal from the vault, its
+/// recorded removals from groups, and each cut by legacy identity of the
+/// legacy key the recorded move maps to it ([`chain_lines`]). `names` are the
+/// recipient names of the kept switch `file`, shown beside the key as its
+/// word: the key is what is lifted.
+pub fn lifts(
+    records: &PqTrust,
+    file: &Vault4,
+    names: &BTreeMap<String, String>,
+    readd: &[(String, String)],
+) -> Result<Lifts, String> {
+    let mut committed = records.clone();
+    committed.commit_pending();
+    let statements = kept_statements(file);
+    let mut out = Lifts::default();
+    for (arg, key) in readd {
+        known_readd(&committed, key)?;
+        let legacy: Vec<&str> = committed
+            .migration
+            .iter()
+            .flat_map(|m| &m.mapping)
+            .filter(|e| e.key == *key)
+            .map(|e| e.legacy.as_str())
+            .collect();
+        // The name the kept switch gives the key, or the key it gives the
+        // same legacy key.
+        let name = names.get(key).or_else(|| {
+            legacy.iter().find_map(|l| {
+                statements
+                    .iter()
+                    .find(|(_, old)| crate::recipients::same_recipient(old, l))
+                    .and_then(|(new, _)| names.get(new))
+            })
+        });
+        let who = name.map_or_else(
+            || "the kept switch gives it no name".to_string(),
+            |n| format!("the kept switch names it {}", show(n)),
+        );
+        let from = if legacy.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", legacy key {}",
+                legacy
+                    .iter()
+                    .map(|l| show_key(l))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        out.lines.push(format!(
+            "--re-add {} lifts, for recipient {key} ({who}{from}):",
             show(arg)
-        )),
-        _ => Err(format!(
-            "--re-add {}: more than one member has that name. Name the key by its full recipient fingerprint. Nothing was changed",
-            show(arg)
-        )),
+        ));
+        let mut lifted = Vec::new();
+        for r in committed.removed.iter().filter(|r| r.key == *key) {
+            lifted.push(format!(
+                "  its removal from the vault, which this machine recorded at generation {}",
+                r.at
+            ));
+        }
+        for r in committed.group_removals.iter().filter(|r| r.key == *key) {
+            lifted.push(format!(
+                "  its removal from group {}, which this machine recorded at generation {}",
+                show(&r.group),
+                r.at
+            ));
+        }
+        for line in chain_lines(&committed, &BTreeSet::from([key.clone()])) {
+            lifted.push(format!("  {line}"));
+        }
+        if lifted.is_empty() {
+            out.lines.push(
+                "  nothing: this machine recorded no removal of it and no cut on its legacy key"
+                    .to_string(),
+            );
+        } else {
+            out.any = true;
+            out.lines.extend(lifted);
+        }
     }
+    Ok(out)
 }
 
 // ── The recovery ──
@@ -269,18 +367,22 @@ pub struct Kept {
 }
 
 /// The kept 3.x records of `id`: the pins the first recording of a move kept,
-/// for the person to choose the anchor among when there are several.
-pub fn legacy_of(id: &str) -> Result<LegacyCopy, String> {
-    pqtrust::read_legacy(id)?.ok_or_else(|| {
+/// for the person to choose the anchor among when there are several. Refused
+/// when no trust file accounts for the copy, or when the copy was kept for no
+/// move that `records`, this machine's records, recorded.
+pub fn legacy_of(id: &str, records: &PqTrust) -> Result<LegacyCopy, String> {
+    pqtrust::read_kept_legacy(id, records)?.ok_or_else(|| {
         format!(
             "this machine kept no 3.x records of vault {id} (pq-{id}.legacy), so the kept move cannot be judged against them. Nothing was changed"
         )
     })
 }
 
-/// A line that shows the pin `pin` of the kept 3.x records, for choosing the
-/// anchor: its counter, signers and branch marks.
-pub fn describe_pin(index: usize, pin: &TrustPin) -> String {
+/// A line that shows the pin `lp` of the kept 3.x records, for choosing the
+/// anchor: its counter, signers and branch marks, and whether it is the pin
+/// that judged the first recording (`anchor`, the copy's own record of it).
+pub fn describe_pin(index: usize, lp: &pqtrust::LegacyPin, anchor: Option<&str>) -> String {
+    let pin = &lp.pin;
     let signers: Vec<String> = pin.signers.keys().map(|k| show_key(k)).collect();
     let marks: Vec<String> = pin
         .branches
@@ -288,7 +390,7 @@ pub fn describe_pin(index: usize, pin: &TrustPin) -> String {
         .map(|(b, n)| format!("{b} {n}"))
         .collect();
     format!(
-        "{}. counter {}, signers {}, branch marks {}",
+        "{}. counter {}, signers {}, branch marks {}{}",
         index + 1,
         pin.generation,
         if signers.is_empty() {
@@ -300,6 +402,11 @@ pub fn describe_pin(index: usize, pin: &TrustPin) -> String {
             "none".to_string()
         } else {
             marks.join(", ")
+        },
+        if anchor == Some(lp.file.as_str()) {
+            ", the pin that judged the first recording"
+        } else {
+            ""
         }
     )
 }
@@ -322,7 +429,7 @@ pub fn kept(vault_path: &str, id: &str, anchor: usize, readd: &[String]) -> Resu
             "this machine recorded no move of vault {id}. Nothing was changed"
         ));
     }
-    let legacy = legacy_of(id)?;
+    let legacy = legacy_of(id, &disk)?;
     if anchor >= legacy.pins.len() {
         return Err(format!(
             "this machine's kept 3.x records of vault {id} hold no pin to judge the move by. Nothing was changed"
@@ -331,17 +438,7 @@ pub fn kept(vault_path: &str, id: &str, anchor: usize, readd: &[String]) -> Resu
     let mut records = disk.clone();
     records.commit_pending();
     for key in readd {
-        let known = records.is_removed(key)
-            || records.group_removals.iter().any(|r| r.key == *key)
-            || records
-                .migration
-                .as_ref()
-                .is_some_and(|m| m.mapping.iter().any(|e| e.key == *key));
-        if !known {
-            return Err(format!(
-                "--re-add {key}: this machine recorded no removal of it, and no recorded move maps a legacy key to it. Nothing was changed"
-            ));
-        }
+        known_readd(&records, key)?;
         records.lift_removal(key);
         records.lift_legacy_cuts(key, None);
         let groups: Vec<String> = records
@@ -558,10 +655,15 @@ pub fn chain_lines(records: &PqTrust, keys: &BTreeSet<String>) -> Vec<String> {
 
 /// What the review of a recovery shows besides the judgement of the kept
 /// move (SPEC.md, M10): every move this machine recorded, in order, and
-/// each cut by legacy identity it keeps, with where the kept move maps it.
+/// each cut by legacy identity it recorded, with where the kept move maps it
+/// and whether the person's `--re-add` lifts it. The cuts are those of the
+/// records as they were before `--re-add` ([`Kept::disk`]), so a cut it lifts
+/// is shown and marked, not gone.
 pub fn recorded_lines(k: &Kept, kept_mapping: &[crate::pqtrust::Mapped]) -> Vec<String> {
+    let mut before = k.disk.clone();
+    before.commit_pending();
     let mut lines = Vec::new();
-    if let Some(m) = &k.records.migration {
+    if let Some(m) = &before.migration {
         lines.push(format!(
             "this machine recorded the move of vault {} made at generation {} (switch {}, from the 3.x revision {})",
             k.id, m.generation, m.switch, m.base
@@ -570,9 +672,13 @@ pub fn recorded_lines(k: &Kept, kept_mapping: &[crate::pqtrust::Mapped]) -> Vec<
             lines.push(format!("  {} -> {}", show_key(&e.legacy), e.key));
         }
     }
-    let cuts = kept_cuts(&k.records);
+    let cuts = kept_cuts(&before);
+    let staying = kept_cuts(&k.records);
     if !cuts.is_empty() {
-        lines.push("cuts this machine keeps by legacy identity, which no recovery drops:".into());
+        lines.push(
+            "cuts this machine recorded by legacy identity, which no recovery drops but a deliberate --re-add of the key they bind:"
+                .into(),
+        );
         for c in &cuts {
             let under = kept_mapping
                 .iter()
@@ -584,8 +690,13 @@ pub fn recorded_lines(k: &Kept, kept_mapping: &[crate::pqtrust::Mapped]) -> Vec<
                     },
                     |e| format!("the move under review maps it to {}", e.key),
                 );
+            let lifted = if staying.contains(c) {
+                ""
+            } else {
+                "; your --re-add lifts it"
+            };
             lines.push(format!(
-                "  {} cut from {} at generation {}: {under}",
+                "  {} cut from {} at generation {}: {under}{lifted}",
                 show_key(&c.legacy),
                 scope_text(&c.scope),
                 c.generation
@@ -745,6 +856,33 @@ mod tests {
         r.record_removal("SHA256:other", 6);
         r.sync_legacy_cuts();
         assert_eq!(cuts(&r).len(), 2);
+    }
+
+    /// The pin that judged the first recording is marked in the list a person
+    /// chooses the anchor from.
+    #[test]
+    fn the_pin_that_judged_the_first_recording_is_marked() {
+        let lp = pqtrust::LegacyPin {
+            file: "a.json".into(),
+            pin: TrustPin::default(),
+            sidecar: None,
+        };
+        assert!(describe_pin(0, &lp, Some("a.json")).ends_with("judged the first recording"));
+        assert!(!describe_pin(0, &lp, Some("b.json")).contains("first recording"));
+        assert!(!describe_pin(0, &lp, None).contains("first recording"));
+    }
+
+    /// `--re-add` takes a key, never a name: a fingerprint is the key, a
+    /// legacy key the recorded move maps names the key it gave it, and
+    /// anything else, a name included, is refused.
+    #[test]
+    fn re_add_resolves_keys_from_the_records_and_no_name() {
+        let r = moved();
+        assert_eq!(resolve_readd(&r, P).unwrap(), P);
+        assert_eq!(resolve_readd(&r, L).unwrap(), P);
+        let name = resolve_readd(&r, "dave").unwrap_err();
+        assert!(name.contains("A name is not taken"), "{name}");
+        assert!(resolve_readd(&r, "age1someoneelse").is_err());
     }
 
     /// Only a deliberate re-add lifts a cut, and only the one it names.

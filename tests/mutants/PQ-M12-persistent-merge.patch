@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -241,7 +241,7 @@
+         crate::pqtrust::Standing::Records => Ok(None),
+         crate::pqtrust::Standing::NoAnchor(pins) => Err(super::no_anchor_message(path, id, &pins)),
+         crate::pqtrust::Standing::Move => {
+-            if env_set {
++            if env_set && false {
+                 return Err(super::move_under_env(id));
+             }
+             let retiring = crate::env::retiring_identity()?;

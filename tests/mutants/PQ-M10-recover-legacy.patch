@@ -1,0 +1,12 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1595,7 +1595,8 @@
+ /// so such a copy is neither kept by the next first recording nor judged by
+ /// a recovery.
+ fn legacy_accounted(trust_exists: bool) -> bool {
+-    trust_exists
++    let _ = trust_exists;
++    true
+ }
+ 
+ /// Write the kept 3.x records once: a copy that a trust file accounts for

@@ -1455,16 +1455,27 @@ fn choose_anchor(id: &str, pins: &[String]) -> String {
     }
 }
 
+/// Whether the vault of id `id` at `vault_path` is another vault than the one
+/// the pin at the path names (SPEC.md, M11, and rule 7, Another vault id at a
+/// pinned path): the pin names a 3.x vault of another id, or a post-quantum
+/// vault of another id, and this machine's trust file for `id` does not list
+/// this exact place. Such a vault is never judged as a move or reviewed as a
+/// recovery: the review of another vault takes it.
+pub(super) fn other_vault_at_path(vault_path: &str, id: &str) -> bool {
+    try_or_die(murk_cli::pqtrust::pinned_legacy_other(vault_path, id)).is_some()
+        || murk_cli::pqtrust::pinned_other(vault_path, id).is_some()
+}
+
 /// `murk trust` of a switch at a vault id this machine holds as 3.x
 /// (SPEC.md, M6 and M14): the migration judgement, then a question at a
 /// terminal. A switch the judgement accepts is recorded. One it refuses for
 /// what only a person can decide (a base that cannot be found, a statement
-/// this machine cannot prove, an audience it could not compare, a change M7
-/// found) is shown in full and accepted only at a terminal, on the
-/// reviewer's word, never under `--yes`, in agent context, under
-/// `MURK_STRICT` or with no terminal. Every hard refusal (a signature, the
-/// vault id, a key collision, a stale statement, every cut of the 3.x
-/// records) stays a refusal. At a place with no anchor the person chooses
+/// this machine cannot prove, an audience it could not compare) is shown in
+/// full and accepted only at a terminal, on the reviewer's word, never under
+/// `--yes`, in agent context, under `MURK_STRICT` or with no terminal. Every
+/// hard refusal (a signature, the vault id, a key collision, a stale
+/// statement, a change the comparison with the 3.x revision found, every cut
+/// of the 3.x records) stays a refusal. At a place with no anchor the person chooses
 /// which 3.x pin judges the move. Returns whether the vault was such a move.
 #[allow(clippy::too_many_lines)] // the review, then its question
 fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
@@ -1475,9 +1486,7 @@ fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
     // A vault whose id is not the id the pin at this path names is another
     // vault, never judged as a move, whatever its `migrated` says
     // (SPEC.md, M11): the review of another vault takes it.
-    if try_or_die(murk_cli::pqtrust::pinned_legacy_other(vault_path, &id)).is_some()
-        || murk_cli::pqtrust::pinned_other(vault_path, &id).is_some()
-    {
+    if other_vault_at_path(vault_path, &id) {
         return false;
     }
     let migrated = vault4::read(path).is_ok_and(|(v, _)| v.body.migrated.is_some());
@@ -1593,10 +1602,18 @@ fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
         );
     }
     let on_word = !judged.findings.is_empty() || !judged.unchecked.is_empty();
+    // What accepting records on a person's word, and nothing else: a pair
+    // this machine already holds keeps the standing it has.
+    for line in &judged.on_word {
+        eprintln!(
+            "  {}",
+            format!("accepting records {}", murk_cli::terminal_text(line, false)).yellow()
+        );
+    }
     if on_word {
         eprintln!(
             "  {}",
-            "accepting rests on your word for each line above in yellow: the 3.x revision's meta and the audiences that could not be compared are taken as they are, the signer's pair is recorded as confirmed, and every other new pair is recorded on the signer's word"
+            "accepting rests on your word for each line above in yellow: what is shown as not compared or not accepted is taken as it is"
                 .yellow()
         );
         if let Some(cause) = cannot_ask(yes) {

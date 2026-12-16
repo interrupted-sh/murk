@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1587,7 +1587,7 @@
+             ));
+         }
+     }
+-    Ok(said)
++    Ok(Vec::new())
+ }
+ 
+ /// The refusal of a command run with a retired legacy key on a 4.0 vault

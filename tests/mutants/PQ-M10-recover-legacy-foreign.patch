@@ -1,0 +1,13 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1642,6 +1642,10 @@
+ /// switch names is not the copy of a recording this machine completed, and
+ /// stands for 3.x records that may have changed since.
+ fn legacy_belongs(copy: &LegacyCopy, records: &PqTrust) -> bool {
++    let _ = (copy, records);
++    if true {
++        return true;
++    }
+     records
+         .migration
+         .as_ref()

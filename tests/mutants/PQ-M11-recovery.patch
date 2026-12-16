@@ -1,0 +1,11 @@
+--- a/src/commands/pq_recover.rs
++++ b/src/commands/pq_recover.rs
+@@ -70,7 +70,7 @@
+     // A vault whose id is not the id the pin at this path names is another
+     // vault (SPEC.md, M11), reviewed as one, never as a recovery; the place
+     // this machine's trust file lists for it is the exception.
+-    if super::pq::other_vault_at_path(vault_path, &id) {
++    if false && super::pq::other_vault_at_path(vault_path, &id) {
+         return false;
+     }
+     let Some(records) = pqtrust::records_of(vault_path, &id) else {

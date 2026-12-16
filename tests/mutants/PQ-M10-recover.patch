@@ -1,6 +1,6 @@
 --- a/src/commands/pq_recover.rs
 +++ b/src/commands/pq_recover.rs
-@@ -84,7 +84,7 @@
+@@ -87,7 +87,7 @@
          Standing::Unjudged(why) => die(&recover::unjudged_message(&id, path, recorded, &why), 1),
          Standing::Another => {}
      }
@@ -9,9 +9,9 @@
          die(
              &format_args!(
                  "{}\nthis machine accepts another move than the one it recorded only through `murk trust` at a terminal, never under {cause}. Nothing was changed",
-@@ -187,7 +187,7 @@
-     } else {
-         "Trust this vault?"
+@@ -213,7 +213,7 @@
+         (false, true) => "Trust this vault, and lift the removals and cuts listed above?",
+         (false, false) => "Trust this vault?",
      };
 -    if !confirm(question) {
 +    if !yes && !confirm(question) {

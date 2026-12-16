@@ -45,16 +45,16 @@
              format!(
                  "{var}: {} is not a pair entry. A post-quantum vault takes `pq SHA256:<recipient> SHA256:<signer>` (`murk trust --print-key` prints yours)",
                  show(&crate::recipients::truncate_pubkey(entry))
-@@ -672,7 +701,7 @@
-     // The version first: a newer file says it needs a newer murk, whatever
-     // else is wrong; then the variable's own form.
-     let file = format::parse(bytes)?;
--    let env_set = match env_pairs() {
-+    let env_set = match env_pairs_for(Some(&file)) {
-         Ok(pairs) => pairs.is_some(),
-         // Entries for legacy keys name no signer of a vault that moved to
-         // post-quantum keys; murk never maps them through `migrated`
-@@ -1062,7 +1091,7 @@
+@@ -746,7 +775,7 @@
+ /// M12): they refuse as [`legacy_signers_refusal`] says, a load and a keyed
+ /// merge alike.
+ pub(crate) fn env_set(file: &Vault4) -> Result<bool, String> {
+-    match env_pairs() {
++    match env_pairs_for(Some(file)) {
+         Ok(pairs) => Ok(pairs.is_some()),
+         Err(e) => Err(legacy_signers_refusal(file).unwrap_or(e)),
+     }
+@@ -1092,7 +1121,7 @@
      place: &Place,
      path: &Path,
  ) -> Result<(), String> {

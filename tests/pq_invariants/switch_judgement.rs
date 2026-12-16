@@ -368,6 +368,14 @@ fn an_abandoned_first_recording_leaves_no_stale_copy_of_the_3x_records() -> Resu
             .any(|p| p["pin"]["removed"].get(carol).is_some())
     });
     assert!(removed, "the kept copy holds carol's removal: {copy}");
+    // It names each pin by its file and the one that judged the recording.
+    let anchor = copy["anchor"].as_str().ok_or("the copy names its anchor")?;
+    assert!(
+        copy["pins"]
+            .as_array()
+            .is_some_and(|pins| pins.iter().any(|p| p["file"] == anchor)),
+        "the anchor is one of the kept pins: {copy}"
+    );
     Ok(())
 }
 

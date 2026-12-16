@@ -679,15 +679,7 @@ fn preflight_at(
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
     let file = format::parse(bytes)?;
-    let env_set = match env_pairs() {
-        Ok(pairs) => pairs.is_some(),
-        // Entries for legacy keys name no signer of a vault that moved to
-        // post-quantum keys; murk never maps them through `migrated`
-        // (SPEC.md, M12).
-        Err(e) => {
-            return Err(legacy_signers_refusal(&file).unwrap_or(e));
-        }
-    };
+    let env_set = env_set(&file)?;
     // A vault of another id at a path whose pin names a post-quantum vault
     // loads only after `murk trust` at a terminal (rule 7).
     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
@@ -700,12 +692,7 @@ fn preflight_at(
         // signers from outside the vault, and a machine that has not recorded
         // the move cannot judge it by them.
         pqtrust::Standing::Move if file.body.migrated.is_some() && env_set && !for_trust => {
-            return Err(format!(
-                "this machine holds 3.x trust records for vault {}, which moved to post-quantum keys, and a load under {} does not judge the move. Run `murk trust --retiring-key FILE` once at a terminal on this machine, or run CI on a runner that holds no trust records for vault {}, with pair entries. Nothing was changed",
-                file.body.vault_id,
-                crate::trust::TRUSTED_SIGNERS_VAR,
-                file.body.vault_id
-            ));
+            return Err(move_under_env(&file.body.vault_id));
         }
         pqtrust::Standing::Move if file.body.migrated.is_some() => pending_move = true,
         pqtrust::Standing::NoAnchor(pins)
@@ -751,6 +738,29 @@ fn preflight_at(
         move_mode: crate::migration::judge::Mode::CurrentLoad,
         anchor_file: chosen.map(str::to_string),
     })
+}
+
+/// Whether `MURK_TRUSTED_SIGNERS` holds pair entries for the 4.0 vault `file`.
+/// Entries for legacy keys name no signer of a vault that moved to
+/// post-quantum keys, and murk never maps them through `migrated` (SPEC.md,
+/// M12): they refuse as [`legacy_signers_refusal`] says, a load and a keyed
+/// merge alike.
+pub(crate) fn env_set(file: &Vault4) -> Result<bool, String> {
+    match env_pairs() {
+        Ok(pairs) => Ok(pairs.is_some()),
+        Err(e) => Err(legacy_signers_refusal(file).unwrap_or(e)),
+    }
+}
+
+/// The refusal of a load or a keyed merge under `MURK_TRUSTED_SIGNERS` at a
+/// move this machine has not recorded (SPEC.md, M12): the variable names
+/// signers from outside the vault, so the move is not judged there and nothing
+/// is recorded.
+pub(crate) fn move_under_env(vault_id: &str) -> String {
+    format!(
+        "this machine holds 3.x trust records for vault {vault_id}, which moved to post-quantum keys, and a load or a merge under {} does not judge the move. Run `murk trust --retiring-key FILE` once at a terminal on this machine, or run CI on a runner that holds no trust records for vault {vault_id}, with pair entries. Nothing was changed",
+        crate::trust::TRUSTED_SIGNERS_VAR,
+    )
 }
 
 /// The refusal of a load under `MURK_TRUSTED_SIGNERS` entries for legacy

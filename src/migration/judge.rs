@@ -93,10 +93,11 @@ pub struct Judged {
     pub base_note: String,
     /// Each new audience key with its maker and the maker's standing.
     pub makers: Vec<String>,
-    /// Whether an accepted review rests on the reviewer's word: the signer's
-    /// pair is confirmed, and every other new pair is held on the signer's
-    /// word.
-    pub on_word: bool,
+    /// What accepting the review records on the reviewer's word, each as a
+    /// line the review shows before it asks: the signer's pair confirmed,
+    /// and each other new pair this machine held none for, on the signer's
+    /// word. Nothing a record already holds is listed.
+    pub on_word: Vec<String>,
     /// Each agent grant of the base that the switch drops (SPEC.md, M12).
     pub grants_dropped: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
@@ -541,7 +542,7 @@ fn judge(
         && let Some(s) = stmts.values().find(|s| s.new_fp == signer)
     {
         findings.soft(format!(
-            "{} signed the switch, but this machine does not count their pair yet ({}). Accepting confirms it on your word",
+            "{} signed the switch, but this machine does not count their pair yet ({})",
             show(&s.name),
             s.standing
         ))?;
@@ -552,17 +553,19 @@ fn judge(
     if mode == Mode::Trust {
         for s in stmts.values().filter(|s| !s.proven()) {
             findings.soft(format!(
-                "{}'s handover is not proven on this machine ({}). Accepting records their new pair on the signer's word",
+                "{}'s handover is not proven on this machine ({})",
                 show(&s.name),
                 s.standing
             ))?;
         }
     }
-    let on_word = mode == Mode::Trust
-        && (stmts.values().any(|s| !s.proven()) || !made.unmade.is_empty() || !made.signer_counts);
-    if on_word {
-        on_reviewer_word(&mut seeded, &stmts, &signer)?;
-    }
+    let on_word = if mode == Mode::Trust
+        && (stmts.values().any(|s| !s.proven()) || !made.unmade.is_empty() || !made.signer_counts)
+    {
+        on_reviewer_word(&mut seeded, &stmts, &signer)?
+    } else {
+        Vec::new()
+    };
 
     // The switch opens under the seeded records: its signer, its epochs and
     // its values are judged by the 4.0 rules.
@@ -615,13 +618,9 @@ fn judge(
                 base_fork: &migrated.base,
             };
             compare::key_is_yours(&inputs)?;
-            match compare::keys_only(&inputs) {
-                Ok(list) => list,
-                Err(change) => {
-                    findings.soft(change)?;
-                    vec!["could not compare: the rest of the 3.x revision (the comparison stops at the first change it finds)".to_string()]
-                }
-            }
+            // A difference the comparison finds is no review's to accept:
+            // only what it could not compare is (M14, Hard refusals).
+            compare::keys_only(&inputs)?
         }
         (Known::Missing, _) => vec![
             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
@@ -683,10 +682,13 @@ fn judge(
     };
     let legacy = LegacyCopy::new(
         &id,
+        recording.fork(),
+        records.anchor_file.clone(),
         records
             .pins
             .iter()
-            .map(|(_, pin)| LegacyPin {
+            .map(|(file, pin)| LegacyPin {
+                file: file.clone(),
                 pin: pin.clone(),
                 sidecar: (pin.sidecar != crate::pins::Sidecar::default())
                     .then(|| pin.sidecar.clone()),
@@ -1539,25 +1541,53 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
 }
 
 /// What a person's word adds when they accept a review: the signer's pair is
-/// confirmed and trusted, and every other new pair is held on the signer's
-/// word (SPEC.md, M14, Reviewable).
+/// confirmed and trusted, and each other new pair that this machine holds none
+/// for is held on the signer's word (SPEC.md, M14, Reviewable). A pair already
+/// held keeps the standing it has. Returns what it records, as the lines the
+/// review shows before it asks.
 fn on_reviewer_word(
     seeded: &mut PqTrust,
     stmts: &BTreeMap<String, Stmt>,
     signer: &str,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
     let Some(sig) = stmts.values().find(|s| s.new_fp == signer) else {
-        return Ok(());
+        return Ok(said);
     };
+    let confirmed = seeded
+        .pair_of(&sig.new_fp)
+        .is_some_and(|p| p.added_by.is_none());
+    let trusted = seeded.trusted.contains(&sig.new_fp);
     seeded.trusted.insert(sig.new_fp.clone());
     seeded.ever_trusted.insert(sig.new_fp.clone());
     seeded.record_pair(&sig.new_fp, &sig.h.signer_fp.to_string(), None)?;
+    if !confirmed {
+        said.push(format!(
+            "the pair of {} (recipient {}, signer {}), who signed the switch, as confirmed",
+            show(&sig.name),
+            sig.new_fp,
+            sig.h.signer_fp
+        ));
+    }
+    if !trusted {
+        said.push(format!(
+            "{} as a signer this machine trusts",
+            show(&sig.name)
+        ));
+    }
     for st in stmts.values().filter(|s| s.new_fp != signer) {
         if seeded.pair_of(&st.new_fp).is_none() {
             seeded.record_pair(&st.new_fp, &st.h.signer_fp.to_string(), Some(signer))?;
+            said.push(format!(
+                "the pair of {} (recipient {}, signer {}) on the word of {}, who signed the switch",
+                show(&st.name),
+                st.new_fp,
+                st.h.signer_fp,
+                show(&sig.name)
+            ));
         }
     }
-    Ok(())
+    Ok(said)
 }
 
 /// The refusal of a command run with a retired legacy key on a 4.0 vault

@@ -33,8 +33,8 @@ fn cannot_ask(yes: bool) -> Option<&'static str> {
 /// Which of the kept 3.x pins judges this place: the only one, or the one the
 /// person chooses from a list that shows each pin's counter, signers and
 /// branch marks.
-fn choose_anchor(id: &str) -> usize {
-    let legacy = try_or_die(recover::legacy_of(id));
+fn choose_anchor(id: &str, records: &murk_cli::pqtrust::PqTrust) -> usize {
+    let legacy = try_or_die(recover::legacy_of(id, records));
     if legacy.pins.len() <= 1 {
         return 0;
     }
@@ -45,7 +45,10 @@ fn choose_anchor(id: &str) -> usize {
     for (i, lp) in legacy.pins.iter().enumerate() {
         eprintln!(
             "    {}",
-            murk_cli::terminal_text(&recover::describe_pin(i, &lp.pin), false)
+            murk_cli::terminal_text(
+                &recover::describe_pin(i, lp, legacy.anchor.as_deref()),
+                false
+            )
         );
     }
     let answer = prompt("pin number", None);
@@ -64,6 +67,12 @@ pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> 
     let Some((true, id)) = pqtrust::vault_header(path) else {
         return false;
     };
+    // A vault whose id is not the id the pin at this path names is another
+    // vault (SPEC.md, M11), reviewed as one, never as a recovery; the place
+    // this machine's trust file lists for it is the exception.
+    if super::pq::other_vault_at_path(vault_path, &id) {
+        return false;
+    }
     let Some(records) = pqtrust::records_of(vault_path, &id) else {
         return false;
     };
@@ -97,19 +106,39 @@ pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> 
     let _lock = super::pq::lock(vault_path);
     eprintln!("{} {vault_path}", "trust".bold());
     eprintln!("  vault id   {id}");
+    // `--re-add` names a key by its full recipient fingerprint or by the
+    // legacy key this machine's recorded move maps to it, never by a name
+    // (the kept switch's names are its own word). Each key it lifts is shown,
+    // by the argument given, the key and the name the kept switch gives it,
+    // with what is lifted and the chain of the move.
+    let names = try_or_die(vault4::recipient_names(path, &file, &me));
+    let readd: Vec<(String, String)> = re_add
+        .iter()
+        .map(|arg| {
+            (
+                arg.clone(),
+                try_or_die(recover::resolve_readd(&records, arg)),
+            )
+        })
+        .collect();
+    let lifts = try_or_die(recover::lifts(&records, &file, &names, &readd));
     eprintln!(
         "  {}",
-        "this vault is another move than the one this machine recorded: accepting it replaces the recorded move, and keeps every removal and cut"
-            .yellow()
+        format!(
+            "this vault is another move than the one this machine recorded: accepting it replaces the recorded move{}",
+            if lifts.any {
+                ""
+            } else {
+                ", and keeps every removal and cut"
+            }
+        )
+        .yellow()
     );
-    let anchor = choose_anchor(&id);
-    // `--re-add` names a member by their name in the kept switch, their
-    // legacy key or the recorded key's fingerprint.
-    let names = try_or_die(vault4::recipient_names(path, &file, &me));
-    let re_add: Vec<String> = re_add
-        .iter()
-        .map(|arg| try_or_die(recover::resolve_readd(&records, &file, &names, arg)))
-        .collect();
+    for line in &lifts.lines {
+        eprintln!("  {}", murk_cli::terminal_text(line, false).yellow());
+    }
+    let anchor = choose_anchor(&id, &records);
+    let re_add: Vec<String> = readd.into_iter().map(|(_, key)| key).collect();
     let kept = try_or_die(recover::kept(vault_path, &id, anchor, &re_add));
     let retiring = try_or_die(murk_cli::retiring_identity());
     let judged = try_or_die(recover::review(path, &file, &me, retiring.as_ref(), &kept));
@@ -175,17 +204,28 @@ pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> 
         );
     }
     let on_word = !judged.findings.is_empty() || !judged.unchecked.is_empty();
+    // What accepting records on a person's word, and nothing else: a pair
+    // this machine already holds keeps the standing it has.
+    for line in &judged.on_word {
+        eprintln!(
+            "  {}",
+            format!("accepting records {}", murk_cli::terminal_text(line, false)).yellow()
+        );
+    }
     if on_word {
         eprintln!(
             "  {}",
-            "accepting rests on your word for each line above in yellow: what could not be compared is taken as it is, the signer's pair is recorded as confirmed, and every other new pair is recorded on the signer's word"
+            "accepting rests on your word for each line above in yellow: what is shown as not compared or not accepted is taken as it is"
                 .yellow()
         );
     }
-    let question = if on_word {
-        "Trust this vault despite what is shown above?"
-    } else {
-        "Trust this vault?"
+    let question = match (on_word, lifts.any) {
+        (true, true) => {
+            "Trust this vault despite what is shown above, and lift the removals and cuts listed above?"
+        }
+        (true, false) => "Trust this vault despite what is shown above?",
+        (false, true) => "Trust this vault, and lift the removals and cuts listed above?",
+        (false, false) => "Trust this vault?",
     };
     if !confirm(question) {
         die(&"not trusted; nothing was written", 1);

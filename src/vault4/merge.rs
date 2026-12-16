@@ -192,8 +192,13 @@ pub fn run(
     // records nothing: the move is judged, then the merge's own refusals are
     // made against the records the judged move would leave, and only then is
     // the move recorded.
+    // The variable is read first, as a load reads it: entries for legacy
+    // keys at a move are refused, and pair entries refuse a move this
+    // machine has not recorded, before anything is judged or recorded
+    // (SPEC.md, M12).
+    let env_set = super::env_set(&sides[1].0)?;
     let pending = if sides[1].0.body.migrated.is_some() {
-        judge_ours(vault_path, &sides[1].0, &me)?
+        judge_ours(vault_path, &sides[1].0, &me, env_set)?
     } else {
         None
     };
@@ -221,11 +226,14 @@ pub fn run(
 /// a machine with 3.x records for the id and none for 4.0, the merge judges
 /// ours as a load does and records the move, as a current load would. On a
 /// machine that recorded a move, ours and theirs must carry it (M10, Two
-/// switches); another move is refused, and a merge is no recovery.
+/// switches); another move is refused, and a merge is no recovery. Under
+/// `MURK_TRUSTED_SIGNERS` (`env_set`) a move this machine has not recorded is
+/// refused as a load refuses it, before anything is judged (M12).
 fn judge_ours(
     vault_path: &str,
     ours: &Vault4,
     me: &Member,
+    env_set: bool,
 ) -> Result<Option<crate::migration::judge::Judged>, String> {
     let id = &ours.body.vault_id;
     let path = Path::new(vault_path);
@@ -233,6 +241,9 @@ fn judge_ours(
         crate::pqtrust::Standing::Records => Ok(None),
         crate::pqtrust::Standing::NoAnchor(pins) => Err(super::no_anchor_message(path, id, &pins)),
         crate::pqtrust::Standing::Move => {
+            if env_set {
+                return Err(super::move_under_env(id));
+            }
             let retiring = crate::env::retiring_identity()?;
             crate::migration::judge::judge_move(
                 path,
