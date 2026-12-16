@@ -3407,7 +3407,9 @@ fn write_rig(p: &Probe) -> Result<Rig, String> {
 fn run_op(rig: &Rig, op: Op, cond: Cond, n: usize) -> Result<Ran, String> {
     let m = rig.w.m("alice");
     let (env, unset): (&[(&str, &str)], &[&str]) = match cond {
-        Cond::NoHome => (&[], &["HOME"]),
+        // murk falls back from HOME to USERPROFILE (`env::home_dir`), so
+        // no home directory means neither.
+        Cond::NoHome => (&[], &["HOME", "USERPROFILE"]),
         Cond::NoSignerPin => (&[("MURK_NO_SIGNER_PIN", "1")], &[]),
         Cond::ReadOnlyPinDir => (&[], &[]),
     };
@@ -3515,6 +3517,17 @@ fn row_pq_t_trust_file_writes_no_home() {
 ///
 /// Mutant: fall back to a write with no trust file when the pin directory is
 /// not writable.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_trust_file_writes_read_only() {
+    not_applicable(
+        "PQ-T-trust-file:writes-read-only",
+        "needs Unix permissions (a read-only pin directory)",
+    );
+}
+
+// It makes the pin directory read-only with Unix permissions.
+#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_file_writes_read_only() {
     writes_arm("PQ-T-trust-file:writes-read-only", Cond::ReadOnlyPinDir);
