@@ -263,7 +263,7 @@ impl Parser<'_> {
         if !digits(self) {
             return Err(self.bad(path, "invalid number"));
         }
-        if self.s[int_start] == b'0' && self.i - int_start > 1 {
+        if self.strict && self.s[int_start] == b'0' && self.i - int_start > 1 {
             return Err(path.err("a number with a leading zero"));
         }
         if self.s.get(self.i) == Some(&b'.') {
@@ -489,6 +489,19 @@ mod tests {
         refused(r#"{"a":1} x"#, "trailing");
         refused(r#"{"a":1,}"#, "expected a key");
         refused(&"[".repeat(40), "nested too deeply");
+    }
+
+    /// Routing reads the version past a number with a leading zero, so the
+    /// file reaches the strict reader, which refuses it naming the field.
+    #[test]
+    fn routing_reads_past_a_leading_zero_the_strict_reader_refuses() {
+        let text = br#"{"version":"4.0","generation":01}"#;
+        assert_eq!(peek_version(text).as_deref(), Some("4.0"));
+        let err = parse(text).unwrap_err();
+        assert!(
+            err.contains("generation") && err.contains("leading zero"),
+            "{err}"
+        );
     }
 
     #[test]
