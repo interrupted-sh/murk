@@ -721,6 +721,10 @@ fn row_pq_p1_audience() {
         let mint = driver::grant(w.m("alice"), "ci", &["DB"], &ci, false);
         s.after_grant(p, &w, "alice", mint, "alice mints grant ci on DB", "ci")?;
         w.commit_push("alice", "prod, two values and a grant")?;
+        // bob accepts the vault that made prod before one that carol, outside
+        // prod, signs: a group change is judged by its signer.
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the vault that made prod")?;
 
         // carol, outside prod, stores a private value; bob works on a branch
         w.pull("carol")?;
@@ -3438,15 +3442,18 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
     let (alice, carol) = (w.key("alice"), w.key("carol"));
     let carol_fp = carol.recipient_fp().to_string();
     driver::add(w.m("alice"), "DB", "db-1", None).need("alice stores a shared value")?;
+    w.commit_push("alice", "a value")?;
+    driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
+    // The grant is minted after the revoke: a grant whose anchors name carol
+    // goes with her removal.
     driver::grant(w.m("alice"), "ci", &["DB"], &w.grant_file("ci"), false)
         .need("alice mints a grant")?;
-    w.commit_push("alice", "a value and a grant")?;
-    driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
-    w.commit_push("alice", "revoke carol")?;
+    w.commit_push("alice", "revoke carol, and a grant")?;
     let (base, ours, theirs) = diverged(&w, "alice", "bob")?;
     let bob = w.m("bob");
     driver::load(bob).need("bob loads the vault and records carol's removal")?;
-    let entries = [alice.pair_entry()];
+    // bob signed the working vault (his save on main), alice the ones before.
+    let entries = [alice.pair_entry(), w.key("bob").pair_entry()];
     let pq = driver::pq_file(bob).ok_or("bob's trust file")?;
     let original = fs::read(&pq).map_err(|e| e.to_string())?;
     let records = driver::pq_records(bob).ok_or("bob's trust file reads by the grammar")?;
@@ -4118,7 +4125,7 @@ fn row_pq_p11_post_quantum() {
             w.branch("alice", &branch)?;
             w.publish("alice", &forged.bytes(), what)?;
             back_to_main(&w, "alice")?;
-            at_branch(&w, "bob", "forged")?;
+            at_branch(&w, "bob", &branch)?;
             let files = driver::trust_files(w.m("bob"));
             let ran = driver::load(w.m("bob"));
             p.target(!ran.ok, format!("bob refuses a vault with {what} on load"));

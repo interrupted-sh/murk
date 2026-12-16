@@ -2334,23 +2334,48 @@ fn row_pq_t_places_legacy_no_id_lock() {
 }
 
 /// SPEC.md, first use: a revoked-grant tombstone at an unlisted place asks
-/// the place decision. Pending: this base has no 4.0 grant revoke.
+/// the place decision: the decision names the tombstone as what refuses the
+/// vault, and a load at the known place refuses it with no question.
+///
+/// Mutant: the tombstone refusal of a load skips the place decision.
 #[test]
 fn row_pq_t_places_tombstone_at_new_place() {
     check("PQ-T-places:tombstone-at-new-place", |p| {
         let (mut w, _) = team3()?;
         let a = w.m("alice").clone();
-        let listing = a.vault();
+        driver::add(&a, "K", "v", None).need("alice stores a shared value")?;
         let key = w.grant_file("ci");
         driver::grant(&a, "ci", &["K"], &key, false).need("alice grants ci")?;
+        // The vault that lists the grant as live, before the revoke.
+        let live = a.vault();
         driver::grant_revoke(&a, "ci").need("alice revokes the grant")?;
+        // A trusted member's code numbers it past the revoke and signs it
+        // again, so that no rollback or fork refusal decides the load: only
+        // the tombstone does.
+        let mut listing = Vault4::parse(&live)?;
+        let past = Vault4::parse(&a.vault())?.generation() + 5;
+        listing.json.set("generation", crate::json::Json::num(past));
+        listing.sign(&w.key("alice"));
+        let listing = listing.bytes();
         let b = w.clone_on("alice", "alice-b")?;
         fs::write(b.dir.join(".murk"), &listing).map_err(|e| e.to_string())?;
+        // Control: at A, a known place, the tombstone refuses it outright.
+        let current = a.vault();
+        fs::write(a.dir.join(".murk"), &listing).map_err(|e| e.to_string())?;
+        let at_a = driver::load(&a);
+        fs::write(a.dir.join(".murk"), &current).map_err(|e| e.to_string())?;
+        p.require(
+            at_a.refused() && at_a.says("revoked") && !at_a.says("Run murk at a terminal"),
+            format!(
+                "control: at A the tombstone refuses the vault with no place decision: {}",
+                at_a.summary()
+            ),
+        )?;
 
         p.reached();
         let ran = driver::load(&b);
         p.target(
-            ran.refused() && ran.says("Run murk at a terminal"),
+            ran.refused() && ran.says("Run murk at a terminal") && ran.says("revoked"),
             format!(
                 "the tombstone at a new place needs the place decision: {}",
                 ran.summary()

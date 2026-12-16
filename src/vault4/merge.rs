@@ -864,6 +864,11 @@ fn keyed(
     // A vault of another id at a pinned path is merged only after `murk
     // trust` at a terminal (rule 7).
     pqtrust::identity_gate(vault_path, &id)?;
+    // A keyed merge is a 4.0 write: with no home directory, a read-only pin
+    // directory or `MURK_NO_SIGNER_PIN` it is refused before its inputs are
+    // judged, with the cause and the fix (rule 7, Every 4.0 write takes the
+    // lock).
+    pqtrust::write_guard(vault_path)?;
     // A merge writes at the vault's place as a save does (rule 7): at a new
     // place that failed the lineage check, the place decision first.
     let records = pqtrust::read(vault_path, &id)?;
@@ -938,6 +943,10 @@ fn keyed(
         // (SPEC.md, Keyed merge, The result): never sign what this machine
         // would refuse.
         let tombstones = meta.revoked_grants.clone();
+        let tomb_meta = super::Meta4 {
+            revoked_grants: tombstones.clone(),
+            ..super::Meta4::default()
+        };
         let result_groups = meta.groups;
         let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
         let removals = super::Removals::between(
@@ -961,6 +970,17 @@ fn keyed(
             let ours_accepted =
                 records.is_some_and(|r| values::accepted_at_mark(r, &place, &sides[1].0));
             judge_in(&file, &h, me, records, env, &place, path)
+                .and_then(|()| {
+                    // Rule 10: a result that holds a grant, or lists a key,
+                    // this machine holds as revoked.
+                    super::grant::check_tombstones(
+                        &h,
+                        &super::grant::tombstoned(&tomb_meta, records),
+                        false,
+                        path,
+                    )
+                    .map(drop)
+                })
                 .and_then(|()| {
                     records.map_or(Ok(()), |r| {
                         judge_merge_groups(
@@ -1159,13 +1179,16 @@ fn merge(
         .collect();
 
     // ── Grants ──
-    let mut revoked_grants = o.meta.revoked_grants.clone();
+    // Both sides' ids and this machine's, less the ids it re-admitted
+    // (rule 11): the set the grant pick judges and the result writes.
+    let mut union = o.meta.revoked_grants.clone();
     for (k, ids) in &t.meta.revoked_grants {
-        revoked_grants
+        union
             .entry(k.clone())
             .or_default()
             .extend(ids.iter().cloned());
     }
+    let revoked_grants = super::revoked_set(&union, records);
     let mut grants = BTreeMap::new();
     let names: BTreeSet<&String> = b_meta
         .grants

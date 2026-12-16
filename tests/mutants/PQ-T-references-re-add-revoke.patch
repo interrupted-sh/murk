@@ -1,0 +1,14 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2770,11 +2770,6 @@
+                 .or_default()
+                 .extend(ids.iter().cloned());
+         }
+-        for (k, ids) in &r.readmitted_grants {
+-            if let Some(set) = out.get_mut(k) {
+-                set.retain(|i| !ids.contains(i));
+-            }
+-        }
+     }
+     out.retain(|_, set| !set.is_empty());
+     out

@@ -1,0 +1,12 @@
+--- a/src/vault4/check.rs
++++ b/src/vault4/check.rs
+@@ -310,6 +310,9 @@
+         }
+         groups.insert(g.clone(), set);
+     }
++    for k in m.revoked_grants.keys() {
++        live(&all, "meta.revoked_grants", k)?;
++    }
+     let mut grant_keys = BTreeSet::new();
+     for (name, g) in &m.grants {
+         let fp = live(

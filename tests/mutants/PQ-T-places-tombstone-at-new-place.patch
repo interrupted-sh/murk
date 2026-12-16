@@ -1,0 +1,12 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -968,9 +968,6 @@
+         path,
+     ) {
+         Ok(w) => w,
+-        Err(refusal) if records.is_some() => {
+-            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+-        }
+         Err(refusal) => return Err(refusal),
+     };
+     let mut keys = BTreeMap::new();

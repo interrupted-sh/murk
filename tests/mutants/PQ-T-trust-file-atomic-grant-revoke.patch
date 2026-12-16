@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3463,7 +3463,7 @@
+             crate::pq::recipient_fingerprint(&g.recipient).as_bytes(),
+         ));
+     }
+-    for (k, ids) in tombstones {
++    for (k, ids) in tombstones.iter().filter(|_| false) {
+         r.revoked_grants_seen
+             .entry(k.clone())
+             .or_default()

@@ -16,6 +16,7 @@ pub mod check;
 pub mod copy;
 mod forget;
 pub mod format;
+pub mod grant;
 pub mod json;
 pub mod members;
 pub mod merge;
@@ -785,8 +786,11 @@ fn judge_in(
             path.display()
         ));
     }
-    if h.grants.contains(&me.fp) {
-        return Err("an agent grant key cannot open this vault as a member".into());
+    if h.grants.contains(&me.fp) && !grant::opens_meta(v, me) {
+        return Err(format!(
+            "an agent grant key cannot open this vault as a member: {}",
+            grant::READ_ONLY
+        ));
     }
     let generation = v.body.generation;
     if let Some(r) = &records {
@@ -953,6 +957,22 @@ pub fn open_repairing(
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
+    // Rule 10, Revoked agent grants: with no records the vault's own
+    // tombstones count; with records, this machine's too, less what it
+    // re-admitted, through the place decision at a new place.
+    let history = place == Place::Detached;
+    let tomb_warning = match grant::check_tombstones(
+        &h,
+        &grant::tombstoned(&meta, records.as_ref()),
+        history,
+        path,
+    ) {
+        Ok(w) => w,
+        Err(refusal) if records.is_some() => {
+            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
         if !members.contains(&me.fp) {
@@ -1000,6 +1020,14 @@ pub fn open_repairing(
 
     let me_text = fp_text(&me.fp);
     let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
+    // A key that opens the meta loads as an operator even with an `agents`
+    // entry; its own `scoped` entries are judged as private values unless
+    // its trusted role here is an agent grant (V2, Whose entries are
+    // judged): a grant record in this meta or this machine's records.
+    let me_grant = meta.grants.values().any(|g| g.pubkey == me_text)
+        || records
+            .as_ref()
+            .is_some_and(|r| r.grants.contains(&me_text));
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
@@ -1036,6 +1064,7 @@ pub fn open_repairing(
         // the header claims about the key; only a repair skips one.
         if let Some(blob) = entry.private.get(&me_text)
             && !repair.contains(&name.as_str())
+            && !me_grant
         {
             private.insert(name.clone(), text(name, own.open(name, blob)?)?);
         }
@@ -1050,7 +1079,7 @@ pub fn open_repairing(
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = tomb_warning.into_iter().collect();
     if let Some(vk) = v.body.bindings.get(&me_text)
         && b64d(vk) != me.verifying_key
     {
@@ -1158,8 +1187,11 @@ fn judge_record_free(
             path.display()
         ));
     }
-    if h.grants.contains(&me.fp) {
-        return Err("an agent grant key cannot open this vault as a member".into());
+    if h.grants.contains(&me.fp) && !grant::opens_meta(v, me) {
+        return Err(format!(
+            "an agent grant key cannot open this vault as a member: {}",
+            grant::READ_ONLY
+        ));
     }
     if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
         return Err(format!(
@@ -1167,7 +1199,6 @@ fn judge_record_free(
             check::TAMPERED
         ));
     }
-    let _ = v;
     Ok(())
 }
 
@@ -1547,9 +1578,14 @@ fn check_vault_values<S: AsRef<str>>(
     place: &Place,
     repair: &[S],
 ) -> Result<(), String> {
-    let own = values::private_label(&fp_text(&me.fp));
+    let me_text = fp_text(&me.fp);
+    let own = values::private_label(&me_text);
+    // A key whose trusted role here is an agent grant has copies, not
+    // private values: no owner writes them (V2, Whose entries are judged).
+    let grant = meta.grants.values().any(|g| g.pubkey == me_text) || r.grants.contains(&me_text);
     let found: Vec<String> = vault_value_findings(r, v, h, meta, me, place)
         .into_iter()
+        .filter(|f| !(grant && f.aud == own))
         .filter(|f| {
             f.aud != own
                 || !f
@@ -2649,6 +2685,11 @@ pub struct Changes {
     /// Grants this save revokes, by grant name: their records, copies and
     /// recipients go, and each gets a revocation id.
     pub revoke_grants: BTreeSet<String>,
+    /// Grants this save mints (`murk agent grant`): each key becomes a
+    /// recipient outside every audience, with its record and a copy of each
+    /// shared value in its scope, all direct seals to its key alone. A grant
+    /// revoked in the same save (a renewal) goes first.
+    pub grants: Vec<grant::NewGrant>,
     /// The agent policy the saved vault carries (`murk policy set` and
     /// `clear`); the loaded vault's policy unless a command changes it.
     pub policy: Option<crate::types::Policy>,
@@ -2683,6 +2724,7 @@ impl Changes {
             readd: BTreeSet::new(),
             revoked: BTreeSet::new(),
             revoke_grants: BTreeSet::new(),
+            grants: Vec::new(),
             policy: o.file.body.policy.clone(),
             rotated: BTreeSet::new(),
         }
@@ -2712,11 +2754,43 @@ struct Pruned {
     owed: Vec<String>,
 }
 
-fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
+/// The revoked-grant ids a save or keyed merge starts from: `held` (the
+/// loaded vault's set, or the union of a merge's inputs) together with the
+/// ids this machine saw (`revoked_grants_seen`), less the ids it re-admitted
+/// (rule 11). A key left with no id has none: a revocation of it in this
+/// write gets a new one.
+pub(crate) fn revoked_set(
+    held: &BTreeMap<String, BTreeSet<String>>,
+    records: Option<&PqTrust>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = held.clone();
+    if let Some(r) = records {
+        for (k, ids) in &r.revoked_grants_seen {
+            out.entry(k.clone())
+                .or_default()
+                .extend(ids.iter().cloned());
+        }
+        for (k, ids) in &r.readmitted_grants {
+            if let Some(set) = out.get_mut(k) {
+                set.retain(|i| !ids.contains(i));
+            }
+        }
+    }
+    out.retain(|_, set| !set.is_empty());
+    out
+}
+
+fn prune_grants(
+    o: &Opened,
+    changes: &Changes,
+    records: Option<&PqTrust>,
+) -> Result<Pruned, String> {
     let id = o.file.vault_id();
     let now = crate::time::UtcTime::now();
+    let mut meta = o.meta.clone();
+    meta.revoked_grants = revoked_set(&o.meta.revoked_grants, records);
     let mut p = Pruned {
-        meta: o.meta.clone(),
+        meta,
         agents: o.file.body.agents.clone(),
         recipients: o.file.body.recipients.clone(),
         owed: Vec::new(),
@@ -2779,7 +2853,51 @@ fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
             p.meta.grants.insert(name.clone(), record);
         }
     }
+    mint_grants(&mut p, o, changes)?;
     Ok(p)
+}
+
+/// Add the grants `changes` mints to `p`, after the grants the save prunes
+/// or revokes: each key a recipient, named `agent:<grant>` in the meta, with
+/// its record and its own `agents` record sealed to it alone.
+fn mint_grants(p: &mut Pruned, o: &Opened, changes: &Changes) -> Result<(), String> {
+    let id = o.file.vault_id();
+    for g in &changes.grants {
+        let gfp = *crate::pq::recipient_fingerprint(&g.recipient).as_bytes();
+        let k = fp_text(&gfp);
+        if p.meta.grants.contains_key(&g.name) {
+            return Err(format!(
+                "grant already exists: {} — replace it with `murk agent grant --name {} --renew`",
+                show(&g.name),
+                show(&g.name)
+            ));
+        }
+        if o.header.lists(&gfp) || p.meta.revoked_grants.contains_key(&k) {
+            return Err(format!(
+                "internal error: the new grant key {k} is already known to this vault"
+            ));
+        }
+        let json = serde_json::to_vec(&format::AgentRecord {
+            name: g.name.clone(),
+            grant: g.record.clone(),
+        })
+        .map_err(|e| format!("internal error: {e}"))?;
+        let b = seal::binding(
+            FORMAT_DIRECT,
+            &id,
+            &Aud::Private(gfp),
+            None,
+            &Slot::GrantRecord,
+        );
+        p.agents.insert(
+            k.clone(),
+            STANDARD.encode(seal::direct_seal(&g.recipient, &b, &json)?),
+        );
+        p.meta.grants.insert(g.name.clone(), g.record.clone());
+        p.meta.recipients.insert(k, grant::display_name(&g.name));
+        p.recipients.push(g.recipient.to_string());
+    }
+    Ok(())
 }
 
 /// The members of every audience after a save, with the grants pruned
@@ -2797,8 +2915,8 @@ struct Next {
 /// Work out [`Next`] for `changes` on `o`: the grants pruned, the added
 /// recipients appended with their names, and the groups replaced. A group
 /// member must be a member of the vault and not a grant.
-fn next_members(o: &Opened, changes: &Changes) -> Result<Next, String> {
-    let mut pruned = prune_grants(o, changes)?;
+fn next_members(o: &Opened, changes: &Changes, records: Option<&PqTrust>) -> Result<Next, String> {
+    let mut pruned = prune_grants(o, changes, records)?;
     let mut recipients: Vec<age::pq::Recipient> = o
         .header
         .recipients
@@ -2814,6 +2932,7 @@ fn next_members(o: &Opened, changes: &Changes) -> Result<Next, String> {
         }
         pruned.meta.recipients.insert(fp, name.clone());
     }
+    recipients.extend(changes.grants.iter().map(|g| g.recipient.clone()));
     let grants: BTreeSet<String> = pruned
         .meta
         .grants
@@ -3003,7 +3122,10 @@ fn next_revision(
             let blob = match before.and_then(|b| b.private.get(&g.pubkey)) {
                 Some(blob) if o.values.get(name) == Some(v) => blob.clone(),
                 _ => {
-                    let to = o.header.recipient(&gfp).expect("a grant is a recipient");
+                    let to = recipients
+                        .iter()
+                        .find(|r| crate::pq::recipient_fingerprint(r).as_bytes() == &gfp)
+                        .expect("a grant is a recipient");
                     let b = seal::binding(FORMAT_DIRECT, &id, &Aud::Private(gfp), None, &slot);
                     STANDARD.encode(seal::direct_seal(to, &b, v.as_bytes())?)
                 }
@@ -3381,6 +3503,11 @@ fn record_own_save(
     for k in &changes.readd {
         r.lift_removal(k);
     }
+    for g in &changes.grants {
+        r.grants.insert(fp_text(
+            crate::pq::recipient_fingerprint(&g.recipient).as_bytes(),
+        ));
+    }
     for (k, ids) in tombstones {
         r.revoked_grants_seen
             .entry(k.clone())
@@ -3479,15 +3606,40 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
     save_with(path, o, me, changes, || {})
 }
 
+/// [`save`] for a grant revoke: its replace of the trust file is the one
+/// the stop points `grant-revoke.tmp-written` and `grant-revoke.renamed`
+/// name.
+pub fn save_grant_revoke(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    changes: &Changes,
+) -> Result<(), String> {
+    save_at(path, o, me, changes, "grant-revoke", || {})
+}
+
 /// [`save`], running `before_lock` after each attempt has signed and before
 /// it stages and takes the pin lock. For tests of what lands in between.
 #[doc(hidden)]
-#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
 pub fn save_with(
     path: &Path,
     o: &Opened,
     me: &Member,
     changes: &Changes,
+    before_lock: impl FnMut(),
+) -> Result<(), String> {
+    save_at(path, o, me, changes, "pq-json", before_lock)
+}
+
+/// [`save_with`], with `point` naming the replace of the trust file after
+/// the rename (for the stop hook).
+#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
+fn save_at(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    changes: &Changes,
+    point: &str,
     mut before_lock: impl FnMut(),
 ) -> Result<(), String> {
     let cleared = place_for_write(path, o, "save the vault")?;
@@ -3502,7 +3654,7 @@ pub fn save_with(
         path,
         path,
         &o.file.body.vault_id,
-        "pq-json",
+        point,
         at,
         false,
         |token| {
@@ -3518,6 +3670,7 @@ pub fn save_with(
             let records = token.records.as_ref();
             let place = token.place.clone();
             judge(&o.file, &o.header, me, records, &place, path)?;
+            grant::check_tombstones(&o.header, &grant::tombstoned(&o.meta, records), false, path)?;
             let generation = o
                 .file
                 .body
@@ -3527,7 +3680,9 @@ pub fn save_with(
             if generation > json::MAX_UINT {
                 return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
             }
-            let next = next_members(o, changes)?;
+            // The revoked-grant ids it writes: the loaded set, those this
+            // machine saw, less those it re-admitted (rule 11).
+            let next = next_members(o, changes, records)?;
             let shared = next.shared.clone();
             let groups = next.groups.clone();
             let bindings = published_bindings(o, me, records, &next, changes);
@@ -3621,6 +3776,12 @@ pub fn save_with(
                         me,
                         (!txn.is_fresh()).then_some(&**txn),
                         &place,
+                        path,
+                    )?;
+                    grant::check_tombstones(
+                        &o.header,
+                        &grant::tombstoned(&o.meta, (!txn.is_fresh()).then_some(&**txn)),
+                        false,
                         path,
                     )?;
                     if !txn.is_fresh() {
@@ -4277,7 +4438,7 @@ mod tests {
         let mut c = Changes::of(&o);
         c.values.insert("NEW".into(), Zeroizing::new("n".into()));
         let bindings = v.body.bindings.clone();
-        let next_m = next_members(&o, &c).unwrap();
+        let next_m = next_members(&o, &c, None).unwrap();
         let (next, _) = next_revision(&o, &me, &c, next_m, bindings.clone(), 2).unwrap();
         assert_eq!(next.body.secrets["DB"], v.body.secrets["DB"]);
         assert_eq!(next.body.secrets["MINE"], v.body.secrets["MINE"]);
@@ -4293,7 +4454,7 @@ mod tests {
 
         let mut c = Changes::of(&o);
         c.remove("DB");
-        let next_m = next_members(&o, &c).unwrap();
+        let next_m = next_members(&o, &c, None).unwrap();
         let (next, _) = next_revision(&o, &me, &c, next_m, bindings, 3).unwrap();
         assert!(!next.body.secrets.contains_key("DB"));
         check_publish(&next, &meta).unwrap();

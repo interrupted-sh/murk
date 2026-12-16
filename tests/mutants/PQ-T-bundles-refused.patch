@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -260,7 +260,7 @@
+         || rec
+             .as_ref()
+             .is_some_and(|x| x.grants.contains(&r) || x.revoked_grants_seen.contains_key(&r));
+-    if o.header.grants.contains(&fp) || revoked {
++    if false && (o.header.grants.contains(&fp) || revoked) {
+         die(
+             &format_args!(
+                 "recipient {r} is an agent grant key of this vault, current or revoked on this machine; an agent grant never becomes a member"

@@ -449,7 +449,39 @@ pub(crate) fn route(command: &Command) -> bool {
             if !is_pq(vault) {
                 return false;
             }
-            super::pq_commands::refuse_agent(&format!("agent {name}"));
+            let path = murk_cli::resolve_vault_path(vault);
+            match sub {
+                AgentCommand::Grant {
+                    name,
+                    only,
+                    ttl,
+                    renew,
+                    out,
+                    force,
+                    ..
+                } => super::pq_grants::mint(name, only, ttl, *renew, out.as_deref(), *force, &path),
+                AgentCommand::Revoke {
+                    name,
+                    rotate,
+                    values_from,
+                    ..
+                } => super::pq_grants::revoke(name, *rotate, values_from.as_deref(), &path),
+                AgentCommand::Ls { json, .. } => super::pq_grants::ls(*json, &path),
+                AgentCommand::Exec {
+                    only,
+                    allow_operator_key,
+                    allow_reserved,
+                    command,
+                    ..
+                } => super::pq_grants::exec(
+                    command,
+                    only,
+                    *allow_operator_key,
+                    *allow_reserved,
+                    &path,
+                ),
+                _ => super::pq_commands::refuse_agent(&format!("agent {name}")),
+            }
         }
         _ => return false,
     }
@@ -511,6 +543,15 @@ fn open(vault_path: &str) -> (Member, Opened) {
 /// `repair` with values of its own: the load neither opens nor judges those
 /// (SPEC.md, Value encryption, V2, The way out).
 fn open_repairing(vault_path: &str, repair: &[&str]) -> (Member, Opened) {
+    let (me, opened) = open_repairing_deferred(vault_path, repair);
+    record_open(vault_path, &me, &opened);
+    (me, opened)
+}
+
+/// [`open_repairing`] without recording the load: a write that refuses on
+/// what it reads then writes nothing. It records the load with
+/// [`record_open`] before it saves.
+fn open_repairing_deferred(vault_path: &str, repair: &[&str]) -> (Member, Opened) {
     if let Some(warning) = murk_cli::env_permission_warning() {
         eprintln!("{warning}");
     }
@@ -518,7 +559,6 @@ fn open_repairing(vault_path: &str, repair: &[&str]) -> (Member, Opened) {
     let pre = try_or_die(vault4::preflight(path));
     let me = member(vault_path);
     let opened = try_or_die(vault4::open_repairing(path, pre, &me, repair));
-    try_or_die(vault4::record_open(path, &opened, &me));
     for w in &opened.warnings {
         eprintln!("{} {w}", "warn".yellow().bold());
     }
@@ -794,19 +834,28 @@ fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
     super::secrets::strict_guard_plaintext_stdout(
         "pipe to a process instead, e.g. eval \"$(murk export)\"",
     );
-    let (me, o) = open(vault_path);
-    let (header, murk) = projection(&o, &me);
-    let pubkey = me.recipient.to_string();
-    let mut values = o.resolved();
-    if !tags.is_empty() {
-        values.retain(|k, _| {
-            o.file
-                .body
-                .schema
-                .get(k)
-                .is_some_and(|e| e.tags.iter().any(|t| tags.contains(t)))
-        });
-    }
+    let (header, murk, pubkey, mut values) = match super::pq_grants::grant_load(vault_path) {
+        Some((me, g)) => {
+            let (header, murk) = super::pq_grants::grant_projection(&me, &g);
+            let values = super::pq_grants::grant_values(&g, tags);
+            (header, murk, me.recipient.to_string(), values)
+        }
+        None => {
+            let (me, o) = open(vault_path);
+            let (header, murk) = projection(&o, &me);
+            let mut values = o.resolved();
+            if !tags.is_empty() {
+                values.retain(|k, _| {
+                    o.file
+                        .body
+                        .schema
+                        .get(k)
+                        .is_some_and(|e| e.tags.iter().any(|t| tags.contains(t)))
+                });
+            }
+            (header, murk, me.recipient.to_string(), values)
+        }
+    };
     super::secrets::apply_agent_policy(
         &mut values,
         &header,
@@ -838,6 +887,23 @@ fn export(tags: &[String], json: bool, allow_reserved: bool, vault_path: &str) {
 
 fn get(key: &str, vault_path: &str) {
     super::secrets::strict_guard_plaintext_stdout("use `murk exec` to pass it to a process");
+    if let Some((me, g)) = super::pq_grants::grant_load(vault_path) {
+        let (header, murk) = super::pq_grants::grant_projection(&me, &g);
+        try_or_die(murk_cli::enforce_agent_policy(
+            &header,
+            &murk,
+            &me.recipient.to_string(),
+            &[key.to_string()],
+        ));
+        match g.values.get(key) {
+            Some(v) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+                println!("{}", murk_cli::terminal_text(v, true));
+            }
+            Some(v) => println!("{}", v.as_str()),
+            None => die(&format_args!("key not found: {}", key.bold()), 1),
+        }
+        return;
+    }
     let (me, o) = open(vault_path);
     let (header, murk) = projection(&o, &me);
     // An agent grant is held to the policy; an operator only under
@@ -987,7 +1053,7 @@ fn add(
     } else {
         &[]
     };
-    let (me, o) = open_repairing(vault_path, repair);
+    let (me, o) = open_repairing_deferred(vault_path, repair);
     let (mut header, mut murk) = projection(&o, &me);
     let write = try_or_die(murk_cli::set_secret(
         &mut header,
@@ -1001,6 +1067,7 @@ fn add(
         &me.recipient.to_string(),
     ));
     let changes = changes_of(&o, &me, &header, &murk);
+    record_open(vault_path, &me, &o);
     save(vault_path, &o, &me, &changes);
     let label: String = write.tiers.iter().map(tier_label).collect();
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());

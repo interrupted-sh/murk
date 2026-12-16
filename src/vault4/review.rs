@@ -250,16 +250,33 @@ pub enum Trusted {
     Recorded,
 }
 
-/// What `murk trust --re-add K` lifts for the reviewed vault: K's removal
-/// from the vault, and its removal from each group the vault gives it the
-/// key of (rule 10, Removal from a group). A removal from a group the
-/// vault does not give K stays.
-fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, groups: &registry::GroupMap) {
+/// What `murk trust --re-add K` lifts for the reviewed vault, whose meta is
+/// `meta`: K's removal from the vault, and its removal from each group the
+/// vault gives it the key of (rule 10, Removal from a group). A removal
+/// from a group the vault does not give K stays. For a revoked grant key,
+/// every revocation id this machine or the vault holds for it is recorded
+/// as re-admitted (rule 11); nothing else changes, and the key does not
+/// become an operator.
+fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, meta: &format::Meta4) {
     r.lift_removal(key);
-    for (g, members) in groups {
+    for (g, members) in &meta.groups {
         if members.contains(key) {
             r.lift_group_removal(g, key);
         }
+    }
+    let ids: BTreeSet<String> = r
+        .revoked_grants_seen
+        .get(key)
+        .into_iter()
+        .chain(meta.revoked_grants.get(key))
+        .flatten()
+        .cloned()
+        .collect();
+    if !ids.is_empty() {
+        r.readmitted_grants
+            .entry(key.to_string())
+            .or_default()
+            .extend(ids);
     }
 }
 
@@ -685,7 +702,8 @@ fn re_add_key(
         .groups
         .iter()
         .any(|(g, m)| m.contains(&named) && records.is_group_removed(g, &named));
-    if !records.is_removed(&named) && !in_removed_group {
+    let revoked_grant = super::grant::tombstoned(meta, Some(records)).contains_key(&named);
+    if !records.is_removed(&named) && !in_removed_group && !revoked_grant {
         return Err(format!(
             "--re-add {}: {named} is not recorded as removed from this vault on this machine",
             show(name)
@@ -889,8 +907,14 @@ pub fn trust(
                 ));
             }
         }
+        let mut tombstoned = super::grant::tombstoned(&meta, Some(r));
+        tombstoned.retain(|k, _| !readd.contains(k));
+        super::grant::check_tombstones(&h, &tombstoned, false, path)?;
         check_epochs(r, &epochs)
     };
+    if records.is_none() {
+        super::grant::check_tombstones(&h, &super::grant::tombstoned(&meta, None), false, path)?;
+    }
     if let Some(r) = &records
         && let Err(refusal) = record_checks(r)
     {
@@ -920,7 +944,7 @@ pub fn trust(
     let lifted = records.as_ref().map(|r| {
         let mut r = r.clone();
         for k in &readd {
-            lift_readd(&mut r, k, &meta.groups);
+            lift_readd(&mut r, k, &meta);
         }
         r
     });
@@ -1164,7 +1188,7 @@ pub fn trust(
                 .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
             pqtrust::update(&path_str, &id, point, at, |txn| {
                 for k in &readd {
-                    lift_readd(txn, k, &meta.groups);
+                    lift_readd(txn, k, &meta);
                 }
                 if flag {
                     registry::set_verified(txn, &signer, &signer_fp, true);
@@ -1179,7 +1203,7 @@ pub fn trust(
     let generation = v.body.generation;
     let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
         for k in &readd {
-            lift_readd(txn, k, &meta.groups);
+            lift_readd(txn, k, &meta);
         }
         // The review judged the new keys on records read before the lock:
         // judge them again on the records under it, and refuse when what
