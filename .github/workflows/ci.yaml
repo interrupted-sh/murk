@@ -395,7 +395,12 @@ jobs:
       - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov
+      # Every murk process a test spawns would write its own profile; the
+      # post-quantum rows spawn enough of them to fill the runner's disk.
+      # `%4m` merges each binary's profiles online into a pool of four files.
       - run: cargo llvm-cov --all-features --codecov --output-path codecov.json -- --test-threads=1
+        env:
+          LLVM_PROFILE_FILE_NAME: murk-%4m.profraw
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
