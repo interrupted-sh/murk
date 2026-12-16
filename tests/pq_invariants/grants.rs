@@ -590,3 +590,71 @@ fn a_key_that_opens_the_meta_loads_as_an_operator() {
         "{values:?}"
     );
 }
+
+/// A keyed merge writes `revoked_grants` without the ids this machine
+/// re-admitted, and keeps every other revocation (rule 11): a side cut
+/// before the re-admission brings neither the re-admitted ids back nor
+/// loses the other grant's.
+#[test]
+fn a_keyed_merge_drops_only_the_readmitted_ids() {
+    let w = World::team(&["alice", "bob"]).expect("a team of two");
+    let (alice, a_key) = (w.m("alice"), w.key("alice"));
+    driver::add(alice, "DB", "db-1", None).need("DB").unwrap();
+    for name in ["ci", "ci2"] {
+        driver::grant(alice, name, &["DB"], &w.grant_file(name), false)
+            .need("a grant")
+            .unwrap();
+    }
+    let ci = w.grant_key("ci").unwrap().recipient_fp().to_string();
+    let ci2 = w.grant_key("ci2").unwrap().recipient_fp().to_string();
+    for name in ["ci", "ci2"] {
+        driver::grant_revoke(alice, name).need("revoke").unwrap();
+    }
+    w.commit_push("alice", "two revoked grants").unwrap();
+    w.pull("bob").unwrap();
+    w.branch("bob", "side").unwrap();
+    driver::add(w.m("bob"), "SIDE", "s-1", None)
+        .need("bob saves on side")
+        .unwrap();
+    w.commit_push("bob", "side").unwrap();
+    driver::trust_re_add(alice, &ci).need("re-add ci").unwrap();
+    driver::add(alice, "MAIN", "m-1", None)
+        .need("alice saves on main")
+        .unwrap();
+    w.commit_push("alice", "main").unwrap();
+    w.fetch("alice").unwrap();
+    let merged = w.merge("alice", "origin/side");
+    assert!(merged.clean(), "the keyed merge is clean");
+    let v = Vault4::parse(&merged.file).unwrap();
+    let meta = v.meta(&a_key).unwrap();
+    let revoked = &meta.raw["revoked_grants"];
+    assert!(revoked.get(&ci).is_none(), "{revoked}");
+    assert!(revoked.get(&ci2).is_some(), "{revoked}");
+}
+
+/// A save writes this machine's revocation ids into the vault's set, so a
+/// branch that lost them carries them again: bob's code drops the vault's
+/// `revoked_grants`, and alice's next save writes the id she saw back.
+#[test]
+fn a_save_writes_the_ids_this_machine_saw() {
+    let w = scene();
+    let alice = w.m("alice");
+    let a_key = w.key("alice");
+    let ci = grant_key(&w).recipient_fp().to_string();
+    driver::grant_revoke(alice, "ci").need("revoke ci").unwrap();
+    let ids = w.vault("alice").unwrap().meta(&a_key).unwrap().raw["revoked_grants"][&ci].clone();
+    assert!(ids.is_array(), "the vault holds ci's id");
+    let mut v = w.vault("alice").unwrap();
+    let next = v.generation() + 1;
+    v.json.set("generation", Json::num(next));
+    forge::edit_meta(&mut v, &w.key("bob"), |meta| {
+        meta.as_object_mut().unwrap().remove("revoked_grants");
+    })
+    .unwrap();
+    w.put("alice", &v.bytes()).unwrap();
+    driver::add(alice, "AFTER", "a-1", None)
+        .need("alice saves")
+        .unwrap();
+    let meta = w.vault("alice").unwrap().meta(&a_key).unwrap();
+    assert_eq!(meta.raw["revoked_grants"][&ci], ids, "{}", meta.raw);
+}

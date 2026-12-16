@@ -1148,6 +1148,85 @@ fn row_pq_t_references_re_add() {
     });
 }
 
+/// SPEC.md line 702: "A later revocation of the key gets a new id, which
+/// still counts", and rule 11: the next save "never clears another id".
+/// bob's code puts a revoked grant back with its old ids; alice re-admits the
+/// key on purpose with `murk trust --re-add`, then revokes the grant again.
+/// The second revocation must leave a tombstone that counts: the vault it
+/// writes holds a new id for the key that alice's machine did not re-admit,
+/// and bob's code putting the grant back again, with no ids or with the old
+/// ones, is refused on her load.
+///
+/// Mutant: a revocation reuses an id this machine re-admitted (the re-admitted
+/// ids are taken out only after the save decides whether the key needs a new
+/// id).
+#[test]
+fn row_pq_t_references_re_add_revoke() {
+    check("PQ-T-references:re-add-revoke", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let (alice, a_key, b_key) = (w.m("alice"), w.key("alice"), w.key("bob"));
+        driver::add(alice, "DB", "db-shared", None).need("alice stores a shared value")?;
+        let g_fp = grant_scene(&w, "ci")?.recipient_fp().to_string();
+        let old = w.vault("alice")?;
+        driver::grant_revoke(alice, "ci").need("alice revokes ci")?;
+        let post = w.vault("alice")?;
+        let ids = post.meta(&a_key).ok_or("alice reads the meta")?.raw["revoked_grants"].clone();
+        let put_back = forged_grant(&old, &b_key, post.generation() + 5, Some(&ids))?;
+        w.put("alice", &put_back)?;
+        p.require(
+            driver::load(alice).refused(),
+            "control: the grant put back with its old ids is refused",
+        )?;
+        driver::trust_re_add(alice, &g_fp).need("alice re-admits the key")?;
+        p.require(
+            driver::load(alice).ok,
+            "control: after the re-admission the grant put back loads",
+        )?;
+
+        p.reached();
+        let revoke = driver::grant_revoke(alice, "ci");
+        p.target(
+            revoke.ok,
+            format!("the second revoke succeeds: {}", revoke.summary()),
+        );
+        let after = w.vault("alice")?;
+        let now = after.meta(&a_key).ok_or("alice reads the meta")?;
+        let new_ids: Vec<String> = now.raw["revoked_grants"][&g_fp]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect();
+        let old_ids: Vec<String> = ids[&g_fp]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect();
+        p.target(
+            !new_ids.is_empty() && new_ids.iter().all(|i| !old_ids.contains(i)),
+            format!(
+                "the second revocation writes a new id for the key: {new_ids:?}, old {old_ids:?}"
+            ),
+        );
+        let after_bytes = after.bytes();
+        for (what, tomb) in [("with no ids", None), ("with the old ids", Some(&ids))] {
+            let again = forged_grant(&old, &b_key, after.generation() + 5, tomb)?;
+            w.put("alice", &again)?;
+            let load = driver::load(alice);
+            p.target(
+                load.refused() && load.says("revoked"),
+                format!(
+                    "the grant put back again {what} is refused: {}",
+                    load.summary()
+                ),
+            );
+            w.put("alice", &after_bytes)?;
+        }
+        Ok(())
+    });
+}
+
 // ── Trust files ──
 
 /// alice and bob share a vault; bob saves once more and alice pulls it and

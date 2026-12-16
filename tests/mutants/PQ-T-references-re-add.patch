@@ -1,12 +1,15 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -3640,6 +3640,9 @@
-             // `revoked_grants`; no other id does.
-             if let Some(r) = records {
-                 for (k, ids) in &r.readmitted_grants {
-+                    let _ = (k, ids);
-+                    next.pruned.meta.revoked_grants.clear();
-+                    continue;
-                     if let Some(set) = next.pruned.meta.revoked_grants.get_mut(k) {
-                         set.retain(|i| !ids.contains(i));
-                         if set.is_empty() {
+@@ -2770,10 +2770,8 @@
+                 .or_default()
+                 .extend(ids.iter().cloned());
+         }
+-        for (k, ids) in &r.readmitted_grants {
+-            if let Some(set) = out.get_mut(k) {
+-                set.retain(|i| !ids.contains(i));
+-            }
++        for _ in &r.readmitted_grants {
++            out.clear();
+         }
+     }
+     out.retain(|_, set| !set.is_empty());

@@ -1179,13 +1179,16 @@ fn merge(
         .collect();
 
     // ── Grants ──
-    let mut revoked_grants = o.meta.revoked_grants.clone();
+    // Both sides' ids and this machine's, less the ids it re-admitted
+    // (rule 11): the set the grant pick judges and the result writes.
+    let mut union = o.meta.revoked_grants.clone();
     for (k, ids) in &t.meta.revoked_grants {
-        revoked_grants
+        union
             .entry(k.clone())
             .or_default()
             .extend(ids.iter().cloned());
     }
+    let revoked_grants = super::revoked_set(&union, records);
     let mut grants = BTreeMap::new();
     let names: BTreeSet<&String> = b_meta
         .grants

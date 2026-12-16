@@ -2754,11 +2754,43 @@ struct Pruned {
     owed: Vec<String>,
 }
 
-fn prune_grants(o: &Opened, changes: &Changes) -> Result<Pruned, String> {
+/// The revoked-grant ids a save or keyed merge starts from: `held` (the
+/// loaded vault's set, or the union of a merge's inputs) together with the
+/// ids this machine saw (`revoked_grants_seen`), less the ids it re-admitted
+/// (rule 11). A key left with no id has none: a revocation of it in this
+/// write gets a new one.
+pub(crate) fn revoked_set(
+    held: &BTreeMap<String, BTreeSet<String>>,
+    records: Option<&PqTrust>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = held.clone();
+    if let Some(r) = records {
+        for (k, ids) in &r.revoked_grants_seen {
+            out.entry(k.clone())
+                .or_default()
+                .extend(ids.iter().cloned());
+        }
+        for (k, ids) in &r.readmitted_grants {
+            if let Some(set) = out.get_mut(k) {
+                set.retain(|i| !ids.contains(i));
+            }
+        }
+    }
+    out.retain(|_, set| !set.is_empty());
+    out
+}
+
+fn prune_grants(
+    o: &Opened,
+    changes: &Changes,
+    records: Option<&PqTrust>,
+) -> Result<Pruned, String> {
     let id = o.file.vault_id();
     let now = crate::time::UtcTime::now();
+    let mut meta = o.meta.clone();
+    meta.revoked_grants = revoked_set(&o.meta.revoked_grants, records);
     let mut p = Pruned {
-        meta: o.meta.clone(),
+        meta,
         agents: o.file.body.agents.clone(),
         recipients: o.file.body.recipients.clone(),
         owed: Vec::new(),
@@ -2883,8 +2915,8 @@ struct Next {
 /// Work out [`Next`] for `changes` on `o`: the grants pruned, the added
 /// recipients appended with their names, and the groups replaced. A group
 /// member must be a member of the vault and not a grant.
-fn next_members(o: &Opened, changes: &Changes) -> Result<Next, String> {
-    let mut pruned = prune_grants(o, changes)?;
+fn next_members(o: &Opened, changes: &Changes, records: Option<&PqTrust>) -> Result<Next, String> {
+    let mut pruned = prune_grants(o, changes, records)?;
     let mut recipients: Vec<age::pq::Recipient> = o
         .header
         .recipients
@@ -3648,19 +3680,9 @@ fn save_at(
             if generation > json::MAX_UINT {
                 return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
             }
-            let mut next = next_members(o, changes)?;
-            // Rule 11: the ids this machine re-admitted leave
-            // `revoked_grants`; no other id does.
-            if let Some(r) = records {
-                for (k, ids) in &r.readmitted_grants {
-                    if let Some(set) = next.pruned.meta.revoked_grants.get_mut(k) {
-                        set.retain(|i| !ids.contains(i));
-                        if set.is_empty() {
-                            next.pruned.meta.revoked_grants.remove(k);
-                        }
-                    }
-                }
-            }
+            // The revoked-grant ids it writes: the loaded set, those this
+            // machine saw, less those it re-admitted (rule 11).
+            let next = next_members(o, changes, records)?;
             let shared = next.shared.clone();
             let groups = next.groups.clone();
             let bindings = published_bindings(o, me, records, &next, changes);
@@ -4416,7 +4438,7 @@ mod tests {
         let mut c = Changes::of(&o);
         c.values.insert("NEW".into(), Zeroizing::new("n".into()));
         let bindings = v.body.bindings.clone();
-        let next_m = next_members(&o, &c).unwrap();
+        let next_m = next_members(&o, &c, None).unwrap();
         let (next, _) = next_revision(&o, &me, &c, next_m, bindings.clone(), 2).unwrap();
         assert_eq!(next.body.secrets["DB"], v.body.secrets["DB"]);
         assert_eq!(next.body.secrets["MINE"], v.body.secrets["MINE"]);
@@ -4432,7 +4454,7 @@ mod tests {
 
         let mut c = Changes::of(&o);
         c.remove("DB");
-        let next_m = next_members(&o, &c).unwrap();
+        let next_m = next_members(&o, &c, None).unwrap();
         let (next, _) = next_revision(&o, &me, &c, next_m, bindings, 3).unwrap();
         assert!(!next.body.secrets.contains_key("DB"));
         check_publish(&next, &meta).unwrap();
