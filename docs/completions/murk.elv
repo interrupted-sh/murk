@@ -348,6 +348,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help (see more with ''--help'')'
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;circle;authorize'= {
@@ -369,18 +370,30 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --rotate 'Rotate the secrets they had access to in the same session'
             cand --force 'Revoke every key of a multi-key GitHub user without confirmation'
             cand --allow-orphan 'Revoke even if a group that holds values is left with no member who is a recipient'
-            cand --yes 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names'
+            cand --yes 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member''s private values'
             cand -h 'Print help'
             cand --help 'Print help'
+        }
+        &'murk;circle;migrate'= {
+            cand --to-key 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase'
+            cand --vault 'Vault filename'
+            cand --replace 'Replace your handover statement with one to the key in FILE'
+            cand --status 'Show which members have handed over and what is missing. Writes nothing'
+            cand --yes 'Do not ask before handing over. Needed under MURK_STRICT and without a terminal'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;circle;help'= {
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;circle;help;authorize'= {
         }
         &'murk;circle;help;revoke'= {
+        }
+        &'murk;circle;help;migrate'= {
         }
         &'murk;circle;help;help'= {
         }
@@ -644,10 +657,13 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;circle'= {
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
         }
         &'murk;help;circle;authorize'= {
         }
         &'murk;help;circle;revoke'= {
+        }
+        &'murk;help;circle;migrate'= {
         }
         &'murk;help;authorize'= {
         }

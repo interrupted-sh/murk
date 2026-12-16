@@ -1,9 +1,9 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1729,6 +1729,7 @@
-         FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
-         FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
-         FileState::Unreadable { error } => loss(error.clone()),
+@@ -2118,6 +2118,7 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
+         FileState::TooLarge { bytes } => {
+             Err(too_large_message(vault_id, &o.files.trust_shown(), *bytes))
+         }
 +        FileState::Missing if true => Ok(None),
          FileState::Missing if o.witness != WitnessState::Missing => loss(format!(
              "the file is missing, while the loss witness {} records that this machine holds them",

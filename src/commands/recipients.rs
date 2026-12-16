@@ -254,10 +254,8 @@ pub(crate) fn cmd_authorize(
 
 pub(crate) fn cmd_revoke(
     recipient: &str,
-    rotate: bool,
-    values_from: Option<&str>,
-    force: bool,
-    allow_orphan: bool,
+    (rotate, values_from): (bool, Option<&str>),
+    (force, allow_orphan, yes): (bool, bool, bool),
     vault_path: &str,
 ) {
     let source = values_from.map_or(ValueSource::Prompt, |p| {
@@ -269,6 +267,7 @@ pub(crate) fn cmd_revoke(
     let original = murk.clone();
     let mut current = murk;
     let operator_pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
+    super::migrate::refuse_yes_without_move(&current, yes);
 
     let targets = try_or_die(murk_cli::revoke_targets(&vault, &current, recipient));
 
@@ -362,6 +361,7 @@ pub(crate) fn cmd_revoke(
             }
         }
     }
+    super::migrate::confirm_lost_private_values(&vault, &current, &targets, yes);
     let orphaned_before = murk_cli::orphaned_groups(&vault, &current);
     let result = try_or_die(murk_cli::revoke_recipient(
         &mut vault,

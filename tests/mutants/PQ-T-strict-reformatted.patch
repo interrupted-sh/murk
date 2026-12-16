@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -351,7 +351,7 @@ fn write_conflicted(
+             )
+         })
+         .collect();
+-    if body == o.body {
++    if false && body == o.body {
+         lines.push(
+             "nothing of theirs merged: the working file is still ours, unchanged, and theirs was NOT merged".into(),
+         );

@@ -22,6 +22,7 @@ use commands::git::*;
 use commands::grants::*;
 use commands::info::*;
 use commands::init::*;
+use commands::migrate::*;
 use commands::recipients::*;
 use commands::recover::*;
 use commands::resolve_value;
@@ -246,10 +247,8 @@ fn run() {
         } => {
             cmd_revoke(
                 &recipient,
-                rotate,
-                values_from.as_deref(),
-                force,
-                allow_orphan,
+                (rotate, values_from.as_deref()),
+                (force, allow_orphan, false),
                 &murk_cli::resolve_vault_path(&vault),
             );
         }
@@ -286,18 +285,34 @@ fn run() {
                     values_from,
                     force,
                     allow_orphan,
+                    yes,
                     vault,
                     ..
                 }),
             ..
         } => cmd_revoke(
             &recipient,
-            rotate,
-            values_from.as_deref(),
-            force,
-            allow_orphan,
+            (rotate, values_from.as_deref()),
+            (force, allow_orphan, yes),
             &murk_cli::resolve_vault_path(&vault),
         ),
+        Command::Circle {
+            sub:
+                Some(CircleCommand::Migrate {
+                    to_key,
+                    replace,
+                    status,
+                    yes,
+                    vault,
+                }),
+            ..
+        } => {
+            let vault = murk_cli::resolve_vault_path(&vault);
+            match to_key {
+                Some(file) if !status => cmd_migrate(&file, replace, yes, &vault),
+                _ => cmd_migrate_status(&vault),
+            }
+        }
         Command::Group { sub } => cmd_group(sub),
         Command::Policy { sub } => cmd_policy(sub),
         Command::Env { vault } => cmd_env(&vault),

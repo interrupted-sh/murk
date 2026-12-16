@@ -2504,3 +2504,29 @@ fn row_r_i1_b_genuine() {
         Ok(())
     });
 }
+
+/// `murk circle migrate --status` writes nothing (SPEC.md, Moving a 3.x
+/// vault to 4.0, M2), also on a pin from before the upgrade whose removal
+/// record a read would otherwise copy into a new sidecar.
+#[test]
+fn row_pq_ho_status_read_only() {
+    check("PQ-HO-status-read-only", |p: &mut Probe| {
+        let s = Scene::new();
+        let _ = removal_without_copy(&s);
+        let file = pin_file(&s.alice, &s.repo);
+        let sidecar = file.with_extension("lineage.json");
+        p.require(!sidecar.exists(), "no sidecar before the status")?;
+        let pin_before = fs::read(&file).unwrap();
+        let status = s.run(&s.alice, &["circle", "migrate", "--status"]);
+        p.reached();
+        p.target(
+            status.status.success(),
+            format!("--status runs: {}", text(&status.stderr)),
+        );
+        p.target(
+            fs::read(&file).unwrap() == pin_before && !sidecar.exists(),
+            "--status leaves the pin file as it was and writes no sidecar",
+        );
+        Ok(())
+    });
+}

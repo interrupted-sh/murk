@@ -1,10 +1,10 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1728,6 +1728,7 @@
+@@ -2112,6 +2112,7 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
      match &o.file {
          FileState::Valid(t) if t.vault_id == vault_id => Ok(Some((**t).clone())),
          FileState::Valid(t) => loss(format!("it records vault id {}", t.vault_id)),
 +        FileState::Unreadable { .. } if true => Ok(None),
          FileState::Unreadable { error } => loss(error.clone()),
-         FileState::Missing if o.witness != WitnessState::Missing => loss(format!(
-             "the file is missing, while the loss witness {} records that this machine holds them",
+         // Never the loss state: murk cannot read the file, and does not
+         // take it for gone (rule 14, The trust file's size).
