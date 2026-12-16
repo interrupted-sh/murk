@@ -9,3 +9,14 @@
          return Err("the legacy key's signature does not verify".into());
      }
      let recipient: age::pq::Recipient = statement
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -577,7 +577,7 @@
+             ));
+         }
+         if let Some(held) = &base_statements
+-            && held.get(&old) != Some(stored)
++            && held.get(&old).map(|h| &h.statement) != Some(&stored.statement)
+         {
+             return Err(hands(
+                 &name,
