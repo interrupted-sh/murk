@@ -1,0 +1,15 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -328,6 +328,12 @@
+                 ));
+                 true
+             }
++            Some(_) if groups.is_empty() => {
++                try_or_die(murk_cli::save_vault(
++                    vault_path, &mut vault, &original, &current,
++                ));
++                true
++            }
+             Some(cover) => try_or_die(murk_cli::save_covering(
+                 vault_path, &mut vault, &original, &current, cover,
+             )),

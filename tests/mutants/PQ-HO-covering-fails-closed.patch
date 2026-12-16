@@ -1,0 +1,13 @@
+--- a/src/pins.rs
++++ b/src/pins.rs
+@@ -1363,7 +1363,9 @@
+     cover: &crate::handover::Cover,
+ ) -> Result<RecordingLocks, LockError> {
+     let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
+-    let id = id.and_then(|id| Some((id, crate::pqtrust::trust_file(id)?)));
++    let id = id
++        .and_then(|id| Some((id, crate::pqtrust::trust_file(id)?)))
++        .filter(|(_, file)| open_lock_file(file).is_ok());
+     let mut set = vec![pin_file.to_path_buf()];
+     set.extend(id.as_ref().map(|(_, file)| file.clone()));
+     set.extend(cover.pins.keys().map(|name| dir.join(name)));
