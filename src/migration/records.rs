@@ -40,6 +40,11 @@ pub struct MoveRecords {
     pub anchor: Option<TrustPin>,
     /// The pin files read, by name.
     pub places: Vec<String>,
+    /// The file name of the anchor's pin, when there is one.
+    pub anchor_file: Option<String>,
+    /// Each pin read, by file name, with its sidecar: the copy the first
+    /// recording of a move keeps (SPEC.md, M6, The 3.x records stay).
+    pub pins: Vec<(String, TrustPin)>,
     /// The state of every pin of the id as read ([`crate::handover::PinStates`]):
     /// taken before the pins are, so a pin that changes while they are read
     /// differs from it at a publish. A save that decided by these records
@@ -71,10 +76,15 @@ impl MoveRecords {
     pub fn read(id: &str, vault_path: &str) -> Result<Self, String> {
         // The anchor first: its read may copy a removal record into the
         // sidecar, which changes the pin's state.
-        let anchor = crate::pins::read(vault_path)?.filter(|p| p.vault_id == id);
+        let anchor = crate::pins::read_anywhere(vault_path)?.filter(|p| p.vault_id == id);
+        let anchor_file = anchor
+            .as_ref()
+            .and_then(|_| crate::pins::existing_pin_path(vault_path))
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
         let states = crate::handover::pin_states_of(id);
         let pins = crate::handover::read_pins_of(id)?;
         Ok(Self {
+            anchor_file,
             states,
             ..Self::from_pins(anchor, pins)
         })
@@ -87,6 +97,7 @@ impl MoveRecords {
             anchor,
             ..Self::default()
         };
+        out.pins.clone_from(&pins);
         for (place, pin) in pins {
             for key in pin.removed.keys() {
                 out.removed

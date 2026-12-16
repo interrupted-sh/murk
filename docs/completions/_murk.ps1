@@ -21,6 +21,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
 
     $completions = @(switch ($command) {
         'murk' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('init', 'init', [CompletionResultType]::ParameterValue, 'Initialize a vault or reuse its existing key')
@@ -61,6 +62,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;init' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--re-add', '--re-add', [CompletionResultType]::ParameterName, 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--reuse-key', '--reuse-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking')
             [CompletionResult]::new('--separate-key', '--separate-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking')
             [CompletionResult]::new('--pq', '--pq', [CompletionResultType]::ParameterName, 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with')
@@ -72,17 +74,20 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;env' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
         }
         'murk;restore' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename, for the restored-identity recipient check')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;recover' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -93,7 +98,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone')
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Tag for grouping (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--scoped', '--scoped', [CompletionResultType]::ParameterName, 'Deprecated alias for `--group me`')
+            [CompletionResult]::new('--rotated', '--rotated', [CompletionResultType]::ParameterName, 'Post-quantum vaults: state that this value was rotated at its source, which clears the key''s `revoked_at` mark (a plain write keeps it)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -105,6 +112,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone')
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Tag for grouping (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--hex', '--hex', [CompletionResultType]::ParameterName, 'Encode the value as hex instead of URL-safe base64')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -114,6 +122,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--length', '--length', [CompletionResultType]::ParameterName, 'Length in bytes for generated values')
             [CompletionResult]::new('--values-from', '--values-from', [CompletionResultType]::ParameterName, 'Read new values from a dotenv file of KEY=value lines (`-` for stdin), matched by secret name')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--all', '--all', [CompletionResultType]::ParameterName, 'Rotate all secrets in the vault')
             [CompletionResult]::new('--generate', '--generate', [CompletionResultType]::ParameterName, 'Generate random values instead of prompting (refused with `--all`)')
             [CompletionResult]::new('--hex', '--hex', [CompletionResultType]::ParameterName, 'Encode generated values as hex instead of URL-safe base64')
@@ -126,12 +135,14 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;rm' {
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Remove only the value held by this group, which must have no member who is a recipient')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;get' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -139,6 +150,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;edit' {
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Edit this group''s values instead of shared secrets. `me` means your private values. A group name is experimental')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--scoped', '--scoped', [CompletionResultType]::ParameterName, 'Deprecated alias for `--group me`. Edits your private values instead of shared secrets')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -147,6 +159,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;ls' {
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Filter by tag (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -155,6 +168,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;export' {
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Filter by tag (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('--allow-reserved', '--allow-reserved', [CompletionResultType]::ParameterName, 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
@@ -165,6 +179,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Who can read the imported secrets: `everyone`, `me` (private values for you only) or a group name (experimental). Omit it to keep each existing secret''s tier. New secrets are shared with everyone')
             [CompletionResult]::new('--example', '--example', [CompletionResultType]::ParameterName, 'Example value applied to every imported secret')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Overwrite existing secrets. Without it, import stops if any secret already exists')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -176,6 +191,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--rotate-every', '--rotate-every', [CompletionResultType]::ParameterName, 'Rotation interval, e.g. `90d` or `90` (days). `never` clears it')
             [CompletionResult]::new('--expires', '--expires', [CompletionResultType]::ParameterName, 'Hard expiry date, e.g. `2026-09-01`. `never` clears it')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -183,6 +199,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;info' {
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Filter by tag (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -192,6 +209,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('-o', '-o', [CompletionResultType]::ParameterName, 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout')
             [CompletionResult]::new('--output', '--output', [CompletionResultType]::ParameterName, 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -200,6 +218,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--only', '--only', [CompletionResultType]::ParameterName, 'Inject only these secrets (repeatable)')
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Filter by tag (repeatable)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--clean-env', '--clean-env', [CompletionResultType]::ParameterName, 'Start the command with only the injected secrets plus PATH, HOME and TERM on Unix')
             [CompletionResult]::new('--allow-reserved', '--allow-reserved', [CompletionResultType]::ParameterName, 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -207,6 +226,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;agent' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('plan', 'plan', [CompletionResultType]::ParameterValue, 'Emit schema-only context safe to paste into an AI agent prompt (experimental)')
@@ -225,6 +245,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('-o', '-o', [CompletionResultType]::ParameterName, 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout')
             [CompletionResult]::new('--output', '--output', [CompletionResultType]::ParameterName, 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -233,6 +254,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;agent;exec' {
             [CompletionResult]::new('--only', '--only', [CompletionResultType]::ParameterName, 'Inject only these secrets (repeatable, required)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--allow-operator-key', '--allow-operator-key', [CompletionResultType]::ParameterName, 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key')
             [CompletionResult]::new('--allow-reserved', '--allow-reserved', [CompletionResultType]::ParameterName, 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -245,6 +267,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--ttl', '--ttl', [CompletionResultType]::ParameterName, 'Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry')
             [CompletionResult]::new('--out', '--out', [CompletionResultType]::ParameterName, 'Where to write the agent key: a path, or `-` for stdout')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--renew', '--renew', [CompletionResultType]::ParameterName, 'Replace the grant with this name: revoke its key, mint a fresh one. Without this, murk refuses a name that still has a grant record, and an expired grant keeps its record until the next vault write')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Replace a file already at --out (refused by default)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
@@ -258,6 +281,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--ttl', '--ttl', [CompletionResultType]::ParameterName, 'Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry')
             [CompletionResult]::new('--out', '--out', [CompletionResultType]::ParameterName, 'Where to write the agent key: a path, or `-` for stdout')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Replace a file already at --out (refused by default)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -265,6 +289,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;agent;ls' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -273,6 +298,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;agent;revoke' {
             [CompletionResult]::new('--values-from', '--values-from', [CompletionResultType]::ParameterName, 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--rotate', '--rotate', [CompletionResultType]::ParameterName, 'Rotate the secrets the grant could read, in the same run. murk stores a new value for each. It does not rotate them at the provider')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -284,6 +310,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--ttl', '--ttl', [CompletionResultType]::ParameterName, 'Grant time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry')
             [CompletionResult]::new('--name', '--name', [CompletionResultType]::ParameterName, 'Grant name (used to disconnect/revoke it later)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--allow-exec', '--allow-exec', [CompletionResultType]::ParameterName, 'Also enable the `murk_exec` tool in the MCP server (writes `--allow-exec` into the client config)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -292,6 +319,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;agent;disconnect' {
             [CompletionResult]::new('--name', '--name', [CompletionResultType]::ParameterName, 'Grant name to revoke with --rotate')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--rotate', '--rotate', [CompletionResultType]::ParameterName, 'Revoke the grant and rotate the secrets it could read')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -338,12 +366,14 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;mcp' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--allow-exec', '--allow-exec', [CompletionResultType]::ParameterName, 'Enable the murk_exec tool, which runs commands with the grant''s secrets injected')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
         }
         'murk;policy' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('show', 'show', [CompletionResultType]::ParameterValue, 'Show the agent access policy (works without a key)')
@@ -354,6 +384,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;policy;show' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -362,12 +393,14 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;policy;set' {
             [CompletionResult]::new('--allow-tag', '--allow-tag', [CompletionResultType]::ParameterName, 'Tag agents are allowed to receive (repeatable, required)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;policy;clear' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -393,12 +426,13 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;circle' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output the recipient list as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('authorize', 'authorize', [CompletionResultType]::ParameterValue, 'Add a recipient to the vault')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Remove a recipient from the vault')
-            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)')
+            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -408,6 +442,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the pair you checked with the new member out of band')
             [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the new member''s key bundle from a file (`-` for stdin), compared with the one given')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set')
             [CompletionResult]::new('--allow-ssh-rsa', '--allow-ssh-rsa', [CompletionResultType]::ParameterName, 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Post-quantum vaults: do not ask to compare the bundle''s pair with the new member; the pair stays unverified')
@@ -419,6 +454,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--values-from', '--values-from', [CompletionResultType]::ParameterName, 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)')
             [CompletionResult]::new('--delete-groups', '--delete-groups', [CompletionResultType]::ParameterName, 'Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--rotate', '--rotate', [CompletionResultType]::ParameterName, 'Rotate the secrets they had access to in the same session')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Revoke every key of a multi-key GitHub user without confirmation')
             [CompletionResult]::new('--allow-orphan', '--allow-orphan', [CompletionResultType]::ParameterName, 'Revoke even if a group that holds values is left with no member who is a recipient')
@@ -429,11 +465,16 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;circle;migrate' {
             [CompletionResult]::new('--to-key', '--to-key', [CompletionResultType]::ParameterName, 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase')
-            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member')
+            [CompletionResult]::new('--delete-groups', '--delete-groups', [CompletionResultType]::ParameterName, 'With --finish, delete this group and its values instead of staging it (repeat for more groups)')
+            [CompletionResult]::new('--drop-private', '--drop-private', [CompletionResultType]::ParameterName, 'With --finish, drop the private values of this member instead of waiting for them to stage them: the group or shared value then applies (repeat for more members)')
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group, or switch, for a handover this machine cannot prove. Repeat it for each member')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--replace', '--replace', [CompletionResultType]::ParameterName, 'Replace your handover statement with one to the key in FILE')
+            [CompletionResult]::new('--finish', '--finish', [CompletionResultType]::ParameterName, 'Switch the vault to post-quantum keys, signed with the key in FILE, which must be the key you handed over to. Needs every member to have handed over and every group and private value to be staged, and the vault committed in git')
+            [CompletionResult]::new('--resume', '--resume', [CompletionResultType]::ParameterName, 'With --finish, write back the switch this machine kept, after it was lost before its commit')
             [CompletionResult]::new('--status', '--status', [CompletionResultType]::ParameterName, 'Show which members have handed over and what is missing. Writes nothing')
-            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask before handing over, staging or switching. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -441,7 +482,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;circle;help' {
             [CompletionResult]::new('authorize', 'authorize', [CompletionResultType]::ParameterValue, 'Add a recipient to the vault')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Remove a recipient from the vault')
-            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)')
+            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -460,6 +501,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;authorize' {
             [CompletionResult]::new('--name', '--name', [CompletionResultType]::ParameterName, 'Display name for this recipient')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set')
             [CompletionResult]::new('--allow-ssh-rsa', '--allow-ssh-rsa', [CompletionResultType]::ParameterName, 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
@@ -469,6 +511,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;revoke' {
             [CompletionResult]::new('--values-from', '--values-from', [CompletionResultType]::ParameterName, 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--rotate', '--rotate', [CompletionResultType]::ParameterName, 'Rotate the secrets they had access to in the same session')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'Revoke every key of a multi-key GitHub user without confirmation')
             [CompletionResult]::new('--allow-orphan', '--allow-orphan', [CompletionResultType]::ParameterName, 'Revoke even if a group that holds values is left with no member who is a recipient')
@@ -477,6 +520,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;group' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('create', 'create', [CompletionResultType]::ParameterValue, 'Create a new recipient group (you become its first member)')
@@ -489,12 +533,14 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;group;create' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;group;ls' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output as JSON')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -505,6 +551,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s pair you checked out of band')
             [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Post-quantum vaults: do not ask to compare the member''s pair; a pair held on another member''s word stays as it was')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -513,6 +560,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;group;rm' {
             [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to remove (omit to delete the group)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
@@ -521,6 +569,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'The pair of one member, checked out of band')
             [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'One member''s key bundle from a file (`-` for stdin)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Do not ask: confirms nothing a terminal comparison or --pair does not')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
@@ -555,6 +604,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;verify' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--signature-only', '--signature-only', [CompletionResultType]::ParameterName, 'Check only the vault signature, with no key')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -566,6 +616,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--unverify', '--unverify', [CompletionResultType]::ParameterName, 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag')
             [CompletionResult]::new('--forget-branch', '--forget-branch', [CompletionResultType]::ParameterName, 'Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Accept without asking, for scripts. Review the vault first')
             [CompletionResult]::new('--print-key', '--print-key', [CompletionResultType]::ParameterName, 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -574,18 +625,21 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;doctor' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;scan' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;diff' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--show-values', '--show-values', [CompletionResultType]::ParameterName, 'Show actual values (not just secret names)')
             [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output JSON: {"secrets": [...], "changes": [...]} (values only with --show-values)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -593,16 +647,19 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;setup-merge-driver' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
         }
         'murk;merge-driver' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;completion' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('generate', 'generate', [CompletionResultType]::ParameterValue, 'Print completions to stdout')
@@ -611,11 +668,13 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;completion;generate' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
         'murk;completion;install' {
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -778,7 +837,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;help;circle' {
             [CompletionResult]::new('authorize', 'authorize', [CompletionResultType]::ParameterValue, 'Add a recipient to the vault')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Remove a recipient from the vault')
-            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)')
+            [CompletionResult]::new('migrate', 'migrate', [CompletionResultType]::ParameterValue, 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)')
             break
         }
         'murk;help;circle;authorize' {

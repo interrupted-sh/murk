@@ -1,0 +1,13 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -713,7 +713,9 @@
+             1,
+         );
+     }
+-    if !vault4::is_pq_file(path) {
++    if !vault4::is_pq_file(path)
++        && !murk_cli::vault::read(path).is_ok_and(|v| v.version.starts_with("3."))
++    {
+         if murk_cli::vault::read(path).is_ok_and(|v| v.version.starts_with("3.")) {
+             die(
+                 &format_args!(

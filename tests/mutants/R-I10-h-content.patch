@@ -1,10 +1,10 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -764,7 +764,8 @@
+@@ -811,7 +811,8 @@
      if by_ancestry {
          return HistoryCheck::Found;
      }
--    crate::git::vault_history_drops(abs_vault, commit, lists)
+-    crate::git::vault_history_drops_at(abs_vault, commit, tip, lists)
 +    let _ = lists;
 +    HistoryCheck::NotFound
  }

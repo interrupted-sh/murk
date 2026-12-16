@@ -210,9 +210,11 @@ impl Team {
         self.hand_over_with(name, &[])
     }
 
-    /// `name` pulls, hands over, commits and pushes. Returns the run.
+    /// `name` pulls and settles (a signer this machine has not confirmed
+    /// yet is accepted with `murk trust`, M2), hands over, commits and
+    /// pushes. Returns the run.
     fn hand_over_and_push(&self, name: &str) -> Ran {
-        if let Err(e) = self.w.pull(name) {
+        if let Err(e) = self.settle(name) {
             return failed(e);
         }
         let ran = self.hand_over(name);
@@ -238,7 +240,13 @@ impl Team {
     fn prepare(&self, p: &mut Probe, names: &[&str]) -> bool {
         for round in ["hands over", "stages"] {
             for name in names {
-                let ran = self.hand_over_and_push(name);
+                // Each save of the move is a signed 3.x save: a machine that
+                // has not confirmed the saver's key yet accepts it first
+                // (M2), as for any 3.x save.
+                let ran = match self.settle(name) {
+                    Ok(()) => self.hand_over_and_push(name),
+                    Err(e) => failed(e),
+                };
                 p.target(ran.ok, format!("{name} {round}: {}", ran.summary()));
                 if !ran.ok {
                     return false;
@@ -483,7 +491,6 @@ fn row_pq_m1_one_way_same_id() {
         t.w.pull("bob")?;
         let before = t.vault("bob")?;
         let id = header_str(&before, "vault_id").ok_or("the 3.x vault has an id")?;
-        let generation = before.generation();
         p.require(
             driver::load(t.m("bob"))
                 .values()
@@ -499,9 +506,18 @@ fn row_pq_m1_one_way_same_id() {
             copy.refused() && copy.says("murk circle migrate"),
             "`murk init --pq --from-copy` refuses a 3.x vault and names `murk circle migrate`",
         );
-        if !t.move_all(p, &["alice", "bob"], "alice") {
+        // The base is the 3.x vault alice switches: the handovers are 3.x
+        // saves too, so it is numbered above the vault before them.
+        if !t.prepare(p, &["alice", "bob"]) {
             return Ok(());
         }
+        t.w.pull("alice")?;
+        let generation = t.vault("alice")?.generation();
+        if !t.switch(p, "alice") {
+            return Ok(());
+        }
+        let pushed = t.w.push("alice");
+        p.target(pushed.is_ok(), "alice pushes the switch");
         let after = t.vault("alice")?;
         p.target(after.is_pq(), "the vault at the path is a 4.0 vault");
         p.target(
@@ -779,6 +795,12 @@ fn row_pq_m3_replay() {
             ),
         );
         p.target(same, "the refusal records nothing");
+        // Until the switch the operator key stays the legacy key (M2): carol
+        // switches main with hers.
+        let mut carol = t.m("carol").clone();
+        carol.key_file = legacy_path(&t.w, "carol");
+        t.w.adopt("carol", carol);
+        t.moved.remove("carol");
         t.w.git("carol", &["checkout", "-q", "-B", "main", &main])?;
         let done = t.finish("carol", &[]);
         p.target(
@@ -818,7 +840,7 @@ fn row_pq_m3_readd() {
         t.w.commit_push("alice", "re-add bob")?;
         t.w.pull("carol")?;
         if !driver::load(t.m("carol")).ok {
-            driver::murk(t.m("carol"), &["trust", "--re-add", &bobs])
+            driver::murk(t.m("carol"), &["trust", "--re-add", &bobs, "--yes"])
                 .need("carol re-adds bob on purpose")?;
         }
         driver::load(t.m("carol")).need("carol loads the re-add")?;
@@ -849,6 +871,12 @@ fn row_pq_m3_readd() {
             bob.ok,
             format!("bob hands over again after his re-add: {}", bob.summary()),
         );
+        // Until the switch the operator key stays the legacy key (M2): carol
+        // switches main with hers.
+        let mut carol = t.m("carol").clone();
+        carol.key_file = legacy_path(&t.w, "carol");
+        t.w.adopt("carol", carol);
+        t.moved.remove("carol");
         t.w.git("carol", &["checkout", "-q", "-B", "main", &main])?;
         t.w.pull("carol")?;
         let done = t.finish("carol", &[]);
@@ -883,6 +911,10 @@ fn row_pq_m4_staging() {
             let ran = t.hand_over_and_push(who);
             p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
         }
+        // bob runs again once both statements are in the vault, and stages
+        // prod (a run that publishes a statement stages no group).
+        let staged = t.hand_over_and_push("bob");
+        p.target(staged.ok, format!("bob stages prod: {}", staged.summary()));
         t.w.pull("alice")?;
         let changed = driver::add(t.m("alice"), "P1", "two", Some("prod"));
         p.require(
@@ -1015,6 +1047,13 @@ fn row_pq_m4_forged() {
             return Ok(());
         }
         t.w.commit_push("alice", "alice stages prod")?;
+        // mallory saves last, so the base is signed by a key carol
+        // confirmed: carol keeps holding alice's pair on mallory's word
+        // only, and judges the base without `murk trust` (which would
+        // confirm alice's own pair).
+        t.settle("mallory")?;
+        driver::add(t.m("mallory"), "AFTER", "m", None).need("mallory saves after the staging")?;
+        t.w.commit_push("mallory", "mallory saves")?;
         if !t.move_all(p, &[], "mallory") {
             return Ok(());
         }
@@ -2341,9 +2380,6 @@ fn row_pq_m13_stops() {
 fn row_pq_m13_uncommitted() {
     check("PQ-M13-uncommitted", |p| {
         let t = Team::new(&["alice", "bob"])?;
-        driver::add(t.m("alice"), "K", "alice-own", Some("me")).need("alice adds her own K")?;
-        t.w.commit_push("alice", "alice's K")?;
-        t.settle("bob")?;
         p.reached();
         for who in ["alice", "bob"] {
             let ran = t.hand_over_and_push(who);
@@ -2352,7 +2388,12 @@ fn row_pq_m13_uncommitted() {
                 return Ok(());
             }
         }
+        // A run that hands a member over stages their private values in the
+        // same save (M4), so alice's own K, which she adds and commits after
+        // her handover, is what her next run stages.
         t.w.pull("alice")?;
+        driver::add(t.m("alice"), "K", "alice-own", Some("me")).need("alice adds her own K")?;
+        t.w.commit_push("alice", "alice's K")?;
         let staged = t.hand_over("alice");
         p.target(
             staged.ok,
@@ -2524,6 +2565,8 @@ fn row_pq_m3_tie() {
         t.w.git("bob", &["push", "-q", "origin", "b1"])?;
         t.w.fetch("bob2")?;
         t.w.git("bob2", &["checkout", "-q", "-B", "b2", &base])?;
+        // carol's handover is a signed save bob2's machine has not seen.
+        t.accept("bob2")?;
         let second = t.w.root.path().join("keys").join("bob-second.key");
         let second = second.display().to_string();
         let other = driver::murk(
@@ -2548,6 +2591,9 @@ fn row_pq_m3_tie() {
         t.checkout("carol", "b1")?;
         t.accept("carol")?;
         t.checkout("alice", "b2")?;
+        // bob2's save and carol's handover are signed saves alice's machine
+        // has not accepted yet.
+        t.accept("alice")?;
         let done = t.finish("alice", &[]);
         p.target(done.ok, format!("alice switches b2: {}", done.summary()));
         if !done.ok {
@@ -3350,6 +3396,36 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     t.w.pull("alice")?;
     t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
     t.settle("carol")?;
+    if branch_only {
+        // carol accepts branch r now, so that bob's replacement on r later
+        // moves only r's mark: a 3.x `murk trust` of a revision this
+        // machine already accepted records no branch. bob's save on r is a
+        // revision carol has not seen; then main moves on above it.
+        t.w.pull("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "r", "HEAD~1"])?;
+        driver::add(t.m("bob"), "ON_R", "r", None).need("bob saves on r")?;
+        t.w.commit("bob", "save on r")?;
+        t.w.git("bob", &["push", "-q", "origin", "r"])?;
+        t.checkout("carol", "r")?;
+        // A load of a branch never accepted here records nothing: `murk
+        // trust` gives r its first mark.
+        driver::murk(t.m("carol"), &["trust", "--yes"]).need("carol accepts r")?;
+        let marks = driver::pin_json(t.m("carol")).ok_or("carol has a 3.x pin")?;
+        p.require(
+            marks["branches"].get("r").is_some(),
+            format!(
+                "{arm}: carol's pin holds a mark for r: {}",
+                marks["branches"]
+            ),
+        )?;
+        t.w.git("carol", &["checkout", "-q", "main"])?;
+        t.w.pull("alice")?;
+        for k in ["MAIN_ONE", "MAIN_TWO"] {
+            driver::add(t.m("alice"), k, "m", None).need("alice saves on main")?;
+        }
+        t.w.commit_push("alice", "main moves on")?;
+        t.settle("carol")?;
+    }
     let record = driver::pin_dir(t.m("carol")).join(format!("pq-{id}.handovers"));
     let saved = std::fs::read(&record);
     p.target(
@@ -3361,9 +3437,8 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     };
     std::fs::remove_file(&record).map_err(|e| e.to_string())?;
     std::fs::create_dir(&record).map_err(|e| e.to_string())?;
-    t.w.pull("bob")?;
-    if branch_only {
-        t.w.git("bob", &["checkout", "-q", "-B", "r", "HEAD~1"])?;
+    if !branch_only {
+        t.w.pull("bob")?;
     }
     let second = t.w.root.path().join("keys").join("bob-second.key");
     let second = second.display().to_string();
@@ -3386,7 +3461,7 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     if branch_only {
         t.w.git("bob", &["push", "-q", "origin", "r"])?;
         t.checkout("carol", "r")?;
-        let marked = driver::murk(t.m("carol"), &["trust", "--yes"]);
+        let marked = driver::load(t.m("carol"));
         p.target(
             marked.ok,
             format!(
@@ -4040,3 +4115,11 @@ fn row_pq_ho_proven() {
         Ok(())
     });
 }
+
+// What `--finish` does with `--delete-groups` and `--drop-private`: no row.
+#[path = "switch_options.rs"]
+mod switch_options;
+
+// What the judgement of a move refuses beyond the rows: no row of its own.
+#[path = "switch_judgement.rs"]
+mod switch_judgement;

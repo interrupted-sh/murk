@@ -1,9 +1,9 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -567,6 +567,12 @@
-     // loads only after `murk trust` at a terminal (rule 7).
-     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
-     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
+@@ -688,6 +688,12 @@
+     } else {
+         pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?
+     };
 +    let records = records.map(|mut r| {
 +        if pqtrust::write_guard(&path.to_string_lossy()).is_err() {
 +            r.pending_removals.clear();

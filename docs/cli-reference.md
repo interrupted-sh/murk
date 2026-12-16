@@ -72,7 +72,7 @@ These rules hold for every command.
 
 Encrypted secrets manager for developers: one file, age encryption, git-friendly
 
-**Usage:** `murk <COMMAND>`
+**Usage:** `murk [OPTIONS] <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -105,6 +105,10 @@ Encrypted secrets manager for developers: one file, age encryption, git-friendly
 * `diff` — Show secret and access changes vs a git ref (experimental)
 * `setup-merge-driver` — Configure git to use murk's merge driver for vault files named `*.murk` or `.murk.*` (experimental)
 * `completion` — Generate or install shell completions
+
+###### **Options:**
+
+* `--retiring-key <FILE>` — The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault
 
 
 
@@ -186,6 +190,7 @@ On a terminal, murk asks for the value with a hidden prompt. When stdin is piped
 * `--example <EXAMPLE>` — Example value
 * `--group <GROUP>` — Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret's tier. A new secret is shared with everyone
 * `--tag <TAG>` — Tag for grouping (repeatable)
+* `--rotated` — Post-quantum vaults: state that this value was rotated at its source, which clears the key's `revoked_at` mark (a plain write keeps it)
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -724,7 +729,7 @@ With no subcommand, lists the vault's recipients.
 
 * `authorize` — Add a recipient to the vault
 * `revoke` — Remove a recipient from the vault
-* `migrate` — Move this 3.x vault to post-quantum keys: hand over your key (experimental)
+* `migrate` — Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)
 
 ###### **Options:**
 
@@ -786,9 +791,9 @@ Remove a recipient from the vault
 
 ## `murk circle migrate`
 
-Move this 3.x vault to post-quantum keys: hand over your key (experimental)
+Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)
 
-Each member runs `murk circle migrate --to-key FILE`, which publishes a statement that your legacy key and the post-quantum key in FILE both sign. Commit and push the vault after it.
+Each member runs `murk circle migrate --to-key FILE`, which publishes a statement that your legacy key and the post-quantum key in FILE both sign. Commit and push the vault after it. When every member handed over and every group and private value is staged, one member who handed over runs `murk circle migrate --finish --to-key FILE` from a committed vault, which writes the post-quantum vault.
 
 **Usage:** `murk circle migrate [OPTIONS]`
 
@@ -796,9 +801,13 @@ Each member runs `murk circle migrate --to-key FILE`, which publishes a statemen
 
 * `--to-key <FILE>` — Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase
 * `--replace` — Replace your handover statement with one to the key in FILE
-* `--pair <RECIPIENT_FP>` — A member's new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member
+* `--finish` — Switch the vault to post-quantum keys, signed with the key in FILE, which must be the key you handed over to. Needs every member to have handed over and every group and private value to be staged, and the vault committed in git
+* `--delete-groups <GROUP>` — With --finish, delete this group and its values instead of staging it (repeat for more groups)
+* `--drop-private <MEMBER>` — With --finish, drop the private values of this member instead of waiting for them to stage them: the group or shared value then applies (repeat for more members)
+* `--resume` — With --finish, write back the switch this machine kept, after it was lost before its commit
+* `--pair <RECIPIENT_FP>` — A member's new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group, or switch, for a handover this machine cannot prove. Repeat it for each member
 * `--status` — Show which members have handed over and what is missing. Writes nothing
-* `--yes` — Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member's pair
+* `--yes` — Do not ask before handing over, staging or switching. Needed under MURK_STRICT and without a terminal; it never confirms a member's pair
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

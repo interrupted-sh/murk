@@ -1,6 +1,6 @@
 --- a/src/git.rs
 +++ b/src/git.rs
-@@ -1369,7 +1369,15 @@
+@@ -1488,7 +1488,15 @@
      if !is_commit_id(commit) || worktree_root(dir).is_none() {
          return false;
      }
@@ -16,4 +16,4 @@
 +        && vault_committed_at_head(dir, name)
  }
  
- /// Whether `a` is `b` or an ancestor of it, in the repository holding the
+ /// [`committed_vault_at_or_before`] for a history that ends at `tip` (a full

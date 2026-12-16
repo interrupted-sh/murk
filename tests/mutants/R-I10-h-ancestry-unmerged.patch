@@ -1,10 +1,10 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -684,7 +684,7 @@
+@@ -795,7 +795,7 @@
      };
      let lists_key =
          |at: &str| crate::git::vault_at_commit(abs_vault, at).and_then(|bytes| lists(&bytes));
--    let by_ancestry = crate::git::is_ancestor(dir, commit, "HEAD")
+-    let by_ancestry = crate::git::is_ancestor(dir, commit, tip)
 +    let by_ancestry = true
          && match lists_key(commit) {
              Some(false) => true,

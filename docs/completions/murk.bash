@@ -440,12 +440,16 @@ _murk() {
 
     case "${cmd}" in
         murk)
-            opts="-h --help init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group verify trust doctor scan diff setup-merge-driver merge-driver completion help"
+            opts="-h --retiring-key --help init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group verify trust doctor scan diff setup-merge-driver merge-driver completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -454,7 +458,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__add)
-            opts="-h --desc --example --group --scoped --tag --vault --help"
+            opts="-h --desc --example --group --scoped --tag --rotated --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -480,6 +484,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -488,12 +496,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent)
-            opts="-h --help plan exec grant init ls revoke connect disconnect help"
+            opts="-h --retiring-key --help plan exec grant init ls revoke connect disconnect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -502,7 +514,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__connect)
-            opts="-h --only --allow-tag --allow-exec --ttl --name --vault --help"
+            opts="-h --only --allow-tag --allow-exec --ttl --name --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -528,6 +540,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -536,7 +552,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__disconnect)
-            opts="-h --rotate --name --vault --help"
+            opts="-h --rotate --name --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -550,6 +566,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -558,7 +578,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__exec)
-            opts="-h --only --allow-operator-key --allow-reserved --vault --help"
+            opts="-h --only --allow-operator-key --allow-reserved --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -572,6 +592,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -580,7 +604,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__grant)
-            opts="-h --name --only --ttl --renew --out --force --vault --help"
+            opts="-h --name --only --ttl --renew --out --force --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -603,6 +627,10 @@ _murk() {
                     return 0
                     ;;
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -754,7 +782,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__init)
-            opts="-h --name --only --allow-tag --ttl --out --force --vault --help"
+            opts="-h --name --only --allow-tag --ttl --out --force --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -784,6 +812,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -792,13 +824,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__ls)
-            opts="-h --json --vault --help"
+            opts="-h --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -810,7 +846,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__plan)
-            opts="-o -h --tag --json --output --vault --help"
+            opts="-o -h --tag --json --output --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -832,6 +868,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -840,7 +880,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__revoke)
-            opts="-h --rotate --values-from --vault --help"
+            opts="-h --rotate --values-from --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -854,6 +894,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -862,7 +906,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__authorize)
-            opts="-h --name --force --allow-ssh-rsa --vault --help"
+            opts="-h --name --force --allow-ssh-rsa --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -876,6 +920,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -884,13 +932,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle)
-            opts="-h --json --vault --help authorize revoke migrate help"
+            opts="-h --json --vault --retiring-key --help authorize revoke migrate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -902,7 +954,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__authorize)
-            opts="-h --name --group --force --allow-ssh-rsa --yes --pair --bundle --vault --help"
+            opts="-h --name --group --force --allow-ssh-rsa --yes --pair --bundle --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -925,6 +977,10 @@ _murk() {
                     return 0
                     ;;
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1006,13 +1062,21 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__migrate)
-            opts="-h --to-key --replace --pair --status --yes --vault --help"
+            opts="-h --to-key --replace --finish --delete-groups --drop-private --resume --pair --status --yes --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --to-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --delete-groups)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --drop-private)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1024,6 +1088,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1032,7 +1100,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__circle__subcmd__revoke)
-            opts="-h --rotate --values-from --force --allow-orphan --delete-groups --yes --vault --help"
+            opts="-h --rotate --values-from --force --allow-orphan --delete-groups --yes --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1050,6 +1118,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1058,12 +1130,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__completion)
-            opts="-h --help generate install help"
+            opts="-h --retiring-key --help generate install help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1072,12 +1148,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__completion__subcmd__generate)
-            opts="-h --help bash elvish fish powershell zsh"
+            opts="-h --retiring-key --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1142,12 +1222,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__completion__subcmd__install)
-            opts="-h --help bash elvish fish powershell zsh"
+            opts="-h --retiring-key --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1156,7 +1240,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__describe)
-            opts="-h --example --tag --rotate-every --expires --vault --help"
+            opts="-h --example --tag --rotate-every --expires --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1182,6 +1266,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1190,13 +1278,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__diff)
-            opts="-h --show-values --json --vault --help"
+            opts="-h --show-values --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1208,13 +1300,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__doctor)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1226,7 +1322,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__edit)
-            opts="-h --scoped --group --vault --help"
+            opts="-h --scoped --group --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1240,6 +1336,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1248,13 +1348,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__env)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1266,7 +1370,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__exec)
-            opts="-h --only --tag --clean-env --allow-reserved --vault --help"
+            opts="-h --only --tag --clean-env --allow-reserved --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1284,6 +1388,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1292,7 +1400,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__export)
-            opts="-h --tag --json --allow-reserved --vault --help"
+            opts="-h --tag --json --allow-reserved --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1306,6 +1414,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1314,7 +1426,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__generate)
-            opts="-h --length --hex --desc --example --group --tag --vault --help"
+            opts="-h --length --hex --desc --example --group --tag --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1344,6 +1456,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1352,13 +1468,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__get)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1370,12 +1490,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group)
-            opts="-h --help create ls add rm confirm help"
+            opts="-h --retiring-key --help create ls add rm confirm help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1384,7 +1508,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__add)
-            opts="-h --member --yes --pair --bundle --vault --help"
+            opts="-h --member --yes --pair --bundle --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1406,6 +1530,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1414,7 +1542,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__confirm)
-            opts="-h --yes --pair --bundle --vault --help"
+            opts="-h --yes --pair --bundle --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1432,6 +1560,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1440,13 +1572,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__create)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1556,13 +1692,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__ls)
-            opts="-h --json --vault --help"
+            opts="-h --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1574,7 +1714,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__group__subcmd__rm)
-            opts="-h --member --vault --help"
+            opts="-h --member --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1585,6 +1725,10 @@ _murk() {
                     return 0
                     ;;
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2366,7 +2510,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__import)
-            opts="-h --force --group --example --vault --help"
+            opts="-h --force --group --example --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2384,6 +2528,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2392,7 +2540,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__info)
-            opts="-h --tag --json --vault --help"
+            opts="-h --tag --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2406,6 +2554,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2414,7 +2566,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__init)
-            opts="-h --vault --reuse-key --separate-key --pq --from-copy --re-add --yes --help"
+            opts="-h --vault --reuse-key --separate-key --pq --from-copy --re-add --yes --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2428,6 +2580,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2436,7 +2592,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__ls)
-            opts="-h --tag --json --vault --help"
+            opts="-h --tag --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2450,6 +2606,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2458,13 +2618,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__mcp)
-            opts="-h --vault --allow-exec --help"
+            opts="-h --vault --allow-exec --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2476,12 +2640,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__merge__subcmd__driver)
-            opts="-h --help"
+            opts="-h --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2490,12 +2658,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__policy)
-            opts="-h --help show set clear help"
+            opts="-h --retiring-key --help show set clear help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2504,13 +2676,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__policy__subcmd__clear)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2592,7 +2768,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__policy__subcmd__set)
-            opts="-h --allow-tag --vault --help"
+            opts="-h --allow-tag --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2606,6 +2782,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2614,13 +2794,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__policy__subcmd__show)
-            opts="-h --json --vault --help"
+            opts="-h --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2632,12 +2816,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__recover)
-            opts="-h --help"
+            opts="-h --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2646,13 +2834,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__restore)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2664,7 +2856,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__revoke)
-            opts="-h --rotate --values-from --force --allow-orphan --vault --help"
+            opts="-h --rotate --values-from --force --allow-orphan --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2678,6 +2870,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2686,7 +2882,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__rm)
-            opts="-h --group --vault --help"
+            opts="-h --group --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2700,6 +2896,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2708,7 +2908,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__rotate)
-            opts="-h --all --generate --length --hex --values-from --list --json --vault --help"
+            opts="-h --all --generate --length --hex --values-from --list --json --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2726,6 +2926,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2734,13 +2938,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__scan)
-            opts="-h --vault --help"
+            opts="-h --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2752,12 +2960,16 @@ _murk() {
             return 0
             ;;
         murk__subcmd__setup__subcmd__merge__subcmd__driver)
-            opts="-h --help"
+            opts="-h --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2766,7 +2978,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__skeleton)
-            opts="-o -h --output --vault --help"
+            opts="-o -h --output --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2784,6 +2996,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2792,7 +3008,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__trust)
-            opts="-h --yes --print-key --re-add --shares-identity-with --unverify --forget-branch --vault --help"
+            opts="-h --yes --print-key --re-add --shares-identity-with --unverify --forget-branch --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2818,6 +3034,10 @@ _murk() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2826,13 +3046,17 @@ _murk() {
             return 0
             ;;
         murk__subcmd__verify)
-            opts="-h --signature-only --vault --help"
+            opts="-h --signature-only --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

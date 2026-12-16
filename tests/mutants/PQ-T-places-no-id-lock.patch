@@ -1,11 +1,11 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1058,7 +1058,7 @@
+@@ -1665,7 +1665,7 @@
              pins::backoff(attempt);
          }
          let mut held = pins::pin_paths(vault_path);
 -        held.push(id_pin.clone());
 +        let _ = &id_pin;
          held.extend(also_pin.iter().cloned());
+         held.extend(extra.iter().cloned());
          held.sort();
-         held.dedup();

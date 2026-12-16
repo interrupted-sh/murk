@@ -1,11 +1,10 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -140,7 +140,7 @@
-             report_progress(vault_path, &vault, &murk);
-             return;
-         }
--        if !same_key && !replace && judge.proven(own) {
-+        if !same_key && !replace && judge.proven(own) && same_key {
-             die(
-                 &format_args!(
-                     "you already handed over to recipient {} at generation {}. Run with --replace to hand over to the key in {file} instead",
+@@ -160,6 +160,7 @@
+         && own.new_fp != new_fp
+         && !replace
+         && judge.proven(own)
++        && own.new_fp == new_fp
+     {
+         die(
+             &format_args!(

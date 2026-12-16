@@ -1,0 +1,24 @@
+--- a/src/migration/switch.rs
++++ b/src/migration/switch.rs
+@@ -100,6 +100,10 @@
+         let members = handover::members(base, murk);
+         let standings = handover::standings(base, murk, &Judge::read(&base.vault_id));
+         let wrap = migration::wrappable(&standings);
++        let members: BTreeSet<String> = members
++            .into_iter()
++            .filter(|m| !standings.iter().any(|(k, _, s)| k == m && matches!(s, Standing::CannotSign)))
++            .collect();
+         let groups = migration::stage::group_members(&murk.groups, &members);
+         Ok(Self {
+             base,
+@@ -127,7 +131,9 @@
+     fn without_statement(&self) -> Vec<String> {
+         self.standings
+             .iter()
+-            .filter(|(key, _, _)| !self.wrap.statements.contains_key(key))
++            .filter(|(key, _, standing)| {
++                !self.wrap.statements.contains_key(key) && !matches!(standing, Standing::CannotSign)
++            })
+             .map(|(key, _, standing)| {
+                 let who = format!(
+                     "{} (recipient {})",

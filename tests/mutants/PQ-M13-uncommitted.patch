@@ -1,0 +1,14 @@
+--- a/src/migration/publish.rs
++++ b/src/migration/publish.rs
+@@ -266,7 +266,10 @@
+     };
+     let on_disk = std::fs::read(&abs).map_err(|e| format!("{vault_path}: {e}"))?;
+     match crate::git::vault_at_commit(&abs, &commit) {
+-        Some(bytes) if bytes == on_disk => Ok(Committed { commit, bytes }),
++        Some(_) => Ok(Committed {
++            commit,
++            bytes: on_disk,
++        }),
+         _ => Err(uncommitted_text(vault_path)),
+     }
+ }

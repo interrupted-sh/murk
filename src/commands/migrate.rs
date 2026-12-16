@@ -5,7 +5,7 @@
 //! Moving a 3.x vault to 4.0). This release builds the stages before the
 //! switch: each member's handover statement (M1 to M3), the stagings of the
 //! groups and private values only some members can read (M4), and
-//! `--status`.
+//! `--status`; and the switch itself, `--finish` (M5, M13).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
@@ -15,15 +15,16 @@ use colored::Colorize;
 use murk_cli::handover::{self, Handover, Judge, Standing};
 use murk_cli::migration::records::MoveRecords;
 use murk_cli::migration::stage::{self, State};
-use murk_cli::migration::{self, Report};
+use murk_cli::migration::switch::{self, FinishOptions};
+use murk_cli::migration::{self, Report, publish};
 use murk_cli::{types, vault4};
 
 use super::*;
 
 /// Refuse a vault that `murk circle migrate` cannot move (SPEC.md, M1): a
 /// 4.0 vault, a 2.x vault, or a 3.x vault with no vault id a post-quantum
-/// vault can keep. Read before any key is used.
-fn refuse_other_kinds(vault_path: &str) {
+/// vault can keep. Read before any key is used. Returns the vault id.
+fn refuse_other_kinds(vault_path: &str) -> String {
     let path = Path::new(vault_path);
     if vault4::is_pq_file(path) {
         die(
@@ -45,6 +46,26 @@ fn refuse_other_kinds(vault_path: &str) {
             &format_args!(
                 "{vault_path} has no vault id that a post-quantum vault can keep. Save it once with this murk to give it one, then run `murk circle migrate`"
             ),
+            1,
+        );
+    }
+    header.vault_id
+}
+
+/// The gates of a command that binds an identity to a new key (SPEC.md,
+/// M2): refused in agent context, and under `MURK_STRICT` or with no
+/// terminal unless `yes`.
+fn refuse_gates(yes: bool) {
+    if murk_cli::hardening::agent_context() {
+        die(
+            &"moving to post-quantum keys binds your identity to a new key. Run `murk circle migrate` yourself, at a terminal or with --yes",
+            1,
+        );
+    }
+    let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
+    if !yes && (murk_cli::hardening::strict_mode() || !terminal) {
+        die(
+            &"moving to post-quantum keys binds your identity to a new key, so under MURK_STRICT and without a terminal `murk circle migrate` needs --yes. Nothing was changed",
             1,
         );
     }
@@ -79,19 +100,7 @@ pub(crate) fn cmd_migrate(
     pairs: &[String],
     vault_path: &str,
 ) {
-    if murk_cli::hardening::agent_context() {
-        die(
-            &"moving to post-quantum keys binds your identity to a new key. Run `murk circle migrate` yourself, at a terminal or with --yes",
-            1,
-        );
-    }
-    let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
-    if !yes && (murk_cli::hardening::strict_mode() || !terminal) {
-        die(
-            &"moving to post-quantum keys binds your identity to a new key, so under MURK_STRICT and without a terminal `murk circle migrate` needs --yes. Nothing was changed",
-            1,
-        );
-    }
+    refuse_gates(yes);
     refuse_other_kinds(vault_path);
     let _lock = try_or_die(
         murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
@@ -226,6 +235,8 @@ pub(crate) fn cmd_migrate(
     let given = pairs.clone();
     let mut pairs = pairs;
     let mut asked = false;
+    // Whether the key in FILE is there: it existed, or this run made it.
+    let mut key_made = exists;
     for attempt in 1..=murk_cli::pins::PUBLISH_ATTEMPTS {
         if attempt > 1 {
             murk_cli::pins::backoff(attempt);
@@ -272,13 +283,11 @@ pub(crate) fn cmd_migrate(
             }
             asked = true;
         }
-        if !exists {
+        if !key_made {
+            // The recovery phrase is shown before the key file is written
+            // (SPEC.md, M2): a stop after the file leaves a key whose phrase
+            // the person already has.
             let phrase = try_or_die(murk_cli::recovery::pq_phrase(&seed));
-            try_or_die(murk_cli::write_key_to_file(
-                key_path,
-                seed.identity_string().as_str(),
-            ));
-            eprintln!("{} wrote a new post-quantum key to {file}", "◆".magenta());
             eprintln!(
                 "{} {}",
                 "⚠".yellow(),
@@ -287,6 +296,12 @@ pub(crate) fn cmd_migrate(
                     .bold()
             );
             eprintln!("  {}", phrase.as_str().bold());
+            try_or_die(murk_cli::write_key_to_file(
+                key_path,
+                seed.identity_string().as_str(),
+            ));
+            eprintln!("{} wrote a new post-quantum key to {file}", "◆".magenta());
+            key_made = true;
         }
         let original = murk.clone();
         let mut current = murk.clone();
@@ -514,7 +529,10 @@ fn group_jobs(
                 ),
                 1,
             ),
-            None => die(&unproven_text(&terminal_text(&name_of(murk, key)), h), 1),
+            None => die(
+                &switch::unproven_text(&terminal_text(&name_of(murk, key)), h),
+                1,
+            ),
         }
     }
     let jobs = ready
@@ -553,15 +571,6 @@ struct GroupPlan {
     states: Option<handover::PinStates>,
     /// The pairs that proved a statement.
     used: BTreeSet<(String, String)>,
-}
-
-/// The refusal for a statement the machine cannot prove (SPEC.md, M4, What a
-/// stager proves).
-fn unproven_text(name: &str, h: &Handover) -> String {
-    format!(
-        "{name}'s handover to recipient {} is not proven on this machine (no verifying key of {name}'s legacy key counts here). Compare the new pair (recipient {}, signer {}) with {name} and run again at a terminal, or pass --pair. Nothing was changed",
-        h.new_fp, h.new_fp, h.signer_fp
-    )
 }
 
 /// `name (age1abc…wxyz)` of a member, escaped for the terminal.
@@ -824,7 +833,7 @@ fn report_progress(vault_path: &str, vault: &types::Vault, murk: &types::Murk) {
         }
         if complete && waiting.is_empty() && done == all.len() {
             eprintln!(
-                "{} nothing is missing: every member handed over, and every group and private value is staged",
+                "{} nothing is missing: every member handed over, and every group and private value is staged. Commit {vault_path}, then one member runs `murk circle migrate --finish --to-key FILE` to switch",
                 "◆".magenta()
             );
         }
@@ -925,6 +934,149 @@ pub(crate) fn cmd_migrate_status(vault_path: &str) {
             println!("{line}");
         }
     }
+}
+
+/// What `murk circle migrate --finish` takes besides the vault path and the
+/// key file.
+pub(crate) struct Finish<'a> {
+    pub delete_groups: &'a [String],
+    pub drop_private: &'a [String],
+    /// `--pair`, each recipient and signer fingerprint in one list.
+    pub pairs: &'a [String],
+    pub yes: bool,
+    pub resume: bool,
+}
+
+/// A vault id this machine holds 4.0 records for (its trust file or its
+/// witness) is a move this machine recorded: a new switch would be a second
+/// move, so `--finish` without `--resume` is refused with the pointer of M10.
+fn refuse_recorded_move(vault_path: &str, id: &str) {
+    let held = |f: Option<std::path::PathBuf>| f.is_some_and(|f| f.exists());
+    if !held(murk_cli::pqtrust::trust_file(id)) && !held(murk_cli::pqtrust::witness_file(id)) {
+        return;
+    }
+    let at = murk_cli::pqtrust::records_of(vault_path, id)
+        .and_then(|r| r.migration)
+        .map(|m| format!(" at generation {}", m.generation))
+        .unwrap_or_default();
+    die(
+        &format_args!(
+            "this machine recorded vault {id} as moved to post-quantum keys{at}, so a new switch would be a second move. Run `murk circle migrate --finish --resume` to write the recorded switch back, or restore the revision of {vault_path} this machine accepted since the move (`git log -- {vault_path}`). Nothing was changed"
+        ),
+        1,
+    );
+}
+
+/// The post-quantum key in FILE, which signs the switch: it must exist and
+/// hold a post-quantum key.
+fn switcher_key(file: &str) -> murk_cli::pq::MemberSeed {
+    let key_path = Path::new(file);
+    let not_pq = || -> ! { die(&format_args!("{file} does not hold a post-quantum key"), 1) };
+    if std::fs::symlink_metadata(key_path).is_err() {
+        die(
+            &format_args!(
+                "{file} does not exist. `murk circle migrate --finish` signs the switch with the key you handed over to: give the file of that key with --to-key. Nothing was changed"
+            ),
+            1,
+        );
+    }
+    let text = std::fs::read_to_string(key_path).unwrap_or_else(|_| not_pq());
+    vault4::seed_from_key_text(&text).unwrap_or_else(|_| not_pq())
+}
+
+/// `murk circle migrate --finish --to-key FILE [--delete-groups G…]
+/// [--drop-private R…] [--pair R S…] [--yes]`: switch the vault to
+/// post-quantum keys (SPEC.md, M5, M13). Every refusal comes before anything
+/// is written; the switch is made from the vault committed at HEAD, signed
+/// with the key in FILE, and published in the steps of M13.
+pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
+    refuse_gates(args.yes);
+    if args.resume {
+        die(
+            &"`murk circle migrate --finish --resume` is specified and not built yet. Nothing was changed",
+            1,
+        );
+    }
+    let id = refuse_other_kinds(vault_path);
+    refuse_recorded_move(vault_path, &id);
+    let seed = switcher_key(file);
+    let committed = try_or_die(publish::committed_base(vault_path));
+    let _lock = try_or_die(
+        murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
+    );
+    // Under the vault lock the file is still the committed one.
+    if std::fs::read(vault_path).ok().as_deref() != Some(committed.bytes.as_slice()) {
+        die(&publish::uncommitted_text(vault_path), 1);
+    }
+    let (vault, murk, identity) = load_vault(vault_path);
+    if murk.loaded_as_grant {
+        grant_refusal();
+    }
+    try_or_die(murk_cli::ensure_writable(&murk));
+    if !identity.is_signing_capable() {
+        die(
+            &"your key cannot sign, so it cannot have handed over. Run `murk circle migrate --finish` as a member who handed over. Nothing was changed",
+            1,
+        );
+    }
+
+    // What the decision rests on: the 3.x records of every place, and the
+    // token the publication compares again under the locks.
+    let records = try_or_die(MoveRecords::read(&id, vault_path));
+    let token = try_or_die(publish::Token::read(
+        vault_path,
+        &id,
+        records.states.clone(),
+    ));
+    let me_new = vault4::Member::new(seed);
+    let ask = |who: &str, recipient: &str, signer: &str| {
+        super::pq_members::compare(who, recipient, signer)
+    };
+    let opts = FinishOptions {
+        delete_groups: args.delete_groups.to_vec(),
+        drop_private: args.drop_private.to_vec(),
+        pairs: typed_pairs(args.pairs),
+        compare: (!args.yes).then_some(&ask as switch::Compare<'_>),
+    };
+    let (switch, meta) = try_or_die(switch::build_switch(
+        &vault, &murk, &records, &identity, &me_new, &opts,
+    ));
+    let me =
+        murk_cli::canonical_recipient(&identity.pubkey_string().unwrap_or_else(|e| die(&e, 1)))
+            .into_owned();
+    let name = name_of(&murk, &me);
+    eprintln!(
+        "{} switch vault {id} to post-quantum keys at generation {}: {}",
+        "◆".magenta(),
+        switch.body.generation,
+        switch::describe(&switch)
+    );
+    if !args.yes
+        && !confirm(
+            "write the post-quantum vault, signed with your post-quantum key? Every value it carries is owed a rotation",
+        )
+    {
+        die(&"aborted. Nothing was changed", 1);
+    }
+    try_or_die(publish::publish(&publish::Switching {
+        vault_path,
+        base_fork: &murk_cli::trust::vault_fingerprint(&vault),
+        base_commit: &committed.commit,
+        switch: &switch,
+        meta: &meta,
+        me: &me_new,
+        legacy: &identity,
+        token,
+    }));
+    eprintln!(
+        "{} {} moved vault {id} to post-quantum keys at generation {}. Commit and push {vault_path}. Every member then loads it with their post-quantum key, and passes their legacy key with --retiring-key FILE the first time",
+        "◆".magenta(),
+        terminal_text(&name),
+        switch.body.generation
+    );
+    eprintln!(
+        "  every value it carries is owed a rotation at its source: `murk doctor` lists them, `murk rotate KEY` or `murk add KEY --rotated` clears each"
+    );
 }
 
 /// Whether the meta of the 3.x vault at `vault_path` holds `migration`,

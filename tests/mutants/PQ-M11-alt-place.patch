@@ -1,0 +1,16 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2076,11 +2076,8 @@
+         .filter(|(_, pin)| !is_marker(pin))
+         .map(|(name, _)| name)
+         .collect();
+-    Ok(if pins.is_empty() {
+-        Standing::Records
+-    } else {
+-        Standing::NoAnchor(pins)
+-    })
++    let _ = pins;
++    Ok(Standing::Records)
+ }
+ 
+ /// Rule 6: a 4.0 file at an id this machine knows as 3.x. `pin` is the pin

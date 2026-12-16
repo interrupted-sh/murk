@@ -19,8 +19,13 @@ use crate::handover::{self, Handover, Standing};
 use crate::types;
 use stage::{Held, State};
 
+pub mod compare;
+pub mod history;
+pub mod judge;
+pub mod publish;
 pub mod records;
 pub mod stage;
+pub mod switch;
 
 /// The statements a stager may wrap to on this machine (SPEC.md, M4): each
 /// member's statement that verifies and is current here, and each that is

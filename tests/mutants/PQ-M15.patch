@@ -1,0 +1,22 @@
+--- a/src/migration/switch.rs
++++ b/src/migration/switch.rs
+@@ -579,7 +579,7 @@
+     // stays.
+     let now = crate::time::UtcTime::now().format();
+     let mut schema = base.schema.clone();
+-    for name in secrets.keys().chain(&deleted_values) {
++    for name in deleted_values.iter() {
+         schema
+             .entry(name.clone())
+             .or_default()
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -254,7 +254,7 @@
+         let revoked_ok = match (&was.revoked_at, &now.revoked_at) {
+             (Some(a), Some(b)) => a == b,
+             (None, Some(_)) => true,
+-            (None, None) => !carried,
++            (None, None) => true,
+             (Some(_), None) => false,
+         };
+         now_cmp.revoked_at = None;

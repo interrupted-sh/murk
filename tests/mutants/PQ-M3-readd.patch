@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -951,7 +951,7 @@
+                 .removed
+                 .iter()
+                 .chain(&k.readded)
+-                .filter(|at| **at >= g)
++                .filter(|_| false)
+                 .max();
+             let newer = k
+                 .statements

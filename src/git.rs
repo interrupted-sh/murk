@@ -1491,6 +1491,45 @@ pub fn committed_vault_at_or_before(abs_vault: &Path, commit: &str) -> bool {
     is_ancestor(dir, "HEAD", commit) && vault_committed_at_head(dir, name)
 }
 
+/// [`committed_vault_at_or_before`] for a history that ends at `tip` (a full
+/// commit id), not at HEAD: `tip` is `commit` or an ancestor of it. The
+/// vault read is `tip`'s own, so it is the one committed there. The judgement
+/// of a move reads its base this way (SPEC.md, M6, step 2).
+pub fn committed_at_or_before_tip(abs_vault: &Path, tip: &str, commit: &str) -> bool {
+    let Some(dir) = abs_vault.parent() else {
+        return false;
+    };
+    is_commit_id(commit) && is_commit_id(tip) && is_ancestor(dir, tip, commit)
+}
+
+/// The commit `commit` has as its first parent, as a full id. `None` for a
+/// root commit, an unknown commit or a git failure. Read-only.
+pub fn first_parent(abs_vault: &Path, commit: &str) -> Option<String> {
+    let dir = abs_vault.parent()?;
+    if !is_commit_id(commit) {
+        return None;
+    }
+    let id = git_output(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{commit}^1^{{commit}}"),
+        ],
+    )?;
+    is_commit_id(&id).then_some(id)
+}
+
+/// Whether the vault file `abs_vault` is exactly the one committed at HEAD
+/// (tracked, no uncommitted change).
+pub fn vault_is_committed_at_head(abs_vault: &Path) -> bool {
+    let (Some(dir), Some(name)) = (abs_vault.parent(), abs_vault.file_name()) else {
+        return false;
+    };
+    worktree_root(dir).is_some() && vault_committed_at_head(dir, name)
+}
+
 /// Whether `a` is `b` or an ancestor of it, in the repository holding the
 /// directory `dir` (`git merge-base --is-ancestor`). Each of `a` and `b` is
 /// `HEAD` or a full commit id. False otherwise, and when git fails, for
@@ -1993,9 +2032,21 @@ fn walk_bound<F: Fn(&[u8]) -> Option<bool>>(
 /// [`VAULT_BLOB_LIMIT`], or a git failure ([`HistoryCheck::Unreadable`]).
 /// Lazy fetches are off (see [`git_command`]), so a missing object is never
 /// downloaded here. Read-only: takes no `index.lock`.
+#[cfg_attr(not(test), allow(dead_code))] // the lineage of a move asks for its own tip
 pub fn vault_history_drops(
     abs_vault: &Path,
     since: &str,
+    lists: impl Fn(&[u8]) -> Option<bool>,
+) -> HistoryCheck {
+    vault_history_drops_at(abs_vault, since, "HEAD", lists)
+}
+
+/// [`vault_history_drops`] for a history that ends at `tip` (`HEAD` or a
+/// full commit id).
+pub fn vault_history_drops_at(
+    abs_vault: &Path,
+    since: &str,
+    tip: &str,
     lists: impl Fn(&[u8]) -> Option<bool>,
 ) -> HistoryCheck {
     let (Some(dir), Some(name)) = (
@@ -2048,7 +2099,7 @@ pub fn vault_history_drops(
         Ok(bound) => bound,
         Err(undecided) => return undecided,
     };
-    let range = format!("{bound}..HEAD");
+    let range = format!("{bound}..{tip}");
     let Some((revisions, more)) = vault_revisions(dir, name, &["--full-history", &range]) else {
         return HistoryCheck::Unreadable;
     };
@@ -2076,7 +2127,7 @@ pub fn vault_history_drops(
     }
     if more {
         HistoryCheck::TooLong
-    } else if boundary_between(dir, &boundary, &bound, "HEAD") {
+    } else if boundary_between(dir, &boundary, &bound, tip) {
         HistoryCheck::Shallow
     } else if missing {
         missing_object(dir)
@@ -3549,6 +3600,20 @@ pub fn lineage_walk(
     max_bytes: u64,
     mut matches: impl FnMut(&[u8]) -> bool,
 ) -> LineageWalk {
+    lineage_walk_commits(abs_vault, max_revisions, max_bytes, |_, bytes| {
+        matches(bytes)
+    })
+}
+
+/// [`lineage_walk`] that tells `matches` the commit each revision is read at
+/// (the newest commit that holds the blob), so a caller finds where a vault
+/// revision entered the history.
+pub fn lineage_walk_commits(
+    abs_vault: &Path,
+    max_revisions: usize,
+    max_bytes: u64,
+    mut matches: impl FnMut(&str, &[u8]) -> bool,
+) -> LineageWalk {
     let not = |definitive| LineageWalk::NotFound { definitive };
     let Some(dir) = abs_vault.parent() else {
         return not(false);
@@ -3630,7 +3695,7 @@ pub fn lineage_walk(
             }
             _ => return not(false),
         };
-        if matches(&bytes) {
+        if matches(commit, &bytes) {
             return LineageWalk::Found;
         }
     }

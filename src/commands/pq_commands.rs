@@ -106,7 +106,7 @@ fn try_open(vault_path: &str, snap: &Snapshot) -> Result<(Member, Opened), Strin
     let path = Path::new(vault_path);
     let pre = vault4::preflight_bytes(path, &snap.bytes)?;
     let key = murk_cli::resolve_key_for_vault(vault_path)?;
-    let me = Member::new(vault4::seed_from_key_text(key.expose_secret())?);
+    let me = vault4::member_for(path, key.expose_secret())?;
     let opened = vault4::open_unrecorded(path, pre, &me)?;
     for w in &opened.warnings {
         eprintln!("{} {w}", "warn".yellow().bold());

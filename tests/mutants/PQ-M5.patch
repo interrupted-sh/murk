@@ -1,0 +1,22 @@
+--- a/src/migration/switch.rs
++++ b/src/migration/switch.rs
+@@ -100,6 +100,10 @@
+         let members = handover::members(base, murk);
+         let standings = handover::standings(base, murk, &Judge::read(&base.vault_id));
+         let wrap = migration::wrappable(&standings);
++        let members: BTreeSet<String> = members
++            .into_iter()
++            .filter(|m| wrap.statements.contains_key(m))
++            .collect();
+         let groups = migration::stage::group_members(&murk.groups, &members);
+         Ok(Self {
+             base,
+@@ -231,7 +235,7 @@
+         dropped: &BTreeSet<String>,
+     ) -> Result<(), String> {
+         let mut said = Vec::new();
+-        let missing = self.without_statement();
++        let missing: Vec<String> = Vec::new();
+         if !missing.is_empty() {
+             said.push(format!(
+                 "these members have not handed over: {}. Ask each to run `murk circle migrate`. A member who lost their legacy key, or whose key cannot sign (erin, ssh-rsa …), cannot hand over: remove them with `murk circle revoke` before the switch, and authorize their post-quantum key bundle after it. Nothing was changed",

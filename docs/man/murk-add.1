@@ -4,7 +4,7 @@
 .SH NAME
 murk\-add \- Add or update a secret
 .SH SYNOPSIS
-\fBmurk add\fR [\fB\-\-desc\fR] [\fB\-\-example\fR] [\fB\-\-group\fR] [\fB\-\-tag\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIKEY\fR> 
+\fBmurk add\fR [\fB\-\-desc\fR] [\fB\-\-example\fR] [\fB\-\-group\fR] [\fB\-\-tag\fR] [\fB\-\-rotated\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIKEY\fR> 
 .SH DESCRIPTION
 Add or update a secret
 .PP
@@ -22,6 +22,9 @@ Who can read the secret: `everyone`, `me` (a private value for you only) or a gr
 .TP
 \fB\-\-tag\fR \fI<TAG>\fR
 Tag for grouping (repeatable)
+.TP
+\fB\-\-rotated\fR
+Post\-quantum vaults: state that this value was rotated at its source, which clears the key\*(Aqs `revoked_at` mark (a plain write keeps it)
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

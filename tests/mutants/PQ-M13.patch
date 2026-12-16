@@ -1,0 +1,10 @@
+--- a/src/migration/publish.rs
++++ b/src/migration/publish.rs
+@@ -372,6 +372,7 @@
+             &switch_fork,
+             &bytes,
+         )?;
++        txn.write("pq-json")?;
+         pqtrust::stop_after("migrate-before-rename");
+         // (3) The 4.0 file, renamed into place.
+         let file = staged

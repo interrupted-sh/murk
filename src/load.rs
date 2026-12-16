@@ -885,6 +885,67 @@ pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
     inspect_read(vault_path, vault, identity, secret_key.expose_secret())
 }
 
+/// The base of a move, judged as a current 3.x load on its branch would
+/// judge it (SPEC.md, M6, step 2).
+pub(crate) struct JudgedBase {
+    pub vault: types::Vault,
+    pub murk: types::Murk,
+    /// The pin that load would have recorded: the anchor with the effects of
+    /// the base.
+    pub after: crate::pins::TrustPin,
+}
+
+/// Decrypt `vault`, the base of a move, with the legacy `identity` and judge
+/// it against `anchor`, the pin at the path being judged, on `head` and with
+/// a git history that ends at `base_commit` (never at a 4.0 commit). Nothing
+/// is recorded. `Err` is the refusal.
+pub(crate) fn judge_base(
+    vault_path: &str,
+    vault: types::Vault,
+    identity: &crypto::MurkIdentity,
+    anchor: &crate::pins::TrustPin,
+    head: &crate::git::HeadState,
+    base_commit: &str,
+) -> Result<JudgedBase, String> {
+    let (mut murk, signer_vk) =
+        decrypt_vault_with_signature(&vault, identity).map_err(|e| e.to_string())?;
+    let pubkey = identity.pubkey_string().map_err(|e| e.to_string())?;
+    drop_ghost_grants(&vault, &mut murk, &pubkey);
+    let loaded = trust::Loaded {
+        vault: &vault,
+        signature: &murk.signature,
+        signer_vk: signer_vk.as_deref(),
+        registry: &murk.signers,
+        names: &murk.recipients,
+        groups: &murk.groups,
+        grants: &murk.grants,
+        revoked: &murk.revoked_grants,
+        loader_can_sign: identity.is_signing_capable(),
+        operator_key: crypto::operator_key(identity),
+        loader_key: crypto::loader_key(identity),
+    };
+    let checkout = trust::Checkout::for_move(vault_path, anchor, head.clone(), base_commit);
+    if let trust::Verdict::Refused(r) =
+        trust::load_verdict(&loaded, Some(anchor), None, None, &checkout, None)
+    {
+        return Err(trust::refusal_message(
+            vault_path,
+            &r,
+            &loaded,
+            Some(anchor),
+        ));
+    }
+    let after = trust::accepted_pin(
+        &loaded,
+        Some(anchor),
+        trust::Acceptance::Load,
+        head,
+        Some(base_commit),
+    );
+    drop(loaded);
+    Ok(JudgedBase { vault, murk, after })
+}
+
 fn is_pq_identity(key: &str) -> bool {
     key.trim().parse::<age::pq::Identity>().is_ok()
 }

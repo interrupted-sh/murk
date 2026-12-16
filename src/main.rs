@@ -56,6 +56,9 @@ fn run() {
         process::exit(2);
     }
     let cli = Cli::parse();
+    if let Some(file) = &cli.retiring_key {
+        murk_cli::set_retiring_key_file(file);
+    }
     if commands::pq::route(&cli.command) {
         return;
     }
@@ -91,9 +94,16 @@ fn run() {
             group,
             scoped,
             tag,
+            rotated,
             vault,
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
+            if rotated {
+                commands::die(
+                    &"`murk add --rotated` is for post-quantum vaults: in a 3.x vault a write of the value already clears `revoked_at`",
+                    1,
+                );
+            }
             let resolved = resolve_value(&key);
             cmd_add(
                 &key,
@@ -301,6 +311,10 @@ fn run() {
                 Some(CircleCommand::Migrate {
                     to_key,
                     replace,
+                    finish,
+                    delete_groups,
+                    drop_private,
+                    resume,
                     pair,
                     status,
                     yes,
@@ -310,6 +324,17 @@ fn run() {
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
             match to_key {
+                Some(file) if finish => cmd_finish(
+                    &file,
+                    &Finish {
+                        delete_groups: &delete_groups,
+                        drop_private: &drop_private,
+                        pairs: &pair,
+                        yes,
+                        resume,
+                    },
+                    &vault,
+                ),
                 Some(file) if !status => cmd_migrate(&file, (replace, yes), &pair, &vault),
                 _ => cmd_migrate_status(&vault),
             }

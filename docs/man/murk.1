@@ -4,10 +4,13 @@
 .SH NAME
 murk \- Encrypted secrets manager for developers: one file, age encryption, git\-friendly
 .SH SYNOPSIS
-\fBmurk\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+\fBmurk\fR [\fB\-\-retiring\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 Encrypted secrets manager for developers: one file, age encryption, git\-friendly
 .SH OPTIONS
+.TP
+\fB\-\-retiring\-key\fR \fI<FILE>\fR
+The legacy key of a vault that moved to post\-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

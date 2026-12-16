@@ -590,6 +590,10 @@ pub struct Checkout {
     /// Removed key (canonical) → what git showed about its removal in the
     /// history of the commit checked out, for each key asked so far.
     reached: std::cell::RefCell<BTreeMap<String, crate::git::HistoryCheck>>,
+    /// The commit the history ends at, when it is not HEAD: the judgement of
+    /// a move reads its base in the history that ends at the base's commit
+    /// (SPEC.md, M6, step 2).
+    tip: Option<String>,
 }
 
 impl Checkout {
@@ -601,6 +605,33 @@ impl Checkout {
             before: BTreeSet::new(),
             vault: None,
             reached: std::cell::RefCell::default(),
+            tip: None,
+        }
+    }
+
+    /// The checkout of the base of a move: the vault at `vault_path` on
+    /// `head`, judged against `pin` with a history that ends at `tip`, a
+    /// full commit id, instead of HEAD.
+    pub fn for_move(vault_path: &str, pin: &TrustPin, head: HeadState, tip: &str) -> Self {
+        let HeadState::Branch(_) = &head else {
+            return Self::at(head);
+        };
+        let abs = absolute(vault_path);
+        let mut by_commit: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for (key, commit) in &pin.removed_at_commit {
+            by_commit.entry(commit).or_default().push(key);
+        }
+        let before = by_commit
+            .into_iter()
+            .filter(|(commit, _)| crate::git::committed_at_or_before_tip(&abs, tip, commit))
+            .flat_map(|(_, keys)| keys.into_iter().cloned())
+            .collect();
+        Self {
+            head,
+            before,
+            vault: Some(abs),
+            reached: std::cell::RefCell::default(),
+            tip: Some(tip.to_string()),
         }
     }
 
@@ -639,6 +670,7 @@ impl Checkout {
             before,
             vault: Some(abs),
             reached: std::cell::RefCell::default(),
+            tip: None,
         }
     }
 
@@ -669,7 +701,8 @@ impl Checkout {
         if let Some(known) = self.reached.borrow().get(key) {
             return Some(known.clone());
         }
-        let found = removal_in_history(vault, pin, key, on);
+        let tip = self.tip.as_deref().unwrap_or("HEAD");
+        let found = removal_in_history_at(vault, pin, key, on, tip);
         self.reached
             .borrow_mut()
             .insert(key.to_string(), found.clone());
@@ -728,11 +761,24 @@ impl Checkout {
 /// recorded commit, [`crate::git::HistoryCheck::Gone`]), the answer is one of
 /// the undecided kinds and the removal applies: a repo writer who pads the
 /// history or commits junk gets a refusal, never a load.
+#[cfg(test)]
 fn removal_in_history(
     abs_vault: &std::path::Path,
     pin: &TrustPin,
     key: &str,
     on: &BTreeSet<String>,
+) -> crate::git::HistoryCheck {
+    removal_in_history_at(abs_vault, pin, key, on, "HEAD")
+}
+
+/// [`removal_in_history`] for a history that ends at `tip` (`HEAD` or a
+/// full commit id).
+fn removal_in_history_at(
+    abs_vault: &std::path::Path,
+    pin: &TrustPin,
+    key: &str,
+    on: &BTreeSet<String>,
+    tip: &str,
 ) -> crate::git::HistoryCheck {
     use crate::git::HistoryCheck;
     let (Some(commit), Some(dir)) = (pin.removed_at_commit.get(key), abs_vault.parent()) else {
@@ -749,23 +795,23 @@ fn removal_in_history(
     };
     let lists_key =
         |at: &str| crate::git::vault_at_commit(abs_vault, at).and_then(|bytes| lists(&bytes));
-    let by_ancestry = crate::git::is_ancestor(dir, commit, "HEAD")
+    let by_ancestry = crate::git::is_ancestor(dir, commit, tip)
         && match lists_key(commit) {
             Some(false) => true,
             None => false,
             Some(true) => on.iter().any(|branch| {
-                crate::git::branch_tip(dir, branch).is_some_and(|tip| {
-                    tip != *commit
-                        && crate::git::is_ancestor(dir, &tip, "HEAD")
-                        && crate::git::is_ancestor(dir, commit, &tip)
-                        && lists_key(&tip) == Some(false)
+                crate::git::branch_tip(dir, branch).is_some_and(|branch_tip| {
+                    branch_tip != *commit
+                        && crate::git::is_ancestor(dir, &branch_tip, tip)
+                        && crate::git::is_ancestor(dir, commit, &branch_tip)
+                        && lists_key(&branch_tip) == Some(false)
                 })
             }),
         };
     if by_ancestry {
         return HistoryCheck::Found;
     }
-    crate::git::vault_history_drops(abs_vault, commit, lists)
+    crate::git::vault_history_drops_at(abs_vault, commit, tip, lists)
 }
 
 /// Whether the listing part of the removal rule applies to `key` (canonical)
@@ -1074,7 +1120,7 @@ pub fn is_current(vault: &types::Vault, prior: Option<&TrustPin>, head: &HeadSta
 /// recorded. `grant_rule` says whether the tombstone rule refuses a grant
 /// (not only a plain recipient): `None` when the load is current (see
 /// [`is_current`]).
-fn load_verdict(
+pub(crate) fn load_verdict(
     loaded: &Loaded<'_>,
     pin: Option<&TrustPin>,
     external_signers: Option<&TrustedSigners>,

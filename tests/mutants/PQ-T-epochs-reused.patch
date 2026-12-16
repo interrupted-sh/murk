@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -948,11 +948,7 @@
+@@ -1228,10 +1228,7 @@
      // or an epoch the audience had before) is judged. The load refuses;
      // recording the load afterwards decides nothing.
      if let Some(r) = &records
@@ -8,12 +8,11 @@
 -            r,
 -            &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
 -        )
--        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
-+        && let Err(refusal) = check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path)
-     {
-         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
-     }
-@@ -2194,7 +2190,6 @@
++        && let Err(refusal) = check_epochs(r, &[])
+         .and_then(|()| {
+             check_groups_made_by(
+                 r,
+@@ -2563,7 +2560,6 @@
                          path,
                      )
                  })

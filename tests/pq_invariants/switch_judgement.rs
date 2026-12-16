@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What the judgement of a move refuses that no row pins on its own
+//! (SPEC.md, M3 to M7 and M14): the checks that hold with no legacy key, the
+//! statements against the base's meta, a later revision judged as a 4.0 load
+//! after the switch, and exact staging coverage. They are checks of the
+//! judgement, with no row of their own.
+
+use super::*;
+
+/// Every member hands over and stages, then `by` switches and commits (not
+/// pushed).
+fn switched(t: &Team, names: &[&str], by: &str) -> Result<(), String> {
+    for round in ["hands over", "stages"] {
+        for who in names {
+            t.hand_over_and_push(who).need(&format!("{who} {round}"))?;
+        }
+    }
+    t.w.pull(by)?;
+    t.finish(by, &[]).need(&format!("{by} switches"))?;
+    t.w.commit(by, "move to post-quantum keys")?;
+    Ok(())
+}
+
+/// Replace `who`'s statement in the switch with one for the same key pair
+/// dated `generation(base_generation)`, both keys signing it.
+fn restate(
+    t: &Team,
+    v: &mut Vault4,
+    who: &str,
+    generation: impl FnOnce(u64) -> u64,
+) -> Result<(), String> {
+    use murk_cli::handover::Statement;
+    let base = v
+        .json
+        .at(&["migrated", "base_generation"])
+        .and_then(Json::as_u64)
+        .ok_or("the switch names its base generation")?;
+    let Some(Json::Arr(items)) = v.json.at_mut(&["migrated", "handovers"]) else {
+        return Err("the switch carries statements".into());
+    };
+    for item in items.iter_mut() {
+        let text = item
+            .get("statement")
+            .and_then(Json::as_str)
+            .ok_or("a statement")?;
+        let bytes = vault4::unb64(text).ok_or("a statement is base64")?;
+        let mut statement = Statement::parse(&bytes)?;
+        if statement.old_recipient != t.legacy[who].pubkey {
+            continue;
+        }
+        statement.generation = generation(base);
+        let bytes = statement.encode();
+        let old = murk_cli::crypto::parse_identity(&t.legacy[who].secret)
+            .map_err(|e| e.to_string())?
+            .signing_key()
+            .ok_or("the legacy key signs")?;
+        item.set("statement", Json::str(vault4::b64(&bytes)));
+        item.set("old_sig", Json::str(old.sign(&bytes)));
+        item.set(
+            "new_sig",
+            Json::str(vault4::b64(&t.pq(who).signing_key().sign(HANDOVER, &bytes))),
+        );
+        return Ok(());
+    }
+    Err(format!("the switch has no statement for {who}"))
+}
+
+/// With no legacy key `murk trust` still refuses what the switch itself
+/// shows is more than a change of keys (M14): here a grant tombstone, which
+/// a move never carries (M7). Without the check the review would only say
+/// it could not compare.
+#[test]
+fn trust_with_no_legacy_key_still_refuses_a_tombstone() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    switched(&t, &["alice", "bob"], "alice")?;
+    let alice = t.pq("alice");
+    let mut v = t.vault("alice")?;
+    let tombstone = keys::Member::new("zed").recipient_fp().to_string();
+    forge::edit_meta(&mut v, &alice, |meta| {
+        meta["revoked_grants"] =
+            serde_json::json!({ tombstone: ["00112233445566778899aabbccddeeff"] });
+    })?;
+    t.publish_variant("alice", "forged", &v.bytes())?;
+    t.use_pq("bob");
+    t.checkout("bob", "forged")?;
+    let before = t.files("bob");
+    let ran = driver::murk(t.m("bob"), &["trust", "--yes"]);
+    assert!(
+        ran.refused() && ran.says("a move changes keys only"),
+        "the tombstone is refused with no legacy key: {}",
+        ran.summary()
+    );
+    assert_eq!(t.files("bob"), before, "the refusal records nothing");
+    Ok(())
+}
+
+/// M4: the switch keeps the vault's identity fields. A switch that renames
+/// the vault is refused with the legacy key.
+#[test]
+fn a_switch_that_renames_the_vault_is_refused() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    switched(&t, &["alice", "bob"], "alice")?;
+    let mut v = t.vault("alice")?;
+    v.json.set("vault_name", Json::str("renamed.murk"));
+    v.sign(&t.pq("alice"));
+    t.publish_variant("alice", "forged", &v.bytes())?;
+    t.use_pq("bob");
+    let (ran, same) = t.judge("bob", "forged")?;
+    assert!(
+        ran.refused() && ran.says("a move changes keys only") && ran.says("vault name"),
+        "the renamed vault is refused: {}",
+        ran.summary()
+    );
+    assert!(same, "the refusal records nothing");
+    Ok(())
+}
+
+/// M3: a statement of `migrated` counts only when it is the one in the base's
+/// authenticated meta. A statement for the same keys that the base does not
+/// hold (dated one generation earlier) is refused; so is one dated after the
+/// base.
+#[test]
+fn a_statement_the_base_does_not_hold_or_dated_after_it_is_refused() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    switched(&t, &["alice", "bob"], "alice")?;
+    t.use_pq("bob");
+
+    let mut v = t.vault("alice")?;
+    restate(&t, &mut v, "alice", |base| base - 1)?;
+    v.sign(&t.pq("alice"));
+    t.publish_variant("alice", "earlier", &v.bytes())?;
+    let (ran, same) = t.judge("bob", "earlier")?;
+    assert!(
+        ran.refused()
+            && ran.says("hands alice")
+            && ran.says("authenticated meta of the 3.x revision"),
+        "a statement the base does not hold is refused: {}",
+        ran.summary()
+    );
+    assert!(same, "the refusal records nothing");
+
+    let mut v = t.vault("alice")?;
+    restate(&t, &mut v, "alice", |base| base + 1)?;
+    v.sign(&t.pq("alice"));
+    t.publish_variant("alice", "later", &v.bytes())?;
+    let (ran, same) = t.judge("bob", "later")?;
+    assert!(
+        ran.refused() && ran.says("hands alice") && ran.says("after the 3.x revision"),
+        "a statement dated after the base is refused: {}",
+        ran.summary()
+    );
+    assert!(same, "the refusal records nothing");
+
+    t.w.push("alice")?;
+    let (ran, _) = t.judge("bob", "main")?;
+    assert!(
+        ran.ok,
+        "the honest switch loads on bob's machine: {}",
+        ran.summary()
+    );
+    Ok(())
+}
+
+/// M6, step 2: a later revision is judged as a 4.0 load of the records the
+/// switch seeds. A machine whose first sight of the move is a revision after
+/// the switch (one value added) loads it, and records the switch, not the
+/// later revision, as the move.
+#[test]
+fn a_later_revision_loads_on_a_machine_that_first_sees_the_move_there() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob", "carol"])?;
+    switched(&t, &["alice", "bob", "carol"], "alice")?;
+    let switch = t.vault("alice")?;
+    t.w.push("alice")?;
+    t.use_pq("alice");
+    driver::add(t.m("alice"), "LATER", "added after the move", None)
+        .need("alice adds a value after the move")?;
+    t.w.commit_push("alice", "a value after the move")?;
+    t.w.pull("carol")?;
+    t.use_pq("carol");
+    let ran = t.load("carol");
+    assert!(
+        ran.ok && ran.values().get("LATER").map(String::as_str) == Some("added after the move"),
+        "carol loads the later revision: {}",
+        ran.summary()
+    );
+    let files = t.files("carol");
+    let (_, trust) = files
+        .iter()
+        .find(|(name, _)| name.starts_with("pq-") && name.ends_with(".json"))
+        .ok_or("carol recorded the move")?;
+    let trust = Json::parse(trust)?;
+    assert_eq!(
+        trust
+            .at(&["migration", "switch"])
+            .and_then(Json::as_str)
+            .map(str::to_string),
+        Some(vault4::to_hex(&switch.fork_fp())),
+        "the recorded switch is the switch, not the revision after it"
+    );
+    Ok(())
+}
+
+/// M7: staging is total and exact. A switch that carries bob's private value
+/// with no `migrated.private` entry for it is refused by a machine that
+/// cannot open it.
+#[test]
+fn a_private_value_with_no_staging_is_refused() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob", "carol"])?;
+    driver::add(t.m("bob"), "K", "mine", Some("me")).need("bob adds his own K")?;
+    t.w.commit_push("bob", "bob's K")?;
+    switched(&t, &["alice", "bob", "carol"], "alice")?;
+    let mut v = t.vault("alice")?;
+    let bob_fp = t.pq("bob").recipient_fp().to_string();
+    let Some(staged) = v.json.at_mut(&["migrated", "private"]) else {
+        return Err("the switch carries bob's staged K".into());
+    };
+    if staged.remove(&bob_fp).is_none() {
+        return Err("the switch stages bob's private values".into());
+    }
+    v.sign(&t.pq("alice"));
+    t.publish_variant("alice", "forged", &v.bytes())?;
+    t.use_pq("carol");
+    let (ran, same) = t.judge("carol", "forged")?;
+    assert!(
+        ran.refused() && ran.says("a move changes keys only") && ran.says("K"),
+        "the unstaged private blob is refused: {}",
+        ran.summary()
+    );
+    assert!(same, "the refusal records nothing");
+    t.w.push("alice")?;
+    let (ran, _) = t.judge("carol", "main")?;
+    assert!(
+        ran.ok,
+        "the honest switch loads on carol's machine: {}",
+        ran.summary()
+    );
+    Ok(())
+}
