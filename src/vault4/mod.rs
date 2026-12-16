@@ -957,6 +957,22 @@ pub fn open_repairing(
         .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
     let meta = format::parse_meta(&meta_plain)?;
     let groups = check::meta(&v, &h, &meta)?;
+    // Rule 10, Revoked agent grants: with no records the vault's own
+    // tombstones count; with records, this machine's too, less what it
+    // re-admitted, through the place decision at a new place.
+    let history = place == Place::Detached;
+    let tomb_warning = match grant::check_tombstones(
+        &h,
+        &grant::tombstoned(&meta, records.as_ref()),
+        history,
+        path,
+    ) {
+        Ok(w) => w,
+        Err(refusal) if records.is_some() => {
+            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
         if !members.contains(&me.fp) {
@@ -1063,7 +1079,7 @@ pub fn open_repairing(
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = tomb_warning.into_iter().collect();
     if let Some(vk) = v.body.bindings.get(&me_text)
         && b64d(vk) != me.verifying_key
     {
@@ -3558,15 +3574,40 @@ pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(
     save_with(path, o, me, changes, || {})
 }
 
+/// [`save`] for a grant revoke: its replace of the trust file is the one
+/// the stop points `grant-revoke.tmp-written` and `grant-revoke.renamed`
+/// name.
+pub fn save_grant_revoke(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    changes: &Changes,
+) -> Result<(), String> {
+    save_at(path, o, me, changes, "grant-revoke", || {})
+}
+
 /// [`save`], running `before_lock` after each attempt has signed and before
 /// it stages and takes the pin lock. For tests of what lands in between.
 #[doc(hidden)]
-#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
 pub fn save_with(
     path: &Path,
     o: &Opened,
     me: &Member,
     changes: &Changes,
+    before_lock: impl FnMut(),
+) -> Result<(), String> {
+    save_at(path, o, me, changes, "pq-json", before_lock)
+}
+
+/// [`save_with`], with `point` naming the replace of the trust file after
+/// the rename (for the stop hook).
+#[allow(clippy::too_many_lines)] // judge, build, sign, stage, then judge and publish under the lock
+fn save_at(
+    path: &Path,
+    o: &Opened,
+    me: &Member,
+    changes: &Changes,
+    point: &str,
     mut before_lock: impl FnMut(),
 ) -> Result<(), String> {
     let cleared = place_for_write(path, o, "save the vault")?;
@@ -3581,7 +3622,7 @@ pub fn save_with(
         path,
         path,
         &o.file.body.vault_id,
-        "pq-json",
+        point,
         at,
         false,
         |token| {
@@ -3597,6 +3638,7 @@ pub fn save_with(
             let records = token.records.as_ref();
             let place = token.place.clone();
             judge(&o.file, &o.header, me, records, &place, path)?;
+            grant::check_tombstones(&o.header, &grant::tombstoned(&o.meta, records), false, path)?;
             let generation = o
                 .file
                 .body
@@ -3606,7 +3648,19 @@ pub fn save_with(
             if generation > json::MAX_UINT {
                 return Err("this vault's counter is at its limit; it can no longer be saved on this machine. Make a new vault with `murk init --pq`".into());
             }
-            let next = next_members(o, changes)?;
+            let mut next = next_members(o, changes)?;
+            // Rule 11: the ids this machine re-admitted leave
+            // `revoked_grants`; no other id does.
+            if let Some(r) = records {
+                for (k, ids) in &r.readmitted_grants {
+                    if let Some(set) = next.pruned.meta.revoked_grants.get_mut(k) {
+                        set.retain(|i| !ids.contains(i));
+                        if set.is_empty() {
+                            next.pruned.meta.revoked_grants.remove(k);
+                        }
+                    }
+                }
+            }
             let shared = next.shared.clone();
             let groups = next.groups.clone();
             let bindings = published_bindings(o, me, records, &next, changes);
@@ -3700,6 +3754,12 @@ pub fn save_with(
                         me,
                         (!txn.is_fresh()).then_some(&**txn),
                         &place,
+                        path,
+                    )?;
+                    grant::check_tombstones(
+                        &o.header,
+                        &grant::tombstoned(&o.meta, (!txn.is_fresh()).then_some(&**txn)),
+                        false,
                         path,
                     )?;
                     if !txn.is_fresh() {

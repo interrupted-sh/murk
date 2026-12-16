@@ -977,6 +977,28 @@ pub(crate) fn revoke(who: &str, how: &Revoking<'_>, vault_path: &str) {
             owed.extend(g.scope.iter().cloned());
         }
     }
+    // A grant whose key file in this machine's own slot trusts the removed
+    // member goes too, even when its recorded anchors were trimmed.
+    for name in super::pq_grants::slot_trusts(&o, vault_path, &r) {
+        if let Some(g) = o.meta.grants.get(&name) {
+            owed.extend(g.scope.iter().cloned());
+        }
+        changes.revoke_grants.insert(name);
+    }
+    // The pair the removed member signed under, to take out of every
+    // `MURK_TRUSTED_SIGNERS` that names it.
+    let entry = o
+        .file
+        .body
+        .bindings
+        .get(&r)
+        .map(|vk| murk_cli::pq::signer_fingerprint(&decode(vk)).to_string())
+        .or_else(|| {
+            rec.as_ref()
+                .and_then(|x| x.pair_of(&r))
+                .map(|p| p.signer.clone())
+        })
+        .map(|s| format!("pq {r} {s}"));
     mark_owed(&mut changes, &owed);
     save_recorded(vault_path, &me, &o, &changes);
     eprintln!("{} revoked {label}", "◆".magenta());
@@ -985,6 +1007,22 @@ pub(crate) fn revoke(who: &str, how: &Revoking<'_>, vault_path: &str) {
             "{} revoked agent grant {}: it trusted {label}",
             "◆".magenta(),
             name.bold()
+        );
+    }
+    if !changes.revoke_grants.is_empty() {
+        for path in super::pq_grants::delete_slot_files(&changes.revoke_grants, vault_path) {
+            eprintln!("  {}", format!("deleted its key file {path}").dimmed());
+        }
+        eprintln!(
+            "  {}",
+            "delete every other copy of those key files (one written with --out, one on an agent host or another operator's machine): a copy still trusts the revoked key. Then mint each grant again with `murk agent grant`".dimmed()
+        );
+    }
+    if let Some(entry) = &entry {
+        eprintln!(
+            "  {}",
+            format!("remove {entry} from MURK_TRUSTED_SIGNERS in CI and anywhere else it is set")
+                .dimmed()
         );
     }
     if !owed.is_empty() {

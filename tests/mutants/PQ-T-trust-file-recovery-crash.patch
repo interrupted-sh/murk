@@ -1,0 +1,25 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2693,10 +2693,7 @@
+         .clone()
+         .ok_or_else(|| format!("internal error: vault id {vault_id} names no trust file"))?;
+     match (&o.file_bytes, &o.file) {
+-        (Some(bytes), _) => {
+-            keep_bad(&trust, bytes)?;
+-            stop_after("recovery-kept");
+-        }
++        (Some(_), _) => {}
+         // It exists but its bytes cannot be read (no permission, a
+         // directory): they cannot be kept aside, so nothing replaces them.
+         (None, FileState::TooLarge { bytes }) => {
+@@ -2731,6 +2728,10 @@
+     let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);
+     txn.records.touch(place.map(|(p, _)| p), &heads);
+     txn.write("trust")?;
++    if let Some(bytes) = &o.file_bytes {
++        keep_bad(&txn.trust, bytes)?;
++        stop_after("recovery-kept");
++    }
+     finish_marker(&o, &target, &txn.records, false)
+ }
+ 

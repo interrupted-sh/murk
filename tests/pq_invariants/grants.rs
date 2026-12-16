@@ -364,6 +364,20 @@ fn mint_refusals() {
     assert_eq!(alice.vault(), before, "the vault is unchanged");
 }
 
+/// After `agent revoke`, the grant's key reads nothing, and a second revoke
+/// of the same name is refused.
+#[test]
+fn a_revoked_grant_reads_nothing() {
+    let w = scene();
+    let alice = w.m("alice");
+    driver::grant_revoke(alice, "ci").need("revoke ci").unwrap();
+    refused(
+        &driver::grant_load(alice, &w.grant_file("ci")),
+        "has no grant",
+    );
+    refused(&driver::grant_revoke(alice, "ci"), "grant not found");
+}
+
 /// A renewal revokes the old key in the same save: the old key file reads
 /// nothing, the new one reads the scope.
 #[test]
@@ -383,6 +397,75 @@ fn a_renewal_revokes_the_old_key() {
         ran.ok && ran.values().contains_key("DB"),
         "{}",
         ran.summary()
+    );
+}
+
+/// `circle revoke` of a member revokes every grant that trusts them: one
+/// whose recorded anchors name them, one whose key file in this machine's
+/// own slot names them though its recorded anchors were trimmed, and one
+/// (outside the slot) whose recorded anchors are empty, which trusts an
+/// unknown set.
+/// It deletes the slot's key files and prints the pair entry to remove from
+/// `MURK_TRUSTED_SIGNERS`. A grant that does not trust them stays.
+#[test]
+fn revoking_a_member_revokes_the_grants_that_trust_them() {
+    let w = World::team(&["alice", "bob", "carol"]).expect("a team of three");
+    let alice = w.m("alice");
+    let (alice_key, bob_key) = (w.key("alice"), w.key("bob"));
+    driver::add(alice, "DB", "db-1", None).need("DB").unwrap();
+    for name in ["named", "trimmed"] {
+        driver::murk(alice, &["agent", "grant", "--name", name, "--only", "DB"])
+            .need("a grant in the slot")
+            .unwrap();
+    }
+    let slot_dir = alice.home.join(".config").join("murk").join("agent-keys");
+    let slot_files = || -> Vec<String> {
+        fs::read_dir(&slot_dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(slot_files().len(), 2, "{:?}", slot_files());
+    driver::grant(alice, "empty", &["DB"], &w.grant_file("empty"), false)
+        .need("a grant outside the slot")
+        .unwrap();
+    // A trusted member's code trims bob from the record of `trimmed`.
+    let mut v = w.vault("alice").unwrap();
+    let next = v.generation() + 1;
+    v.json.set("generation", Json::num(next));
+    let mine = alice_key.pair_entry();
+    forge::edit_meta(&mut v, &alice_key, |meta| {
+        meta["grants"]["trimmed"]["anchors"] = serde_json::json!([mine]);
+        meta["grants"]["empty"]["anchors"] = serde_json::json!([]);
+    })
+    .unwrap();
+    w.put("alice", &v.bytes()).unwrap();
+    driver::load(alice)
+        .need("alice loads the trimmed record")
+        .unwrap();
+    let ran = driver::revoke(alice, "bob", &driver::Revoke::default());
+    assert!(ran.ok, "{}", ran.summary());
+    for name in ["named", "trimmed", "empty"] {
+        assert!(
+            ran.says(&format!("revoked agent grant {name}")),
+            "{name}: {}",
+            ran.stderr
+        );
+    }
+    assert!(
+        ran.says(&format!("remove {}", bob_key.pair_entry())),
+        "{}",
+        ran.stderr
+    );
+    assert!(slot_files().is_empty(), "{:?}", slot_files());
+    let meta = w.vault("alice").unwrap().meta(&alice_key).unwrap();
+    assert!(
+        meta.raw["grants"].as_object().is_none_or(|g| g.is_empty()),
+        "{}",
+        meta.raw
     );
 }
 

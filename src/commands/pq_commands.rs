@@ -612,7 +612,7 @@ pub(crate) fn doctor(vault_path: &str) {
 pub(crate) fn refuse_agent(what: &str) -> ! {
     die(
         &format_args!(
-            "`murk {what}` is not yet supported for post-quantum vaults. Agent grants work there through `murk agent grant`, `agent ls` and `agent exec`"
+            "`murk {what}` is not yet supported for post-quantum vaults. Agent grants work there through `murk agent grant`, `agent revoke`, `agent ls` and `agent exec`"
         ),
         1,
     )

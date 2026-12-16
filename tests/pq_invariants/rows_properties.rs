@@ -721,6 +721,10 @@ fn row_pq_p1_audience() {
         let mint = driver::grant(w.m("alice"), "ci", &["DB"], &ci, false);
         s.after_grant(p, &w, "alice", mint, "alice mints grant ci on DB", "ci")?;
         w.commit_push("alice", "prod, two values and a grant")?;
+        // bob accepts the vault that made prod before one that carol, outside
+        // prod, signs: a group change is judged by its signer.
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the vault that made prod")?;
 
         // carol, outside prod, stores a private value; bob works on a branch
         w.pull("carol")?;

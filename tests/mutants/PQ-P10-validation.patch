@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -2769,7 +2769,6 @@
+         let gfp = fp_of(&g.pubkey);
+         if expired || revoked || kept.is_empty() {
+             p.meta.grants.remove(name);
+-            p.meta.recipients.remove(&g.pubkey);
+             p.agents.remove(&g.pubkey);
+             if let Some(r) = o.header.recipient(&gfp) {
+                 let r = r.to_string();

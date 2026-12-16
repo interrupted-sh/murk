@@ -943,6 +943,10 @@ fn keyed(
         // (SPEC.md, Keyed merge, The result): never sign what this machine
         // would refuse.
         let tombstones = meta.revoked_grants.clone();
+        let tomb_meta = super::Meta4 {
+            revoked_grants: tombstones.clone(),
+            ..super::Meta4::default()
+        };
         let result_groups = meta.groups;
         let members_after: BTreeSet<String> = shared.iter().map(fp_text).collect();
         let removals = super::Removals::between(
@@ -966,6 +970,17 @@ fn keyed(
             let ours_accepted =
                 records.is_some_and(|r| values::accepted_at_mark(r, &place, &sides[1].0));
             judge_in(&file, &h, me, records, env, &place, path)
+                .and_then(|()| {
+                    // Rule 10: a result that holds a grant, or lists a key,
+                    // this machine holds as revoked.
+                    super::grant::check_tombstones(
+                        &h,
+                        &super::grant::tombstoned(&tomb_meta, records),
+                        false,
+                        path,
+                    )
+                    .map(drop)
+                })
                 .and_then(|()| {
                     records.map_or(Ok(()), |r| {
                         judge_merge_groups(

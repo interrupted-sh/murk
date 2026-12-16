@@ -454,6 +454,12 @@ pub(crate) fn route(command: &Command) -> bool {
                     force,
                     ..
                 } => super::pq_grants::mint(name, only, ttl, *renew, out.as_deref(), *force, &path),
+                AgentCommand::Revoke {
+                    name,
+                    rotate,
+                    values_from,
+                    ..
+                } => super::pq_grants::revoke(name, *rotate, values_from.as_deref(), &path),
                 AgentCommand::Ls { json, .. } => super::pq_grants::ls(*json, &path),
                 AgentCommand::Exec {
                     only,

@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use super::format::{self, AgentRecord, GrantRecord, Vault4};
 use super::seal::{self, Aud, FORMAT_DIRECT, Slot};
-use super::{Member, b64d, check, fp_text, json, read_file};
+use super::{Member, Meta4, b64d, check, fp_text, json, read_file};
 use crate::agents::{ANCHOR_PREFIX, GRANT_EXPIRES_PREFIX, GRANT_ID_PREFIX};
 use crate::pq::MemberSeed;
 use crate::pqtrust::PqTrust;
@@ -139,6 +139,68 @@ pub fn names_grant(path: &Path, me: &Member) -> bool {
         .ok()
         .and_then(|b| format::parse(&b).ok())
         .is_some_and(|v| v.body.agents.contains_key(&fp_text(&me.fp)))
+}
+
+/// The keys tombstoned for a vault whose meta is `meta` (rule 10 under
+/// Trust, Revoked agent grants): each with a revocation id, in the vault's
+/// `revoked_grants` or in this machine's `revoked_grants_seen` (`r`), that
+/// this machine's `readmitted_grants` does not hold for it. With no records
+/// only the vault's own set counts.
+pub fn tombstoned(meta: &Meta4, r: Option<&PqTrust>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut ids: BTreeMap<String, BTreeSet<String>> = meta.revoked_grants.clone();
+    if let Some(r) = r {
+        for (k, seen) in &r.revoked_grants_seen {
+            ids.entry(k.clone())
+                .or_default()
+                .extend(seen.iter().cloned());
+        }
+        for (k, readmitted) in &r.readmitted_grants {
+            if let Some(set) = ids.get_mut(k) {
+                set.retain(|id| !readmitted.contains(id));
+            }
+        }
+    }
+    ids.retain(|_, set| !set.is_empty());
+    ids
+}
+
+/// Rule 10's refusal of a vault (header `h`) that lists a key in
+/// `tombstoned`: as a plain recipient, on every load; as a grant (an
+/// `agents` entry, which the meta's grant records match), on every load but
+/// a history load (`history`), which loads with the returned warning.
+pub fn check_tombstones(
+    h: &check::Header,
+    tombstoned: &BTreeMap<String, BTreeSet<String>>,
+    history: bool,
+    path: &Path,
+) -> Result<Option<String>, String> {
+    let mut warning = None;
+    for (_, fp) in &h.recipients {
+        let k = fp_text(fp);
+        let Some(ids) = tombstoned.get(&k) else {
+            continue;
+        };
+        let ids = ids.iter().cloned().collect::<Vec<_>>().join(", ");
+        if !h.grants.contains(fp) {
+            return Err(format!(
+                "{} lists {k} as a recipient, but {k} is an agent grant key this machine holds as revoked (revocation ids {ids}). A revoked grant key never comes back: {}. To re-admit it on purpose, run `murk trust --re-add {k}`",
+                path.display(),
+                check::TAMPERED
+            ));
+        }
+        if history {
+            warning = Some(format!(
+                "{} holds a grant for {k}, which this machine holds as revoked (revocation ids {ids}). It was read as history. A save, a merge or `murk trust` that keeps this grant is refused.",
+                path.display()
+            ));
+            continue;
+        }
+        return Err(format!(
+            "{} holds agent grant key {k}, which this machine holds as revoked (revocation ids {ids}): a revoked grant never comes back. Check out a revision without it, or re-admit the key on purpose with `murk trust --re-add {k}`",
+            path.display()
+        ));
+    }
+    Ok(warning)
 }
 
 /// Whether `me` opens the `shared` envelope of `v`, and so the meta: such a

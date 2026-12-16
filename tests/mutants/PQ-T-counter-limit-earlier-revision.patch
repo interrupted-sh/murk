@@ -1,0 +1,10 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1323,6 +1323,7 @@
+         match &place {
+             Place::Branch(b) => {
+                 txn.branches.insert(b.clone(), generation);
++                txn.generation = generation;
+                 txn.branch_heads.insert(b.clone(), fork.clone());
+                 // A lowered mark replaces the branch's value record the same
+                 // way, retiring what it displaces (V6); what it accepts again

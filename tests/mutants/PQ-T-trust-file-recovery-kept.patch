@@ -1,0 +1,17 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2716,7 +2716,13 @@
+     }
+     let target = held.write_files();
+     let mut txn = Txn {
+-        records: PqTrust::fresh(vault_id),
++        records: match &o.file {
++            FileState::Valid(t) => PqTrust {
++                vault_id: vault_id.to_string(),
++                ..*t.clone()
++            },
++            _ => PqTrust::fresh(vault_id),
++        },
+         before: PqTrust::fresh(vault_id),
+         fresh: true,
+         trust,
