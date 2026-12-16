@@ -1,19 +1,19 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -725,7 +725,7 @@
+@@ -1188,7 +1188,7 @@
                  .map_or(pqtrust::At::Unlisted, pqtrust::At::Listing);
              pqtrust::update(&path_str, &id, point, at, |txn| {
                  for k in &readd {
--                    lift_readd(txn, k, &meta.groups);
+-                    lift_readd(txn, k, &meta);
 +                    let _ = k;
                  }
                  if flag {
                      registry::set_verified(txn, &signer, &signer_fp, true);
-@@ -740,7 +740,7 @@
+@@ -1203,7 +1203,7 @@
      let generation = v.body.generation;
      let record = |txn: &mut pqtrust::Txn| -> Result<(), String> {
          for k in &readd {
--            lift_readd(txn, k, &meta.groups);
+-            lift_readd(txn, k, &meta);
 +            let _ = k;
          }
          // The review judged the new keys on records read before the lock:
