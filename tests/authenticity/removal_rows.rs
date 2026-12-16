@@ -2135,6 +2135,7 @@ fn merge_with_home(s: &Scene, home: Option<&Path>, branch: &str) -> (bool, Strin
         .env("GIT_COMMITTER_NAME", "test")
         .env("GIT_COMMITTER_EMAIL", "t@t")
         .env_remove("HOME")
+        .env_remove("USERPROFILE")
         .env_remove("XDG_RUNTIME_DIR");
     for var in super::common::MURK_CONTEXT_VARS {
         cmd.env_remove(var);
