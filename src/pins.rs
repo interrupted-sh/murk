@@ -1291,12 +1291,12 @@ fn lock_with_id(pin_file: &Path, id: Option<&str>) -> Result<Vec<PinLock>, LockE
 fn lock_covering(
     pin_file: &Path,
     id: Option<&str>,
-    states: &crate::handover::PinStates,
+    cover: &crate::handover::Cover,
 ) -> Result<Vec<PinLock>, LockError> {
     let dir = pin_file.parent().unwrap_or_else(|| Path::new("."));
     let mut set = vec![pin_file.to_path_buf()];
     set.extend(id.and_then(crate::pqtrust::trust_file));
-    set.extend(states.keys().map(|name| dir.join(name)));
+    set.extend(cover.pins.keys().map(|name| dir.join(name)));
     lock_all(&set)
 }
 
@@ -1595,9 +1595,10 @@ pub struct Snapshot {
     /// What the publish records of its vault (vault id, observation), for
     /// the handover record (see [`Snapshot::observe`]).
     observed: Option<(String, crate::handover::Observation)>,
-    /// The 3.x pins of a vault id that the writer decided by, and their
-    /// state when it read them (see [`Snapshot::cover`]).
-    covers: Option<(String, crate::handover::PinStates)>,
+    /// The 3.x pins of a vault id and its handover record, which the writer
+    /// decided by, and their state when it read them (see
+    /// [`Snapshot::cover`]).
+    covers: Option<(String, crate::handover::Cover)>,
 }
 
 /// What must be unchanged for a publish (see [`Snapshot`]).
@@ -1649,13 +1650,15 @@ impl Snapshot {
         })
     }
 
-    /// Say that the writer decided by every 3.x pin of vault id `id`, in
-    /// `states` (what [`crate::migration::records::MoveRecords`] read). The
-    /// publish then takes the lock of each of those pins with the others,
-    /// and goes on only if the pins of the id are in those states: a pin that
-    /// changed, appeared or went is [`Publish::TrustChanged`].
-    pub fn cover(&mut self, id: &str, states: crate::handover::PinStates) {
-        self.covers = Some((id.to_string(), states));
+    /// Say that the writer decided by every 3.x pin of vault id `id` and by
+    /// its handover record, in `cover` (what
+    /// [`crate::migration::records::MoveRecords`] read, before any other
+    /// record of the decision). The publish then takes the lock of each of
+    /// those pins with the others and the id's, and goes on only if the pins
+    /// and the record are in that state: a pin that changed, appeared or went,
+    /// or a record a recording changed, is [`Publish::TrustChanged`].
+    pub fn cover(&mut self, id: &str, cover: crate::handover::Cover) {
+        self.covers = Some((id.to_string(), cover));
     }
 
     /// Say what the pin the publish records observed of the vault with
@@ -1714,7 +1717,7 @@ impl Snapshot {
                 LockError::other("no home directory to keep the trust pin in".to_string())
             })?;
             match &self.covers {
-                Some((_, states)) => lock_covering(&path, id.as_deref(), states),
+                Some((_, cover)) => lock_covering(&path, id.as_deref(), cover),
                 None => lock_with_id(&path, id.as_deref()),
             }
         };
@@ -1772,8 +1775,8 @@ impl Snapshot {
         if raw != self.token.pin || head != self.token.head || commit != self.token.commit {
             return Ok(Publish::TrustChanged);
         }
-        if let Some((id, states)) = &self.covers
-            && crate::handover::pin_states_of(id) != *states
+        if let Some((id, cover)) = &self.covers
+            && crate::handover::Cover::now(id) != *cover
         {
             return Ok(Publish::TrustChanged);
         }
@@ -2437,6 +2440,33 @@ mod tests {
         copies
     }
 
+    /// SPEC.md, Moving a 3.x vault to 4.0, Which 3.x records judge a move: the
+    /// states a decision publishes against are taken before the anchor is
+    /// read, so a change that the anchor's own read makes (it copies a
+    /// removal record into the sidecar) differs from them at the publish,
+    /// and a change at any later point cannot hide in them.
+    #[test]
+    fn the_states_of_a_move_are_taken_before_its_anchor_is_read() {
+        with_home(|_| {
+            pin_without_copy();
+            let records =
+                crate::migration::records::MoveRecords::read("id-1", "/proj/.murk").unwrap();
+            assert!(
+                records.anchor.is_some(),
+                "the anchor is the pin of the path"
+            );
+            assert_ne!(
+                records.cover(),
+                crate::handover::Cover::now("id-1"),
+                "the anchor's read changed the pin's state after the states were taken"
+            );
+            // Nothing left to copy: what is read now is what stands.
+            let again =
+                crate::migration::records::MoveRecords::read("id-1", "/proj/.murk").unwrap();
+            assert_eq!(again.cover(), crate::handover::Cover::now("id-1"));
+        });
+    }
+
     #[test]
     fn row_r_l_oldpin_copy() {
         // (a) The first read copies a pin-file record into the sidecar and
@@ -2958,8 +2988,8 @@ mod tests {
             pin_of_id(&other);
 
             // While it publishes, nobody else can take the other place's lock.
-            let states = crate::handover::pin_states_of(COVERED_ID);
-            assert_eq!(states.len(), 2);
+            let states = crate::handover::Cover::now(COVERED_ID);
+            assert_eq!(states.pins.len(), 2);
             let other_lock = other.with_extension("lock");
             let blocked = std::rc::Rc::new(std::cell::Cell::new(None));
             let seen = blocked.clone();
@@ -3006,7 +3036,7 @@ mod tests {
                 pin_of_id(&own);
                 pin_of_id(&other);
                 let _ = std::fs::remove_file(&appeared);
-                let states = crate::handover::pin_states_of(COVERED_ID);
+                let states = crate::handover::Cover::now(COVERED_ID);
                 let mut snapshot = Snapshot::take(&vp, Path::new(&vp)).unwrap();
                 snapshot.cover(COVERED_ID, states);
                 change(&other, &appeared);

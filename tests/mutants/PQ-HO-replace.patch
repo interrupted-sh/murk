@@ -1,10 +1,10 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -160,6 +160,7 @@
-         && own.new_fp != new_fp
-         && !replace
-         && judge.proven(own)
-+        && own.new_fp == new_fp
-     {
-         die(
-             &format_args!(
+@@ -176,6 +176,7 @@
+             && own.new_fp != new_fp
+             && !replace
+             && judge.proven(own)
++            && own.new_fp == new_fp
+         {
+             die(
+                 &format_args!(

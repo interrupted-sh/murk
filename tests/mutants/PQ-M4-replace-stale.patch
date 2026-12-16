@@ -1,0 +1,22 @@
+--- a/src/migration/stage.rs
++++ b/src/migration/stage.rs
+@@ -163,7 +163,8 @@
+     out.push(0);
+     for (old, digest) in sorted {
+         put_prefixed(&mut out, old.as_bytes());
+-        out.extend_from_slice(digest);
++        let _ = digest;
++        out.extend_from_slice(&[0u8; 32]);
+     }
+     sha256(&out)
+ }
+@@ -219,7 +220,8 @@
+     put_prefixed(&mut out, owner.as_bytes());
+     out.extend_from_slice(recipient.as_bytes());
+     out.extend_from_slice(signer.as_bytes());
+-    out.extend_from_slice(statement);
++    let _ = statement;
++    out.extend_from_slice(&[0u8; 32]);
+     put_prefixed(&mut out, name.as_bytes());
+     out.extend_from_slice(base);
+     out.extend_from_slice(&sha256(blob));

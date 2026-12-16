@@ -140,111 +140,120 @@ pub(crate) fn cmd_migrate(
 
     let pairs = typed_pairs(pairs);
     let id = vault.vault_id.clone();
-    let judge = Judge::read(&id);
     let empty = BTreeMap::new();
     let stored = murk.migration.as_ref().map_or(&empty, |m| &m.handovers);
     let verified: Vec<(&String, Handover)> = stored
         .iter()
         .filter_map(|(k, s)| handover::verify(s, k, &id).ok().map(|h| (k, h)))
         .collect();
-
-    // Idempotent: a current statement of this member to this key is done
-    // (`--replace` publishes it afresh); one to another key is replaced only
-    // with --replace. A statement this machine never tied to the member's
-    // legacy key, one someone else planted, say, blocks nothing.
     let own = verified.iter().find(|(k, _)| **k == me).map(|(_, h)| h);
-    let handing_over =
-        !own.is_some_and(|own| own.new_fp == new_fp && judge.currency(own).is_ok() && !replace);
-    if let Some(own) = own
-        && handing_over
-        && own.new_fp != new_fp
-        && !replace
-        && judge.proven(own)
-    {
-        die(
-            &format_args!(
-                "you already handed over to recipient {} at generation {}. Run with --replace to hand over to the key in {file} instead",
-                own.new_fp,
-                own.generation()
-            ),
-            1,
-        );
-    }
-
-    // What murk refuses to publish (M3).
-    for (key, h) in verified.iter().filter(|(k, _)| handing_over && **k != me) {
-        let other = name_of(&murk, key);
-        if h.new_fp == new_fp {
-            die(
-                &format_args!(
-                    "recipient {new_fp} is already {other}'s post-quantum key in this move. One post-quantum key takes over one legacy key. Nothing was changed"
-                ),
-                1,
-            );
-        }
-        if h.signer_fp == signer_fp {
-            die(
-                &format_args!(
-                    "signer {signer_fp} is already {other}'s signer in this move. One signing key never speaks for two recipients. Nothing was changed"
-                ),
-                1,
-            );
-        }
-    }
-    let new_recipient = recipient.to_string();
-    if handing_over
-        && vault
-            .recipients
-            .iter()
-            .any(|r| murk_cli::same_recipient(r, &new_recipient))
-    {
-        die(
-            &format_args!(
-                "recipient {new_fp} is already a recipient of this vault. One post-quantum key takes over one legacy key. Nothing was changed"
-            ),
-            1,
-        );
-    }
-    if handing_over && let Some(conflict) = handover::machine_pair_conflict(&new_fp, &signer_fp) {
-        die(&format_args!("{conflict}. Nothing was changed"), 1);
-    }
-
-    // What this member can stage (M4), decided, with every refusal, before
-    // anything is written. The member's own statement stands as it will once
-    // this run publishes it, so private values staged now are judged by the
-    // key in FILE. A group waits for the next run: it is staged after every
-    // member has a current statement in the meta, this member's included.
-    let all = handover::standings(&vault, &murk, &judge);
-    let wrap = migration::wrappable(&all);
-    let mut planning = wrap.statements.clone();
-    if handing_over {
-        let ours = try_or_die(
-            handover::sign(&id, vault.generation, &identity, &seed)
-                .and_then(|s| handover::verify(&s, &me, &id)),
-        );
-        planning.insert(me.clone(), ours);
-    }
-    let private = private_jobs(&vault, &murk, &me, &planning);
     let name = name_of(&murk, &me);
 
-    // The groups are decided by the 3.x records of every place on this
-    // machine. A save of a staging publishes only while those records are as
-    // the decision read them (M4, Which 3.x records judge a move); when one
-    // changed in between, the run reads them and decides again, with the
-    // pairs already compared kept, and asks nothing twice.
+    // What this member does is decided, with every refusal, before anything
+    // is written, from the 3.x records of every place on this machine. A
+    // save of a staging publishes only while those records are as the
+    // decision read them (M4, Which 3.x records judge a move); when one
+    // changed in between, the run reads them and decides again, all of it,
+    // with the pairs already compared kept, and asks nothing twice.
     let given = pairs.clone();
     let mut pairs = pairs;
-    let mut asked = false;
+    let mut asked: Option<String> = None;
     // Whether the key in FILE is there: it existed, or this run made it.
     let mut key_made = exists;
     for attempt in 1..=murk_cli::pins::PUBLISH_ATTEMPTS {
         if attempt > 1 {
             murk_cli::pins::backoff(attempt);
         }
+        // The pins and the handover record's state come first, then the
+        // judge: what the judge reads after them is at least as new, so a
+        // recording in between, one that makes a statement stale, say, differs
+        // from them at the publish, and the run decides again (M4, What a
+        // stager proves: the statement is current when it is wrapped to).
+        let records = MoveRecords::read(&id, vault_path);
+        let judge = Judge::read(&id);
+        // A test-hooks point: a run stops here, after it judged, until the
+        // test lets it go (`MURK_TEST_PAUSE_AFTER_JUDGE`).
+        #[cfg(feature = "test-hooks")]
+        murk_cli::pqtrust::pause("MURK_TEST_PAUSE_AFTER_JUDGE");
+
+        // Idempotent: a current statement of this member to this key is done
+        // (`--replace` publishes it afresh); one to another key is replaced
+        // only with --replace. A statement this machine never tied to the
+        // member's legacy key, one someone else planted, say, blocks nothing.
+        let handing_over =
+            !own.is_some_and(|own| own.new_fp == new_fp && judge.currency(own).is_ok() && !replace);
+        if let Some(own) = own
+            && handing_over
+            && own.new_fp != new_fp
+            && !replace
+            && judge.proven(own)
+        {
+            die(
+                &format_args!(
+                    "you already handed over to recipient {} at generation {}. Run with --replace to hand over to the key in {file} instead",
+                    own.new_fp,
+                    own.generation()
+                ),
+                1,
+            );
+        }
+
+        // What murk refuses to publish (M3).
+        for (key, h) in verified.iter().filter(|(k, _)| handing_over && **k != me) {
+            let other = name_of(&murk, key);
+            if h.new_fp == new_fp {
+                die(
+                    &format_args!(
+                        "recipient {new_fp} is already {other}'s post-quantum key in this move. One post-quantum key takes over one legacy key. Nothing was changed"
+                    ),
+                    1,
+                );
+            }
+            if h.signer_fp == signer_fp {
+                die(
+                    &format_args!(
+                        "signer {signer_fp} is already {other}'s signer in this move. One signing key never speaks for two recipients. Nothing was changed"
+                    ),
+                    1,
+                );
+            }
+        }
+        let new_recipient = recipient.to_string();
+        if handing_over
+            && vault
+                .recipients
+                .iter()
+                .any(|r| murk_cli::same_recipient(r, &new_recipient))
+        {
+            die(
+                &format_args!(
+                    "recipient {new_fp} is already a recipient of this vault. One post-quantum key takes over one legacy key. Nothing was changed"
+                ),
+                1,
+            );
+        }
+        if handing_over && let Some(conflict) = handover::machine_pair_conflict(&new_fp, &signer_fp)
+        {
+            die(&format_args!("{conflict}. Nothing was changed"), 1);
+        }
+
+        // What this member can stage (M4). A run that hands over stages the
+        // member's private values with the statement, in the same save,
+        // bound to the statement it publishes; the member's statement then
+        // is no one's yet, so every private value is staged anew. A group
+        // waits for the next run: it is staged after every member has a
+        // current statement in the meta, this member's included.
+        let all = handover::standings(&vault, &murk, &judge);
+        let wrap = migration::wrappable(&all);
+        let private = private_jobs(
+            (&vault, &murk),
+            &me,
+            (!handing_over).then_some(&wrap.statements),
+        );
         let plan = if handing_over {
             GroupPlan::default()
         } else {
-            group_jobs(vault_path, (&vault, &murk), &me, &wrap, (yes, &mut pairs))
+            group_jobs((&vault, &murk), &me, (&wrap, &records), (yes, &mut pairs))
         };
         let groups = &plan.jobs;
         if !handing_over && private.is_empty() && groups.is_empty() {
@@ -260,7 +269,10 @@ pub(crate) fn cmd_migrate(
             return;
         }
         let staging = describe_staging(groups, &private);
-        if !asked {
+        // What the member is asked is what the run does; a run that decides
+        // again to do something else asks again.
+        let doing = format!("{handing_over}:{staging}");
+        if asked.as_deref() != Some(&doing) {
             if handing_over {
                 eprintln!(
                     "{} hand over {name} ({}) to the post-quantum key in {file}\n  recipient {new_fp}\n  signer    {signer_fp}",
@@ -281,7 +293,7 @@ pub(crate) fn cmd_migrate(
             if !yes && !confirm(question) {
                 die(&"aborted. Nothing was changed", 1);
             }
-            asked = true;
+            asked = Some(doing);
         }
         if !key_made {
             // The recovery phrase is shown before the key file is written
@@ -305,20 +317,29 @@ pub(crate) fn cmd_migrate(
         }
         let original = murk.clone();
         let mut current = murk.clone();
-        let staged = try_or_die(make_stagings(
-            &mut current,
-            (&vault, &me, &seed),
-            (groups, &private),
-        ));
-        let saved = match (&plan.states, handing_over) {
+        // A run that hands over stages the private values in the save, with
+        // the statement the save signs (see `save_handover`).
+        if !handing_over {
+            try_or_die(make_stagings(
+                &mut current,
+                (&vault, &me, &seed),
+                (groups, &private),
+                wrap.statements.get(&me),
+            ));
+        }
+        let saved = match (&plan.cover, handing_over) {
             (_, true) => {
                 try_or_die(murk_cli::save_handover(
-                    vault_path, &mut vault, &original, &current, &seed,
+                    vault_path,
+                    &mut vault,
+                    &original,
+                    &current,
+                    (&seed, &private),
                 ));
                 true
             }
-            (Some(states), false) => try_or_die(murk_cli::save_covering(
-                vault_path, &mut vault, &original, &current, states,
+            (Some(cover), false) => try_or_die(murk_cli::save_covering(
+                vault_path, &mut vault, &original, &current, cover,
             )),
             (None, false) => {
                 try_or_die(murk_cli::save_vault(
@@ -347,9 +368,9 @@ pub(crate) fn cmd_migrate(
                 vault.generation
             );
         }
-        if !staged.is_empty() {
+        if !staging.is_empty() {
             eprintln!(
-                "{} {name} staged {staged} at generation {}. Commit and push {vault_path} so the other members see it",
+                "{} {name} staged {staging} at generation {}. Commit and push {vault_path} so the other members see it",
                 "◆".magenta(),
                 vault.generation
             );
@@ -393,16 +414,30 @@ fn typed_pairs(pairs: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The member's own private values that need staging: those whose staging
-/// is missing or stale as `planning` (the statements as they will stand)
-/// judges it, and whose plaintext this key read.
+/// The member's own private values that need staging, whose plaintext this
+/// key read: those whose staging is missing or stale as `statements` (the
+/// statements that count) judges it. The member must have a statement among
+/// them. With `None`, the run publishes the member's statement, so every
+/// private value of the member is staged anew for it: a staging is bound to
+/// the statement it was made for.
 fn private_jobs(
-    vault: &types::Vault,
-    murk: &types::Murk,
+    (vault, murk): (&types::Vault, &types::Murk),
     me: &str,
-    planning: &BTreeMap<String, Handover>,
+    statements: Option<&BTreeMap<String, Handover>>,
 ) -> Vec<String> {
-    migration::report(vault, murk, planning)
+    let Some(statements) = statements else {
+        return vault
+            .secrets
+            .iter()
+            .filter(|(_, e)| e.private.keys().any(|k| murk_cli::same_recipient(k, me)))
+            .filter(|(name, _)| my_plaintext(murk, name, me).is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+    };
+    if !statements.contains_key(me) {
+        return Vec::new();
+    }
+    migration::report(vault, murk, statements)
         .private
         .into_iter()
         .filter(|r| r.owner == me && !r.state.is_current())
@@ -420,12 +455,11 @@ fn my_plaintext<'a>(murk: &'a types::Murk, name: &str, me: &str) -> Option<&'a s
         .map(|(_, v)| v.as_str())
 }
 
-/// A group this member stages in this run, and the new key of each member
-/// it wraps to (the old recipient → the recipient of the statement that
-/// counts).
+/// A group this member stages in this run, and the statement of each member
+/// it wraps to (the old recipient → the statement that counts).
 struct GroupJob {
     group: String,
-    members: BTreeMap<String, age::pq::Recipient>,
+    members: BTreeMap<String, Handover>,
 }
 
 /// Whether this key read every `grouped` value of `group`.
@@ -450,12 +484,14 @@ fn readable(vault: &types::Vault, murk: &types::Murk, group: &str) -> bool {
 /// `--yes` alone. A key this machine recorded as removed, or as leaving the
 /// group, is never wrapped to. Every refusal is before anything is written.
 /// A pair compared at a terminal is added to `pairs`, so a run that decides
-/// again does not ask again.
+/// again does not ask again. `wrap` was judged by a [`Judge`] read after
+/// `records`, which only a read of the records in that order may give (see
+/// [`MoveRecords::read`]); `records` is read whether or not a group is staged,
+/// and a failure to read it is a refusal only when one is.
 fn group_jobs(
-    vault_path: &str,
     (vault, murk): (&types::Vault, &types::Murk),
     me: &str,
-    wrap: &migration::Wrappable,
+    (wrap, records): (&migration::Wrappable, &Result<MoveRecords, String>),
     (yes, pairs): (bool, &mut Vec<(String, String)>),
 ) -> GroupPlan {
     let counting = &wrap.statements;
@@ -471,7 +507,7 @@ fn group_jobs(
     }
     let members = handover::members(vault, murk);
     let groups = stage::group_members(&murk.groups, &members);
-    let records = try_or_die(MoveRecords::read(&vault.vault_id, vault_path));
+    let records = try_or_die(records.as_ref());
     for g in &ready {
         for m in &g.members {
             if let Some(refusal) = records.cut(&g.group, m, &label(murk, m)) {
@@ -500,7 +536,7 @@ fn group_jobs(
     for g in &ready {
         for m in g.members.iter().filter(|m| *m != me) {
             let h = &counting[m];
-            if wrap.unrecorded.contains(m) || handover::prove(h, &records, &groups).is_err() {
+            if wrap.unrecorded.contains(m) || handover::prove(h, records, &groups).is_err() {
                 unproven.insert(m, h);
             }
         }
@@ -542,21 +578,13 @@ fn group_jobs(
             members: g
                 .members
                 .iter()
-                .map(|m| {
-                    let h = &counting[m];
-                    let recipient = h
-                        .statement
-                        .new_recipient
-                        .parse()
-                        .expect("a verified statement names a post-quantum recipient");
-                    (m.clone(), recipient)
-                })
+                .map(|m| (m.clone(), counting[m].clone()))
                 .collect(),
         })
         .collect();
     GroupPlan {
         jobs,
-        states: Some(records.states),
+        cover: Some(records.cover()),
         used,
     }
 }
@@ -565,10 +593,10 @@ fn group_jobs(
 #[derive(Default)]
 struct GroupPlan {
     jobs: Vec<GroupJob>,
-    /// The state of every 3.x pin of the vault id that the decision read:
-    /// the save publishes only if they are unchanged (`None` when no group
-    /// is staged, so nothing was read).
-    states: Option<handover::PinStates>,
+    /// The state of every 3.x pin of the vault id and of the handover record
+    /// that the decision read: the save publishes only if they are unchanged
+    /// (`None` when no group is staged, so nothing was read).
+    cover: Option<handover::Cover>,
     /// The pairs that proved a statement.
     used: BTreeSet<(String, String)>,
 }
@@ -603,15 +631,17 @@ fn describe_staging(groups: &[GroupJob], private: &[String]) -> String {
 
 /// Make each staging of this run, in `current.migration`, for the save to
 /// publish: a group's from the plaintext of its values, a private value's
-/// from the member's own plaintext. Returns what it staged, as
-/// [`describe_staging`] says it, or empty.
+/// from the member's own plaintext and `own`, the member's statement that
+/// counts. (A run that hands over has no such statement: its save stages the
+/// private values, see [`murk_cli::save_handover`].)
 fn make_stagings(
     current: &mut types::Murk,
     (vault, me, seed): (&types::Vault, &str, &murk_cli::pq::MemberSeed),
     (groups, private): (&[GroupJob], &[String]),
-) -> Result<String, String> {
+    own: Option<&Handover>,
+) -> Result<(), String> {
     if groups.is_empty() && private.is_empty() {
-        return Ok(String::new());
+        return Ok(());
     }
     let mut made = types::Migration::default();
     for job in groups {
@@ -656,13 +686,13 @@ fn make_stagings(
             .ok_or_else(|| format!("internal error: no private value {name} of the member"))?;
         let plain = my_plaintext(current, name, me)
             .ok_or_else(|| format!("internal error: no plaintext of private value {name}"))?;
-        let staging = stage::make_private(&vault.vault_id, me, seed, (name, stored, plain))?;
+        let own = own.ok_or("internal error: no statement of the member that counts")?;
+        let staging = stage::make_private(&vault.vault_id, own, seed, (name, stored, plain))?;
         made.private
             .entry(me.to_string())
             .or_default()
             .insert(name.clone(), staging);
     }
-    let said = describe_staging(groups, private);
     let m = current
         .migration
         .get_or_insert_with(types::Migration::default);
@@ -670,7 +700,7 @@ fn make_stagings(
     for (owner, values) in made.private {
         m.private.entry(owner).or_default().extend(values);
     }
-    Ok(said)
+    Ok(())
 }
 
 /// Where each group and each member's private values stand, one line each,
