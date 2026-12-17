@@ -244,9 +244,6 @@ fn a_private_value_with_no_staging_is_refused() -> Result<(), String> {
 /// standing only on a person's word. `murk trust --yes` with the legacy key
 /// refuses it and records nothing, even when no group holds the key; at a
 /// terminal the question says it asks despite what is shown.
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn a_statement_this_machine_cannot_prove_is_taken_only_at_a_terminal() -> Result<(), String> {
     let mut t = unproven_team(|_| Ok(()))?;
@@ -267,21 +264,30 @@ fn a_statement_this_machine_cannot_prove_is_taken_only_at_a_terminal() -> Result
         yes.summary()
     );
     assert_eq!(t.files("carol"), before, "the refusal records nothing");
-    let legacy = legacy_path(&t.w, "carol").display().to_string();
-    let args = ["trust".to_string()];
-    let answers = ["y", "n"].map(String::from);
-    let review = terminal::on_terminal(
-        t.m("carol"),
-        &args,
-        &[(RETIRING_VAR, legacy.as_str())],
-        &answers,
-        true,
-    );
-    assert!(
-        review.ok && review.says("despite"),
-        "a terminal asks despite what is shown, and takes it: {}",
-        review.summary()
-    );
+    // The question is answered at a pseudo-terminal, which this platform's
+    // harness has only on Unix.
+    if cfg!(unix) {
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let args = ["trust".to_string()];
+        let answers = ["y", "n"].map(String::from);
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &args,
+            &[(RETIRING_VAR, legacy.as_str())],
+            &answers,
+            true,
+        );
+        assert!(
+            review.ok && review.says("despite"),
+            "a terminal asks despite what is shown, and takes it: {}",
+            review.summary()
+        );
+    } else {
+        println!(
+            "a_statement_this_machine_cannot_prove_is_taken_only_at_a_terminal arm skipped: \
+             the question at a terminal: needs a pty"
+        );
+    }
     Ok(())
 }
 

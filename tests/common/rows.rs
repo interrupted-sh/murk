@@ -135,9 +135,10 @@ pub fn decisive(id: &str) {
 /// Skip row `id` in a build or on a platform that lacks what it needs, and
 /// say what (`needs test-hooks`, say). The row's test returns without a
 /// verdict: it is neither violated nor holding, and `tests/mutants/run.sh`
-/// reports a mutant of it as vacuous. A row that needs a pseudo-terminal is
-/// gated to Unix with `#[cfg(unix)]` instead, as the harness has one only
-/// there.
+/// reports a mutant of it as vacuous. A row that needs a pseudo-terminal
+/// throughout is gated to Unix with `#[cfg(unix)]` instead, as the harness
+/// has one only there; one that needs it for a step only skips that arm with
+/// [`Probe::arm_not_applicable`] and keeps the verdict of the rest.
 pub fn not_applicable(id: &str, why: &str) {
     println!("ROW {id} skipped: {why}");
 }
