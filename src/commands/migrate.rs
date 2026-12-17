@@ -1076,7 +1076,11 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         pairs: typed_pairs(args.pairs),
         compare: (!args.yes).then_some(&ask as switch::Compare<'_>),
     };
-    let (switch, meta) = try_or_die(switch::build_switch(
+    let switch::Built {
+        switch,
+        meta,
+        compared,
+    } = try_or_die(switch::build_switch(
         &vault, &murk, &records, &identity, &me_new, &opts,
     ));
     let me =
@@ -1104,6 +1108,7 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         meta: &meta,
         me: &me_new,
         legacy: &identity,
+        compared: &compared,
         token,
     }));
     eprintln!(

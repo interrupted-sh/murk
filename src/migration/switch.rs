@@ -362,19 +362,23 @@ impl<'a> Basis<'a> {
 
     /// A statement this machine cannot prove is wrapped to only when the pair
     /// was given with `--pair`, or is compared at a terminal; a comparison
-    /// binds the exact pair it compared.
-    fn refuse_unproven(
+    /// binds the exact pair it compared. Returns the pairs this run compared
+    /// (recipient fingerprint, signer fingerprint), for the switcher's own
+    /// judgement of the switch before it publishes.
+    fn compare_unproven(
         &self,
         records: &MoveRecords,
         opts: &FinishOptions<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, String)>, String> {
         let mut said = Vec::new();
+        let mut compared = Vec::new();
         for u in self.unproven(records) {
             let (r, s) = (
                 u.handover.new_fp.to_string(),
                 u.handover.signer_fp.to_string(),
             );
             if opts.pairs.iter().any(|(pr, ps)| *pr == r && *ps == s) {
+                compared.push((r, s));
                 continue;
             }
             let name = self.name(&u.key);
@@ -382,7 +386,7 @@ impl<'a> Basis<'a> {
                 .compare
                 .and_then(|ask| ask(&self.label(&u.key), &r, &s))
             {
-                Some(true) => {}
+                Some(true) => compared.push((r, s)),
                 Some(false) => {
                     return Err(format!(
                         "you did not confirm the pair of {}, so their handover is not proven on this machine. Nothing was changed",
@@ -393,7 +397,7 @@ impl<'a> Basis<'a> {
             }
         }
         if said.is_empty() {
-            Ok(())
+            Ok(compared)
         } else {
             Err(said.join("\n"))
         }
@@ -453,6 +457,20 @@ fn confirmed(basis: &Basis<'_>, records: &MoveRecords) -> Vec<(String, Handover)
         .collect()
 }
 
+/// The switch [`build_switch`] made, with what this run compared.
+pub struct Built {
+    /// The signed 4.0 vault.
+    pub switch: Vault4,
+    /// Its meta.
+    pub meta: Meta4,
+    /// The pair (recipient fingerprint, signer fingerprint) of each statement
+    /// this machine could not prove that this run compared, with `--pair` or
+    /// at a terminal (SPEC.md, M4, What a stager proves). It holds for this
+    /// run only: the switcher's own judgement of the switch counts it, and
+    /// nothing is recorded for it (M6, step 6).
+    pub compared: Vec<(String, String)>,
+}
+
 /// Build the switch: the signed 4.0 vault that moves `base`, the 3.x vault
 /// `base_murk` was loaded from, to post-quantum keys, with its meta (SPEC.md,
 /// M5). `me_legacy` is the switcher's legacy key, which loaded `base`;
@@ -467,7 +485,7 @@ pub fn build_switch(
     me_legacy: &MurkIdentity,
     me_new: &Member,
     opts: &FinishOptions<'_>,
-) -> Result<(Vault4, Meta4), String> {
+) -> Result<Built, String> {
     let basis = Basis::read(base, base_murk, me_legacy)?;
     let delete = basis.delete_groups(&opts.delete_groups)?;
     let dropped = basis.drop_private(&opts.drop_private)?;
@@ -478,9 +496,14 @@ pub fn build_switch(
     }
     basis.refuse_cuts(records, &delete)?;
     basis.refuse_pairs()?;
-    basis.refuse_unproven(records, opts)?;
+    let compared = basis.compare_unproven(records, opts)?;
     basis.refuse_file(me_new)?;
-    assemble(&basis, records, me_new, &delete, &dropped, &base_fork)
+    let (switch, meta) = assemble(&basis, records, me_new, &delete, &dropped, &base_fork)?;
+    Ok(Built {
+        switch,
+        meta,
+        compared,
+    })
 }
 
 /// Make the vault, once every refusal has passed.

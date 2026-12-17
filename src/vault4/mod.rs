@@ -1281,6 +1281,7 @@ pub fn open_repairing(
             &crate::migration::judge::Ctx {
                 anchor_file,
                 recovery: None,
+                compared: &[],
             },
         );
     }

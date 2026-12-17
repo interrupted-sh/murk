@@ -334,6 +334,11 @@ pub struct Switching<'a> {
     /// base for the comparison of M7.
     pub me: &'a Member,
     pub legacy: &'a MurkIdentity,
+    /// The pairs this run compared, with `--pair` or at a terminal
+    /// ([`crate::migration::switch::Built::compared`]): the machine's
+    /// judgement of its own switch counts them as proof of those statements,
+    /// for this run only.
+    pub compared: &'a [(String, String)],
     /// The token read when the command started.
     pub token: Token,
 }
@@ -409,8 +414,11 @@ pub fn publish(s: &Switching<'_>) -> Result<(), String> {
         }
         // This machine judges its own switch as another machine's first load
         // does, before anything is written.
-        let judged = judge::judge_candidate(path, s.switch, &bytes, s.me, Some(s.legacy))
-            .map_err(|e| format!("this machine's migration judgement refuses the switch: {e}"))?;
+        let judged =
+            judge::judge_candidate(path, s.switch, &bytes, s.me, Some(s.legacy), s.compared)
+                .map_err(|e| {
+                    format!("this machine's migration judgement refuses the switch: {e}")
+                })?;
         // (2) The switch's exact bytes, kept.
         keep_switch(
             s.vault_path,

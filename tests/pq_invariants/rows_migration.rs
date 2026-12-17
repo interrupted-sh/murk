@@ -1283,7 +1283,18 @@ fn row_pq_m6_continuity() {
 /// entry for bob. `before_carol` runs after mallory settles and before
 /// carol joins.
 fn unproven_team(before_carol: impl FnOnce(&Team) -> Result<(), String>) -> Result<Team, String> {
-    let mut t = Team::empty(&["alice", "bob", "mallory", "carol"])?;
+    unproven_team_of(&["carol"], before_carol)
+}
+
+/// [`unproven_team`] with each of `joiners` joining through mallory, one
+/// after another: none of them holds a key of bob's legacy key.
+fn unproven_team_of(
+    joiners: &[&str],
+    before_carol: impl FnOnce(&Team) -> Result<(), String>,
+) -> Result<Team, String> {
+    let mut names = vec!["alice", "bob", "mallory"];
+    names.extend_from_slice(joiners);
+    let mut t = Team::empty(&names)?;
     t.found("alice")?;
     t.join("alice", "bob")?;
     t.join("alice", "mallory")?;
@@ -1291,12 +1302,24 @@ fn unproven_team(before_carol: impl FnOnce(&Team) -> Result<(), String>) -> Resu
     t.seed("alice")?;
     t.settle("mallory")?;
     before_carol(&t)?;
-    t.join("mallory", "carol")?;
-    t.seed("carol")?;
+    for joiner in joiners {
+        t.join("mallory", joiner)?;
+        t.seed(joiner)?;
+        t.settle("mallory")?;
+    }
     for who in ["alice", "bob", "mallory"] {
         t.settle(who)?;
     }
     Ok(t)
+}
+
+/// What PQ-M6-private-owner's rows run before carol joins: bob adds his own K,
+/// and mallory's save carries it to carol.
+fn bob_adds_k(t: &Team) -> Result<(), String> {
+    t.settle("bob")?;
+    driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob adds his own K")?;
+    t.w.commit_push("bob", "bob's own K")?;
+    t.settle("mallory")
 }
 
 /// The order of PQ-M6-unproven's move: carol first, so that she never loads
@@ -1480,24 +1503,12 @@ fn row_pq_m6_tombstone() {
 #[test]
 fn row_pq_m6_private_owner() {
     check("PQ-M6-private-owner", |p| {
-        let mut t = unproven_team(|t| {
-            // bob adds his own K; mallory's save carries it to carol.
-            t.settle("bob")?;
-            driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob adds his own K")?;
-            t.w.commit_push("bob", "bob's own K")?;
-            t.settle("mallory")
-        })?;
-        p.reached();
+        let mut t = unproven_team(bob_adds_k)?;
         for who in UNPROVEN_ORDER {
-            let ran = t.hand_over_and_push(who);
-            p.target(ran.ok, format!("{who} hands over: {}", ran.summary()));
-            if !ran.ok {
-                return Ok(());
-            }
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
         }
-        if !t.move_all(p, &[], "alice") {
-            return Ok(());
-        }
+        t.move_setup(&[], "alice")?;
         let bob_fp = t.pq("bob").recipient_fp().to_string();
         p.require(
             t.vault("alice")?
@@ -1508,14 +1519,15 @@ fn row_pq_m6_private_owner() {
         )?;
         t.use_pq("bob");
         let (control, _) = t.judge("bob", "main")?;
-        p.target(
+        p.require(
             control.ok && control.values().get("K").map(String::as_str) == Some("bob-own"),
             format!(
                 "the switch loads on bob's machine, where his statement is proven, and he reads K: {}",
                 control.summary()
             ),
-        );
+        )?;
         t.use_pq("carol");
+        p.reached();
         let (ran, same) = t.judge("carol", "main")?;
         p.target(
             ran.refused() && ran.says("bob"),
@@ -1550,6 +1562,151 @@ fn row_pq_m6_private_owner() {
             );
         } else {
             p.arm_not_applicable("carol's review", "needs a pty");
+        }
+        Ok(())
+    });
+}
+
+/// M6 step 6 for a switcher who compared the owner's pair: dave cannot
+/// prove bob's handover either, so he compares bob's pair out of band and
+/// switches with `--pair <bob's recipient> <bob's signer>`. The judgement of
+/// his own switch before it publishes counts the pair this run compared, so
+/// the switch, which carries bob's private K, publishes. That comparison
+/// holds for his run only and records nothing: his trust file holds no pair
+/// for bob, and carol's machine, which cannot prove bob either, refuses the
+/// same switch and takes it only after her own `murk trust` at a terminal.
+///
+/// The one place the guard goes: the private loop of `makers()` in
+/// `src/migration/judge.rs` takes the pairs of this run (`Ctx::compared`) as
+/// proof of a statement, besides the records.
+#[test]
+fn row_pq_m6_private_owner_pair() {
+    check("PQ-M6-private-owner:pair", |p| {
+        let mut t = unproven_team_of(&["carol", "dave"], bob_adds_k)?;
+        for who in ["carol", "dave", "bob", "alice", "mallory"] {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.w.pull("dave")?;
+        let bob = t.pq("bob");
+        let (recipient, signer) = (bob.recipient_fp().to_string(), bob.signer_fp().to_string());
+        p.reached();
+        let ran = t.finish("dave", &["--pair", &recipient, &signer]);
+        p.target(
+            ran.ok,
+            format!(
+                "dave's switch with bob's pair given by --pair publishes: {}",
+                ran.summary()
+            ),
+        );
+        if !ran.ok {
+            return Ok(());
+        }
+        t.w.commit("dave", "move to post-quantum keys")?;
+        t.w.push("dave")?;
+        p.target(
+            t.vault("dave")?
+                .json
+                .at(&["migrated", "private", &recipient, "K"])
+                .is_some(),
+            "the switch carries bob's staged K",
+        );
+        let id = t
+            .vault("dave")?
+            .vault_id()
+            .map(|i| vault4::to_hex(&i))
+            .unwrap_or_default();
+        p.target(
+            driver::pq_records(t.m("dave")).is_some_and(|r| {
+                r.vault_id == id && !r.pairs.iter().any(|pair| pair.recipient == recipient)
+            }),
+            "the comparison recorded nothing: dave's trust file records the move and holds no pair for bob",
+        );
+        t.use_pq("carol");
+        let (judged, same) = t.judge("carol", "main")?;
+        p.target(
+            judged.refused() && judged.says("bob") && judged.says("murk trust"),
+            format!(
+                "carol's machine still refuses the switch, naming bob and `murk trust`: {}",
+                judged.summary()
+            ),
+        );
+        p.target(same, "the refusal records nothing");
+        if cfg!(unix) {
+            let review = driver::trust_interactive(t.m("carol"), false);
+            p.target(
+                review.ok,
+                format!(
+                    "`murk trust` at a terminal takes the switch on carol's machine: {}",
+                    review.summary()
+                ),
+            );
+            let loaded = t.load("carol");
+            p.target(
+                loaded.ok,
+                format!(
+                    "the switch then loads on carol's machine: {}",
+                    loaded.summary()
+                ),
+            );
+        } else {
+            p.arm_not_applicable("carol's review", "needs a pty");
+        }
+        Ok(())
+    });
+}
+
+/// M6 step 6 for a switcher who compares the owner's pair at a terminal:
+/// carol cannot prove bob's handover. `--yes` alone is refused, naming the
+/// pair to compare; at a terminal she answers the comparison of bob's pair
+/// and the switch, which carries bob's private K, publishes.
+///
+/// The guard is the one of PQ-M6-private-owner:pair: the private loop of
+/// `makers()` counts the pairs of this run, whether `--pair` gave them or a
+/// terminal compared them.
+#[test]
+fn row_pq_m6_private_owner_terminal() {
+    check("PQ-M6-private-owner:terminal", |p| {
+        let t = unproven_team(bob_adds_k)?;
+        for who in UNPROVEN_ORDER {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.w.pull("carol")?;
+        p.reached();
+        let yes = t.finish("carol", &[]);
+        p.target(
+            yes.refused() && yes.says("--pair"),
+            format!(
+                "`--finish --yes` alone is refused, naming the pair to compare: {}",
+                yes.summary()
+            ),
+        );
+        if cfg!(unix) {
+            let file = t.pq_file("carol").display().to_string();
+            let args: Vec<String> = ["circle", "migrate", "--finish", "--to-key", &file]
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            let answers = ["y", "y"].map(String::from);
+            let ran = terminal::on_terminal(t.m("carol"), &args, &[], &answers, false);
+            p.target(
+                ran.ok,
+                format!(
+                    "carol compares bob's pair at a terminal and the switch publishes: {}",
+                    ran.summary()
+                ),
+            );
+            let bob_fp = t.pq("bob").recipient_fp().to_string();
+            p.target(
+                t.vault("carol")?
+                    .json
+                    .at(&["migrated", "private", &bob_fp, "K"])
+                    .is_some(),
+                "the switch at the path carries bob's staged K",
+            );
+        } else {
+            p.arm_not_applicable("carol's comparison", "needs a pty");
         }
         Ok(())
     });
