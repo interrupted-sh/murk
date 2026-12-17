@@ -1,0 +1,12 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -679,7 +679,8 @@
+     }
+     for st in stmts.values().filter(|st| kept.contains(&st.old)) {
+         let adder = adder_of(st).flatten().and_then(|a| map.get(&a).cloned());
+-        s.record_pair(&st.new_fp, &st.h.signer_fp.to_string(), adder.as_deref())?;
++        let _ = adder;
++        s.record_pair(&st.new_fp, &st.h.signer_fp.to_string(), None)?;
+     }
+     // Groups, at each branch's mark and as recorded.
+     let groups: BTreeMap<String, BTreeSet<String>> = after

@@ -486,7 +486,7 @@ fn value_record(label: &str, v: &Json, path: &str) -> R {
 /// with no duplicate element or key.
 pub fn check_pq_file(bytes: &[u8]) -> R {
     let v = parse(bytes)?;
-    const FIELDS: [&str; 33] = [
+    const FIELDS: [&str; 34] = [
         "v",
         "vault_id",
         "kind",
@@ -520,6 +520,7 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
         "revoked_grants_seen",
         "readmitted_grants",
         "grants_live_on",
+        "migration",
     ];
     fixed(&v, "pq.json", &FIELDS, &[])?;
     let at = |k: &str| v.get(k).expect("a required field checked above");
@@ -816,5 +817,64 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             fingerprint(key, p)?;
             map_of(x, p, |_, sha, q| string(sha, q).map(|_| ()))
         },
-    )
+    )?;
+    // `migration`: `null`, or the move this machine recorded (Encodings).
+    let migration = at("migration");
+    if matches!(migration, Json::Null) {
+        return Ok(());
+    }
+    fixed(
+        migration,
+        "pq.json.migration",
+        &[
+            "base",
+            "generation",
+            "migrated_sha256",
+            "switch",
+            "mapping",
+            "legacy_cuts",
+        ],
+        &[],
+    )?;
+    let m = |k: &str| migration.get(k).expect("a required field checked above");
+    hex(
+        string(m("base"), "pq.json.migration.base")?,
+        32,
+        "pq.json.migration.base",
+    )?;
+    number(m("generation"), "pq.json.migration.generation")?;
+    hex(
+        string(m("migrated_sha256"), "pq.json.migration.migrated_sha256")?,
+        64,
+        "pq.json.migration.migrated_sha256",
+    )?;
+    hex(
+        string(m("switch"), "pq.json.migration.switch")?,
+        32,
+        "pq.json.migration.switch",
+    )?;
+    let mapping = list(m("mapping"), "pq.json.migration.mapping")?;
+    for (i, e) in mapping.iter().enumerate() {
+        let p = format!("pq.json.migration.mapping[{i}]");
+        let f = fixed(e, &p, &["legacy", "key"], &[])?;
+        for (k, x) in f {
+            match k.as_str() {
+                "key" => fingerprint(string(x, &p)?, &p)?,
+                _ => string(x, &p).map(|_| ())?,
+            }
+        }
+    }
+    sorted_unique(mapping, Some("legacy"), "pq.json.migration.mapping")?;
+    let cuts = list(m("legacy_cuts"), "pq.json.migration.legacy_cuts")?;
+    for (i, c) in cuts.iter().enumerate() {
+        let p = format!("pq.json.migration.legacy_cuts[{i}]");
+        let f = fixed(c, &p, &["legacy", "scope", "generation"], &[])?;
+        for (k, x) in f {
+            match k.as_str() {
+                "generation" => number(x, &p)?,
+                _ => string(x, &p).map(|_| ())?,
+            }
+        }
+    }
+    sorted_unique(cuts, None, "pq.json.migration.legacy_cuts")
 }

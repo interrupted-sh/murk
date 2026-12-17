@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1061,7 +1061,7 @@
+     };
+     let (me, o) = open_repairing_deferred(vault_path, repair);
+     let (mut header, mut murk) = projection(&o, &me);
+-    if rotated {
++    if false && rotated {
+         refuse_unrotated(
+             key,
+             value,

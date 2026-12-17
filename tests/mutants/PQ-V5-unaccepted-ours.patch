@@ -1,6 +1,6 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -968,7 +968,7 @@
+@@ -1009,7 +1009,7 @@
              let also = [0, 1, 2].map(|i| (&sides[i].0.body.envelopes, &commits_judged[i]));
              let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
              let ours_accepted =

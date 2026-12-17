@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -869,7 +869,7 @@
+             // An unproven key erases no restriction: it is not cut from any
+             // group, mark or deleted group (SPEC.md, M6). Its cut is only
+             // noted, until a proven statement or a review resolves it.
+-            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven)) {
++            if let (Some(p), true) = (map.get(l), true) {
+                 s.record_group_removal(g, p, at);
+             }
+             // A cut on a key the move does not map is recorded too: it

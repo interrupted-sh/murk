@@ -77,6 +77,40 @@ pub const ENV_MURK_KEY: &str = "MURK_KEY";
 /// Environment variable for the secret key file path.
 pub const ENV_MURK_KEY_FILE: &str = "MURK_KEY_FILE";
 
+/// Environment variable for the legacy key file that opens the 3.x base of a
+/// move to post-quantum keys (SPEC.md, M7, What the comparison opens).
+pub const ENV_MURK_RETIRING_KEY_FILE: &str = "MURK_RETIRING_KEY_FILE";
+
+/// The `--retiring-key FILE` the command line gave, for [`retiring_identity`].
+static RETIRING_KEY_FILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record the path `--retiring-key` named. It wins over
+/// `MURK_RETIRING_KEY_FILE`.
+pub fn set_retiring_key_file(path: &str) {
+    let _ = RETIRING_KEY_FILE.set(path.to_string());
+}
+
+/// The legacy key that decrypts the 3.x base of a move (SPEC.md, M7): the file
+/// `--retiring-key` names, else `MURK_RETIRING_KEY_FILE`. `Ok(None)` when
+/// neither is set. A key that cannot be read is an error, never taken for no
+/// key: a retiring key is used only to decrypt, and compared with what the
+/// 4.0 vault holds.
+pub fn retiring_identity() -> Result<Option<crate::crypto::MurkIdentity>, String> {
+    let path = RETIRING_KEY_FILE.get().cloned().or_else(|| {
+        env::var(ENV_MURK_RETIRING_KEY_FILE)
+            .ok()
+            .filter(|v| !v.is_empty())
+    });
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let label = "the retiring key file";
+    let contents = read_secret_file(Path::new(&path), label)?;
+    crate::crypto::parse_identity(&contents)
+        .map(Some)
+        .map_err(|e| format!("{label} {path} does not hold a legacy key: {e}"))
+}
+
 /// Remove the key variables from a child's environment. murk's subprocesses —
 /// the editor, the `exec` child, `git` — go through this, so the key never
 /// leaks into a program (or its hooks, filters, and helpers) that has no use
@@ -84,6 +118,8 @@ pub const ENV_MURK_KEY_FILE: &str = "MURK_KEY_FILE";
 pub fn strip_key_env(cmd: &mut std::process::Command) {
     cmd.env_remove(ENV_MURK_KEY);
     cmd.env_remove(ENV_MURK_KEY_FILE);
+    // The legacy key opens every 3.x revision in the history.
+    cmd.env_remove(ENV_MURK_RETIRING_KEY_FILE);
 }
 
 /// File mode for `.env`: owner read/write only.
@@ -2091,11 +2127,14 @@ mod tests {
         let mut cmd = std::process::Command::new("true");
         cmd.env(ENV_MURK_KEY, "AGE-SECRET-KEY-1CHILD")
             .env(ENV_MURK_KEY_FILE, "/keys/k")
+            .env(ENV_MURK_RETIRING_KEY_FILE, "/keys/legacy")
             .env("MURK_VAULT", ".murk");
         strip_key_env(&mut cmd);
         let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
         assert_eq!(envs[OsStr::new(ENV_MURK_KEY)], None);
         assert_eq!(envs[OsStr::new(ENV_MURK_KEY_FILE)], None);
+        // The legacy key opens every 3.x revision of the history.
+        assert_eq!(envs[OsStr::new(ENV_MURK_RETIRING_KEY_FILE)], None);
         assert_eq!(envs[OsStr::new("MURK_VAULT")], Some(OsStr::new(".murk")));
     }
 

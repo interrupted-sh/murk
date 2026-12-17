@@ -354,6 +354,43 @@ pub fn dedup_standings(standings: &mut Vec<Inherited>) {
 /// change). An id change that would give a group more is refused.
 pub const MAX_INHERITED: usize = 16;
 
+/// One entry of a move's mapping (SPEC.md, Encodings, `migration`): a legacy
+/// recipient and the recipient fingerprint of the key it handed over to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mapped {
+    pub legacy: String,
+    pub key: String,
+}
+
+/// A cut this machine recorded under a move, by the legacy key it was
+/// mapped from (SPEC.md, Encodings, `migration`; M5, M6 and M10): `scope`
+/// is `vault` or `group:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyCut {
+    pub legacy: String,
+    pub scope: String,
+    pub generation: u64,
+}
+
+/// The move from 3.x that this machine recorded for the vault id
+/// (SPEC.md, Encodings, `migration`; Moving a 3.x vault to 4.0, M6): the
+/// 3.x fork fingerprint of the base, the generation of the switch, the
+/// SHA-256 of its `migrated` field, its own fork fingerprint, the mapping
+/// from each legacy recipient to its new fingerprint, and the cuts this
+/// machine recorded under any move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveRecord {
+    pub base: String,
+    pub generation: u64,
+    pub migrated_sha256: String,
+    pub switch: String,
+    pub mapping: Vec<Mapped>,
+    pub legacy_cuts: Vec<LegacyCut>,
+}
+
 /// How many places and accepted heads the file keeps (Encodings, `seq`).
 pub const MAX_PLACES: usize = 64;
 pub const MAX_ACCEPTED_HEADS: usize = 1024;
@@ -428,6 +465,9 @@ pub struct PqTrust {
     pub revoked_grants_seen: BTreeMap<String, BTreeSet<String>>,
     pub readmitted_grants: BTreeMap<String, BTreeSet<String>>,
     pub grants_live_on: BTreeMap<String, BTreeMap<String, String>>,
+    /// The move from 3.x this machine recorded for the id, or `None` for a
+    /// vault id it never saw moved (always written, `null` when absent).
+    pub migration: Option<MoveRecord>,
 }
 
 impl PqTrust {
@@ -467,7 +507,18 @@ impl PqTrust {
             revoked_grants_seen: BTreeMap::new(),
             readmitted_grants: BTreeMap::new(),
             grants_live_on: BTreeMap::new(),
+            migration: None,
         }
+    }
+
+    /// Whether a recording on `branch` may move its mark: this machine
+    /// accepted a vault there. A branch that only holds the floor a move
+    /// seeded from its 3.x mark (its head is [`NO_HEAD`]) is not accepted:
+    /// it still refuses a rollback, but a load never records on it and a
+    /// current load never begins from it (SPEC.md, M6).
+    pub fn accepted_branch(&self, branch: &str) -> bool {
+        self.branches.contains_key(branch)
+            && self.branch_heads.get(branch).is_none_or(|h| h != NO_HEAD)
     }
 
     /// Whether `place` is listed in `places`.
@@ -740,6 +791,10 @@ impl PqTrust {
         for standings in self.inherited_groups.values_mut() {
             sort_canonical(standings)?;
         }
+        if let Some(m) = &mut self.migration {
+            sort_canonical(&mut m.mapping)?;
+            sort_canonical(&mut m.legacy_cuts)?;
+        }
         let mut bytes = serde_json::to_vec_pretty(&*self)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
         bytes.push(b'\n');
@@ -884,6 +939,50 @@ struct Wire {
     revoked_grants_seen: StrictMap<Vec<String>>,
     readmitted_grants: StrictMap<Vec<String>>,
     grants_live_on: StrictMap<StrictMap<String>>,
+    /// Always present (`null` when absent): a file without it is refused.
+    #[serde(deserialize_with = "present")]
+    migration: Option<MoveRecord>,
+}
+
+/// A field that must be written out, even as `null`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+
+/// Read a move record by the strict grammar.
+fn move_record(m: &MoveRecord) -> R {
+    hex(&m.base, 32, "migration.base")?;
+    number(m.generation, "migration.generation")?;
+    hex(&m.migrated_sha256, 64, "migration.migrated_sha256")?;
+    hex(&m.switch, 32, "migration.switch")?;
+    for e in &m.mapping {
+        text(&e.legacy, "migration.mapping.legacy")?;
+        if e.legacy.is_empty() {
+            return Err("migration.mapping.legacy: empty".into());
+        }
+        fingerprint(&e.key, "migration.mapping.key")?;
+    }
+    sorted_unique(&m.mapping, |e| e.legacy.clone(), "migration.mapping")?;
+    for c in &m.legacy_cuts {
+        text(&c.legacy, "migration.legacy_cuts.legacy")?;
+        number(c.generation, "migration.legacy_cuts.generation")?;
+        let ok = c.scope == "vault"
+            || c.scope
+                .strip_prefix("group:")
+                .is_some_and(|g| !g.is_empty() && !g.contains(':'));
+        if !ok {
+            return Err(format!(
+                "migration.legacy_cuts.scope: {:?} is neither vault nor group:<name>",
+                c.scope
+            ));
+        }
+        text(&c.scope, "migration.legacy_cuts.scope")?;
+    }
+    sorted_unique(
+        &m.legacy_cuts,
+        |c| (c.legacy.clone(), c.scope.clone()),
+        "migration.legacy_cuts",
+    )
 }
 
 /// An inherited standing as it is read.
@@ -1288,6 +1387,9 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         }
         grants_live_on.insert(k, v.0);
     }
+    if let Some(m) = &w.migration {
+        move_record(m)?;
+    }
     Ok(PqTrust {
         v: w.v,
         vault_id: w.vault_id,
@@ -1322,6 +1424,7 @@ pub fn parse(bytes: &[u8]) -> Result<PqTrust, String> {
         revoked_grants_seen,
         readmitted_grants,
         grants_live_on,
+        migration: w.migration,
     })
 }
 
@@ -1356,6 +1459,92 @@ pub fn witness_file(id: &str) -> Option<PathBuf> {
 /// The lineage cache of vault id `id`: `pq-<id>.lineage`.
 pub fn lineage_file(id: &str) -> Option<PathBuf> {
     id_file(id, "lineage")
+}
+
+/// The kept 3.x records of vault id `id`: `pq-<id>.legacy`.
+pub fn legacy_file(id: &str) -> Option<PathBuf> {
+    id_file(id, "legacy")
+}
+
+/// One 3.x pin and its sidecar, as the first recording of a move kept them
+/// (SPEC.md, Encodings, The kept 3.x records).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyPin {
+    pub pin: TrustPin,
+    pub sidecar: Option<pins::Sidecar>,
+}
+
+/// `pq-<vault id>.legacy` (SPEC.md, M6, The 3.x records stay): every 3.x pin
+/// of the id as the move read it, written once and never changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyCopy {
+    pub v: u64,
+    pub vault_id: String,
+    pub pins: Vec<LegacyPin>,
+}
+
+impl LegacyCopy {
+    /// The copy of `pins` (each with its sidecar) for vault id `vault_id`.
+    pub fn new(vault_id: &str, pins: Vec<LegacyPin>) -> Self {
+        Self {
+            v: TRUST_FILE_VERSION,
+            vault_id: vault_id.to_string(),
+            pins,
+        }
+    }
+
+    /// The file's bytes: pretty JSON and a final newline.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("internal error: kept 3.x records: {e}"))?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
+/// Read `pq-<vault id>.legacy` by the strict grammar: its version and
+/// vault id, with the pins and sidecars as their 3.x types read them.
+pub fn parse_legacy(bytes: &[u8]) -> Result<LegacyCopy, String> {
+    let c: LegacyCopy = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if c.v != TRUST_FILE_VERSION {
+        return Err(format!("v: {} is not {TRUST_FILE_VERSION}", c.v));
+    }
+    hex(&c.vault_id, 32, "vault_id")?;
+    Ok(c)
+}
+
+/// The kept 3.x records of `id`, `None` when this machine kept none.
+pub fn read_legacy(id: &str) -> Result<Option<LegacyCopy>, String> {
+    let Some(path) = legacy_file(id) else {
+        return Ok(None);
+    };
+    let Some(bytes) = read_opt(&path)? else {
+        return Ok(None);
+    };
+    let c = parse_legacy(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if c.vault_id != id {
+        return Err(format!(
+            "{} records vault id {}",
+            path.display(),
+            c.vault_id
+        ));
+    }
+    Ok(Some(c))
+}
+
+/// Write the kept 3.x records once: a copy that a trust file accounts for
+/// (`trust_exists`, the trust file this write found) stays as it is. A copy
+/// with no trust file beside it is what a first recording left when it stopped
+/// before it wrote the trust file and was abandoned (SPEC.md, M13): the 3.x
+/// records have changed since, say by a revoke, so the next first recording
+/// keeps its own copy instead.
+fn write_legacy_once(path: &Path, copy: &[u8], trust_exists: bool) -> Result<(), String> {
+    if trust_exists && std::fs::symlink_metadata(path).is_ok() {
+        return Ok(());
+    }
+    atomic_replace(path, copy, "legacy")
 }
 
 /// The files one vault path and vault id read: the pin at the path (for
@@ -1455,6 +1644,18 @@ fn id_lock_pin(id: &str) -> Option<PathBuf> {
 /// at most [`LOCK_ATTEMPTS`] times. The verified candidates come back with
 /// the locks ([`Held`]). `files` names the pin directory in a refusal.
 fn lock(vault_path: &str, id: &str, also: Option<&str>, files: &Files) -> Result<Held, String> {
+    lock_with(vault_path, id, also, &[], files)
+}
+
+/// [`lock`] that also takes the lock of each pin in `extra` (the 3.x pins of
+/// the id a move's first recording replaces, M6, M13).
+fn lock_with(
+    vault_path: &str,
+    id: &str,
+    also: Option<&str>,
+    extra: &[PathBuf],
+    files: &Files,
+) -> Result<Held, String> {
     let id_pin = id_lock_pin(id)
         .ok_or_else(|| format!("internal error: vault id {id} names no post-quantum trust file"))?;
     let also_pin = match also {
@@ -1471,6 +1672,7 @@ fn lock(vault_path: &str, id: &str, also: Option<&str>, files: &Files) -> Result
         let mut held = pins::pin_paths(vault_path);
         held.push(id_pin.clone());
         held.extend(also_pin.iter().cloned());
+        held.extend(extra.iter().cloned());
         held.sort();
         held.dedup();
         note_lock_attempt();
@@ -1858,6 +2060,47 @@ pub fn downgrade_message(vault_path: &str, id: &str) -> String {
     format!(
         "{vault_path} is a 3.x vault, but this machine accepted vault {id} as a post-quantum (4.0) vault. Refusing a downgrade"
     )
+}
+
+/// What a 4.0 file at a vault id meets on this machine before any trust
+/// record is judged (SPEC.md, M6, Which 3.x records judge a move).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// An ordinary 4.0 vault id here (or a fresh machine): [`read`] decides.
+    Records,
+    /// The id is 3.x here (the pin at the path names it, and no 4.0 record
+    /// exists): a file with `migrated` is judged as a move.
+    Move,
+    /// No pin at the path names the id, while other 3.x pins do: their file
+    /// names.
+    NoAnchor(Vec<String>),
+}
+
+/// The standing of vault `vault_id` at `vault_path` ([`Standing`]).
+/// Reads only; takes no lock.
+pub fn standing(vault_path: &str, vault_id: &str) -> Result<Standing, String> {
+    let Some(o) = observe(vault_path, vault_id)? else {
+        return Ok(Standing::Records);
+    };
+    if o.kind_of(vault_id) == Some(Kind::Pq)
+        || !matches!(o.file, FileState::Missing)
+        || o.witness != WitnessState::Missing
+    {
+        return Ok(Standing::Records);
+    }
+    if o.kind_of(vault_id) == Some(Kind::Legacy) {
+        return Ok(Standing::Move);
+    }
+    let pins: Vec<String> = crate::handover::read_pins_of(vault_id)?
+        .into_iter()
+        .filter(|(_, pin)| !is_marker(pin))
+        .map(|(name, _)| name)
+        .collect();
+    Ok(if pins.is_empty() {
+        Standing::Records
+    } else {
+        Standing::NoAnchor(pins)
+    })
 }
 
 /// Rule 6: a 4.0 file at an id this machine knows as 3.x. `pin` is the pin
@@ -2249,6 +2492,77 @@ pub fn write_guard(vault_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The first recording of a move (SPEC.md, M6, M13): [`update`] for a vault
+/// id this machine holds as 3.x and records no 4.0 file for yet. Takes the
+/// 4.0 lock set of the id, hands `f` fresh records (the migration judgement
+/// seeds them), lists the place, and writes in the order of M13: the kept 3.x
+/// records, the trust file (stop point `pq-json`), the witness, then the pin
+/// marker (stop point `pin`). Refuses when the machine already holds 4.0
+/// records for the id.
+pub fn update_move<T>(
+    vault_path: &str,
+    vault_id: &str,
+    f: impl FnOnce(&mut Txn) -> Result<T, String>,
+) -> Result<T, UpdateError> {
+    use UpdateError::{Refused, Unlocked, Unwritten};
+    write_guard(vault_path).map_err(Unlocked)?;
+    if let Some(refusal) = collision(vault_path, vault_id, true) {
+        return Err(Refused(refusal));
+    }
+    let files = files(vault_path, vault_id).ok_or_else(|| {
+        Unlocked(write_refused(
+            "there is no usable home directory",
+            "Set HOME to a writable absolute directory",
+        ))
+    })?;
+    let cleared = places::Cleared::first_records(Path::new(vault_path), vault_id);
+    let place = At::Listing(&cleared)
+        .place(vault_path, vault_id)
+        .map_err(Refused)?;
+    // Every 3.x pin of the id is locked: the move replaces what they hold
+    // (SPEC.md, M6, M13).
+    let pins_of_id: Vec<PathBuf> = crate::handover::pin_states_of(vault_id)
+        .keys()
+        .filter_map(|name| pins::pin_dir().map(|d| d.join(name)))
+        .collect();
+    let held = lock_with(vault_path, vault_id, None, &pins_of_id, &files).map_err(Unlocked)?;
+    let o = observe_files(held.read_files()).map_err(Refused)?;
+    if o.kind_of(vault_id) == Some(Kind::Pq)
+        || !matches!(o.file, FileState::Missing)
+        || o.witness != WitnessState::Missing
+    {
+        return Err(Refused(format!(
+            "this machine already holds post-quantum trust records for vault {vault_id}, so its move is not recorded again. Nothing was changed. Run the command again"
+        )));
+    }
+    let target = held.write_files();
+    let records = PqTrust::fresh(vault_id);
+    let mut txn = Txn {
+        before: records.clone(),
+        records,
+        fresh: true,
+        trust: target.trust.clone().ok_or_else(|| {
+            Unlocked(format!(
+                "internal error: vault id {vault_id} names no post-quantum trust file"
+            ))
+        })?,
+        on_disk: None,
+        witness: target.witness.clone(),
+        witness_last: true,
+        legacy: None,
+        listing: place.map(|(p, _)| p.clone()),
+        replace_other: false,
+    };
+    let out = f(&mut txn).map_err(Refused)?;
+    let mut records = std::mem::replace(&mut txn.records, PqTrust::fresh(vault_id));
+    txn.settle(&mut records);
+    txn.records = records;
+    txn.write("pq-json").map_err(Unwritten)?;
+    finish_marker(&o, &target, &txn.records, false).map_err(Unwritten)?;
+    pause("MURK_TEST_PAUSE_AFTER_UNLOCK");
+    Ok(out)
+}
+
 /// The records of one [`update`], under the lock set. Derefs to the
 /// records; [`Txn::write`] replaces the trust file with them mid-way (rule
 /// 12's pending removal before the vault rename).
@@ -2263,6 +2577,12 @@ pub struct Txn {
     /// The witness to write before the first write of the trust file, when
     /// it is missing (or, in a recovery, unreadable).
     witness: Option<PathBuf>,
+    /// Whether the witness comes after the trust file instead: the first
+    /// recording of a move (SPEC.md, M13, Why this order).
+    witness_last: bool,
+    /// The kept 3.x records the first recording of a move writes, once,
+    /// before its trust file: the file and its bytes.
+    legacy: Option<(PathBuf, Vec<u8>)>,
     /// The place this write may list: only from a [`places::Cleared`]
     /// proof ([`At`]).
     listing: Option<Place>,
@@ -2322,17 +2642,45 @@ impl Txn {
     pub fn write(&mut self, point: &str) -> Result<(), String> {
         let bytes = self.records.to_bytes()?;
         check_size(&self.records, bytes.len())?;
-        if let Some(w) = self.witness.take() {
+        if !self.witness_last
+            && let Some(w) = self.witness.take()
+        {
             atomic_replace(&w, &witness_bytes(&self.records.vault_id)?, "witness")?;
             if self.fresh {
                 stop_after("witness");
             }
         }
+        if let Some((path, copy)) = self.legacy.take() {
+            write_legacy_once(&path, &copy, self.on_disk.is_some())?;
+        }
         if self.on_disk.as_deref() != Some(bytes.as_slice()) {
             atomic_replace(&self.trust, &bytes, point)?;
             self.on_disk = Some(bytes);
         }
+        // A move's first recording stops after the trust file and before the
+        // witness (M13: "trust file, no witness").
         stop_after(point);
+        if self.witness_last
+            && let Some(w) = self.witness.take()
+        {
+            atomic_replace(&w, &witness_bytes(&self.records.vault_id)?, "witness")?;
+            stop_after("witness");
+        }
+        Ok(())
+    }
+
+    /// Keep the 3.x records `copy` holds at `pq-<id>.legacy` when this write
+    /// writes the trust file, before it (SPEC.md, M6, The 3.x records stay),
+    /// and write the witness after the trust file, not before it (M13).
+    pub fn keep_legacy(&mut self, copy: &LegacyCopy) -> Result<(), String> {
+        let path = legacy_file(&self.records.vault_id).ok_or_else(|| {
+            format!(
+                "internal error: vault id {} names no kept 3.x records",
+                self.records.vault_id
+            )
+        })?;
+        self.legacy = Some((path, copy.to_bytes()?));
+        self.witness_last = true;
         Ok(())
     }
 
@@ -2561,6 +2909,8 @@ fn update_locked<T>(
         witness: (o.witness == WitnessState::Missing)
             .then(|| target.witness.clone())
             .flatten(),
+        witness_last: false,
+        legacy: None,
         listing: listed.cloned(),
         replace_other: false,
     };
@@ -2726,6 +3076,8 @@ pub fn recover(
         witness: (o.witness != WitnessState::Valid(vault_id.to_string()))
             .then(|| target.witness.clone())
             .flatten(),
+        witness_last: false,
+        legacy: None,
         listing: place.map(|(p, _)| p.clone()),
         replace_other: false,
     };
@@ -2821,7 +3173,7 @@ fn keep_bad(trust: &Path, bytes: &[u8]) -> Result<(), String> {
 /// it, written and fsynced (stop point `<point>.tmp-written`), renamed over
 /// `path` (stop point `<point>.renamed`), then the directory fsynced. A
 /// symlink at `path` is refused.
-fn atomic_replace(path: &Path, bytes: &[u8], point: &str) -> Result<(), String> {
+pub(crate) fn atomic_replace(path: &Path, bytes: &[u8], point: &str) -> Result<(), String> {
     use std::io::Write;
 
     let fail = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
@@ -2975,6 +3327,7 @@ pub fn stop_points() -> Vec<String> {
     let mut out: Vec<String> = [
         "pending-removal",
         "before-rename",
+        "migrate-before-rename",
         "rename",
         "pq-json",
         "pin",
@@ -3039,6 +3392,31 @@ pub fn stop_after(point: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept 3.x records are written once while a trust file accounts for
+    /// them; a copy with no trust file beside it comes from a first
+    /// recording that was abandoned, and the next one replaces it.
+    #[test]
+    fn a_kept_copy_with_no_trust_file_is_replaced_and_one_with_it_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("pq-00112233445566778899aabbccddeeff.legacy");
+        write_legacy_once(&path, b"first", false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_legacy_once(&path, b"second", false).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"second",
+            "a copy no trust file accounts for is replaced"
+        );
+        write_legacy_once(&path, b"third", true).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"second",
+            "a copy a trust file accounts for stays as it is"
+        );
+    }
 
     /// A 3.x vault keeps its warning text for an oversized trust file at its
     /// id: "cannot read <path>: it is larger than the 64 MiB murk reads", as
@@ -3341,7 +3719,7 @@ mod tests {
             // Every field is present, the own pair stored unverified.
             let v: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&trust).unwrap()).unwrap();
-            assert_eq!(v.as_object().unwrap().len(), 33);
+            assert_eq!(v.as_object().unwrap().len(), 34);
             assert!(trust.ends_with(format!("pq-{ID}.json")));
             assert_eq!(
                 parse_witness(&std::fs::read(witness_path()).unwrap()).unwrap(),
@@ -3349,6 +3727,58 @@ mod tests {
             );
             assert_eq!(v["pairs"][0]["verified"], serde_json::json!(false));
         });
+    }
+
+    /// `migration` is always written and always read (Encodings): a file
+    /// without it is refused, a move record reads back sorted, and a
+    /// mapping that names one legacy key twice is refused.
+    #[test]
+    fn the_move_record_is_required_sorted_and_one_to_one() {
+        let mut t = PqTrust::fresh(ID);
+        t.migration = Some(MoveRecord {
+            base: "ab".repeat(16),
+            generation: 9,
+            migrated_sha256: "cd".repeat(32),
+            switch: "ef".repeat(16),
+            mapping: vec![
+                Mapped {
+                    legacy: "age1b".into(),
+                    key: fp(2),
+                },
+                Mapped {
+                    legacy: "age1a".into(),
+                    key: fp(1),
+                },
+            ],
+            legacy_cuts: vec![
+                LegacyCut {
+                    legacy: "age1a".into(),
+                    scope: "group:prod".into(),
+                    generation: 10,
+                },
+                LegacyCut {
+                    legacy: "age1a".into(),
+                    scope: "group:ops".into(),
+                    generation: 9,
+                },
+            ],
+        });
+        let bytes = t.to_bytes().unwrap();
+        let back = parse(&bytes).unwrap();
+        let m = back.migration.unwrap();
+        assert_eq!(m.mapping[0].legacy, "age1a");
+        assert_eq!(m.legacy_cuts[0].scope, "group:ops");
+
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        doc["migration"]["mapping"][1]["legacy"] = "age1a".into();
+        let err = parse(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
+        assert!(err.contains("migration.mapping"), "{err}");
+
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&PqTrust::fresh(ID).to_bytes().unwrap()).unwrap();
+        doc.as_object_mut().unwrap().remove("migration");
+        let err = parse(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
+        assert!(err.contains("migration"), "{err}");
     }
 
     #[test]

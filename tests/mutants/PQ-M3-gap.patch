@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -852,7 +852,7 @@
+     pub fn read(id: &str) -> Self {
+         let record = read_record(id);
+         let live = match &record {
+-            RecordState::Valid(r) => live_gaps(r, pins_of(id)),
++            RecordState::Valid(_) => Vec::new(),
+             _ => Vec::new(),
+         };
+         Self {

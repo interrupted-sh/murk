@@ -1,6 +1,6 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -794,7 +794,7 @@
+@@ -834,7 +834,7 @@
              groups: base_groups,
              envelopes: &sides[0].0.body.envelopes,
              commits: &commits[0],
@@ -8,4 +8,4 @@
 +            generation: None,
              fork: Some(sides[0].0.fork_fingerprint()),
              accepted: false,
-         },
+             makers: BTreeMap::new(),

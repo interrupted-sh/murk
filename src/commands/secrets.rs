@@ -506,7 +506,7 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
         .as_ref()
         .map(|m| murk_cli::orphaned_groups(&vault, m))
         .unwrap_or_default();
-    report_rotation(&vault, &orphaned, murk.is_some(), json);
+    report_rotation(&vault, &orphaned, (murk.is_some(), false), json);
 }
 
 /// Report what `rotate --list` lists for `vault`, whose orphaned groups are
@@ -514,7 +514,7 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
 pub(crate) fn report_rotation(
     vault: &types::Vault,
     orphaned: &[murk_cli::OrphanedGroup],
-    verified: bool,
+    (verified, moved): (bool, bool),
     json: bool,
 ) {
     let issues = rotatable_issues(
@@ -554,7 +554,7 @@ pub(crate) fn report_rotation(
 
     let findings: Vec<Finding> = issues
         .iter()
-        .map(rotation_finding)
+        .map(|issue| rotation_finding(issue, moved))
         .chain(orphaned.iter().flat_map(orphan_findings))
         .collect();
     report_findings(&findings, "rotation");

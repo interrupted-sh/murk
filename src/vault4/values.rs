@@ -248,7 +248,7 @@ fn record_for<'r>(
     aud: &str,
 ) -> (Option<&'r ValueRecord>, Replaced<'r>) {
     match place {
-        Place::Branch(b) if r.branches.contains_key(b) => (
+        Place::Branch(b) if r.accepted_branch(b) => (
             r.values_at_mark.get(b).and_then(|m| m.get(aud)),
             Replaced::Branch(b),
         ),
@@ -588,7 +588,7 @@ pub(crate) fn group_changes(
     epochs: &[pqtrust::EpochRecord],
 ) -> BTreeSet<String> {
     if let Place::Branch(b) = place
-        && r.branches.contains_key(b)
+        && r.accepted_branch(b)
     {
         let empty = registry::GroupMap::new();
         let at_mark: Vec<pqtrust::EpochRecord> = r

@@ -1,9 +1,9 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -2475,7 +2475,10 @@
-         witness: (o.witness == WitnessState::Missing)
-             .then(|| target.witness.clone())
+@@ -2883,7 +2883,10 @@
              .flatten(),
+         witness_last: false,
+         legacy: None,
 -        listing: listed.cloned(),
 +        listing: {
 +            let _ = listed;

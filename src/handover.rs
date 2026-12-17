@@ -970,6 +970,18 @@ impl Judge {
     /// Whether `h` is current here (SPEC.md, M3, Current, not merely valid,
     /// and A gap stays).
     pub fn currency(&self, h: &Handover) -> Result<(), NotCurrent> {
+        self.currency_with(h, true)
+    }
+
+    /// [`Judge::currency`] for the migration judgement, which takes a statement
+    /// no recording accepted as unproven (SPEC.md, M6, step 3) and judges its
+    /// proof apart: only a statement the record shows stale, or past a gap,
+    /// is not current.
+    pub fn currency_unproven_ok(&self, h: &Handover) -> Result<(), NotCurrent> {
+        self.currency_with(h, false)
+    }
+
+    fn currency_with(&self, h: &Handover, require_proof: bool) -> Result<(), NotCurrent> {
         let record = match &self.record {
             RecordState::Valid(r) => r,
             RecordState::Missing => return Err(NotCurrent::NoRecord),
@@ -1025,7 +1037,7 @@ impl Judge {
         }
         // Proven: a recording here accepted it under the legacy key this
         // machine holds for L (see `held`).
-        if !self.proven(h) {
+        if require_proof && !self.proven(h) {
             return Err(NotCurrent::Unproven);
         }
         Ok(())

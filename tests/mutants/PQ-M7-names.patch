@@ -1,0 +1,11 @@
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -99,7 +99,7 @@
+             .iter()
+             .find(|(k, _)| same_recipient(k, l))
+             .map_or_else(|| truncate_pubkey(l), |(_, n)| n.clone());
+-        if o.meta.recipients.get(&i.map[l]) != Some(&name) {
++        if false && o.meta.recipients.get(&i.map[l]) != Some(&name) {
+             return Err(refuse(format!("{}'s name", show(&name))));
+         }
+     }

@@ -18,6 +18,7 @@ set edit:completion:arg-completer[murk] = {|@words|
     }
     var completions = [
         &'murk'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
             cand init 'Initialize a vault or reuse its existing key'
@@ -57,6 +58,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;init'= {
             cand --vault 'Vault filename'
             cand --re-add 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --reuse-key 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
             cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
             cand --pq 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with'
@@ -67,15 +69,18 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;env'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;restore'= {
             cand --vault 'Vault filename, for the restored-identity recipient check'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;recover'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
@@ -85,7 +90,9 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --group 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone'
             cand --tag 'Tag for grouping (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --scoped 'Deprecated alias for `--group me`'
+            cand --rotated 'Post-quantum vaults: state that this value was rotated at its source, which clears the key''s `revoked_at` mark (a plain write keeps it)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
@@ -96,6 +103,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --group 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone'
             cand --tag 'Tag for grouping (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --hex 'Encode the value as hex instead of URL-safe base64'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -104,6 +112,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --length 'Length in bytes for generated values'
             cand --values-from 'Read new values from a dotenv file of KEY=value lines (`-` for stdin), matched by secret name'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --all 'Rotate all secrets in the vault'
             cand --generate 'Generate random values instead of prompting (refused with `--all`)'
             cand --hex 'Encode generated values as hex instead of URL-safe base64'
@@ -115,17 +124,20 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;rm'= {
             cand --group 'Remove only the value held by this group, which must have no member who is a recipient'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;get'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;edit'= {
             cand --group 'Edit this group''s values instead of shared secrets. `me` means your private values. A group name is experimental'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --scoped 'Deprecated alias for `--group me`. Edits your private values instead of shared secrets'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -133,6 +145,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;ls'= {
             cand --tag 'Filter by tag (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -140,6 +153,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;export'= {
             cand --tag 'Filter by tag (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand --allow-reserved 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
             cand -h 'Print help'
@@ -149,6 +163,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --group 'Who can read the imported secrets: `everyone`, `me` (private values for you only) or a group name (experimental). Omit it to keep each existing secret''s tier. New secrets are shared with everyone'
             cand --example 'Example value applied to every imported secret'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --force 'Overwrite existing secrets. Without it, import stops if any secret already exists'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -159,12 +174,14 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --rotate-every 'Rotation interval, e.g. `90d` or `90` (days). `never` clears it'
             cand --expires 'Hard expiry date, e.g. `2026-09-01`. `never` clears it'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;info'= {
             cand --tag 'Filter by tag (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -173,6 +190,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand -o 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout'
             cand --output 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -180,12 +198,14 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --only 'Inject only these secrets (repeatable)'
             cand --tag 'Filter by tag (repeatable)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --clean-env 'Start the command with only the injected secrets plus PATH, HOME and TERM on Unix'
             cand --allow-reserved 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;agent'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
             cand plan 'Emit schema-only context safe to paste into an AI agent prompt (experimental)'
@@ -203,6 +223,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand -o 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout'
             cand --output 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -210,6 +231,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;exec'= {
             cand --only 'Inject only these secrets (repeatable, required)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --allow-operator-key 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key'
             cand --allow-reserved 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
             cand -h 'Print help (see more with ''--help'')'
@@ -221,6 +243,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --ttl 'Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry'
             cand --out 'Where to write the agent key: a path, or `-` for stdout'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --renew 'Replace the grant with this name: revoke its key, mint a fresh one. Without this, murk refuses a name that still has a grant record, and an expired grant keeps its record until the next vault write'
             cand --force 'Replace a file already at --out (refused by default)'
             cand -h 'Print help'
@@ -233,12 +256,14 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --ttl 'Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry'
             cand --out 'Where to write the agent key: a path, or `-` for stdout'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --force 'Replace a file already at --out (refused by default)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;agent;ls'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -246,6 +271,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --rotate 'Rotate the secrets the grant could read, in the same run. murk stores a new value for each. It does not rotate them at the provider'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -256,6 +282,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --ttl 'Grant time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry'
             cand --name 'Grant name (used to disconnect/revoke it later)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --allow-exec 'Also enable the `murk_exec` tool in the MCP server (writes `--allow-exec` into the client config)'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -263,6 +290,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;disconnect'= {
             cand --name 'Grant name to revoke with --rotate'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --rotate 'Revoke the grant and rotate the secrets it could read'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -298,11 +326,13 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;mcp'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --allow-exec 'Enable the murk_exec tool, which runs commands with the grant''s secrets injected'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;policy'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
             cand show 'Show the agent access policy (works without a key)'
@@ -312,6 +342,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;policy;show'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -319,11 +350,13 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;policy;set'= {
             cand --allow-tag 'Tag agents are allowed to receive (repeatable, required)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;policy;clear'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -343,12 +376,13 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;circle'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output the recipient list as JSON'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
-            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;circle;authorize'= {
@@ -357,6 +391,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --pair 'Post-quantum vaults: the pair you checked with the new member out of band'
             cand --bundle 'Post-quantum vaults: the new member''s key bundle from a file (`-` for stdin), compared with the one given'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --force 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set'
             cand --allow-ssh-rsa 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
             cand --yes 'Post-quantum vaults: do not ask to compare the bundle''s pair with the new member; the pair stays unverified'
@@ -367,6 +402,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
             cand --delete-groups 'Post-quantum vaults: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --rotate 'Rotate the secrets they had access to in the same session'
             cand --force 'Revoke every key of a multi-key GitHub user without confirmation'
             cand --allow-orphan 'Revoke even if a group that holds values is left with no member who is a recipient'
@@ -376,18 +412,23 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;circle;migrate'= {
             cand --to-key 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase'
-            cand --pair 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member'
+            cand --delete-groups 'With --finish, delete this group and its values instead of staging it (repeat for more groups)'
+            cand --drop-private 'With --finish, drop the private values of this member instead of waiting for them to stage them: the group or shared value then applies (repeat for more members)'
+            cand --pair 'A member''s new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group, or switch, for a handover this machine cannot prove. Repeat it for each member'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --replace 'Replace your handover statement with one to the key in FILE'
+            cand --finish 'Switch the vault to post-quantum keys, signed with the key in FILE, which must be the key you handed over to. Needs every member to have handed over and every group and private value to be staged, and the vault committed in git'
+            cand --resume 'With --finish, write back the switch this machine kept, after it was lost before its commit'
             cand --status 'Show which members have handed over and what is missing. Writes nothing'
-            cand --yes 'Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair'
+            cand --yes 'Do not ask before handing over, staging or switching. Needed under MURK_STRICT and without a terminal; it never confirms a member''s pair'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;circle;help'= {
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
-            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;circle;help;authorize'= {
@@ -401,6 +442,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;authorize'= {
             cand --name 'Display name for this recipient'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --force 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set'
             cand --allow-ssh-rsa 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
             cand -h 'Print help'
@@ -409,6 +451,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --rotate 'Rotate the secrets they had access to in the same session'
             cand --force 'Revoke every key of a multi-key GitHub user without confirmation'
             cand --allow-orphan 'Revoke even if a group that holds values is left with no member who is a recipient'
@@ -416,6 +459,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help'
         }
         &'murk;group'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
             cand create 'Create a new recipient group (you become its first member)'
@@ -427,11 +471,13 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;group;create'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;group;ls'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --json 'Output as JSON'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -441,6 +487,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --pair 'Post-quantum vaults: the member''s pair you checked out of band'
             cand --bundle 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --yes 'Post-quantum vaults: do not ask to compare the member''s pair; a pair held on another member''s word stays as it was'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -448,6 +495,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;group;rm'= {
             cand --member 'Recipient pubkey or display name to remove (omit to delete the group)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -455,6 +503,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --pair 'The pair of one member, checked out of band'
             cand --bundle 'One member''s key bundle from a file (`-` for stdin)'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --yes 'Do not ask: confirms nothing a terminal comparison or --pair does not'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -481,6 +530,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;verify'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --signature-only 'Check only the vault signature, with no key'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -491,6 +541,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --unverify 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag'
             cand --forget-branch 'Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault'
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --yes 'Accept without asking, for scripts. Review the vault first'
             cand --print-key 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit'
             cand -h 'Print help (see more with ''--help'')'
@@ -498,30 +549,36 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;doctor'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;scan'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;diff'= {
             cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --show-values 'Show actual values (not just secret names)'
             cand --json 'Output JSON: {"secrets": [...], "changes": [...]} (values only with --show-values)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;setup-merge-driver'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;merge-driver'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;completion'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
             cand generate 'Print completions to stdout'
@@ -529,10 +586,12 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'murk;completion;generate'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'murk;completion;install'= {
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
@@ -658,7 +717,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;circle'= {
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
-            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key (experimental)'
+            cand migrate 'Move this 3.x vault to post-quantum keys: hand over your key, then switch (experimental)'
         }
         &'murk;help;circle;authorize'= {
         }

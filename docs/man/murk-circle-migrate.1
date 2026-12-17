@@ -2,13 +2,13 @@
 .el .ds Aq '
 .TH murk-circle-migrate 1  "migrate " 
 .SH NAME
-murk\-circle\-migrate \- Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
+murk\-circle\-migrate \- Move this 3.x vault to post\-quantum keys: hand over your key, then switch (experimental)
 .SH SYNOPSIS
-\fBmurk circle migrate\fR [\fB\-\-to\-key\fR] [\fB\-\-replace\fR] [\fB\-\-pair\fR] [\fB\-\-status\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBmurk circle migrate\fR [\fB\-\-to\-key\fR] [\fB\-\-replace\fR] [\fB\-\-finish\fR] [\fB\-\-delete\-groups\fR] [\fB\-\-drop\-private\fR] [\fB\-\-resume\fR] [\fB\-\-pair\fR] [\fB\-\-status\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
-Move this 3.x vault to post\-quantum keys: hand over your key (experimental)
+Move this 3.x vault to post\-quantum keys: hand over your key, then switch (experimental)
 .PP
-Each member runs `murk circle migrate \-\-to\-key FILE`, which publishes a statement that your legacy key and the post\-quantum key in FILE both sign. Commit and push the vault after it.
+Each member runs `murk circle migrate \-\-to\-key FILE`, which publishes a statement that your legacy key and the post\-quantum key in FILE both sign. Commit and push the vault after it. When every member handed over and every group and private value is staged, one member who handed over runs `murk circle migrate \-\-finish \-\-to\-key FILE` from a committed vault, which writes the post\-quantum vault.
 .SH OPTIONS
 .TP
 \fB\-\-to\-key\fR \fI<FILE>\fR
@@ -17,14 +17,26 @@ Your post\-quantum key (AGE\-SECRET\-KEY\-PQ\-1…). When FILE does not exist, m
 \fB\-\-replace\fR
 Replace your handover statement with one to the key in FILE
 .TP
+\fB\-\-finish\fR
+Switch the vault to post\-quantum keys, signed with the key in FILE, which must be the key you handed over to. Needs every member to have handed over and every group and private value to be staged, and the vault committed in git
+.TP
+\fB\-\-delete\-groups\fR \fI<GROUP>\fR
+With \-\-finish, delete this group and its values instead of staging it (repeat for more groups)
+.TP
+\fB\-\-drop\-private\fR \fI<MEMBER>\fR
+With \-\-finish, drop the private values of this member instead of waiting for them to stage them: the group or shared value then applies (repeat for more members)
+.TP
+\fB\-\-resume\fR
+With \-\-finish, write back the switch this machine kept, after it was lost before its commit
+.TP
 \fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
-A member\*(Aqs new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member
+A member\*(Aqs new pair you checked out of band: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group, or switch, for a handover this machine cannot prove. Repeat it for each member
 .TP
 \fB\-\-status\fR
 Show which members have handed over and what is missing. Writes nothing
 .TP
 \fB\-\-yes\fR
-Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member\*(Aqs pair
+Do not ask before handing over, staging or switching. Needed under MURK_STRICT and without a terminal; it never confirms a member\*(Aqs pair
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

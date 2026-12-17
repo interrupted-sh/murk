@@ -15,6 +15,7 @@ _murk() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_murk_commands" \
@@ -30,6 +31,7 @@ _murk() {
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
 '*--re-add=[With --from-copy\: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)]:RE_ADD:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '(--separate-key)--reuse-key[When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking]' \
 '--separate-key[When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking]' \
 '(--reuse-key --separate-key)--pq[Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with]' \
@@ -42,6 +44,7 @@ _arguments "${_arguments_options[@]}" : \
 (env)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -49,12 +52,14 @@ _arguments "${_arguments_options[@]}" : \
 (restore)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename, for the restored-identity recipient check]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (recover)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -66,7 +71,9 @@ _arguments "${_arguments_options[@]}" : \
 '--group=[Who can read the secret\: \`everyone\`, \`me\` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret'\''s tier. A new secret is shared with everyone]:GROUP:_default' \
 '*--tag=[Tag for grouping (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--scoped[Deprecated alias for \`--group me\`]' \
+'--rotated[Post-quantum vaults\: state that this value was rotated at its source, which clears the key'\''s \`revoked_at\` mark (a plain write keeps it)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':key -- Name of the secret:_default' \
@@ -80,6 +87,7 @@ _arguments "${_arguments_options[@]}" : \
 '--group=[Who can read the secret\: \`everyone\`, \`me\` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret'\''s tier. A new secret is shared with everyone]:GROUP:_default' \
 '*--tag=[Tag for grouping (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--hex[Encode the value as hex instead of URL-safe base64]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -91,6 +99,7 @@ _arguments "${_arguments_options[@]}" : \
 '--length=[Length in bytes for generated values]:LENGTH:_default' \
 '(--generate --list)--values-from=[Read new values from a dotenv file of KEY=value lines (\`-\` for stdin), matched by secret name]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--all[Rotate all secrets in the vault]' \
 '--generate[Generate random values instead of prompting (refused with \`--all\`)]' \
 '--hex[Encode generated values as hex instead of URL-safe base64]' \
@@ -105,6 +114,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--group=[Remove only the value held by this group, which must have no member who is a recipient]:GROUP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':key -- Name of the secret:_default' \
@@ -113,6 +123,7 @@ _arguments "${_arguments_options[@]}" : \
 (get)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':key -- Name of the secret:_default' \
@@ -122,6 +133,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--group=[Edit this group'\''s values instead of shared secrets. \`me\` means your private values. A group name is experimental]:GROUP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--scoped[Deprecated alias for \`--group me\`. Edits your private values instead of shared secrets]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -132,6 +144,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--tag=[Filter by tag (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -141,6 +154,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--tag=[Filter by tag (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '--allow-reserved[Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)]' \
 '-h[Print help]' \
@@ -152,6 +166,7 @@ _arguments "${_arguments_options[@]}" : \
 '--group=[Who can read the imported secrets\: \`everyone\`, \`me\` (private values for you only) or a group name (experimental). Omit it to keep each existing secret'\''s tier. New secrets are shared with everyone]:GROUP:_default' \
 '--example=[Example value applied to every imported secret]:EXAMPLE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--force[Overwrite existing secrets. Without it, import stops if any secret already exists]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -165,6 +180,7 @@ _arguments "${_arguments_options[@]}" : \
 '--rotate-every=[Rotation interval, e.g. \`90d\` or \`90\` (days). \`never\` clears it]:DAYS:_default' \
 '--expires=[Hard expiry date, e.g. \`2026-09-01\`. \`never\` clears it]:DATE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':key -- Name of the secret:_default' \
@@ -175,6 +191,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--tag=[Filter by tag (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -185,6 +202,7 @@ _arguments "${_arguments_options[@]}" : \
 '-o+[New output file. murk refuses a path that already exists. Without this option, murk prints to stdout]:OUTPUT:_default' \
 '--output=[New output file. murk refuses a path that already exists. Without this option, murk prints to stdout]:OUTPUT:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -194,6 +212,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--only=[Inject only these secrets (repeatable)]:ONLY:_default' \
 '*--tag=[Filter by tag (repeatable)]:TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--clean-env[Start the command with only the injected secrets plus PATH, HOME and TERM on Unix]' \
 '--allow-reserved[Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -203,6 +222,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (agent)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_murk__subcmd__agent_commands" \
@@ -221,6 +241,7 @@ _arguments "${_arguments_options[@]}" : \
 '-o+[New output file. murk refuses a path that already exists. Without this option, murk prints to stdout]:OUTPUT:_default' \
 '--output=[New output file. murk refuses a path that already exists. Without this option, murk prints to stdout]:OUTPUT:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -230,6 +251,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--only=[Inject only these secrets (repeatable, required)]:ONLY:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--allow-operator-key[Decrypt with a key that is not an agent grant\: your own stored key from ~/.config/murk/keys, or a full recipient'\''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key]' \
 '--allow-reserved[Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -244,6 +266,7 @@ _arguments "${_arguments_options[@]}" : \
 '--ttl=[Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry]:TTL:_default' \
 '--out=[Where to write the agent key\: a path, or \`-\` for stdout]:OUT:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--renew[Replace the grant with this name\: revoke its key, mint a fresh one. Without this, murk refuses a name that still has a grant record, and an expired grant keeps its record until the next vault write]' \
 '--force[Replace a file already at --out (refused by default)]' \
 '-h[Print help]' \
@@ -258,6 +281,7 @@ _arguments "${_arguments_options[@]}" : \
 '--ttl=[Time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry]:TTL:_default' \
 '--out=[Where to write the agent key\: a path, or \`-\` for stdout]:OUT:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--force[Replace a file already at --out (refused by default)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -266,6 +290,7 @@ _arguments "${_arguments_options[@]}" : \
 (ls)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -275,6 +300,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--values-from=[With --rotate, read new values from a dotenv file of KEY=value lines (\`-\` for stdin)]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--rotate[Rotate the secrets the grant could read, in the same run. murk stores a new value for each. It does not rotate them at the provider]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -288,6 +314,7 @@ _arguments "${_arguments_options[@]}" : \
 '--ttl=[Grant time to live, e.g. 30m, 2h or 7d, up to 365d. Reads fail closed after expiry]:TTL:_default' \
 '--name=[Grant name (used to disconnect/revoke it later)]:NAME:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--allow-exec[Also enable the \`murk_exec\` tool in the MCP server (writes \`--allow-exec\` into the client config)]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -298,6 +325,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--name=[Grant name to revoke with --rotate]:NAME:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--rotate[Revoke the grant and rotate the secrets it could read]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -363,6 +391,7 @@ esac
 (mcp)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--allow-exec[Enable the murk_exec tool, which runs commands with the grant'\''s secrets injected]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -370,6 +399,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (policy)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_murk__subcmd__policy_commands" \
@@ -385,6 +415,7 @@ _arguments "${_arguments_options[@]}" : \
             (show)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -394,6 +425,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--allow-tag=[Tag agents are allowed to receive (repeatable, required)]:ALLOW_TAG:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -401,6 +433,7 @@ _arguments "${_arguments_options[@]}" : \
 (clear)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -444,6 +477,7 @@ esac
 (circle)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output the recipient list as JSON]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -464,6 +498,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--pair=[Post-quantum vaults\: the pair you checked with the new member out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--bundle=[Post-quantum vaults\: the new member'\''s key bundle from a file (\`-\` for stdin), compared with the one given]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--force[Accept changed GitHub keys. Without it, authorize stops when a user'\''s keys differ from the pinned set]' \
 '--allow-ssh-rsa[Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519]' \
 '--yes[Post-quantum vaults\: do not ask to compare the bundle'\''s pair with the new member; the pair stays unverified]' \
@@ -477,6 +512,7 @@ _arguments "${_arguments_options[@]}" : \
 '--values-from=[With --rotate, read new values from a dotenv file of KEY=value lines (\`-\` for stdin)]:FILE:_default' \
 '*--delete-groups=[Post-quantum vaults\: delete this group, which holds the revoked member and which you cannot give a new key, with its values (repeat for more groups)]:GROUP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--rotate[Rotate the secrets they had access to in the same session]' \
 '--force[Revoke every key of a multi-key GitHub user without confirmation]' \
 '--allow-orphan[Revoke even if a group that holds values is left with no member who is a recipient]' \
@@ -489,11 +525,16 @@ _arguments "${_arguments_options[@]}" : \
 (migrate)
 _arguments "${_arguments_options[@]}" : \
 '--to-key=[Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase]:FILE:_default' \
-'*--pair=[A member'\''s new pair you checked out of band\: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group for a handover this machine cannot prove. Repeat it for each member]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'*--delete-groups=[With --finish, delete this group and its values instead of staging it (repeat for more groups)]:GROUP:_default' \
+'*--drop-private=[With --finish, drop the private values of this member instead of waiting for them to stage them\: the group or shared value then applies (repeat for more members)]:MEMBER:_default' \
+'*--pair=[A member'\''s new pair you checked out of band\: the recipient fingerprint and the signer fingerprint of the key they handed over to. Lets you stage a group, or switch, for a handover this machine cannot prove. Repeat it for each member]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
-'--replace[Replace your handover statement with one to the key in FILE]' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
+'(--finish)--replace[Replace your handover statement with one to the key in FILE]' \
+'--finish[Switch the vault to post-quantum keys, signed with the key in FILE, which must be the key you handed over to. Needs every member to have handed over and every group and private value to be staged, and the vault committed in git]' \
+'--resume[With --finish, write back the switch this machine kept, after it was lost before its commit]' \
 '(--to-key --replace --yes)--status[Show which members have handed over and what is missing. Writes nothing]' \
-'--yes[Do not ask before handing over or staging. Needed under MURK_STRICT and without a terminal; it never confirms a member'\''s pair]' \
+'--yes[Do not ask before handing over, staging or switching. Needed under MURK_STRICT and without a terminal; it never confirms a member'\''s pair]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -538,6 +579,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--name=[Display name for this recipient]:NAME:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--force[Accept changed GitHub keys. Without it, authorize stops when a user'\''s keys differ from the pinned set]' \
 '--allow-ssh-rsa[Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519]' \
 '-h[Print help]' \
@@ -549,6 +591,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--values-from=[With --rotate, read new values from a dotenv file of KEY=value lines (\`-\` for stdin)]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--rotate[Rotate the secrets they had access to in the same session]' \
 '--force[Revoke every key of a multi-key GitHub user without confirmation]' \
 '--allow-orphan[Revoke even if a group that holds values is left with no member who is a recipient]' \
@@ -559,6 +602,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (group)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_murk__subcmd__group_commands" \
@@ -574,6 +618,7 @@ _arguments "${_arguments_options[@]}" : \
             (create)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':name -- Group name:_default' \
@@ -582,6 +627,7 @@ _arguments "${_arguments_options[@]}" : \
 (ls)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -593,6 +639,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--pair=[Post-quantum vaults\: the member'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--bundle=[Post-quantum vaults\: the member'\''s key bundle from a file (\`-\` for stdin), the source of their signing key]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--yes[Post-quantum vaults\: do not ask to compare the member'\''s pair; a pair held on another member'\''s word stays as it was]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -603,6 +650,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--member=[Recipient pubkey or display name to remove (omit to delete the group)]:MEMBER:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':name -- Group name:_default' \
@@ -613,6 +661,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--pair=[The pair of one member, checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--bundle=[One member'\''s key bundle from a file (\`-\` for stdin)]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--yes[Do not ask\: confirms nothing a terminal comparison or --pair does not]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -666,6 +715,7 @@ esac
 (verify)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--signature-only[Check only the vault signature, with no key]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -678,6 +728,7 @@ _arguments "${_arguments_options[@]}" : \
 '--unverify=[Post-quantum vaults\: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag]:RECIPIENT_FP:_default' \
 '(--print-key --re-add --shares-identity-with --unverify)--forget-branch=[Post-quantum vaults\: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault]:BRANCH:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--yes[Accept without asking, for scripts. Review the vault first]' \
 '(--yes)--print-key[Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -687,6 +738,7 @@ _arguments "${_arguments_options[@]}" : \
 (doctor)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -694,6 +746,7 @@ _arguments "${_arguments_options[@]}" : \
 (scan)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::paths -- Files or directories to scan (defaults to current directory):_default' \
@@ -702,6 +755,7 @@ _arguments "${_arguments_options[@]}" : \
 (diff)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--show-values[Show actual values (not just secret names)]' \
 '--json[Output JSON\: {"secrets"\: \[...\], "changes"\: \[...\]} (values only with --show-values)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -711,12 +765,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (setup-merge-driver)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (merge-driver)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':base -- Path to base version (%O):_default' \
@@ -727,6 +783,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_murk__subcmd__completion_commands" \
@@ -741,6 +798,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (generate)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':shell -- Shell to generate completions for:(bash elvish fish powershell zsh)' \
@@ -748,6 +806,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (install)
 _arguments "${_arguments_options[@]}" : \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':shell -- Shell to install completions for:(bash elvish fish powershell zsh)' \
@@ -1251,7 +1310,7 @@ _murk__subcmd__circle_commands() {
     local commands; commands=(
 'authorize:Add a recipient to the vault' \
 'revoke:Remove a recipient from the vault' \
-'migrate:Move this 3.x vault to post-quantum keys\: hand over your key (experimental)' \
+'migrate:Move this 3.x vault to post-quantum keys\: hand over your key, then switch (experimental)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk circle commands' commands "$@"
@@ -1266,7 +1325,7 @@ _murk__subcmd__circle__subcmd__help_commands() {
     local commands; commands=(
 'authorize:Add a recipient to the vault' \
 'revoke:Remove a recipient from the vault' \
-'migrate:Move this 3.x vault to post-quantum keys\: hand over your key (experimental)' \
+'migrate:Move this 3.x vault to post-quantum keys\: hand over your key, then switch (experimental)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk circle help commands' commands "$@"
@@ -1576,7 +1635,7 @@ _murk__subcmd__help__subcmd__circle_commands() {
     local commands; commands=(
 'authorize:Add a recipient to the vault' \
 'revoke:Remove a recipient from the vault' \
-'migrate:Move this 3.x vault to post-quantum keys\: hand over your key (experimental)' \
+'migrate:Move this 3.x vault to post-quantum keys\: hand over your key, then switch (experimental)' \
     )
     _describe -t commands 'murk help circle commands' commands "$@"
 }

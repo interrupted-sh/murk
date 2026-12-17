@@ -1,10 +1,10 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -579,6 +579,13 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
-     // loads only after `murk trust` at a terminal (rule 7).
-     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
-     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
-+    if records.is_none() {
+@@ -688,6 +688,13 @@
+     } else {
+         pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?
+     };
++    if records.is_none() && !pending_move {
 +        return Err(pqtrust::loss_message(
 +            &file.body.vault_id,
 +            "the trust file",

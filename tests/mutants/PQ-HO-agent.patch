@@ -1,9 +1,9 @@
 --- a/src/commands/migrate.rs
 +++ b/src/commands/migrate.rs
-@@ -79,7 +79,7 @@
-     pairs: &[String],
-     vault_path: &str,
- ) {
+@@ -56,7 +56,7 @@
+ /// M2): refused in agent context, and under `MURK_STRICT` or with no
+ /// terminal unless `yes`.
+ fn refuse_gates(yes: bool) {
 -    if murk_cli::hardening::agent_context() {
 +    if murk_cli::hardening::agent_context() && !yes {
          die(

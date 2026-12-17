@@ -106,7 +106,7 @@ fn try_open(vault_path: &str, snap: &Snapshot) -> Result<(Member, Opened), Strin
     let path = Path::new(vault_path);
     let pre = vault4::preflight_bytes(path, &snap.bytes)?;
     let key = murk_cli::resolve_key_for_vault(vault_path)?;
-    let me = Member::new(vault4::seed_from_key_text(key.expose_secret())?);
+    let me = vault4::member_for(path, key.expose_secret())?;
     let opened = vault4::open_unrecorded(path, pre, &me)?;
     for w in &opened.warnings {
         eprintln!("{} {w}", "warn".yellow().bold());
@@ -387,10 +387,12 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
         let (me, o) = super::pq::open_vault(vault_path);
         let (view, murk) = super::pq::projection(&o, &me);
         let orphaned = murk_cli::orphaned_groups(&view, &murk);
-        super::secrets::report_rotation(&view, &orphaned, true, json);
+        let moved = o.file.body.migrated.is_some();
+        super::secrets::report_rotation(&view, &orphaned, (true, moved), json);
     } else {
         let (v, _) = header(vault_path);
-        super::secrets::report_rotation(&header_view(&v), &[], false, json);
+        let moved = v.body.migrated.is_some();
+        super::secrets::report_rotation(&header_view(&v), &[], (false, moved), json);
     }
 }
 
@@ -595,7 +597,7 @@ pub(crate) fn doctor(vault_path: &str) {
         warn_if_keyless(vault_path);
         let issues = murk_cli::rotation_health(&view, murk_cli::time::UtcTime::now());
         for issue in rotatable_issues(&view, &orphaned, issues) {
-            findings.push(rotation_finding(&issue));
+            findings.push(rotation_finding(&issue, v.body.migrated.is_some()));
         }
         super::verify::note_post_quantum(&murk_cli::quantum::vault4_exposure(v));
         for group in &orphaned {

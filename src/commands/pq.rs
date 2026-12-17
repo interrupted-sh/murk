@@ -102,6 +102,7 @@ pub(crate) fn route(command: &Command) -> bool {
             group,
             scoped,
             tag,
+            rotated,
             vault,
         } if pq_vault(vault) => {
             let value = resolve_value(key);
@@ -113,6 +114,7 @@ pub(crate) fn route(command: &Command) -> bool {
                 group.as_deref(),
                 *scoped,
                 tag,
+                *rotated,
                 &murk_cli::resolve_vault_path(vault),
             );
         }
@@ -530,7 +532,10 @@ fn verify_signature_only(vault_path: &str) {
 /// `MURK_KEY_FILE` or the stored key.
 fn member(vault_path: &str) -> Member {
     let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
-    Member::new(try_or_die(vault4::seed_from_key_text(key.expose_secret())))
+    try_or_die(vault4::member_for(
+        Path::new(vault_path),
+        key.expose_secret(),
+    ))
 }
 
 /// Open the vault: its strict read, header, signature and trust-record
@@ -1032,6 +1037,7 @@ fn add(
     group: Option<&str>,
     scoped: bool,
     tags: &[String],
+    rotated: bool,
     vault_path: &str,
 ) {
     if !is_valid_key_name(key) {
@@ -1055,6 +1061,15 @@ fn add(
     };
     let (me, o) = open_repairing_deferred(vault_path, repair);
     let (mut header, mut murk) = projection(&o, &me);
+    if rotated {
+        refuse_unrotated(
+            key,
+            value,
+            tier.as_ref(),
+            (&header, &murk, &me.recipient.to_string()),
+            others_override(&o, &me, key),
+        );
+    }
     let write = try_or_die(murk_cli::set_secret(
         &mut header,
         &mut murk,
@@ -1066,11 +1081,112 @@ fn add(
         tags,
         &me.recipient.to_string(),
     ));
-    let changes = changes_of(&o, &me, &header, &murk);
+    // `--rotated` states that the value was rotated at its source: the only
+    // write besides `murk rotate` that clears the key's `revoked_at` (SPEC.md,
+    // Adding values again). It clears that key's mark and no other, and only
+    // for a write that rotates it (see `refuse_unrotated`).
+    if rotated && let Some(entry) = header.schema.get_mut(key) {
+        entry.revoked_at = None;
+    }
+    let mut changes = changes_of(&o, &me, &header, &murk);
+    if rotated {
+        changes.rotated.insert(key.to_string());
+    }
     record_open(vault_path, &me, &o);
     save(vault_path, &o, &me, &changes);
     let label: String = write.tiers.iter().map(tier_label).collect();
     eprintln!("{} added {}{label}", "◆".magenta(), key.bold());
+}
+
+/// Refuse `--rotated` for a write that rotates nothing the mark waits for
+/// (SPEC.md, M15, Adding values again), before anything is written. The mark
+/// of a key is owed for its shared or group value, which 3.x history exposes:
+///
+/// - A personal override (`--group me`, `--scoped`) replaces neither, so
+///   `--rotated` with one is refused. The exception is a write with no tier
+///   flag to a key that holds no shared or group value and the writer's own
+///   override: that override is the value that carries the mark.
+/// - A value equal to the plaintext the key holds now was not rotated.
+/// - Another member's override of the key (`other_owners`) keeps its exposed
+///   value, and a write of the writer's, to whatever tier, does not rotate
+///   it: while one is stored, `--rotated` is refused.
+/// - A write to the shared tier or a group leaves the writer's own override
+///   as it is, so for a key whose only value is that override it rotates
+///   nothing the mark waits for: the write that replaces the override is the
+///   one with no tier flag.
+fn refuse_unrotated(
+    key: &str,
+    value: &str,
+    tier: Option<&murk_cli::SecretTier>,
+    (header, murk, me): (&types::Vault, &types::Murk, &str),
+    other_owners: bool,
+) {
+    if tier == Some(&murk_cli::SecretTier::Me) {
+        die(
+            &format_args!(
+                "--rotated does not apply to a personal override (--group me, --scoped) of {}: an override replaces no shared or group value, which is what the owed rotation waits for. Nothing was changed",
+                key.bold()
+            ),
+            1,
+        );
+    }
+    let held = murk_cli::key_tiers(header, murk, key, me);
+    let writes_override = tier.is_none() && !held.shared && held.groups.is_empty();
+    let own = murk
+        .private
+        .get(key)
+        .and_then(|m| m.get(me))
+        .filter(|_| writes_override);
+    let unchanged = murk
+        .values
+        .get(key)
+        .into_iter()
+        .chain(murk.grouped.get(key).into_iter().flat_map(|m| m.values()))
+        .chain(own)
+        .any(|current| current.as_str() == value);
+    if unchanged {
+        die(
+            &format_args!(
+                "--rotated states that {} was rotated at its source, but the value you gave is the one it holds now. Nothing was changed. Give the new value, or leave out --rotated",
+                key.bold()
+            ),
+            1,
+        );
+    }
+    if other_owners {
+        die(
+            &format_args!(
+                "--rotated does not apply to {}: other members still hold personal overrides of it, which this write does not rotate, and the owed rotation covers them. The mark clears when --rotated is written once no other member holds an override of it. Nothing was changed",
+                key.bold()
+            ),
+            1,
+        );
+    }
+    let base = held.shared || !held.groups.is_empty() || !held.foreign_groups.is_empty();
+    if tier.is_some() && !base && held.own_override {
+        die(
+            &format_args!(
+                "--rotated does not apply to a write of {} to everyone or a group: its only value is your personal override, which this write leaves as it is. The mark clears with the write that replaces your override: murk add {} --rotated, with no tier flag, and a new value. Nothing was changed",
+                key.bold(),
+                key
+            ),
+            1,
+        );
+    }
+}
+
+/// Whether a member other than `me` holds a personal override of `key`: an
+/// entry of its stored `private` map (the `scoped` entries) that is neither
+/// `me`'s own nor an agent grant's copy of the shared value. The grants are
+/// the ones the vault's meta records, as a save uses them to keep a grant's
+/// copy (`mint_grants`, `prune_grants`).
+fn others_override(o: &Opened, me: &Member, key: &str) -> bool {
+    let mine = murk_cli::pq::Fingerprint::from_bytes(me.fp).to_string();
+    o.file.body.secrets.get(key).is_some_and(|e| {
+        e.private
+            .keys()
+            .any(|owner| *owner != mine && !o.meta.grants.values().any(|g| g.pubkey == *owner))
+    })
 }
 
 /// As 3.0's `murk rm`: the shared value, this member's own override and
@@ -1133,6 +1249,9 @@ fn describe(
 /// the vault are lost. Shows the vault id, the counter, the signer's full
 /// pair and every recipient's full pair, and asks (or takes `--yes`).
 fn trust(yes: bool, re_add: &[String], vault_path: &str) {
+    if trust_move(yes, re_add, vault_path) {
+        return;
+    }
     // Rule 6 and the collision rule are checked from the header before the
     // key is read, so a key of the other kind gets their refusal. The loss
     // state goes on to `murk trust`'s recovery.
@@ -1319,6 +1438,124 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
             }
         }
     }
+}
+
+/// `murk trust` of a switch at a vault id this machine holds as 3.x
+/// (SPEC.md, M6 and M14): the migration judgement, then a question at a
+/// terminal. A switch the judgement accepts is recorded; one it refuses
+/// stays refused (the review that takes a refused move is not built). With no
+/// legacy key the review says what it could not compare, and only a terminal
+/// accepts it. Returns whether the vault was such a move.
+fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
+    let path = Path::new(vault_path);
+    let Some((true, id)) = murk_cli::pqtrust::vault_header(path) else {
+        return false;
+    };
+    match murk_cli::pqtrust::standing(vault_path, &id) {
+        Ok(murk_cli::pqtrust::Standing::Move) => {}
+        Ok(murk_cli::pqtrust::Standing::NoAnchor(pins)) => {
+            die(&vault4::no_anchor_message(path, &id, &pins), 1)
+        }
+        Ok(murk_cli::pqtrust::Standing::Records) => return false,
+        Err(e) => die(&e, 1),
+    }
+    let migrated = vault4::read(path).is_ok_and(|(v, _)| v.body.migrated.is_some());
+    if !migrated {
+        return false;
+    }
+    if !re_add.is_empty() {
+        die(
+            &"`murk trust --re-add` does not take a vault that moved from 3.x yet: the move is judged first, and its review is not built",
+            1,
+        );
+    }
+    let me = member(vault_path);
+    let _lock = lock(vault_path);
+    let pre = try_or_die(vault4::preflight(path)).for_trust();
+    let opened = try_or_die(vault4::open_unrecorded(path, pre, &me));
+    let Some(judged) = opened.judged_move() else {
+        die(&"internal error: a move was not judged", 1);
+    };
+    eprintln!("{} {vault_path}", "trust".bold());
+    eprintln!("  vault id   {}", opened.file.body.vault_id);
+    eprintln!(
+        "  {}",
+        "this vault moved from 3.x: each statement hands a legacy key over to a post-quantum key"
+            .yellow()
+    );
+    for s in &judged.statements {
+        eprintln!(
+            "    {}\n      from      {}\n      recipient {}\n      signer    {}\n      {}",
+            murk_cli::terminal_text(&s.name, false),
+            murk_cli::terminal_text(&s.old, false),
+            s.recipient,
+            s.signer,
+            if s.proven {
+                "proven on this machine"
+            } else {
+                "not proven on this machine: it gets no standing here"
+            }
+        );
+    }
+    let name_of = |fp: &str| {
+        judged
+            .statements
+            .iter()
+            .find(|s| s.recipient == fp)
+            .map_or_else(|| fp.to_string(), |s| s.name.clone())
+    };
+    for (group, members) in &opened.meta.groups {
+        let names: Vec<String> = members
+            .iter()
+            .map(|fp| murk_cli::terminal_text(&name_of(fp), false).into_owned())
+            .collect();
+        eprintln!(
+            "  group {}: {}",
+            murk_cli::terminal_text(group, false),
+            names.join(", ")
+        );
+    }
+    for line in &judged.unchecked {
+        eprintln!("  {}", murk_cli::terminal_text(line, false).yellow());
+    }
+    if !judged.unchecked.is_empty()
+        && let Some(cause) = cannot_ask(yes)
+    {
+        die(
+            &format_args!(
+                "refusing to take a move that could not be compared under {cause}: nothing was changed. Pass your legacy key with --retiring-key FILE, or run `murk trust` at a terminal"
+            ),
+            1,
+        );
+    }
+    if !yes {
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            die(
+                &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
+                1,
+            );
+        }
+        if !confirm("Trust this vault?") {
+            die(&"not trusted; nothing was written", 1);
+        }
+    }
+    if opened.place.read_only() {
+        die(
+            &"not recorded: this place failed the lineage check, so its records are read-only. Nothing was written",
+            1,
+        );
+    }
+    match murk_cli::migration::judge::record_judged(path, judged) {
+        Ok(None) => eprintln!("{} trusted {vault_path}", "◆".magenta()),
+        Ok(Some(why)) => die(
+            &format_args!(
+                "not recorded: this move was not written to this machine's trust records ({why}). Nothing was written"
+            ),
+            1,
+        ),
+        Err(e) => die(&e, 1),
+    }
+    true
 }
 
 /// `murk trust --forget-branch B` on a post-quantum vault (SPEC.md rule 14,

@@ -1,0 +1,42 @@
+--- a/src/migration/records.rs
++++ b/src/migration/records.rs
+@@ -91,12 +91,26 @@
+             .and_then(|_| crate::pins::existing_pin_path(vault_path))
+             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+         let pins = crate::handover::read_pins_of(id)?;
+-        Ok(Self {
++        let mut out = Self {
+             anchor_file,
+             states,
+             record,
+             ..Self::from_pins(anchor, pins)
+-        })
++        };
++        if let crate::git::HeadState::Branch(branch) = crate::git::head_state(
++            &std::path::absolute(vault_path).map_err(|e| format!("{vault_path}: {e}"))?,
++        ) {
++            let pins = out.pins.clone();
++            out.removed.retain(|key, places| {
++                places.retain(|place| {
++                    pins.iter().find(|(file, _)| file == place).is_some_and(|(_, pin)| {
++                        pin.removed_on.get(key).is_none_or(|on| on.contains(&branch))
++                    })
++                });
++                !places.is_empty()
++            });
++        }
++        Ok(out)
+     }
+ 
+     /// What a save that acts on these records publishes against.
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -1001,7 +1001,7 @@
+                 .removed
+                 .iter()
+                 .chain(&k.readded)
+-                .filter(|at| **at >= g)
++                .filter(|at| require_proof && **at >= g)
+                 .max();
+             let newer = k
+                 .statements

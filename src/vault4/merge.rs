@@ -170,6 +170,19 @@ pub fn run(
     let Some(me) = me else {
         return keyless(&sides, target);
     };
+    // A keyed merge records, so it judges the move first (SPEC.md, M6). The
+    // judgement of a switch this machine has not recorded runs where it
+    // loads: the merge refuses until it has.
+    if sides[1].0.body.migrated.is_some()
+        && matches!(
+            crate::pqtrust::standing(vault_path, id),
+            Ok(crate::pqtrust::Standing::Move | crate::pqtrust::Standing::NoAnchor(_))
+        )
+    {
+        return Err(format!(
+            "vault {id} moved to post-quantum keys, and this machine has not recorded the move yet, so the merge cannot be judged. Nothing was changed. Load the switch here first: run any command on {vault_path} with your post-quantum key and --retiring-key FILE, or `murk trust` at a terminal. Then merge again"
+        ));
+    }
     if sides.iter().any(|(_, h)| h.grants.contains(&me.fp)) {
         return Err("agent grants are read-only; ask the operator to make this change".into());
     }
@@ -709,6 +722,7 @@ fn judge_side_groups(
                 generation: None,
                 fork: None,
                 accepted: false,
+                makers: BTreeMap::new(),
             },
             Input::of(
                 "ours",
@@ -823,6 +837,7 @@ fn judge_merge_groups(
             generation: Some(sides[0].0.body.generation),
             fork: Some(sides[0].0.fork_fingerprint()),
             accepted: false,
+            makers: BTreeMap::new(),
         },
         Input::of(
             "ours",

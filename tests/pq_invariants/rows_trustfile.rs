@@ -340,6 +340,7 @@ fn synthetic_pq(id: &str) -> Vec<u8> {
         "revoked_grants_seen": {},
         "readmitted_grants": {},
         "grants_live_on": {},
+        "migration": null,
     });
     serde_json::to_vec_pretty(&v).unwrap_or_default()
 }

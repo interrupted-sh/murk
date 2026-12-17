@@ -1,8 +1,8 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1873,9 +1873,12 @@
+@@ -2222,9 +2222,12 @@
      let may = |x: &Input<'_>, g: &str| {
-         let s = &x.signer;
+         let s = x.maker_of(g);
          !recorded_out(g, s)
 -            && records
 +            && (records

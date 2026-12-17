@@ -1,0 +1,11 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -956,7 +956,7 @@
+             let newer = k
+                 .statements
+                 .iter()
+-                .filter(|s| s.generation > g)
++                .filter(|_| false)
+                 .map(|s| s.generation)
+                 .max();
+             if let Some(at) = newest_cut.copied().max(newer) {

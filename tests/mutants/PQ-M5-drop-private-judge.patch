@@ -1,0 +1,11 @@
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -309,7 +309,7 @@
+         if let Some(staged) = report
+             .private
+             .iter()
+-            .find(|p| dropped.contains(&p.owner) && p.state.is_current())
++            .find(|p| false && dropped.contains(&p.owner) && p.state.is_current())
+         {
+             let who = base
+                 .murk

@@ -90,6 +90,17 @@ pub fn seed_from_key_text(text: &str) -> Result<MemberSeed, String> {
     MemberSeed::from_identity_str(line).map_err(|e| format!("invalid post-quantum key: {e}"))
 }
 
+/// The member whose key text is `text`, opening the vault at `path`: a key
+/// that is not post-quantum is refused as `seed_from_key_text` refuses it,
+/// except that a legacy key on a vault that moved to post-quantum keys gets
+/// the refusal of M8 (SPEC.md, Retiring keys), which says where its holder's
+/// new key is.
+pub fn member_for(path: &Path, text: &str) -> Result<Member, String> {
+    seed_from_key_text(text)
+        .map(Member::new)
+        .map_err(|e| crate::migration::judge::retired_key_refusal(path, text).unwrap_or(e))
+}
+
 /// The key `MURK_KEY` or `MURK_KEY_FILE` names, with a description of its
 /// source, for `murk init --pq` to reuse.
 pub fn env_key() -> Result<Option<(age::secrecy::SecretString, String)>, String> {
@@ -217,9 +228,19 @@ pub struct Opened {
     git_place: Place,
     /// Where the vault stands among this machine's places for its id.
     pub place: places::PlaceInfo,
+    /// The move this load judged, when the vault is a switch at an id this
+    /// machine held as 3.x (SPEC.md, M6): [`record_open`] writes its first
+    /// recording.
+    pub(crate) judged: Option<Box<crate::migration::judge::Judged>>,
 }
 
 impl Opened {
+    /// The move this load judged, when the vault is a switch at an id this
+    /// machine held as 3.x.
+    pub fn judged_move(&self) -> Option<&crate::migration::judge::Judged> {
+        self.judged.as_deref()
+    }
+
     /// The value of `key` this member reads: its private value, else its
     /// group value, else the shared value.
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -557,6 +578,65 @@ pub struct Preflight {
     header: check::Header,
     records: Option<PqTrust>,
     place: places::PlaceInfo,
+    /// A file with `migrated` at a vault id this machine holds as 3.x, with
+    /// no 4.0 record: the migration judgement decides it (SPEC.md, M6).
+    pending_move: bool,
+    /// Group → who made its key, for a switch whose groups' keys their
+    /// stagers made.
+    makers: BTreeMap<String, String>,
+    /// The keyed mode a move is judged in.
+    move_mode: crate::migration::judge::Mode,
+}
+
+impl Preflight {
+    /// The vault `file` (checked: `header`) judged against `records`, the
+    /// records a move seeded, at a place with no 4.0 records yet: what the
+    /// migration judgement opens the switch with.
+    pub(crate) fn seeded(
+        file: Vault4,
+        header: check::Header,
+        records: PqTrust,
+        path: &Path,
+        makers: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            file,
+            header,
+            records: Some(records),
+            place: places::PlaceInfo {
+                place: pqtrust::Place::of(&path.to_string_lossy()),
+                state: places::State::NoRecords,
+            },
+            pending_move: false,
+            makers,
+            move_mode: crate::migration::judge::Mode::CurrentLoad,
+        }
+    }
+
+    /// This vault judged as `murk trust` judges a move: it records on any
+    /// branch, and goes on with no legacy key to a review of what it could
+    /// not compare.
+    #[must_use]
+    pub fn for_trust(mut self) -> Self {
+        self.move_mode = crate::migration::judge::Mode::Trust;
+        self
+    }
+
+    /// Whether the migration judgement decides this vault.
+    pub fn is_pending_move(&self) -> bool {
+        self.pending_move
+    }
+}
+
+/// The refusal for a 4.0 file at a vault id whose 3.x records are at other
+/// places only (SPEC.md, Which 3.x records judge a move, A place with no
+/// anchor).
+pub fn no_anchor_message(path: &Path, id: &str, pins: &[String]) -> String {
+    format!(
+        "vault {id} has 3.x trust records on this machine ({}), but none for {}. Nothing was changed. Run `murk trust` at a terminal to choose which of them judge this move, or check out the 3.x base commit on a branch here and run `murk trust` there first",
+        pins.join(", "),
+        path.display()
+    )
 }
 
 /// Read the 4.0 vault at `path` by the strict reader, apply this machine's
@@ -575,11 +655,39 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
     let file = format::parse(bytes)?;
-    env_pairs()?;
+    let env_set = env_pairs()?.is_some();
     // A vault of another id at a path whose pin names a post-quantum vault
     // loads only after `murk trust` at a terminal (rule 7).
     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
-    let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
+    // A 4.0 file at an id this machine holds as 3.x is a move, judged by the
+    // migration judgement when it carries `migrated` (rule 6, M6).
+    let mut pending_move = false;
+    match pqtrust::standing(&path.to_string_lossy(), &file.body.vault_id)? {
+        // A load under `MURK_TRUSTED_SIGNERS` never runs the migration
+        // judgement and writes nothing (SPEC.md, M12): the variable names
+        // signers from outside the vault, and a machine that has not recorded
+        // the move cannot judge it by them.
+        pqtrust::Standing::Move if file.body.migrated.is_some() && env_set => {
+            let moved = file.body.migrated.as_ref().map_or(0, |m| m.base_generation) + 1;
+            return Err(format!(
+                "{} moved vault {} to post-quantum keys at generation {moved}, and this machine has not recorded the move: {} does not take part in it. Nothing was changed. Load the vault once without {}, with your post-quantum key and --retiring-key FILE, or review it with `murk trust` at a terminal",
+                path.display(),
+                file.body.vault_id,
+                crate::trust::TRUSTED_SIGNERS_VAR,
+                crate::trust::TRUSTED_SIGNERS_VAR
+            ));
+        }
+        pqtrust::Standing::Move if file.body.migrated.is_some() => pending_move = true,
+        pqtrust::Standing::NoAnchor(pins) => {
+            return Err(no_anchor_message(path, &file.body.vault_id, &pins));
+        }
+        _ => {}
+    }
+    let records = if pending_move {
+        None
+    } else {
+        pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?
+    };
     // Rule 10: a vault signed by a key this machine recorded as removed is
     // refused everywhere, before its other checks (a removed key that signs
     // a vault no longer listing it fails them too, as tampering).
@@ -595,7 +703,94 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
         header,
         records,
         place,
+        pending_move,
+        makers: BTreeMap::new(),
+        move_mode: crate::migration::judge::Mode::CurrentLoad,
     })
+}
+
+/// Seed `r`'s value record with the values of the switch `v` that `me`
+/// judges (SPEC.md, M9, The value record): the value record of rule 14
+/// starts at the switch, and the switch changes no plaintext (M7), so no
+/// value this machine saw replaced comes back through the move. A group's
+/// values and a private value are judged by whoever made them, which the
+/// migration judgement checked (M6, step 6).
+pub(crate) fn seed_value_record(
+    r: &mut PqTrust,
+    v: &Vault4,
+    groups: &registry::GroupMap,
+    me: &Member,
+) {
+    let snap = values::snapshot(v, groups, &fp_text(&me.fp));
+    values::record_fallback(r, &snap, &values::Fallback::All, false);
+}
+
+/// What the first recording of a moved vault takes from the switch it
+/// accepted: the facts of a current load on its branch (SPEC.md, M6, "then
+/// the switch, recorded as a current load on its branch"), kept as data so
+/// that a machine that did not open the vault itself can write them.
+#[derive(Clone)]
+pub(crate) struct SwitchRecording {
+    epochs: Vec<EpochRecord>,
+    snap: values::Snapshot,
+    groups: registry::GroupMap,
+    shared: BTreeSet<[u8; 32]>,
+    generation: u64,
+    fork: String,
+    mine: String,
+    signer: String,
+    place: Place,
+}
+
+impl SwitchRecording {
+    /// The recording of the switch `o` that `me` opened at `path`.
+    pub(crate) fn of(path: &Path, o: &Opened, me: &Member) -> Self {
+        Self {
+            epochs: epoch_records(
+                &o.file.body.envelopes,
+                &o.header.shared,
+                &o.groups,
+                &o.commits,
+            ),
+            snap: values::snapshot(&o.file, &o.meta.groups, &fp_text(&me.fp)),
+            groups: o.meta.groups.clone(),
+            shared: o.header.shared.clone(),
+            generation: o.file.body.generation,
+            fork: o.file.fork_fingerprint(),
+            mine: fp_text(&me.fp),
+            signer: me.signer_fp().to_string(),
+            place: place_of(path),
+        }
+    }
+
+    /// The switch's fork fingerprint.
+    pub(crate) fn fork(&self) -> &str {
+        &self.fork
+    }
+}
+
+/// Record the switch as a current load on its branch gives the first 4.0
+/// mark: the vault's epochs and key commitments (rule 5), the value record
+/// of the switch (rule 14), its fork fingerprint, its generation, and the
+/// groups the vault holds now (a group the switch deleted becomes a deleted
+/// group). The trusted set and the registry are the seed's: the switch is not
+/// a vault whose entries this machine takes on its signer's word.
+pub(crate) fn record_switch(r: &mut PqTrust, rec: &SwitchRecording) -> Result<(), String> {
+    accept_as(
+        r,
+        (&rec.mine, &rec.signer),
+        &rec.shared,
+        &rec.groups,
+        &rec.epochs,
+        rec.generation,
+        &rec.place,
+        &rec.fork,
+        true,
+        &rec.snap,
+        &values::Fallback::All,
+    )?;
+    replace_groups(r, &rec.groups);
+    Ok(())
 }
 
 /// Open the 4.0 vault at `path` with `me`'s key: [`preflight`], then
@@ -868,6 +1063,9 @@ pub fn record_open(path: &Path, o: &Opened, me: &Member) -> Result<(), String> {
     if o.place.read_only() {
         return Ok(());
     }
+    if let Some(judged) = &o.judged {
+        return crate::migration::judge::record_first(path, judged);
+    }
     record_load(path, o, me, o.records.as_ref(), &o.git_place, None)
 }
 
@@ -885,6 +1083,10 @@ pub fn record_open_unchanged(
 ) -> Result<(), String> {
     if o.place.read_only() {
         return unchanged(path, bytes);
+    }
+    if let Some(judged) = &o.judged {
+        unchanged(path, bytes)?;
+        return crate::migration::judge::record_first(path, judged);
     }
     record_load(path, o, me, o.records.as_ref(), &o.git_place, Some(bytes))
 }
@@ -925,7 +1127,24 @@ pub fn open_repairing(
         header: h,
         records,
         place: info,
+        pending_move,
+        makers,
+        move_mode,
     } = pre;
+    if pending_move {
+        // The migration judgement seeds this machine's records from its 3.x
+        // ones and opens the switch under them (SPEC.md, M6).
+        let retiring = crate::env::retiring_identity()?;
+        return crate::migration::judge::open_move(
+            path,
+            v,
+            h,
+            me,
+            retiring.as_ref(),
+            move_mode,
+            repair,
+        );
+    }
     let place = place_of(path);
     // A refusal that reads no record comes first, at any place; one that
     // reads this machine's records at a new place needs the place decision
@@ -1013,7 +1232,18 @@ pub fn open_repairing(
             r,
             &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
         )
-        .and_then(|()| check_groups(r, &meta.groups, &v.body.envelopes, &commits, &[], &h, path))
+        .and_then(|()| {
+            check_groups_made_by(
+                r,
+                &meta.groups,
+                &v.body.envelopes,
+                &commits,
+                &[],
+                &h,
+                path,
+                &makers,
+            )
+        })
     {
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
     }
@@ -1104,6 +1334,7 @@ pub fn open_repairing(
         records,
         git_place: place,
         place: info,
+        judged: None,
     })
 }
 
@@ -1545,6 +1776,31 @@ fn check_groups(
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
+    check_groups_made_by(
+        r,
+        groups,
+        envelopes,
+        commits,
+        also,
+        h,
+        path,
+        &BTreeMap::new(),
+    )
+}
+
+/// [`check_groups`] for a switch, whose groups' keys were made by their
+/// stagers, not by the switch's signer: `makers` names them by group.
+#[allow(clippy::too_many_arguments)] // the records, the judged vault, where it is, who made its keys
+fn check_groups_made_by(
+    r: &PqTrust,
+    groups: &registry::GroupMap,
+    envelopes: &format::Envelopes,
+    commits: &BTreeMap<String, String>,
+    also: &[(&format::Envelopes, &BTreeMap<String, String>)],
+    h: &check::Header,
+    path: &Path,
+    makers: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
     let branch = branch_of(path);
     check_group_changes(
@@ -1554,7 +1810,7 @@ fn check_groups(
         envelopes,
         commits,
         &KnownKeys::of(Some(r), also, branch.as_deref()),
-        &[Input::of("the vault", h, groups, envelopes, commits)],
+        &[Input::of("the vault", h, groups, envelopes, commits).made_by(makers)],
         None,
         &listed,
         path,
@@ -1794,6 +2050,10 @@ pub(crate) struct Input<'a> {
     /// (ours, unchanged): an accepted contribution the bound and V7 do not
     /// judge.
     pub accepted: bool,
+    /// Group → the recipient fingerprint of whoever made its key, when that
+    /// is not the signer: a switch carries each group's envelope as its
+    /// stager made it (SPEC.md, M4 and M6, step 6).
+    pub makers: BTreeMap<String, String>,
 }
 
 impl<'a> Input<'a> {
@@ -1814,7 +2074,20 @@ impl<'a> Input<'a> {
             generation: None,
             fork: None,
             accepted: false,
+            makers: BTreeMap::new(),
         }
+    }
+
+    /// This input with the makers of the keys of the groups `makers` names.
+    pub(crate) fn made_by(mut self, makers: &BTreeMap<String, String>) -> Self {
+        self.makers.clone_from(makers);
+        self
+    }
+
+    /// Who may be credited with a change to group `g`: its stager when this
+    /// input carries the group's envelope as one made it, else its signer.
+    fn maker_of(&self, g: &str) -> &str {
+        self.makers.get(g).unwrap_or(&self.signer)
     }
 
     /// This input judged by rule 10's group bound and V7 as the vault with
@@ -1947,7 +2220,7 @@ pub(crate) fn check_group_changes(
     };
     // Whether `x`'s signer may change group `g`.
     let may = |x: &Input<'_>, g: &str| {
-        let s = &x.signer;
+        let s = x.maker_of(g);
         !recorded_out(g, s)
             && records
                 .standing(g, s, listed)
@@ -2108,7 +2381,7 @@ pub(crate) fn check_group_changes(
                     let in_own = |x: &Input<'_>| {
                         x.groups
                             .and_then(|gs| gs.get(g.as_str()))
-                            .is_none_or(|m| m.contains(&x.signer))
+                            .is_none_or(|m| m.contains(x.maker_of(g)))
                     };
                     if let Err(why) = credit(&by, g, &in_own) {
                         return Err(why.unwrap_or_else(|| if single {
@@ -2215,7 +2488,7 @@ fn record_load(
     let env = env_pairs()?;
     let known = match place {
         Place::NotARepo => true,
-        Place::Branch(b) => r.branches.contains_key(b),
+        Place::Branch(b) => r.accepted_branch(b),
         Place::Detached => false,
     };
     let epochs = epoch_records(
@@ -2512,10 +2785,40 @@ fn accept(
     snap: &values::Snapshot,
     fallback: &values::Fallback<'_>,
 ) -> Result<(), String> {
-    let mine = fp_text(&me.fp);
-    r.record_pair(&mine, &me.signer_fp().to_string(), None)?;
-    r.trusted.insert(mine.clone());
-    r.ever_trusted.insert(mine);
+    accept_as(
+        r,
+        (&fp_text(&me.fp), &me.signer_fp().to_string()),
+        members,
+        groups,
+        epochs,
+        generation,
+        place,
+        fork,
+        own,
+        snap,
+        fallback,
+    )
+}
+
+/// [`accept`] for the member whose recipient and signer fingerprints are
+/// `(mine, signer)`.
+#[allow(clippy::too_many_arguments)]
+fn accept_as(
+    r: &mut PqTrust,
+    (mine, signer): (&str, &str),
+    members: &BTreeSet<[u8; 32]>,
+    groups: &registry::GroupMap,
+    epochs: &[EpochRecord],
+    generation: u64,
+    place: &Place,
+    fork: &str,
+    own: bool,
+    snap: &values::Snapshot,
+    fallback: &values::Fallback<'_>,
+) -> Result<(), String> {
+    r.record_pair(mine, signer, None)?;
+    r.trusted.insert(mine.to_string());
+    r.ever_trusted.insert(mine.to_string());
     record_epochs(r, epochs);
     if generation >= r.generation {
         r.generation = generation;
@@ -2523,7 +2826,7 @@ fn accept(
     }
     // Whose line (rule 14, The fallback): decided by the mark before this
     // recording, so a first mark follows the rule of a place with no mark.
-    let marked = matches!(place, Place::Branch(b) if r.branches.contains_key(b));
+    let marked = matches!(place, Place::Branch(b) if r.accepted_branch(b));
     advance_branch(
         r, members, groups, epochs, generation, place, fork, own, snap,
     );
@@ -2612,7 +2915,7 @@ fn advance_branch(
     snap: &values::Snapshot,
 ) {
     if let Place::Branch(b) = place
-        && (own || r.branches.contains_key(b))
+        && (own || r.accepted_branch(b))
     {
         let mark = r.branches.entry(b.clone()).or_insert(0);
         if generation >= *mark {
@@ -3201,7 +3504,7 @@ fn next_revision(
 /// The checks before anything is published: the new file reads back by the
 /// strict reader and passes every load-time check (the stanza rule of every
 /// age file with its audience's count included), and fits the write limit.
-fn check_publish(next: &Vault4, meta: &Meta4) -> Result<Vec<u8>, String> {
+pub(crate) fn check_publish(next: &Vault4, meta: &Meta4) -> Result<Vec<u8>, String> {
     let bytes = next.to_bytes();
     if bytes.len() as u64 > WRITE_LIMIT {
         return Err(format!(
@@ -4026,6 +4329,7 @@ mod tests {
             generation: None,
             fork: None,
             accepted: false,
+            makers: BTreeMap::new(),
         };
         check_group_changes(
             &GroupRecords::of(r, Some(branch)),
@@ -4435,6 +4739,7 @@ mod tests {
                 },
                 state: places::State::NoRecords,
             },
+            judged: None,
         }
     }
 

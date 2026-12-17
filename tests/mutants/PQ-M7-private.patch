@@ -1,0 +1,13 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -927,9 +927,7 @@
+                 base: mp.base.clone(),
+                 sig: mp.sig.clone(),
+             };
+-            if blob.is_none()
+-                || current.as_deref() != Some(mp.base.as_str())
+-                || stage::verify_private(id, &st.h, k, &staged).is_err()
++            if blob.is_none() || stage::verify_private(id, &st.h, k, &staged).is_err()
+             {
+                 return Err(compare::changes(&show(k), &migrated.base));
+             }

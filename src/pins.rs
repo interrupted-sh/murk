@@ -1438,6 +1438,21 @@ fn read_held(vault_path: &str) -> Result<Option<TrustPin>, String> {
     parse_raw(vault_path, &read_raw(vault_path)?)
 }
 
+/// Whether this thread holds a pin lock (see [`LOCK_ORDER`]).
+pub(crate) fn lock_held() -> bool {
+    check_lock_order().is_err()
+}
+
+/// [`read`] from a thread that may hold the pin lock: with it held, the
+/// read takes no lock and copies nothing ([`read_held`]).
+pub(crate) fn read_anywhere(vault_path: &str) -> Result<Option<TrustPin>, String> {
+    if lock_held() {
+        read_held(vault_path)
+    } else {
+        read(vault_path)
+    }
+}
+
 /// The lock order, which every write path follows:
 ///
 /// 1. A thread takes the vault lock (`<vault>.lock`, [`crate::vault::lock`])

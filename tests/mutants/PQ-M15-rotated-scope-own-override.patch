@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1163,7 +1163,7 @@
+         );
+     }
+     let base = held.shared || !held.groups.is_empty() || !held.foreign_groups.is_empty();
+-    if tier.is_some() && !base && held.own_override {
++    if false && tier.is_some() && !base && held.own_override {
+         die(
+             &format_args!(
+                 "--rotated does not apply to a write of {} to everyone or a group: its only value is your personal override, which this write leaves as it is. The mark clears with the write that replaces your override: murk add {} --rotated, with no tier flag, and a new value. Nothing was changed",
