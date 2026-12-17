@@ -1323,6 +1323,15 @@ fn row_pq_m6_unproven() {
 /// is the only former member of `ops` on carol's machine, and his statement
 /// is unproven there, so alice's re-creation of `ops` after the move is
 /// refused; once alice revokes bob's new key on purpose, it loads.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m6_tombstone() {
+    not_applicable("PQ-M6-tombstone", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m6_tombstone() {
     check("PQ-M6-tombstone", |p| {
@@ -1534,6 +1543,15 @@ fn reseal_shared(
 /// switch and an honest one alike; with the legacy key the changed switch
 /// is refused; `murk trust` at a terminal with no legacy key takes the
 /// honest one.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m7_pq_only() {
+    not_applicable("PQ-M7-pq-only", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m7_pq_only() {
     check("PQ-M7-pq-only", |p| {
