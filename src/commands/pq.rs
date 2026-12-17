@@ -1067,6 +1067,7 @@ fn add(
             value,
             tier.as_ref(),
             (&header, &murk, &me.recipient.to_string()),
+            others_override(&o, &me, key),
         );
     }
     let write = try_or_die(murk_cli::set_secret(
@@ -1106,14 +1107,19 @@ fn add(
 ///   flag to a key that holds no shared or group value and the writer's own
 ///   override: that override is the value that carries the mark.
 /// - A value equal to the plaintext the key holds now was not rotated.
-/// - Another member's override of the key keeps its exposed value, and a
-///   write of the writer's, to whatever tier, does not rotate it: while one
-///   is stored, `--rotated` is refused.
+/// - Another member's override of the key (`other_owners`) keeps its exposed
+///   value, and a write of the writer's, to whatever tier, does not rotate
+///   it: while one is stored, `--rotated` is refused.
+/// - A write to the shared tier or a group leaves the writer's own override
+///   as it is, so for a key whose only value is that override it rotates
+///   nothing the mark waits for: the write that replaces the override is the
+///   one with no tier flag.
 fn refuse_unrotated(
     key: &str,
     value: &str,
     tier: Option<&murk_cli::SecretTier>,
     (header, murk, me): (&types::Vault, &types::Murk, &str),
+    other_owners: bool,
 ) {
     if tier == Some(&murk_cli::SecretTier::Me) {
         die(
@@ -1147,10 +1153,6 @@ fn refuse_unrotated(
             1,
         );
     }
-    let other_owners = header
-        .secrets
-        .get(key)
-        .is_some_and(|e| e.private.keys().any(|owner| owner != me));
     if other_owners {
         die(
             &format_args!(
@@ -1160,6 +1162,31 @@ fn refuse_unrotated(
             1,
         );
     }
+    let base = held.shared || !held.groups.is_empty() || !held.foreign_groups.is_empty();
+    if tier.is_some() && !base && held.own_override {
+        die(
+            &format_args!(
+                "--rotated does not apply to a write of {} to everyone or a group: its only value is your personal override, which this write leaves as it is. The mark clears with the write that replaces your override: murk add {} --rotated, with no tier flag, and a new value. Nothing was changed",
+                key.bold(),
+                key
+            ),
+            1,
+        );
+    }
+}
+
+/// Whether a member other than `me` holds a personal override of `key`: an
+/// entry of its stored `private` map (the `scoped` entries) that is neither
+/// `me`'s own nor an agent grant's copy of the shared value. The grants are
+/// the ones the vault's meta records, as a save uses them to keep a grant's
+/// copy (`mint_grants`, `prune_grants`).
+fn others_override(o: &Opened, me: &Member, key: &str) -> bool {
+    let mine = murk_cli::pq::Fingerprint::from_bytes(me.fp).to_string();
+    o.file.body.secrets.get(key).is_some_and(|e| {
+        e.private
+            .keys()
+            .any(|owner| *owner != mine && !o.meta.grants.values().any(|g| g.pubkey == *owner))
+    })
 }
 
 /// As 3.0's `murk rm`: the shared value, this member's own override and

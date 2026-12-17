@@ -2857,6 +2857,101 @@ fn row_pq_m15_rotated_other_owners() {
     });
 }
 
+/// M15, Adding values again, grants: an agent grant's copy of a value is not
+/// another member's override. alice, the only member, holds the shared K and
+/// grants an agent K. Her `--rotated` of K with a new value clears the mark,
+/// as it did before the grant, and the grant reads the new value.
+#[test]
+fn row_pq_m15_rotated_grant() {
+    check("PQ-M15-rotated-scope:grant", |p| {
+        let mut t = Team::new(&["alice"])?;
+        driver::add(t.m("alice"), "K", "k-1", None).need("alice adds K")?;
+        t.w.commit_push("alice", "K")?;
+        t.move_setup(&["alice"], "alice")?;
+        t.use_pq("alice");
+        t.murk("alice", &["get", "K"])
+            .need("alice's first load of the move")?;
+        let file = t.w.grant_file("ci");
+        driver::grant(t.m("alice"), "ci", &["K"], &file, false).need("alice grants ci K")?;
+        let owed = |t: &Team, k: &str| t.vault("alice").map(|v| v.revoked_at(k).is_some());
+        p.require(owed(&t, "K")?, "K is owed after the move")?;
+        let read = driver::grant_load(t.m("alice"), &file);
+        p.require(
+            read.ok && read.values().get("K").map(String::as_str) == Some("k-1"),
+            format!("the grant reads K: {}", read.summary()),
+        )?;
+        p.reached();
+        let ran = driver::add_rotated(t.m("alice"), "K", "k-2");
+        p.target(
+            ran.ok && !owed(&t, "K")?,
+            format!(
+                "alice's --rotated of K with a new value clears its mark while a grant holds a copy: {}",
+                ran.summary()
+            ),
+        );
+        let read = driver::grant_load(t.m("alice"), &file);
+        p.target(
+            read.ok && read.values().get("K").map(String::as_str) == Some("k-2"),
+            format!("the grant reads the new value: {}", read.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, own override: a write to the shared tier or a
+/// group, with `--rotated`, leaves the writer's override as it is, so it does
+/// not clear the mark of a key whose only value is that override. alice holds
+/// PRIV as her override alone, and is a member of ops. Her `--rotated` of PRIV
+/// with `--group everyone` and with `--group ops` is refused, writes nothing
+/// and leaves PRIV owed; the write that replaces her override, `murk add PRIV
+/// --rotated` with no tier flag and a new value, clears it.
+#[test]
+fn row_pq_m15_rotated_own_override() {
+    check("PQ-M15-rotated-scope:own-override", |p| {
+        let mut t = Team::new(&["alice"])?;
+        driver::murk(t.m("alice"), &["group", "create", "ops"]).need("alice creates ops")?;
+        driver::add(t.m("alice"), "PRIV", "alice-own", Some("me")).need("alice adds PRIV")?;
+        t.w.commit_push("alice", "alice's own value")?;
+        t.move_setup(&["alice"], "alice")?;
+        t.use_pq("alice");
+        t.murk("alice", &["get", "PRIV"])
+            .need("alice's first load of the move")?;
+        let owed = |t: &Team, k: &str| t.vault("alice").map(|v| v.revoked_at(k).is_some());
+        p.require(owed(&t, "PRIV")?, "PRIV is owed after the move")?;
+        let before = t.m("alice").vault();
+        p.reached();
+        for (how, args) in [
+            (
+                "to everyone",
+                vec!["add", "PRIV", "--group", "everyone", "--rotated"],
+            ),
+            ("to ops", vec!["add", "PRIV", "--group", "ops", "--rotated"]),
+        ] {
+            let ran = driver::murk_in(t.m("alice"), &args, "alice-rotated");
+            p.target(
+                ran.refused() && ran.says("replaces your override"),
+                format!(
+                    "alice's --rotated of PRIV {how} is refused while her override is its only value: {}",
+                    ran.summary()
+                ),
+            );
+            p.target(
+                t.m("alice").vault() == before && owed(&t, "PRIV")?,
+                format!("the refusal {how} writes nothing and PRIV stays owed"),
+            );
+        }
+        let plain = driver::add_rotated(t.m("alice"), "PRIV", "alice-rotated");
+        p.target(
+            plain.ok && !owed(&t, "PRIV")?,
+            format!(
+                "the write that replaces her override clears it: {}",
+                plain.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// RH6 (M3, Current, not merely valid): bob hands over from one revision on
 /// two sibling branches, on two of his machines (one home directory cannot
 /// save twice at one generation), to two keys, so both statements have one
