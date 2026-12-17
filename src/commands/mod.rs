@@ -944,18 +944,28 @@ pub(crate) fn report_findings(findings: &[Finding], header: &str) {
     std::process::exit(1);
 }
 
-/// Who still owes the rotation of each marked key of a moved vault: the names
-/// of the members whose carried personal override of it is still exposed
-/// (SPEC.md, M15). Only keys that have such a member are listed.
-pub(crate) type OwedBy = std::collections::BTreeMap<String, Vec<String>>;
+/// What a marked key of a moved vault still waits for (SPEC.md, M15).
+pub(crate) struct Owed {
+    /// The names of the members whose carried personal override of the key is
+    /// still exposed: who still owes its rotation.
+    pub owners: Vec<String>,
+    /// Whether the key holds only personal overrides now, no shared and no
+    /// group value. The write that clears its mark depends on this, whoever
+    /// still holds a carried override.
+    pub only_overrides: bool,
+}
+
+/// What each marked key of a moved vault waits for, by key.
+pub(crate) type OwedBy = std::collections::BTreeMap<String, Owed>;
 
 /// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `moved` is
-/// `Some` when the vault was moved from 3.x (it carries `migrated`), with who
-/// still owes each key: the switch marks every value it carries as owed a
-/// rotation, because the 3.x history of the vault is encrypted to legacy keys
-/// (SPEC.md, M15). A mark in a moved vault is explained so, not as a revoke:
-/// the vault cannot date the move, so a mark that a later revoke set reads the
-/// same, and it is owed for that too.
+/// `Some` when the vault was moved from 3.x (it carries `migrated`), with what
+/// each marked key still waits for: the switch marks every value it carries as
+/// owed a rotation, because the 3.x history of the vault is encrypted to legacy
+/// keys (SPEC.md, M15). A mark in a moved vault is explained so, not as a
+/// revoke: the vault cannot date the move, so a mark that a later revoke set
+/// reads the same, and it is owed for that too. The advice follows the key's
+/// tiers now, whoever still holds a carried override of it.
 pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&OwedBy>) -> Finding {
     use murk_cli::RotationIssue::*;
     // Show the date portion of stored end-of-day timestamps; they read cleaner.
@@ -1004,7 +1014,8 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
             fix: Some(format!("rotate it before it lapses: `murk rotate {key}`")),
         },
         RevokePending { key, since } => {
-            let holders = moved.and_then(|owed| owed.get(key));
+            let owed = moved.and_then(|owed| owed.get(key));
+            let holders = owed.map(|o| &o.owners).filter(|names| !names.is_empty());
             Finding {
                 category: "rotation",
                 message: match (moved, holders) {
@@ -1032,15 +1043,35 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
                         day(since)
                     ),
                 },
-                fix: Some(if holders.is_some() {
-                    format!(
-                        "each of them replaces their override with a new value (`murk add {key} --group me`), then `murk rotate {key}` clears the mark. When {key} holds only overrides, `murk add {key} --rotated` clears it for a member who holds one of them, and `murk add {key} --group everyone --rotated` (a new value everyone can read) for a member who holds none"
-                    )
-                } else {
-                    format!("rotate it: `murk rotate {key}`")
-                }),
+                fix: Some(clearing_advice(key, owed)),
             }
         }
+    }
+}
+
+/// The writes that clear the mark of `key`, from its tiers now: a key that
+/// holds only personal overrides has no shared or group value for `murk rotate`
+/// to replace, so the mark clears with `murk add --rotated` (for a member who
+/// holds an override of it, and for one who holds none, with `--group
+/// everyone`), and `murk rotate` clears nothing; any other key clears with
+/// `murk rotate` once no carried override of it is left (SPEC.md, M15).
+fn clearing_advice(key: &str, owed: Option<&Owed>) -> String {
+    let replace = owed
+        .filter(|o| !o.owners.is_empty())
+        .map(|_| {
+            format!(
+                "each of them replaces their override with a new value (`murk add {key} --group me`), then "
+            )
+        })
+        .unwrap_or_default();
+    if owed.is_some_and(|o| o.only_overrides) {
+        format!(
+            "{replace}`murk add {key} --rotated` clears the mark for a member who holds an override of it, and `murk add {key} --group everyone --rotated` (a new value everyone can read) for a member who holds none. {key} holds only personal overrides, so `murk rotate {key}` does not clear it"
+        )
+    } else if replace.is_empty() {
+        format!("rotate it: `murk rotate {key}`")
+    } else {
+        format!("{replace}`murk rotate {key}` clears the mark")
     }
 }
 

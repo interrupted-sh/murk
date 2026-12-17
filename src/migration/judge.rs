@@ -100,6 +100,13 @@ pub struct Judged {
     pub on_word: Vec<String>,
     /// Each agent grant of the base that the switch drops (SPEC.md, M12).
     pub grants_dropped: Vec<String>,
+    /// Each owner of private values whose statement this machine does not
+    /// prove and whose pair only the switcher's run compared
+    /// ([`Ctx::compared`]), as a message names them. Empty outside the
+    /// judgement of the switcher's own switch. No other load counts that
+    /// comparison, so a switch stopped before it is recorded needs a review
+    /// here for each of them (SPEC.md, M13, Each stop).
+    pub compared_owners: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -741,6 +748,7 @@ fn judge(
             findings: findings.list,
             base_note,
             makers: made.lines,
+            compared_owners: made.compared_owners,
             on_word,
             grants_dropped: base
                 .vault
@@ -1349,6 +1357,9 @@ struct Made {
     unmade: BTreeSet<String>,
     /// Whether the signer's pair counts here by this machine's records.
     signer_counts: bool,
+    /// The owners of private values that only the switcher's run proved
+    /// ([`Judged::compared_owners`]).
+    compared_owners: Vec<String>,
 }
 
 /// Step 6: the maker of each new audience key is a member of its audience,
@@ -1410,6 +1421,7 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         )],
         unmade: BTreeSet::new(),
         signer_counts,
+        compared_owners: Vec::new(),
     };
     for (g, mg) in &migrated.groups {
         let Some(old_members) = base_groups.get(g) else {
@@ -1527,6 +1539,11 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         let Some(st) = by_new.get(owner.as_str()) else {
             return Err(compare::changes("the recipients", &migrated.base));
         };
+        // Whom only this run's comparison proves: a stop before the move is
+        // recorded must name them ([`Judged::compared_owners`]).
+        if !st.proven() && st.compared(compared) {
+            made.compared_owners.push(st.who());
+        }
         // The owner's statement is proven here, as a member of a group is by
         // G7: the staging is signed by the key a statement gives, so a
         // statement this machine cannot prove would let a switcher with a

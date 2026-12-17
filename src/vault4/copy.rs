@@ -8,7 +8,9 @@
 //! The old id's records only narrow what is copied, read without a lock,
 //! and nothing is written to them: a key they hold as removed (or pending
 //! removal) refuses the copy unless `--re-add K` names it, and a grant key
-//! reused as a member refuses it outright. The new vault keeps the
+//! reused as a member refuses it outright, and so does a personal override of
+//! the operator's that the move from 3.x carried and that they have not
+//! written a new value of since (SPEC.md, M15). The new vault keeps the
 //! recipients, groups, schema (with its `revoked_at` marks), every `shared`
 //! and group value and the operator's own private values, under new keys,
 //! a new random vault id, generation 1, signed by the operator. Other
@@ -116,6 +118,26 @@ pub fn from_copy(
         return Err(format!(
             "your key ({}) is not a member of {p}, so murk cannot copy it",
             me.recipient_fp().short()
+        ));
+    }
+    // The operator's own personal override that the move from 3.x carried
+    // and that they have not written a new value of is still exposed in 3.x
+    // history (SPEC.md, M15). The copy would seal it again under a new id,
+    // where nothing records that it is that value, so a later rotation of the
+    // key's other values could clear the mark the copy carries. Refused before
+    // the review.
+    let mine = fp_text(&me.fp);
+    let exposed: Vec<String> = v
+        .body
+        .secrets
+        .keys()
+        .filter(|name| crate::migration::stage::exposed_overrides(&v.body, name).contains(&mine))
+        .map(|name| show(name))
+        .collect();
+    if !exposed.is_empty() {
+        return Err(format!(
+            "your personal override of {} in {p} is still the value the move from 3.x carried, which 3.x history exposes, and a copy would seal it again under a new vault id, where nothing records that. Nothing was changed. Write a new value of each (`murk add KEY --group me`) or remove it (`murk rm KEY`, which removes every value of KEY you can read), then run `murk init --pq --from-copy` again",
+            exposed.join(", ")
         ));
     }
     let id = v.vault_id();

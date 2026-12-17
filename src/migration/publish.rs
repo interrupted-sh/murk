@@ -377,7 +377,11 @@ pub(crate) fn sync_dir(path: &Path) {
 /// What a failure after the rename says (SPEC.md, M13, Each stop): the 4.0
 /// file is at the path, whether this machine recorded the move, and how to
 /// go on. Never "Nothing was changed": the file at the path changed.
-fn after_rename(vault_path: &str, vault_id: &str, why: &str) -> String {
+/// `compared_owners` names the owners of private values whose handover this
+/// run proved only by comparing their pair ([`judge::Judged::compared_owners`]):
+/// no load counts that comparison, so the next load refuses the switch and the
+/// way on is a review at a terminal, or abandoning the move.
+fn after_rename(vault_path: &str, vault_id: &str, why: &str, compared_owners: &[String]) -> String {
     let why = why
         .replace(". Nothing was changed", "")
         .replace("Nothing was changed", "");
@@ -387,9 +391,14 @@ fn after_rename(vault_path: &str, vault_id: &str, why: &str) -> String {
         format!(
             "the post-quantum vault is at {vault_path} and this machine recorded the move, but its last write failed: {why}. Commit {vault_path}. The next write on this machine restores what is missing (the witness, the pin marker)"
         )
-    } else {
+    } else if compared_owners.is_empty() {
         format!(
             "the post-quantum vault is at {vault_path}, uncommitted, but this machine did not record the move: {why}. The next load of {vault_path} judges the switch against the committed base and records it; `git restore {vault_path}` abandons the move"
+        )
+    } else {
+        format!(
+            "the post-quantum vault is at {vault_path}, uncommitted, but this machine did not record the move: {why}. This run proved the handover of {} by comparing their pair, and no later load counts that comparison, so the next load of {vault_path} refuses the switch. Review the move with `murk trust` at a terminal on this machine, and compare their pair again; accepting records the move. Or run `git restore {vault_path}` to abandon the move, and then run `murk circle migrate --finish` again, giving their pair with `--pair` or comparing it at a terminal",
+            compared_owners.join(", ")
         )
     }
 }
@@ -406,6 +415,7 @@ pub fn publish(s: &Switching<'_>) -> Result<(), String> {
     let bytes = crate::vault4::check_publish(s.switch, s.meta)?;
     let mut staged = Some(stage(path, &bytes)?);
     let renamed = std::cell::Cell::new(false);
+    let compared_owners = std::cell::RefCell::new(Vec::new());
     pqtrust::update_move(s.vault_path, id, |txn| {
         // (1) The publication token, again, under the locks.
         let now = Token::read(s.vault_path, id, crate::handover::pin_states_of(id))?;
@@ -419,6 +429,7 @@ pub fn publish(s: &Switching<'_>) -> Result<(), String> {
                 .map_err(|e| {
                     format!("this machine's migration judgement refuses the switch: {e}")
                 })?;
+        compared_owners.replace(judged.compared_owners.clone());
         // (2) The switch's exact bytes, kept.
         keep_switch(
             s.vault_path,
@@ -444,7 +455,7 @@ pub fn publish(s: &Switching<'_>) -> Result<(), String> {
     .map_err(|e| {
         let why = String::from(e);
         if renamed.get() {
-            after_rename(s.vault_path, id, &why)
+            after_rename(s.vault_path, id, &why, &compared_owners.borrow())
         } else {
             why
         }

@@ -396,12 +396,14 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
     }
 }
 
-/// For a moved vault, who still owes the rotation of each key that carries a
-/// mark: the members whose personal override of it is a still-exposed carried
-/// override ([`murk_cli::migration::stage::exposed_overrides`]), by name when
-/// `o` has the meta open. `None` for a vault that was not moved. A header
-/// read finds them too: the move's record and the ciphertexts are in the
-/// file, and no key is needed to check a signature.
+/// For a moved vault, what each key that carries a mark waits for: who still
+/// owes its rotation, the members whose personal override of it is a
+/// still-exposed carried override
+/// ([`murk_cli::migration::stage::exposed_overrides`]), by name when `o` has
+/// the meta open, and whether the key holds only personal overrides now, from
+/// which the write that clears its mark follows. `None` for a vault that was
+/// not moved. A header read finds them too: the move's record and the
+/// ciphertexts are in the file, and no key is needed to check a signature.
 fn owed_by(v: &Vault4, o: Option<&Opened>) -> Option<OwedBy> {
     v.body.migrated.as_ref()?;
     Some(
@@ -409,15 +411,21 @@ fn owed_by(v: &Vault4, o: Option<&Opened>) -> Option<OwedBy> {
             .schema
             .iter()
             .filter(|(_, e)| e.revoked_at.is_some())
-            .filter_map(|(key, _)| {
-                let held = murk_cli::migration::stage::exposed_overrides(&v.body, key);
-                (!held.is_empty()).then(|| {
-                    let names = held
-                        .iter()
-                        .map(|owner| super::pq::owner_name(o, owner))
-                        .collect();
-                    (key.clone(), names)
-                })
+            .map(|(key, _)| {
+                let owners = murk_cli::migration::stage::exposed_overrides(&v.body, key)
+                    .iter()
+                    .map(|owner| super::pq::owner_name(o, owner))
+                    .collect();
+                let only_overrides = v.body.secrets.get(key).is_some_and(|e| {
+                    e.shared.is_empty() && e.grouped.is_empty() && !e.private.is_empty()
+                });
+                (
+                    key.clone(),
+                    Owed {
+                        owners,
+                        only_overrides,
+                    },
+                )
             })
             .collect(),
     )

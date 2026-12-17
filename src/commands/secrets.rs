@@ -541,6 +541,22 @@ pub(crate) fn report_rotation(
                 .map(|g| serde_json::json!({ "group": g.name, "keys": g.keys }))
                 .collect();
         }
+        // Present only for a vault moved from 3.x with a listed key that a
+        // member's carried override still holds exposed (SPEC.md, M15): the
+        // key's name, and the names of those members, as the text lists them.
+        let owed_by: serde_json::Map<String, serde_json::Value> = issues
+            .iter()
+            .filter_map(|issue| match issue {
+                murk_cli::RotationIssue::RevokePending { key, .. } => moved?
+                    .get(key)
+                    .filter(|o| !o.owners.is_empty())
+                    .map(|o| (key.clone(), serde_json::json!(o.owners))),
+                _ => None,
+            })
+            .collect();
+        if !owed_by.is_empty() {
+            out["owed_by"] = owed_by.into();
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
         if refuse {
             refuse_unverified();
