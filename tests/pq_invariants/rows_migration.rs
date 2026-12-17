@@ -1852,6 +1852,15 @@ fn row_pq_m6_private_owner_stop() {
             ),
         );
         p.target(
+            ran.says("larger than")
+                && !ran.says("Nothing was written")
+                && !ran.says("--forget-branch"),
+            format!(
+                "it keeps the cause, and not its claim that nothing was written or its advice to forget branches, which the file at the path contradicts: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
             Vault4::parse(&failed.m("dave").vault()).is_ok_and(|v| v.is_pq()),
             "the path holds the 4.0 vault",
         );
@@ -1894,6 +1903,15 @@ fn row_pq_m6_private_owner_stop() {
                 && !ran.says("compar"),
             format!(
                 "a write that fails after a switch that compared no pair keeps its message: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            ran.says("larger than")
+                && !ran.says("Nothing was written")
+                && !ran.says("--forget-branch"),
+            format!(
+                "and it too keeps the cause without those two sentences: {}",
                 ran.summary()
             ),
         );
@@ -4840,6 +4858,137 @@ fn row_pq_m15_rotate_exposed_copy() {
             p.target(
                 read_value(&t, "bob", "K").as_deref() == Some("bob-new"),
                 "bob reads his new override of K from the copy",
+            );
+        } else {
+            p.arm_not_applicable("the copy", "needs a pty");
+        }
+        Ok(())
+    });
+}
+
+/// M15, `murk init --pq --from-copy`, advice: the copy carries the marks and
+/// no `migrated`, so nothing in it records the move or who carried which
+/// override, and the advice for a marked key still follows the key's tiers
+/// now. bob's copy of the moved vault holds K (alice's shared value and
+/// bob's override), OV (only bob's override) and SOLO (only the shared
+/// value), all still marked. `murk doctor`, with a key and with none, and
+/// `murk rotate --list` advise `murk rotate KEY` for K and SOLO, and for OV,
+/// which holds only an override, the two `--rotated` writes and not `murk
+/// rotate OV`, which clears nothing there. The advice works: bob's `murk
+/// rotate OV` keeps OV's mark, as the advice says, and his `murk add OV
+/// --rotated` with a new value clears it, as do his `murk rotate K` and
+/// `murk rotate SOLO` for theirs, and no report names them then. `murk rotate
+/// --list --json` lists the three keys and has no `owed_by`, because the copy
+/// records no override that is still exposed.
+///
+/// The one place the guard goes: `owed_by` in `src/commands/pq_commands.rs`
+/// reads whether a marked key holds only overrides from the file's tiers,
+/// whether or not the vault has `migrated`.
+#[test]
+fn row_pq_m15_rotate_exposed_copy_advice() {
+    check("PQ-M15-rotate-exposed:copy-advice", |p| {
+        let t = carried_overrides_team()?;
+        p.require(
+            ["K", "OV", "SOLO"]
+                .iter()
+                .all(|k| owed(&t, "bob", k).unwrap_or(false)),
+            "K, OV and SOLO are owed after the move",
+        )?;
+        for k in ["K", "OV"] {
+            driver::add(t.m("bob"), k, "bob-new", Some("me"))
+                .need(&format!("bob writes a new value of his override of {k}"))?;
+        }
+        p.reached();
+        if cfg!(unix) {
+            let args: Vec<String> = ["init", "--pq", "--from-copy"]
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            let ran = terminal::on_terminal(t.m("bob"), &args, &[], &["y".to_string()], false);
+            p.target(
+                ran.ok,
+                format!("bob gives the vault a copy of its own: {}", ran.summary()),
+            );
+            let copy = t.vault("bob")?;
+            p.target(
+                copy.json.at(&["migrated"]).is_none()
+                    && ["K", "OV", "SOLO"]
+                        .iter()
+                        .all(|k| copy.revoked_at(k).is_some()),
+                "the copy records no move and carries the marks of K, OV and SOLO",
+            );
+            let doctor = t.murk("bob", &["doctor"]);
+            let list = t.murk("bob", &["rotate", "--list"]);
+            let keyless = driver::murk_keyless(t.m("bob"), &["doctor"], &[]);
+            for (what, ran) in [
+                ("`murk doctor`", &doctor),
+                ("`murk rotate --list`", &list),
+                ("`murk doctor` with no key", &keyless),
+            ] {
+                for k in ["K", "SOLO"] {
+                    let advice = rotation_advice(ran, k);
+                    p.target(
+                        advice.contains(&format!("murk rotate {k}"))
+                            && !advice.contains("--rotated"),
+                        format!(
+                            "{what} advises `murk rotate {k}`, which holds a shared value: {advice}"
+                        ),
+                    );
+                }
+                let ov = rotation_advice(ran, "OV");
+                p.target(
+                    ov.contains("murk add OV --rotated")
+                        && ov.contains("murk add OV --group everyone --rotated")
+                        && !ov.contains("rotate it"),
+                    format!(
+                        "{what} advises the two --rotated writes for OV, which holds only an override: {ov}"
+                    ),
+                );
+            }
+            let json = t.murk("bob", &["rotate", "--list", "--json"]);
+            let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
+            let listed: Vec<&str> = json["issues"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|i| i["key"].as_str()).collect())
+                .unwrap_or_default();
+            p.target(
+                json.get("owed_by").is_none()
+                    && ["K", "OV", "SOLO"].iter().all(|k| listed.contains(k)),
+                format!("`murk rotate --list --json` lists K, OV and SOLO, with no `owed_by`: {listed:?}"),
+            );
+            // The advice works.
+            let rotated = driver::rotate(t.m("bob"), "OV", "bob-rotated");
+            p.target(
+                rotated.ok && owed(&t, "bob", "OV")?,
+                format!(
+                    "bob's `murk rotate OV` keeps OV's mark, as the advice says: {}",
+                    rotated.summary()
+                ),
+            );
+            let clear = driver::add_rotated(t.m("bob"), "OV", "ov-rotated");
+            p.target(
+                clear.ok && !owed(&t, "bob", "OV")?,
+                format!(
+                    "the advice for OV works, bob's `murk add OV --rotated` clears the mark: {}",
+                    clear.summary()
+                ),
+            );
+            for k in ["K", "SOLO"] {
+                let by_rotate = driver::rotate(t.m("bob"), k, "k-rotated");
+                p.target(
+                    by_rotate.ok && !owed(&t, "bob", k)?,
+                    format!(
+                        "the advice for {k} works, bob's `murk rotate {k}` clears the mark: {}",
+                        by_rotate.summary()
+                    ),
+                );
+            }
+            let after = t.murk("bob", &["doctor"]);
+            p.target(
+                ["K", "OV", "SOLO"]
+                    .iter()
+                    .all(|k| rotation_line(&after, k).is_empty()),
+                "after the three writes no report names K, OV or SOLO",
             );
         } else {
             p.arm_not_applicable("the copy", "needs a pty");

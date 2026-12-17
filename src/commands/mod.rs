@@ -944,7 +944,7 @@ pub(crate) fn report_findings(findings: &[Finding], header: &str) {
     std::process::exit(1);
 }
 
-/// What a marked key of a moved vault still waits for (SPEC.md, M15).
+/// What a marked key of a 4.0 vault still waits for (SPEC.md, M15).
 pub(crate) struct Owed {
     /// The names of the members whose carried personal override of the key is
     /// still exposed: who still owes its rotation.
@@ -955,18 +955,29 @@ pub(crate) struct Owed {
     pub only_overrides: bool,
 }
 
-/// What each marked key of a moved vault waits for, by key.
-pub(crate) type OwedBy = std::collections::BTreeMap<String, Owed>;
+/// What the marked keys of a 4.0 vault still wait for.
+pub(crate) struct OwedBy {
+    /// Whether the vault was moved from 3.x (it carries `migrated`). Its marks
+    /// are explained so, not as a revoke; a vault without `migrated`, a copy
+    /// of a moved one included, cannot date or name the move.
+    pub moved: bool,
+    /// What each marked key waits for, by key.
+    pub keys: std::collections::BTreeMap<String, Owed>,
+}
 
-/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `moved` is
-/// `Some` when the vault was moved from 3.x (it carries `migrated`), with what
-/// each marked key still waits for: the switch marks every value it carries as
-/// owed a rotation, because the 3.x history of the vault is encrypted to legacy
-/// keys (SPEC.md, M15). A mark in a moved vault is explained so, not as a
-/// revoke: the vault cannot date the move, so a mark that a later revoke set
-/// reads the same, and it is owed for that too. The advice follows the key's
-/// tiers now, whoever still holds a carried override of it.
-pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&OwedBy>) -> Finding {
+/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `marks` is
+/// `Some` for a 4.0 vault, with what each of its marked keys still waits for,
+/// and `None` for a 3.x vault, whose advice is the plain `murk rotate`. The
+/// switch marks every value it carries as owed a rotation, because the 3.x
+/// history of the vault is encrypted to legacy keys (SPEC.md, M15). A mark in
+/// a moved vault is explained so, not as a revoke: the vault cannot date the
+/// move, so a mark that a later revoke set reads the same, and it is owed for
+/// that too. A 4.0 vault without `migrated` (a copy of a moved vault carries
+/// the marks and not the record) reads as a revoke, and names no member who
+/// owes a carried override, because it holds no record of one. In every 4.0
+/// vault the advice follows the key's tiers now, whoever still holds a
+/// carried override of it.
+pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, marks: Option<&OwedBy>) -> Finding {
     use murk_cli::RotationIssue::*;
     // Show the date portion of stored end-of-day timestamps; they read cleaner.
     let day = |ts: &str| ts.split('T').next().unwrap_or(ts).to_string();
@@ -1014,12 +1025,12 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
             fix: Some(format!("rotate it before it lapses: `murk rotate {key}`")),
         },
         RevokePending { key, since } => {
-            let owed = moved.and_then(|owed| owed.get(key));
+            let owed = marks.and_then(|m| m.keys.get(key));
             let holders = owed.map(|o| &o.owners).filter(|names| !names.is_empty());
             Finding {
                 category: "rotation",
-                message: match (moved, holders) {
-                    (Some(_), Some(names)) => format!(
+                message: match (marks.is_some_and(|m| m.moved), holders) {
+                    (true, Some(names)) => format!(
                         "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {}); {} {} a personal override of it that the move carried, which only {} can replace",
                         day(since),
                         names.join(", "),
@@ -1034,11 +1045,11 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
                             "each of them"
                         },
                     ),
-                    (Some(_), None) => format!(
+                    (true, None) => format!(
                         "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {})",
                         day(since)
                     ),
-                    (None, _) => format!(
+                    (false, _) => format!(
                         "{key} not rotated since a recipient was revoked on {}",
                         day(since)
                     ),
@@ -1054,7 +1065,8 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
 /// to replace, so the mark clears with `murk add --rotated` (for a member who
 /// holds an override of it, and for one who holds none, with `--group
 /// everyone`), and `murk rotate` clears nothing; any other key clears with
-/// `murk rotate` once no carried override of it is left (SPEC.md, M15).
+/// `murk rotate` once no carried override of it is left (SPEC.md, M15). `owed`
+/// is `None` only for a 3.x vault, whose advice is the plain `murk rotate`.
 fn clearing_advice(key: &str, owed: Option<&Owed>) -> String {
     let replace = owed
         .filter(|o| !o.owners.is_empty())

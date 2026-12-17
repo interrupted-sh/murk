@@ -1,0 +1,16 @@
+--- a/src/commands/pq_commands.rs
++++ b/src/commands/pq_commands.rs
+@@ -419,9 +419,10 @@
+                     .iter()
+                     .map(|owner| super::pq::owner_name(o, owner))
+                     .collect();
+-                let only_overrides = v.body.secrets.get(key).is_some_and(|e| {
+-                    e.shared.is_empty() && e.grouped.is_empty() && !e.private.is_empty()
+-                });
++                let only_overrides = v.body.migrated.is_some()
++                    && v.body.secrets.get(key).is_some_and(|e| {
++                        e.shared.is_empty() && e.grouped.is_empty() && !e.private.is_empty()
++                    });
+                 (
+                     key.clone(),
+                     Owed {

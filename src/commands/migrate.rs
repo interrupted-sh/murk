@@ -1118,7 +1118,7 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         switch.body.generation
     );
     eprintln!(
-        "  every value it carries is owed a rotation at its source: `murk doctor` lists them, `murk rotate KEY` or `murk add KEY --rotated` clears each, once no member's private override of it from 3.x is left (`murk doctor` names who owes it)"
+        "  every value it carries is owed a rotation at its source: `murk doctor` lists them and names the write that clears each: `murk rotate KEY` or `murk add KEY --rotated` (only `murk add KEY --rotated` for a key that holds only personal overrides), once no member's private override of it from 3.x is left (`murk doctor` names who owes it)"
     );
 }
 

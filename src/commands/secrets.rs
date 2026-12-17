@@ -513,12 +513,12 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
 }
 
 /// Report what `rotate --list` lists for `vault`, whose orphaned groups are
-/// `orphaned`; `verified` when a key loaded and checked it. `moved` is `Some`
-/// for a vault moved from 3.x, with who still owes each of its marked keys.
+/// `orphaned`; `verified` when a key loaded and checked it. `marks` is `Some`
+/// for a 4.0 vault, with what each of its marked keys still waits for.
 pub(crate) fn report_rotation(
     vault: &types::Vault,
     orphaned: &[murk_cli::OrphanedGroup],
-    (verified, moved): (bool, Option<&OwedBy>),
+    (verified, marks): (bool, Option<&OwedBy>),
     json: bool,
 ) {
     let issues = rotatable_issues(
@@ -547,7 +547,8 @@ pub(crate) fn report_rotation(
         let owed_by: serde_json::Map<String, serde_json::Value> = issues
             .iter()
             .filter_map(|issue| match issue {
-                murk_cli::RotationIssue::RevokePending { key, .. } => moved?
+                murk_cli::RotationIssue::RevokePending { key, .. } => marks?
+                    .keys
                     .get(key)
                     .filter(|o| !o.owners.is_empty())
                     .map(|o| (key.clone(), serde_json::json!(o.owners))),
@@ -574,7 +575,7 @@ pub(crate) fn report_rotation(
 
     let findings: Vec<Finding> = issues
         .iter()
-        .map(|issue| rotation_finding(issue, moved))
+        .map(|issue| rotation_finding(issue, marks))
         .chain(orphaned.iter().flat_map(orphan_findings))
         .collect();
     report_findings(&findings, "rotation");

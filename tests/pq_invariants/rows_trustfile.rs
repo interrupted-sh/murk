@@ -3881,6 +3881,179 @@ fn row_pq_cmd_edit_keeps_schema() {
     });
 }
 
+/// SPEC.md, M15 and Commands on a 4.0 vault, Writes, advice in a vault that
+/// has no `migrated` (here one that was never moved): the advice for a marked
+/// key follows the key's tiers now. alice, bob and carol share a 4.0 vault.
+/// alice's `S` (shared) and `G` (in group `prod`) are marked by the revoke of
+/// carol, and so are `K1` and `K2`, which bob overrode and alice then removed
+/// with `murk rm`, leaving only bob's overrides. `murk doctor`, with a key
+/// and with none, and `murk rotate --list` advise `murk rotate KEY` for S and
+/// G and the two `--rotated` writes for K1 and K2, never `murk rotate`, which
+/// clears nothing there; `murk rotate --list --json` lists the four keys with
+/// no `owed_by`. The advice works: alice's `murk rotate S` and `murk rotate
+/// G` clear theirs. For K1 bob, who holds an override, finds `murk rotate K1`
+/// keeps the mark and `murk add K1 --rotated` with a new value clears it; for
+/// K2 alice, who holds none, is refused `murk rotate K2` and `murk add K2
+/// --rotated` and clears it with `murk add K2 --group everyone --rotated`.
+///
+/// The one place the guard goes: `owed_by` in `src/commands/pq_commands.rs`
+/// reads whether a marked key holds only overrides from the file's tiers,
+/// whether or not the vault has `migrated`.
+#[test]
+fn row_pq_m15_rotate_exposed_native_advice() {
+    check("PQ-M15-rotate-exposed:native-advice", |p| {
+        let (w, c) = team3()?;
+        let (alice, bob) = (w.m("alice"), w.m("bob"));
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        for who in ["bob", "carol"] {
+            driver::group_add(alice, "prod", who, &Confirm::Yes)
+                .need(&format!("alice adds {who} to prod"))?;
+        }
+        for (k, v, g) in [
+            ("S", "s-shared", None),
+            ("G", "g-prod", Some("prod")),
+            ("K1", "k1-shared", None),
+            ("K2", "k2-shared", None),
+        ] {
+            driver::add(alice, k, v, g).need(&format!("alice stores {k}"))?;
+        }
+        w.commit_push("alice", "alice's values")?;
+        w.pull("bob")?;
+        driver::load(bob).need("bob loads the vault")?;
+        for k in ["K1", "K2"] {
+            driver::add(bob, k, "bob-own", Some("me")).need(&format!("bob overrides {k}"))?;
+        }
+        w.commit_push("bob", "bob's overrides")?;
+        w.pull("alice")?;
+        driver::revoke(alice, &c, &Revoke::default()).need("alice revokes carol")?;
+        for k in ["K1", "K2"] {
+            driver::murk(alice, &["rm", k]).need(&format!("alice removes {k}"))?;
+        }
+        w.commit_push("alice", "alice removes the shared values")?;
+        w.pull("bob")?;
+        let marked = |m: &Machine, k: &str| {
+            Vault4::parse(&m.vault()).is_ok_and(|v| v.revoked_at(k).is_some())
+        };
+        p.require(
+            Vault4::parse(&alice.vault())?
+                .json
+                .at(&["migrated"])
+                .is_none()
+                && ["S", "G", "K1", "K2"].iter().all(|k| marked(alice, k)),
+            "the vault records no move, and S, G, K1 and K2 are marked",
+        )?;
+        p.reached();
+        // The line after the finding for `key` in a doctor or `rotate --list` report.
+        let advice = |ran: &Ran, key: &str| -> String {
+            let lines: Vec<&str> = ran.stderr.lines().collect();
+            lines
+                .iter()
+                .position(|l| l.contains(&format!("{key} not rotated since")))
+                .and_then(|i| lines.get(i + 1))
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default()
+        };
+        let doctor = driver::murk(alice, &["doctor"]);
+        let list = driver::murk(alice, &["rotate", "--list"]);
+        let keyless = driver::murk_keyless(alice, &["doctor"], &[]);
+        for (what, ran) in [
+            ("`murk doctor`", &doctor),
+            ("`murk rotate --list`", &list),
+            ("`murk doctor` with no key", &keyless),
+        ] {
+            for k in ["S", "G"] {
+                let a = advice(ran, k);
+                p.target(
+                    a.contains(&format!("murk rotate {k}")) && !a.contains("--rotated"),
+                    format!(
+                        "{what} advises `murk rotate {k}`, which holds a value to replace: {a}"
+                    ),
+                );
+            }
+            for k in ["K1", "K2"] {
+                let a = advice(ran, k);
+                p.target(
+                    a.contains(&format!("murk add {k} --rotated"))
+                        && a.contains(&format!("murk add {k} --group everyone --rotated"))
+                        && !a.contains("rotate it"),
+                    format!(
+                        "{what} advises the two --rotated writes for {k}, which holds only overrides: {a}"
+                    ),
+                );
+            }
+        }
+        let json = driver::murk(alice, &["rotate", "--list", "--json"]);
+        let json: Value = serde_json::from_str(&json.stdout).unwrap_or_default();
+        let listed: Vec<&str> = json["issues"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|i| i["key"].as_str()).collect())
+            .unwrap_or_default();
+        p.target(
+            json.get("owed_by").is_none()
+                && ["S", "G", "K1", "K2"].iter().all(|k| listed.contains(k)),
+            format!(
+                "`murk rotate --list --json` lists the four keys, with no `owed_by`: {listed:?}"
+            ),
+        );
+        // The advice works.
+        for k in ["S", "G"] {
+            let ran = driver::rotate(alice, k, "rotated");
+            p.target(
+                ran.ok && !marked(alice, k),
+                format!(
+                    "alice's `murk rotate {k}` clears the mark: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        let kept = driver::rotate(bob, "K1", "bob-rotated");
+        p.target(
+            kept.ok && marked(bob, "K1"),
+            format!(
+                "bob's `murk rotate K1` keeps the mark, as the advice says: {}",
+                kept.summary()
+            ),
+        );
+        let clear = driver::add_rotated(bob, "K1", "k1-rotated");
+        p.target(
+            clear.ok && !marked(bob, "K1"),
+            format!(
+                "bob's `murk add K1 --rotated` clears it: {}",
+                clear.summary()
+            ),
+        );
+        let refused = driver::rotate(alice, "K2", "k2-rotated");
+        p.target(
+            refused.refused() && marked(alice, "K2"),
+            format!(
+                "alice, who holds no override of K2, is refused `murk rotate K2`, which would clear nothing: {}",
+                refused.summary()
+            ),
+        );
+        let plain = driver::add_rotated(alice, "K2", "k2-rotated");
+        p.target(
+            plain.refused() && plain.says("--group") && marked(alice, "K2"),
+            format!(
+                "and `murk add K2 --rotated` with no tier flag: {}",
+                plain.summary()
+            ),
+        );
+        let clear = driver::murk_in(
+            alice,
+            &["add", "K2", "--group", "everyone", "--rotated"],
+            "k2-rotated",
+        );
+        p.target(
+            clear.ok && !marked(alice, "K2"),
+            format!(
+                "her `murk add K2 --group everyone --rotated` clears it: {}",
+                clear.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 // ── Trust file in every mode (SPEC.md lines 1278 and 1481) ──
 
 /// A forgery shared with `PQ-T-epochs:reused`: `base` re-sealed as `by` with

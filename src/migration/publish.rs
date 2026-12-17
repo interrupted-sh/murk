@@ -374,18 +374,35 @@ pub(crate) fn sync_dir(path: &Path) {
     }
 }
 
+/// The cause of a failure after the rename, as the failing write reported it,
+/// without the sentences that write made for a state the rename has changed:
+/// "Nothing was changed" and "Nothing was written", and its advice to forget
+/// branches with `murk trust --forget-branch`. None holds with the 4.0 file at
+/// the path.
+fn cause_after_rename(why: &str) -> String {
+    let kept: Vec<&str> = why
+        .split(". ")
+        .map(|s| s.trim().trim_end_matches('.'))
+        .filter(|s| {
+            !s.is_empty()
+                && !matches!(*s, "Nothing was changed" | "Nothing was written")
+                && !s.contains("--forget-branch")
+        })
+        .collect();
+    kept.join(". ")
+}
+
 /// What a failure after the rename says (SPEC.md, M13, Each stop): the 4.0
 /// file is at the path, whether this machine recorded the move, and how to
-/// go on. Never "Nothing was changed": the file at the path changed.
+/// go on. Never "Nothing was changed" or "Nothing was written"
+/// ([`cause_after_rename`]): the file at the path changed.
 /// `compared_owners` names the owners of private values whose handover this
 /// run proved only by comparing their pair ([`judge::Judged::compared_owners`]):
 /// no load counts that comparison, so the next load refuses the switch and the
 /// way on is a review at a terminal, or abandoning the move.
 fn after_rename(vault_path: &str, vault_id: &str, why: &str, compared_owners: &[String]) -> String {
-    let why = why
-        .replace(". Nothing was changed", "")
-        .replace("Nothing was changed", "");
-    let why = why.trim();
+    let why = cause_after_rename(why);
+    let why = why.as_str();
     let recorded = pqtrust::trust_file(vault_id).is_some_and(|f| f.exists());
     if recorded {
         format!(
