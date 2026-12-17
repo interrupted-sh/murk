@@ -769,10 +769,14 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
                 );
             }
         }
-        for k in &r.re_add {
+        for (k, name) in &r.re_add {
+            let who = name.as_deref().map_or_else(
+                || "the copy gives it no name".to_string(),
+                |n| format!("the copy names it {:?}", t(n)),
+            );
             let _ = writeln!(
                 text,
-                "  {k} was removed from vault {}: --re-add keeps it",
+                "  {k} ({who}) was removed from vault {}: --re-add keeps it",
                 r.old_id
             );
         }

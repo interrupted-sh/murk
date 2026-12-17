@@ -57,7 +57,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;init'= {
             cand --vault 'Vault filename'
-            cand --re-add 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)'
+            cand --re-add 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256:…) or public key, not a name'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --reuse-key 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
             cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'

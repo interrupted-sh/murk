@@ -60,7 +60,7 @@ complete -c murk -n "__fish_murk_needs_command" -f -a "merge-driver" -d 'Git mer
 complete -c murk -n "__fish_murk_needs_command" -f -a "completion" -d 'Generate or install shell completions'
 complete -c murk -n "__fish_murk_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand init" -l vault -d 'Vault filename' -r
-complete -c murk -n "__fish_murk_using_subcommand init" -l re-add -d 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)' -r
+complete -c murk -n "__fish_murk_using_subcommand init" -l re-add -d 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256:…) or public key, not a name' -r
 complete -c murk -n "__fish_murk_using_subcommand init" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand init" -l reuse-key -d 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
 complete -c murk -n "__fish_murk_using_subcommand init" -l separate-key -d 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'

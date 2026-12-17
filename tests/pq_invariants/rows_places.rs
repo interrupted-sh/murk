@@ -1252,6 +1252,102 @@ fn row_pq_t_places_from_copy_records() {
     });
 }
 
+/// `--from-copy --re-add` takes a full recipient fingerprint or a public key,
+/// never a name (SPEC.md `--from-copy` and the old records, removals): the
+/// names in the copy are its signer's word. carol's machine recorded her
+/// removal and the copy lists her, so `--re-add carol` is refused, naming
+/// what it takes, and writes nothing: the copy file and the trust files are
+/// as they were.
+///
+/// Mutant: resolve the argument through the names in the copy first.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_readd_key_only() {
+    not_applicable("PQ-T-places:from-copy-readd-key-only", "needs a pty");
+}
+
+// Its decisive step answers on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_from_copy_readd_key_only() {
+    check("PQ-T-places:from-copy-readd-key-only", |p| {
+        let (mut w, c) = team3()?;
+        let listing = w.m("alice").vault();
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        plant_removal(&a, &id, &c, Vault4::parse(&listing)?.generation())?;
+        let b = repo_with(&mut w, "alice", "stale", &listing)?;
+        let before = trust_state(&a);
+
+        p.reached();
+        let ran = tty(
+            &b,
+            &["init", "--pq", "--from-copy", "--re-add", "carol"],
+            &[],
+            &["y"],
+        );
+        p.target(
+            ran.refused() && ran.says("takes no name") && ran.says("fingerprint"),
+            format!(
+                "`--re-add carol`, a name, is refused naming what it takes: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            trust_state(&a) == before && b.vault() == listing,
+            "the refusal wrote nothing: the copy and the trust files are as they were",
+        );
+        Ok(())
+    });
+}
+
+/// The other half: with `--re-add` of carol's full fingerprint the review
+/// prints the name the copy gives the key beside the key it keeps, so the
+/// person sees what the copy calls it.
+///
+/// Mutant: print the key without the name the copy gives it.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_t_places_from_copy_readd_named() {
+    not_applicable("PQ-T-places:from-copy-readd-named", "needs a pty");
+}
+
+// Its decisive step answers on a pseudo-terminal, which this platform's
+// harness has only on Unix.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_places_from_copy_readd_named() {
+    check("PQ-T-places:from-copy-readd-named", |p| {
+        let (mut w, c) = team3()?;
+        let listing = w.m("alice").vault();
+        let a = w.m("alice").clone();
+        let id = id_of(&a);
+        plant_removal(&a, &id, &c, Vault4::parse(&listing)?.generation())?;
+        let b = repo_with(&mut w, "alice", "stale", &listing)?;
+
+        p.reached();
+        let ran = tty(
+            &b,
+            &["init", "--pq", "--from-copy", "--re-add", &c],
+            &[],
+            &["y"],
+        );
+        p.target(
+            ran.ok && ran.says(&format!("{c} (the copy names it \"carol\")")),
+            format!(
+                "the review shows the name the copy gives the key beside it: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            Vault4::parse(&b.vault())?.recipient_fps().contains(&c),
+            "the new vault lists carol",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md `--from-copy` and the old records, removals: a stale copy
 /// listing a key this machine removed is refused, and with `--re-add K` the
 /// review shows K and the new vault lists it.

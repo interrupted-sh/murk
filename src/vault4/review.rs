@@ -679,18 +679,14 @@ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) 
         .collect()
 }
 
-/// The removed key `arg` names: a full recipient key the vault lists, or a
-/// full recipient fingerprint. Never a name: the names in the vault under
-/// review are its signer's word, and a signer could put one member's name on
-/// another's key, so the person would lift a removal they did not name.
-fn re_add_key(
-    arg: &str,
-    meta: &format::Meta4,
-    h: &check::Header,
-    records: &pqtrust::PqTrust,
-) -> Result<String, String> {
-    let named = h
-        .recipients
+/// The key a `--re-add` argument names in a 4.0 vault: a full recipient key
+/// the vault lists, or a full recipient fingerprint. Never a name: the names
+/// in the vault under review are its signer's word, and a signer could put
+/// one member's name on another's key, so the person would lift a removal
+/// they did not name. `murk trust` and `murk init --pq --from-copy` both
+/// resolve by this.
+pub(super) fn key_arg(arg: &str, h: &check::Header) -> Result<String, String> {
+    h.recipients
         .iter()
         .find(|(r, _)| r.to_string() == arg)
         .map(|(_, f)| fp_text(f))
@@ -705,7 +701,18 @@ fn re_add_key(
                 "--re-add {}: a 4.0 vault takes no name here, because the names in the vault are its signer's word. Give the full recipient fingerprint (`SHA256:…`) shown in the review, or the public key. Nothing was changed",
                 show(arg)
             )
-        })?;
+        })
+}
+
+/// The removed key `arg` names, by [`key_arg`], that this machine recorded
+/// as removed.
+fn re_add_key(
+    arg: &str,
+    meta: &format::Meta4,
+    h: &check::Header,
+    records: &pqtrust::PqTrust,
+) -> Result<String, String> {
+    let named = key_arg(arg, h)?;
     let in_removed_group = meta
         .groups
         .iter()

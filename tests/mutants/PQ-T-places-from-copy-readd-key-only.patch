@@ -1,0 +1,14 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -171,7 +171,10 @@
+ 
+     let mut readd = BTreeSet::new();
+     for name in re_add {
+-        let k = super::review::key_arg(name, &h)?;
++        let k = match meta.recipients.iter().find(|(_, n)| *n == name) {
++            Some((k, _)) => k.clone(),
++            None => super::review::key_arg(name, &h)?,
++        };
+         if !records.as_ref().is_some_and(|r| r.is_removed(&k)) {
+             return Err(format!(
+                 "--re-add {}: {k} is not recorded as removed from vault {old_id} on this machine",

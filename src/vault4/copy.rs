@@ -53,8 +53,9 @@ pub struct CopyReview {
     pub old_facts: Vec<OldFact>,
     /// The agent grants the copy holds, which the new vault drops.
     pub dropped_grants: Vec<String>,
-    /// The removed keys `--re-add` keeps in the new vault.
-    pub re_add: Vec<String>,
+    /// The removed keys `--re-add` keeps in the new vault, each with the name
+    /// the copy gives it: the copy's own word, shown beside the key.
+    pub re_add: Vec<(String, Option<String>)>,
     /// Each value the old id's value judgement refuses (rule 14, judged as a
     /// load of the old id here would judge it): the review asks about each
     /// on its own, and a value not kept is not copied (rule 7, From a copy).
@@ -80,27 +81,6 @@ pub fn gates(yes: bool, terminal: bool) -> Result<(), String> {
             "murk init --pq --from-copy needs a review at a terminal, so it does not run {w}. Nothing was changed"
         ))
     })
-}
-
-/// The key `name` names among `meta`'s names and `h`'s recipients: a
-/// display name, a full recipient key or a full recipient fingerprint.
-fn named(name: &str, meta: &Meta4, h: &check::Header) -> Option<String> {
-    meta.recipients
-        .iter()
-        .find(|(_, n)| *n == name)
-        .map(|(k, _)| k.clone())
-        .or_else(|| {
-            h.recipients
-                .iter()
-                .find(|(r, _)| r.to_string() == name)
-                .map(|(_, f)| fp_text(f))
-        })
-        .or_else(|| {
-            name.parse::<crate::pq::Fingerprint>()
-                .ok()
-                .map(|f| f.to_string())
-                .filter(|f| f == name)
-        })
 }
 
 /// `murk init --pq --from-copy` of the 4.0 vault at `path`, as `me`. The
@@ -191,12 +171,7 @@ pub fn from_copy(
 
     let mut readd = BTreeSet::new();
     for name in re_add {
-        let k = named(name, &meta, &h).ok_or_else(|| {
-            format!(
-                "--re-add {}: give the name the copy lists, or the key's full recipient fingerprint",
-                show(name)
-            )
-        })?;
+        let k = super::review::key_arg(name, &h)?;
         if !records.as_ref().is_some_and(|r| r.is_removed(&k)) {
             return Err(format!(
                 "--re-add {}: {k} is not recorded as removed from vault {old_id} on this machine",
@@ -313,7 +288,7 @@ pub fn from_copy(
                     .cloned(),
             )
             .collect(),
-        re_add: readd.iter().cloned().collect(),
+        re_add: readd.iter().map(|k| (k.clone(), name_of(k))).collect(),
         values: refused_values.iter().map(|f| f.line.clone()).collect(),
     };
     let Some(keep) = confirm(&review) else {

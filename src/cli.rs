@@ -88,7 +88,8 @@ pub enum Command {
         #[arg(long, requires = "pq")]
         from_copy: bool,
         /// With --from-copy: keep a key this machine recorded as removed
-        /// from the old vault in the new vault (repeatable)
+        /// from the old vault in the new vault (repeatable). Give the full
+        /// recipient fingerprint (SHA256:…) or public key, not a name
         #[arg(long = "re-add", requires = "from_copy")]
         re_add: Vec<String>,
         /// With --from-copy: refused, as the copy needs a review at the

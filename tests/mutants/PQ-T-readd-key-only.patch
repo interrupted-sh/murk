@@ -1,24 +1,14 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -689,12 +689,18 @@
+@@ -712,7 +712,10 @@
      h: &check::Header,
      records: &pqtrust::PqTrust,
  ) -> Result<String, String> {
--    let named = h
-+    let named = meta
-         .recipients
+-    let named = key_arg(arg, h)?;
++    let named = match meta.recipients.iter().find(|(_, n)| *n == arg) {
++        Some((k, _)) => k.clone(),
++        None => key_arg(arg, h)?,
++    };
+     let in_removed_group = meta
+         .groups
          .iter()
--        .find(|(r, _)| r.to_string() == arg)
--        .map(|(_, f)| fp_text(f))
-+        .find(|(_, n)| *n == arg)
-+        .map(|(k, _)| k.clone())
-         .or_else(|| {
-+            h.recipients
-+                .iter()
-+                .find(|(r, _)| r.to_string() == arg)
-+                .map(|(_, f)| fp_text(f))
-+        })
-+        .or_else(|| {
-             arg.parse::<crate::pq::Fingerprint>()
-                 .ok()
-                 .map(|f| f.to_string())
