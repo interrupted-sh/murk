@@ -15,7 +15,7 @@
 //! | groups | `murk group create G`, `group add G --member X [--yes \| --pair R S \| --bundle FILE]`, `group rm G --member X`, `group confirm G [--yes \| --bundle FILE]` | 1149, 1155 |
 //! | values | `murk add K [--group everyone\|G\|me]` (value on stdin), `murk rm K` and `murk describe K TEXT`, each a save | 3.0 |
 //! | grants | `murk agent grant --name N --only K --out FILE [--renew]` (a renew with another `--only` re-scopes), `murk agent revoke N` | 1196 |
-//! | trust | `murk trust --yes [--re-add X]`, where X is a name or a full recipient fingerprint, a revoked grant's included | 1169 |
+//! | trust | `murk trust --yes [--re-add X]`, where X is a full recipient fingerprint or public key (a 4.0 vault takes no name), a revoked grant's included | 1169 |
 //! | CI | `MURK_TRUSTED_SIGNERS` holding pair entries `pq SHA256:… SHA256:…`, comma-separated | 1180 |
 //! | signature check | `murk verify --signature-only` | 1199 |
 //! | loads | `murk export --json`; a history load is a load on a detached HEAD, or `murk diff REV` | 3.0 |

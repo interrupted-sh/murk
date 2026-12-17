@@ -210,6 +210,10 @@ pub struct Review {
     /// The keys `--re-add` names, by recipient fingerprint, and whether the
     /// vault lists each.
     pub re_add: Vec<(String, bool)>,
+    /// What `--re-add` lifts under the move this machine recorded from 3.x:
+    /// each cut by legacy identity of the legacy key that move maps to a
+    /// re-added key (SPEC.md, M10).
+    pub chain: Vec<String>,
     /// Every audience key the vault brings that this machine's records do
     /// not hold, with its maker.
     pub new_keys: Vec<NewKey>,
@@ -217,6 +221,10 @@ pub struct Review {
     /// machine has no records of the reviewed vault's id: its records judge
     /// the new keys.
     pub replaces: Option<String>,
+    /// The 3.x vault id the pin at this path names (SPEC.md, M11): the
+    /// reviewed vault is another vault, and the records of that one do not
+    /// apply to it.
+    pub legacy_pin: Option<String>,
     /// What the records of that id refuse in the vault, judged as a vault
     /// of that id (rule 9, N1): each needs a person.
     pub old_refusals: Vec<String>,
@@ -259,9 +267,13 @@ pub enum Trusted {
 /// become an operator.
 fn lift_readd(r: &mut pqtrust::PqTrust, key: &str, meta: &format::Meta4) {
     r.lift_removal(key);
+    // A deliberate re-add also lifts the cut by legacy identity of the key a
+    // recorded move maps to it (SPEC.md, M10).
+    r.lift_legacy_cuts(key, None);
     for (g, members) in &meta.groups {
         if members.contains(key) {
             r.lift_group_removal(g, key);
+            r.lift_legacy_cuts(key, Some(g));
         }
     }
     let ids: BTreeSet<String> = r
@@ -667,37 +679,40 @@ fn judge_new_keys(v: &Reviewed<'_>, known: &super::KnownKeys, judge: Judge<'_>) 
         .collect()
 }
 
-/// The removed key `name` names: a display name in the meta, a full
-/// recipient key the vault lists, or a full recipient fingerprint.
+/// The key a `--re-add` argument names in a 4.0 vault: a full recipient key
+/// the vault lists, or a full recipient fingerprint. Never a name: the names
+/// in the vault under review are its signer's word, and a signer could put
+/// one member's name on another's key, so the person would lift a removal
+/// they did not name. `murk trust` and `murk init --pq --from-copy` both
+/// resolve by this.
+pub(super) fn key_arg(arg: &str, h: &check::Header) -> Result<String, String> {
+    h.recipients
+        .iter()
+        .find(|(r, _)| r.to_string() == arg)
+        .map(|(_, f)| fp_text(f))
+        .or_else(|| {
+            arg.parse::<crate::pq::Fingerprint>()
+                .ok()
+                .map(|f| f.to_string())
+                .filter(|f| f == arg)
+        })
+        .ok_or_else(|| {
+            format!(
+                "--re-add {}: a 4.0 vault takes no name here, because the names in the vault are its signer's word. Give the full recipient fingerprint (`SHA256:…`) shown in the review, or the public key. Nothing was changed",
+                show(arg)
+            )
+        })
+}
+
+/// The removed key `arg` names, by [`key_arg`], that this machine recorded
+/// as removed.
 fn re_add_key(
-    name: &str,
+    arg: &str,
     meta: &format::Meta4,
     h: &check::Header,
     records: &pqtrust::PqTrust,
 ) -> Result<String, String> {
-    let named = meta
-        .recipients
-        .iter()
-        .find(|(_, n)| *n == name)
-        .map(|(k, _)| k.clone())
-        .or_else(|| {
-            h.recipients
-                .iter()
-                .find(|(r, _)| r.to_string() == name)
-                .map(|(_, f)| fp_text(f))
-        })
-        .or_else(|| {
-            name.parse::<crate::pq::Fingerprint>()
-                .ok()
-                .map(|f| f.to_string())
-                .filter(|f| f == name)
-        })
-        .ok_or_else(|| {
-            format!(
-                "--re-add {}: give the name the vault lists, or the key's full recipient fingerprint",
-                show(name)
-            )
-        })?;
+    let named = key_arg(arg, h)?;
     let in_removed_group = meta
         .groups
         .iter()
@@ -706,7 +721,7 @@ fn re_add_key(
     if !records.is_removed(&named) && !in_removed_group && !revoked_grant {
         return Err(format!(
             "--re-add {}: {named} is not recorded as removed from this vault on this machine",
-            show(name)
+            show(arg)
         ));
     }
     Ok(named)
@@ -764,6 +779,15 @@ pub fn trust(
         && let Some(old) = pqtrust::pinned_other(&path_str, &id)
     {
         return Err(pqtrust::identity_gate_message(&path_str, &id, &old));
+    }
+    // The same at a path whose pin names a 3.x vault (SPEC.md, M11): the
+    // records of that vault do not apply to this one, and the review is the
+    // one of another vault.
+    let legacy_pin = pqtrust::pinned_legacy_other(&path_str, &id)?;
+    if unattended.is_some()
+        && let Some(old) = &legacy_pin
+    {
+        return Err(pqtrust::legacy_identity_gate_message(&path_str, &id, old));
     }
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
@@ -852,8 +876,8 @@ pub fn trust(
         let r = records.as_ref().ok_or_else(|| {
             "--re-add: this machine records no removal from this vault".to_string()
         })?;
-        for name in re_add {
-            readd.insert(re_add_key(name, &meta, &h, r)?);
+        for arg in re_add {
+            readd.insert(re_add_key(arg, &meta, &h, r)?);
         }
     }
     let record_checks = |r: &pqtrust::PqTrust| -> Result<(), String> {
@@ -1153,8 +1177,13 @@ pub fn trust(
             .iter()
             .map(|k| (k.clone(), listed.contains(k)))
             .collect(),
+        chain: records
+            .as_ref()
+            .map(|r| crate::migration::recover::chain_lines(r, &readd))
+            .unwrap_or_default(),
         new_keys,
         replaces: replaces.map(|(old, _)| old),
+        legacy_pin,
         old_refusals,
         standings,
         values: value_lines,

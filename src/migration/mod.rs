@@ -24,6 +24,9 @@ pub mod history;
 pub mod judge;
 pub mod publish;
 pub mod records;
+pub mod recover;
+pub mod resume;
+pub mod review;
 pub mod stage;
 pub mod switch;
 

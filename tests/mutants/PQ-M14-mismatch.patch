@@ -1,0 +1,17 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -620,7 +620,13 @@
+             compare::key_is_yours(&inputs)?;
+             // A difference the comparison finds is no review's to accept:
+             // only what it could not compare is (M14, Hard refusals).
+-            compare::keys_only(&inputs)?
++            match compare::keys_only(&inputs) {
++                Ok(list) => list,
++                Err(change) => {
++                    findings.soft(change)?;
++                    vec!["could not compare: the rest of the 3.x revision".to_string()]
++                }
++            }
+         }
+         (Known::Missing, _) => vec![
+             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),

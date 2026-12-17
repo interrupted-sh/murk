@@ -127,7 +127,7 @@ Initialize a vault or reuse its existing key
 * `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
 * `--pq` — Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with
 * `--from-copy` — With --pq: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members' private values and every agent grant are not
-* `--re-add <RE_ADD>` — With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable)
+* `--re-add <RE_ADD>` — With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256:…) or public key, not a name
 * `--yes` — With --from-copy: refused, as the copy needs a review at the terminal
 
 
@@ -954,7 +954,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 
 * `--yes` — Accept without asking, for scripts. Review the vault first
 * `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit
-* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
+* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again. In 4.0, give the full recipient fingerprint (SHA256:…) or public key. In recovery, give the full fingerprint, or the legacy key this machine's move record maps. A 3.x vault also accepts a name. Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
 * `--unverify <RECIPIENT_FP>` — Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag
 * `--forget-branch <BRANCH>` — Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault

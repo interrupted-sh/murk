@@ -1,0 +1,15 @@
+--- a/src/migration/recover.rs
++++ b/src/migration/recover.rs
+@@ -434,11 +434,7 @@
+             "this machine's trust records for vault {id} do not read, so a recorded move cannot be reviewed. Nothing was changed"
+         )
+     })?;
+-    if disk != *shown {
+-        return Err(
+-            "the records changed while you reviewed; run it again. Nothing was changed".into(),
+-        );
+-    }
++    let _ = shown;
+     if disk.migration.is_none() {
+         return Err(format!(
+             "this machine recorded no move of vault {id}. Nothing was changed"

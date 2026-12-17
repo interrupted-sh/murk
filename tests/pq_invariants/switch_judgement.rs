@@ -240,6 +240,89 @@ fn a_private_value_with_no_staging_is_refused() -> Result<(), String> {
     Ok(())
 }
 
+/// M14, M6 step 4: a statement no key on this machine proves gives its pair
+/// standing only on a person's word. `murk trust --yes` with the legacy key
+/// refuses it and records nothing, even when no group holds the key; at a
+/// terminal the question says it asks despite what is shown.
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
+#[test]
+fn a_statement_this_machine_cannot_prove_is_taken_only_at_a_terminal() -> Result<(), String> {
+    let mut t = unproven_team(|_| Ok(()))?;
+    for who in UNPROVEN_ORDER {
+        t.hand_over_and_push(who)
+            .need(&format!("{who} hands over"))?;
+    }
+    t.w.pull("alice")?;
+    t.finish("alice", &[]).need("alice switches")?;
+    t.w.commit_push("alice", "move to post-quantum keys")?;
+    t.use_pq("carol");
+    t.w.pull("carol")?;
+    let before = t.files("carol");
+    let yes = t.murk("carol", &["trust", "--yes"]);
+    assert!(
+        yes.refused() && yes.says("not proven"),
+        "--yes does not give an unproven pair standing: {}",
+        yes.summary()
+    );
+    assert_eq!(t.files("carol"), before, "the refusal records nothing");
+    let legacy = legacy_path(&t.w, "carol").display().to_string();
+    let args = ["trust".to_string()];
+    let answers = ["y", "n"].map(String::from);
+    let review = terminal::on_terminal(
+        t.m("carol"),
+        &args,
+        &[(RETIRING_VAR, legacy.as_str())],
+        &answers,
+        true,
+    );
+    assert!(
+        review.ok && review.says("despite"),
+        "a terminal asks despite what is shown, and takes it: {}",
+        review.summary()
+    );
+    Ok(())
+}
+
+/// M11: a post-quantum vault this machine knows from another place, planted
+/// at a path whose pin names a 3.x vault, is another vault at that path: it
+/// loads only after `murk trust` at a terminal, never under `--yes`.
+#[test]
+fn a_known_vault_planted_at_a_3x_pinned_path_is_refused() -> Result<(), String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    let alice = t.pq("alice");
+    let planted = Build::new(std::slice::from_ref(&alice))
+        .shared("DB", "planted")
+        .file(&alice)
+        .bytes();
+    // alice's machine knows the vault from a second clone, which has no pin.
+    t.w.clone_on("alice", "alice2")?;
+    t.w.put("alice2", &planted)?;
+    let mut m = t.m("alice2").clone();
+    m.key_file = t.pq_file("alice");
+    t.w.adopt("alice2", m);
+    driver::trust(t.m("alice2")).need("alice's second clone trusts the vault")?;
+    // The same file, planted at the path her 3.x pin names.
+    t.w.put("alice", &planted)?;
+    t.use_pq("alice");
+    let files = t.files("alice");
+    let load = driver::load(t.m("alice"));
+    assert!(
+        load.refused() && load.says("names 3.x vault") && !load.stdout.contains("planted"),
+        "a load refuses it: {}",
+        load.summary()
+    );
+    let yes = driver::trust(t.m("alice"));
+    assert!(
+        yes.refused() && yes.says("names 3.x vault"),
+        "`murk trust --yes` refuses it: {}",
+        yes.summary()
+    );
+    assert_eq!(t.files("alice"), files, "nothing is recorded");
+    Ok(())
+}
+
 /// A first recording that stopped inside the trust-file write (M13) and was
 /// abandoned with `git checkout` leaves the kept 3.x records and no trust
 /// file. The 3.x vault goes on: alice revokes carol and switches again. The
@@ -288,6 +371,14 @@ fn an_abandoned_first_recording_leaves_no_stale_copy_of_the_3x_records() -> Resu
             .any(|p| p["pin"]["removed"].get(carol).is_some())
     });
     assert!(removed, "the kept copy holds carol's removal: {copy}");
+    // It names each pin by its file and the one that judged the recording.
+    let anchor = copy["anchor"].as_str().ok_or("the copy names its anchor")?;
+    assert!(
+        copy["pins"]
+            .as_array()
+            .is_some_and(|pins| pins.iter().any(|p| p["file"] == anchor)),
+        "the anchor is one of the kept pins: {copy}"
+    );
     Ok(())
 }
 

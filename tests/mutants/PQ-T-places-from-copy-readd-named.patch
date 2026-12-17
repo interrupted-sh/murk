@@ -1,0 +1,12 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -770,7 +770,8 @@
+             }
+         }
+         for (k, name) in &r.re_add {
+-            let who = name.as_deref().map_or_else(
++            let _ = name;
++            let who = None::<&str>.map_or_else(
+                 || "the copy gives it no name".to_string(),
+                 |n| format!("the copy names it {:?}", t(n)),
+             );

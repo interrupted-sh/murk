@@ -1,0 +1,18 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1318,13 +1318,8 @@
+                     .iter()
+                     .find(|m| m.recipient == *k)
+                     .and_then(|m| m.name.as_deref());
+-                match named {
+-                    Some(n) => eprintln!(
+-                        "  re-add     {k} (the vault names it {})",
+-                        murk_cli::terminal_text(&format!("{n:?}"), false)
+-                    ),
+-                    None => eprintln!("  re-add     {k} (the vault gives it no name)"),
+-                }
++                let _ = named;
++                eprintln!("  re-add     {k}");
+             } else {
+                 eprintln!(
+                     "  re-add     {k}: this vault does not list it; it can be listed again on this machine, and the vault file is unchanged"

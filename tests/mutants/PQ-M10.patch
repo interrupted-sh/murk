@@ -1,0 +1,22 @@
+--- a/src/migration/recover.rs
++++ b/src/migration/recover.rs
+@@ -65,17 +65,13 @@
+     }
+     let fork = file.fork_fingerprint();
+     if file.body.generation == migrated.base_generation + 1 {
+-        return if fork == recorded.switch {
+-            Standing::Recorded
+-        } else {
+-            Standing::Another
+-        };
++        return Standing::Recorded;
+     }
+     if records.accepted_heads.iter().any(|h| h.fork == fork) {
+         return Standing::Recorded;
+     }
+     match crate::migration::history::find(path, file, false) {
+-        Ok(found) if found.switch.fork_fingerprint() != recorded.switch => Standing::Another,
++        Ok(found) if false && found.switch.fork_fingerprint() != recorded.switch => Standing::Another,
+         Ok(_) => Standing::Recorded,
+         Err(why) => Standing::Unjudged(match why {
+             crate::migration::history::Missing::NoHistory => {

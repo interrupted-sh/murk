@@ -34,6 +34,7 @@ use crate::crypto::MurkIdentity;
 use crate::handover::{self, Handover, Judge, Statement, Unproven};
 use crate::load::JudgedBase;
 use crate::migration::records::MoveRecords;
+use crate::migration::recover::{self, Kept};
 use crate::migration::{compare, history, stage};
 use crate::pins::TrustPin;
 use crate::pqtrust::{self, LegacyCopy, LegacyCut, LegacyPin, Mapped, MoveRecord, PqTrust, Txn};
@@ -82,6 +83,23 @@ pub struct Judged {
     pub unchecked: Vec<String>,
     /// Each statement of the move, for the review of `murk trust`.
     pub statements: Vec<StatementReview>,
+    /// What only a person may accept in `murk trust` (SPEC.md, M14,
+    /// Reviewable), each as the refusal every other mode gives for it: a base
+    /// that cannot be found or judged, a statement the move wraps a group to
+    /// that this machine cannot prove, each change M7 found. Always empty
+    /// outside [`Mode::Trust`], which refuses instead.
+    pub findings: Vec<String>,
+    /// The base, found or not, and why it was refused (SPEC.md, M14).
+    pub base_note: String,
+    /// Each new audience key with its maker and the maker's standing.
+    pub makers: Vec<String>,
+    /// What accepting the review records on the reviewer's word, each as a
+    /// line the review shows before it asks: the signer's pair confirmed,
+    /// and each other new pair this machine held none for, on the signer's
+    /// word. Nothing a record already holds is listed.
+    pub on_word: Vec<String>,
+    /// Each agent grant of the base that the switch drops (SPEC.md, M12).
+    pub grants_dropped: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -96,6 +114,49 @@ pub struct StatementReview {
     pub recipient: String,
     pub signer: String,
     pub proven: bool,
+    /// Its standing on this machine: how the old key is held, whether it is
+    /// trusted, and why a statement is not proven.
+    pub standing: String,
+}
+
+/// What `murk trust` adds to the judgement of a move.
+#[derive(Clone, Debug, Default)]
+pub struct Ctx<'a> {
+    /// The pin file the person chose as the anchor at a place that has none
+    /// (SPEC.md, Which 3.x records judge a move, A place with no anchor).
+    pub anchor_file: Option<String>,
+    /// The recovery from a recorded losing switch this judges (SPEC.md, M10):
+    /// the records this machine holds and the 3.x records it kept.
+    pub recovery: Option<&'a Kept>,
+}
+
+/// How much of the base this machine could read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// Opened with the legacy key: its meta and every audience it opens.
+    Full,
+    /// Its header only: no legacy key, or the base was refused.
+    Header,
+    /// Not found.
+    Missing,
+}
+
+/// What only a person may accept: in `murk trust` each is shown and kept for
+/// the question; in every other mode the first is the refusal.
+struct Findings {
+    mode: Mode,
+    list: Vec<String>,
+}
+
+impl Findings {
+    fn soft(&mut self, message: String) -> Result<(), String> {
+        if self.mode == Mode::Trust {
+            self.list.push(message);
+            Ok(())
+        } else {
+            Err(message)
+        }
+    }
 }
 
 /// How a statement's old signature is proven on this machine (SPEC.md, M6,
@@ -119,6 +180,8 @@ struct Stmt {
     h: Handover,
     new_fp: String,
     proof: Proof,
+    /// Its standing on this machine, for the review.
+    standing: String,
 }
 
 impl Stmt {
@@ -179,6 +242,36 @@ pub fn judge_move(
         mode,
         &[],
         None,
+        &Ctx::default(),
+    )
+    .map(|(j, _)| j)
+}
+
+/// Judge the kept switch `candidate` at `path` as the recovery from the move
+/// `kept` records (SPEC.md, M10), in `murk trust`'s mode: against the 3.x
+/// records that `pq-<vault id>.legacy` kept and the cuts of every 3.x pin
+/// still on this machine, with every hard check of M14. Nothing is written.
+pub fn judge_recovery(
+    path: &Path,
+    candidate: &Vault4,
+    me: &Member,
+    retiring: Option<&MurkIdentity>,
+    kept: &Kept,
+) -> Result<Judged, String> {
+    let header = check::header(candidate)?;
+    judge(
+        path,
+        candidate.clone(),
+        header,
+        me,
+        retiring,
+        Mode::Trust,
+        &[],
+        None,
+        &Ctx {
+            anchor_file: None,
+            recovery: Some(kept),
+        },
     )
     .map(|(j, _)| j)
 }
@@ -206,6 +299,7 @@ pub fn judge_candidate(
         Mode::CurrentLoad,
         &[],
         Some(candidate_bytes),
+        &Ctx::default(),
     )
     .map(|(j, _)| j)
 }
@@ -221,8 +315,9 @@ pub(crate) fn open_move(
     retiring: Option<&MurkIdentity>,
     mode: Mode,
     repair: &[&str],
+    ctx: &Ctx<'_>,
 ) -> Result<Opened, String> {
-    let (judged, mut opened) = judge(path, v, h, me, retiring, mode, repair, None)?;
+    let (judged, mut opened) = judge(path, v, h, me, retiring, mode, repair, None, ctx)?;
     opened.judged = Some(Box::new(judged));
     Ok(opened)
 }
@@ -238,8 +333,13 @@ fn judge(
     mode: Mode,
     repair: &[&str],
     in_memory: Option<&[u8]>,
+    ctx: &Ctx<'_>,
 ) -> Result<(Judged, Opened), String> {
     let vault_path = path.to_string_lossy().into_owned();
+    let mut findings = Findings {
+        mode,
+        list: Vec::new(),
+    };
     let id = candidate.body.vault_id.clone();
     let migrated = candidate
         .body
@@ -266,7 +366,10 @@ fn judge(
     } else {
         candidate.to_bytes()
     };
-    let records = MoveRecords::read(&id, &vault_path)?;
+    let records = match ctx.recovery {
+        Some(kept) => recover::records(&id, &vault_path, kept)?,
+        None => MoveRecords::read_anchored(&id, &vault_path, ctx.anchor_file.as_deref())?,
+    };
     let Some(anchor) = records.anchor.clone() else {
         return Err(format!(
             "vault {id} has 3.x trust records on this machine ({}), but none for {}. Nothing was changed. Run `murk trust` at a terminal to choose which of them judge this move, or check out the 3.x base commit on a branch here and run `murk trust` there first",
@@ -275,73 +378,128 @@ fn judge(
         ));
     };
 
-    // 2. The switch and the base.
-    let found = history::find(path, &candidate, in_memory.is_some()).map_err(|m| {
-        let why = match m {
-            history::Missing::NoHistory => "the vault is not in a git history this machine reads",
-            history::Missing::NoSwitch => {
-                "no revision of the vault in the first 1,000 of the history is the switch"
-            }
-            history::Missing::NoBase => {
-                "the switch's commit has no 3.x revision of the path before it"
-            }
-        };
-        cannot_judge(path, &id, &migrated.base, why)
-    })?;
-    let base_text = String::from_utf8(found.base_bytes.clone())
-        .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text"))?;
-    let base_vault = crate::vault::parse(&base_text).map_err(|e| {
-        cannot_judge(
-            path,
-            &id,
-            &migrated.base,
-            &format!("the base does not read: {e}"),
-        )
-    })?;
-    if base_vault.vault_id != id
-        || base_vault.generation != migrated.base_generation
-        || trust::vault_fingerprint(&base_vault) != migrated.base
-    {
-        return Err(cannot_judge(
-            path,
-            &id,
-            &migrated.base,
-            "the revision the switch replaced is not the base its `migrated` names",
-        ));
-    }
+    // 2. The switch and the base. What a person may accept at a terminal (a
+    // base that is not found or not judged, M14) is kept as a finding; every
+    // other mode refuses it.
     let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
     let head = crate::git::head_state(&abs);
+    let located = (|| {
+        let found = history::find(path, &candidate, in_memory.is_some()).map_err(|m| {
+            let why = match m {
+                history::Missing::NoHistory => {
+                    "the vault is not in a git history this machine reads"
+                }
+                history::Missing::NoSwitch => {
+                    "no revision of the vault in the first 1,000 of the history is the switch"
+                }
+                history::Missing::NoBase => {
+                    "the switch's commit has no 3.x revision of the path before it"
+                }
+            };
+            cannot_judge(path, &id, &migrated.base, why)
+        })?;
+        let base_text = String::from_utf8(found.base_bytes.clone())
+            .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text"))?;
+        let base_vault = crate::vault::parse(&base_text).map_err(|e| {
+            cannot_judge(
+                path,
+                &id,
+                &migrated.base,
+                &format!("the base does not read: {e}"),
+            )
+        })?;
+        if base_vault.vault_id != id
+            || base_vault.generation != migrated.base_generation
+            || trust::vault_fingerprint(&base_vault) != migrated.base
+        {
+            return Err(cannot_judge(
+                path,
+                &id,
+                &migrated.base,
+                "the revision the switch replaced is not the base its `migrated` names",
+            ));
+        }
+        Ok((found, base_vault))
+    })();
+    let (found, base_vault) = match located {
+        Ok((found, base_vault)) => (Some(found), Some(base_vault)),
+        Err(why) => {
+            findings.soft(why)?;
+            (None, None)
+        }
+    };
     // With no legacy key only `murk trust` goes on, to a review that says
     // what it could not compare (M14).
-    let reduced = retiring.is_none();
-    let base = match retiring {
-        Some(key) => crate::load::judge_base(
-            &vault_path,
-            base_vault,
-            key,
-            &anchor,
-            &head,
-            &found.base_commit,
+    let mut base_note = if base_vault.is_some() {
+        format!(
+            "found: the 3.x revision {} of generation {}",
+            migrated.base, migrated.base_generation
         )
-        .map_err(|why| cannot_judge(path, &id, &migrated.base, &why))?,
-        None if mode == Mode::Trust => reduced_base(base_vault, &anchor),
-        None => return Err(NO_RETIRING_KEY.to_string()),
+    } else {
+        findings.list.last().cloned().unwrap_or_default()
     };
+    let (base, known) = match (base_vault, found.as_ref(), retiring) {
+        (Some(vault), Some(found), Some(key)) => {
+            match crate::load::judge_base(
+                &vault_path,
+                vault.clone(),
+                key,
+                &anchor,
+                &head,
+                &found.base_commit,
+            ) {
+                Ok(base) => (base, Known::Full),
+                Err(why) => {
+                    let why = cannot_judge(path, &id, &migrated.base, &why);
+                    findings.soft(why.clone())?;
+                    base_note = format!("found, and refused: {why}");
+                    (reduced_base(vault, &anchor), Known::Header)
+                }
+            }
+        }
+        (Some(vault), _, None) if mode == Mode::Trust => {
+            (reduced_base(vault, &anchor), Known::Header)
+        }
+        (Some(_), _, None) => return Err(NO_RETIRING_KEY.to_string()),
+        _ => (missing_base(&id, &migrated, &anchor), Known::Missing),
+    };
+    let reduced = known != Known::Full;
 
     // The steps below judge the switch itself. A later revision is judged
     // afterwards, as a 4.0 load against the records the switch seeds
     // (SPEC.md, M6, step 2), so `migration.switch` is the switch's.
-    let later = found.switch != candidate;
-    let switch = found.switch.clone();
+    let later = found.as_ref().is_some_and(|f| f.switch != candidate);
+    let switch = found
+        .as_ref()
+        .map_or_else(|| candidate.clone(), |f| f.switch.clone());
     let switch_header = check::header(&switch)?;
     let switch_bytes = if later {
         switch.to_bytes()
     } else {
         candidate_bytes
     };
+    // The switch's own meta: its names and its groups, which the hard checks
+    // read before anything is judged by this machine's 4.0 rules (M14).
+    vault4::judge_record_free(&switch, &switch_header, me, path)?;
+    let switch_meta = vault4::open_meta(&switch, &switch_header, me)?;
 
     // 3. Each statement.
-    let stmts = statements(&switch, &migrated, &base, &anchor, &records, reduced)?;
+    let stmts = statements(
+        &switch,
+        &migrated,
+        &Basis {
+            base: &base,
+            known,
+            names: &switch_meta.recipients,
+        },
+        &anchor,
+        &records,
+    )?;
+    // A switch whose group holds the new key of a member this machine
+    // recorded leaving it is refused, in every review too (M6 step 3, M14).
+    for s in stmts.values() {
+        cuts_in_groups(&switch_meta.groups, &records, s)?;
+    }
     let map: BTreeMap<String, String> = stmts
         .values()
         .map(|s| (s.old.clone(), s.new_fp.clone()))
@@ -349,23 +507,91 @@ fn judge(
 
     // 4. The standing that carries, and never grows.
     let mut seeded = seed(&switch, &migrated, &base, &records, &stmts, &map)?;
-    // The value record of rule 14 starts at the switch (M9).
-    let groups = mapped_groups(&migrated, &base, &stmts);
+    // A recovery keeps what this machine recorded, and the kept move's keys
+    // take the standing their legacy keys have (SPEC.md, M10).
+    if let Some(kept) = ctx.recovery {
+        seeded = recover::fold(kept, &seeded, &map)?;
+    }
+    // The value record of rule 14 starts at the switch (M9). Its groups are
+    // the switch's own: M7 holds them to the base's, mapped.
+    let groups = switch_meta.groups.clone();
     vault4::seed_value_record(&mut seeded, &switch, &groups, me);
 
     // 6. The makers of the audience keys (the signer is judged as the vault
     // opens, by the records just seeded).
-    makers(&switch, &migrated, &base, &stmts, &seeded)?;
+    let signer = crate::pq::Fingerprint::from_bytes(switch_header.signer).to_string();
+    let made = makers(
+        &Makers {
+            candidate: &switch,
+            migrated: &migrated,
+            base: &base,
+            known,
+            stmts: &stmts,
+            seeded: &seeded,
+            groups: &groups,
+            signer: &signer,
+            names: &switch_meta.recipients,
+        },
+        &mut findings,
+    )?;
+    // What a person accepts at a terminal rests on their word: the signer's
+    // pair is confirmed, and every other new pair is held on the signer's
+    // word (SPEC.md, M14, Reviewable).
+    if mode == Mode::Trust
+        && !made.signer_counts
+        && let Some(s) = stmts.values().find(|s| s.new_fp == signer)
+    {
+        findings.soft(format!(
+            "{} signed the switch, but this machine does not count their pair yet ({})",
+            show(&s.name),
+            s.standing
+        ))?;
+    }
+    // An unproven statement is shown to the reviewer, whatever the groups
+    // say: accepting gives its pair standing only on the signer's word, which
+    // is asked for and never taken under `--yes` (M14, M6 step 4).
+    if mode == Mode::Trust {
+        for s in stmts.values().filter(|s| !s.proven()) {
+            findings.soft(format!(
+                "{}'s handover is not proven on this machine ({})",
+                show(&s.name),
+                s.standing
+            ))?;
+        }
+    }
+    let on_word = if mode == Mode::Trust
+        && (stmts.values().any(|s| !s.proven()) || !made.unmade.is_empty() || !made.signer_counts)
+    {
+        on_reviewer_word(&mut seeded, &stmts, &signer)?
+    } else {
+        Vec::new()
+    };
 
     // The switch opens under the seeded records: its signer, its epochs and
     // its values are judged by the 4.0 rules.
-    // The key of each group was made by its stager (step 6).
+    // The key of each group was made by its stager (step 6); a stager with no
+    // standing here is shown to the reviewer instead.
     let made_by: BTreeMap<String, String> = migrated
         .groups
         .iter()
-        .filter_map(|(g, mg)| Some((g.clone(), stmts.get(&canon(&mg.by))?.new_fp.clone())))
+        .filter_map(|(g, mg)| {
+            // Only a person at a terminal waives the maker of a key (M14);
+            // `unmade` is empty in every other mode.
+            let maker = if made.unmade.contains(g) {
+                String::new()
+            } else {
+                stmts.get(&canon(&mg.by))?.new_fp.clone()
+            };
+            Some((g.clone(), maker))
+        })
         .collect();
-    let pre = vault4::Preflight::seeded(switch, switch_header, seeded.clone(), path, made_by);
+    let pre = vault4::Preflight::seeded(
+        switch,
+        switch_header,
+        recover::for_open(ctx.recovery, &seeded, path),
+        path,
+        made_by,
+    );
     let opened = vault4::open_repairing(path, pre, me, repair)?;
 
     // 5. The switch changes keys only. With no legacy key the checks that
@@ -373,28 +599,63 @@ fn judge(
     // refusals); what needs the base is listed as not compared.
     compare::roster(&compare::Roster {
         opened: &opened,
-        base: &base,
+        base: (known != Known::Missing).then_some(&base),
         migrated: &migrated,
         map: &map,
-        anchor_groups: reduced.then(|| trust::canonical_groups(&base.murk.groups)),
     })?;
-    let unchecked = match retiring {
-        Some(legacy) => compare::keys_only(&compare::Inputs {
-            opened: &opened,
-            base: &base,
-            migrated: &migrated,
-            map: &map,
-            me,
-            legacy,
-            base_fork: &migrated.base,
-        })?,
-        None => vec![
+    if let Some(kept) = ctx.recovery {
+        recover::cuts_hold(kept, &opened, &map)?;
+    }
+    let unchecked = match (known, retiring) {
+        (Known::Full, Some(legacy)) => {
+            let inputs = compare::Inputs {
+                opened: &opened,
+                base: &base,
+                migrated: &migrated,
+                map: &map,
+                me,
+                legacy,
+                base_fork: &migrated.base,
+            };
+            compare::key_is_yours(&inputs)?;
+            // A difference the comparison finds is no review's to accept:
+            // only what it could not compare is (M14, Hard refusals).
+            compare::keys_only(&inputs)?
+        }
+        (Known::Missing, _) => vec![
+            "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
+        ],
+        (_, Some(_)) => vec![
+            "could not compare: the 3.x revision was found but not judged (see above), so its meta and every audience of the switch were not compared".to_string(),
+        ],
+        _ => vec![
             could_not_compare(&opened),
             "could not compare: whether each statement in `migrated` is the one in the 3.x revision's meta (no legacy key)".to_string(),
         ],
     };
-    for s in stmts.values() {
-        cuts_in_groups(&opened, &records, s)?;
+    // Without the base, the groups of the switch are shown against what this
+    // machine recorded for them, never judged by it.
+    if reduced {
+        let deleted: BTreeSet<&String> = migrated.delete_groups.iter().collect();
+        let held = trust::canonical_groups(&base.murk.groups);
+        let want: BTreeMap<&String, BTreeSet<String>> = held
+            .iter()
+            .filter(|(g, _)| !deleted.contains(g))
+            .map(|(g, m)| (g, m.iter().filter_map(|l| map.get(l).cloned()).collect()))
+            .collect();
+        let names: BTreeSet<&String> = want
+            .keys()
+            .copied()
+            .chain(opened.meta.groups.keys())
+            .collect();
+        for g in names {
+            if want.get(g) != opened.meta.groups.get(g).cloned().as_ref() {
+                findings.soft(format!(
+                    "the members of group {} in the move are not the ones this machine recorded for it",
+                    show(g)
+                ))?;
+            }
+        }
     }
 
     // A branch this machine never accepted and a detached HEAD only display
@@ -421,10 +682,13 @@ fn judge(
     };
     let legacy = LegacyCopy::new(
         &id,
+        recording.fork(),
+        records.anchor_file.clone(),
         records
             .pins
             .iter()
-            .map(|(_, pin)| LegacyPin {
+            .map(|(file, pin)| LegacyPin {
+                file: file.clone(),
                 pin: pin.clone(),
                 sidecar: (pin.sidecar != crate::pins::Sidecar::default())
                     .then(|| pin.sidecar.clone()),
@@ -436,8 +700,8 @@ fn judge(
             seeded,
             legacy,
             switch_bytes,
-            uncommitted: found.uncommitted,
-            base_commit: found.base_commit,
+            uncommitted: found.as_ref().is_some_and(|f| f.uncommitted),
+            base_commit: found.map(|f| f.base_commit).unwrap_or_default(),
             base_fork: migrated.base.clone(),
             vault_path,
             history: history_load,
@@ -450,6 +714,28 @@ fn judge(
                     recipient: s.new_fp.clone(),
                     signer: s.h.signer_fp.to_string(),
                     proven: s.proven(),
+                    standing: s.standing.clone(),
+                })
+                .collect(),
+            findings: findings.list,
+            base_note,
+            makers: made.lines,
+            on_word,
+            grants_dropped: base
+                .vault
+                .agents
+                .keys()
+                .map(|k| {
+                    let name = base
+                        .murk
+                        .grants
+                        .iter()
+                        .find(|(_, g)| same_recipient(&g.pubkey, k))
+                        .map(|(n, _)| show(n));
+                    match name {
+                        Some(n) => format!("{n} ({})", truncate_pubkey(k)),
+                        None => truncate_pubkey(k),
+                    }
                 })
                 .collect(),
             states: records.states,
@@ -505,16 +791,50 @@ fn base_members(base: &JudgedBase) -> BTreeSet<String> {
     members
 }
 
+/// What the statements are judged against besides this machine's records:
+/// the base, as far as this machine could read it, and the switch's names.
+struct Basis<'a> {
+    base: &'a JudgedBase,
+    known: Known,
+    /// The switch's display names: new recipient → name.
+    names: &'a BTreeMap<String, String>,
+}
+
+/// A base nobody found: the anchor stands for what it holds, and nothing the
+/// base would say is known (SPEC.md, M14).
+fn missing_base(id: &str, migrated: &Migrated, anchor: &TrustPin) -> JudgedBase {
+    let vault = types::Vault {
+        version: String::new(),
+        created: String::new(),
+        vault_name: String::new(),
+        repo: String::new(),
+        vault_id: id.to_string(),
+        generation: migrated.base_generation,
+        recipients: Vec::new(),
+        schema: BTreeMap::new(),
+        policy: None,
+        agents: BTreeMap::new(),
+        secrets: BTreeMap::new(),
+        meta: String::new(),
+        sig: None,
+    };
+    reduced_base(vault, anchor)
+}
+
 /// Step 3: check each statement of `migrated` (SPEC.md, M6).
 #[allow(clippy::too_many_lines)] // one check per way a statement is refused
 fn statements(
     candidate: &Vault4,
     migrated: &Migrated,
-    base: &JudgedBase,
+    basis: &Basis<'_>,
     anchor: &TrustPin,
     records: &MoveRecords,
-    reduced: bool,
 ) -> Result<BTreeMap<String, Stmt>, String> {
+    let (base, reduced, missing) = (
+        basis.base,
+        basis.known != Known::Full,
+        basis.known == Known::Missing,
+    );
     // The statements of the base's authenticated meta, which `migrated` must
     // carry byte for byte (SPEC.md, M3, M5): known only with the legacy key.
     let base_statements = (!reduced).then(|| {
@@ -535,12 +855,14 @@ fn statements(
         .chain(base.vault.agents.keys().map(|k| canon(k)))
         .collect();
     let groups = trust::canonical_groups(&base.murk.groups);
-    let name_of = |old: &str| {
+    let name_of = |old: &str, new: &str| {
         base.murk
             .recipients
             .iter()
             .find(|(k, _)| same_recipient(k, old))
-            .map_or_else(|| truncate_pubkey(old), |(_, n)| n.clone())
+            .map(|(_, n)| n.clone())
+            .or_else(|| basis.names.get(new).cloned())
+            .unwrap_or_else(|| truncate_pubkey(old))
     };
     let base_signer = match &base.murk.signature {
         types::SignatureState::Signed { signer, .. } => Some(canon(signer)),
@@ -555,7 +877,6 @@ fn statements(
             format!("a statement of `migrated` does not read ({e}). Nothing was changed")
         })?;
         let old = parsed.old_recipient.clone();
-        let name = name_of(&old);
         let to = parsed
             .new_recipient
             .parse::<age::pq::Recipient>()
@@ -563,6 +884,7 @@ fn statements(
                 |_| parsed.new_recipient.clone(),
                 |r| crate::pq::recipient_fingerprint(&r).to_string(),
             );
+        let name = name_of(&old, &to);
         let h = handover::verify(stored, &old, id).map_err(|why| hands(&name, &old, &to, &why))?;
         if h.generation() > migrated.base_generation {
             return Err(hands(
@@ -594,7 +916,7 @@ fn statements(
                 "it is an agent grant, which takes no part",
             ));
         }
-        if !members.contains(&old) {
+        if !missing && !members.contains(&old) {
             return Err(hands(
                 &name,
                 &old,
@@ -621,6 +943,7 @@ fn statements(
         if let Some(conflict) = handover::machine_pair_conflict(&h.new_fp, &h.signer_fp) {
             return Err(hands(&name, &old, &to, &conflict));
         }
+        let mut why_unproven = "";
         let proof = match handover::prove(&h, records, &groups) {
             Ok(()) => Proof::Anchor,
             Err(why) => {
@@ -643,12 +966,43 @@ fn statements(
                     .or_else(|| base_signer.clone().filter(|s| *s != old));
                 match (held.is_none() && registry_key, adder, why) {
                     (true, Some(adder), _) => Proof::Registry { adder },
-                    (_, _, Unproven::NoAnchor | Unproven::KeyNotHeld | Unproven::NotBelieved) => {
+                    (
+                        _,
+                        _,
+                        why @ (Unproven::NoAnchor | Unproven::KeyNotHeld | Unproven::NotBelieved),
+                    ) => {
+                        why_unproven = match why {
+                            Unproven::NotBelieved => {
+                                "this machine holds its legacy signing key only on a word that does not count here"
+                            }
+                            _ => "this machine holds no legacy signing key for it",
+                        };
                         Proof::Unproven
                     }
                 }
             }
         };
+        let standing = format!(
+            "{}; {}",
+            if anchor.trusted.contains(&old) {
+                "trusted on this machine"
+            } else {
+                "not trusted on this machine"
+            },
+            match &proof {
+                Proof::Anchor if old.starts_with("ssh-ed25519 ") =>
+                    "its signing key is the key in the recipient".to_string(),
+                Proof::Anchor if anchor.added_by.contains_key(&old) =>
+                    "this machine holds its legacy signing key on another member's word, which counts"
+                        .to_string(),
+                Proof::Anchor => "this machine confirmed its legacy signing key".to_string(),
+                Proof::Registry { adder } => format!(
+                    "only the 3.x revision's registry gives its signing key, on the word of {}",
+                    show_key(adder)
+                ),
+                Proof::Unproven => why_unproven.to_string(),
+            }
+        );
         let new_fp = h.new_fp.to_string();
         if out
             .insert(
@@ -659,6 +1013,7 @@ fn statements(
                     h,
                     new_fp,
                     proof,
+                    standing,
                 },
             )
             .is_some()
@@ -702,8 +1057,12 @@ fn statements(
 
 /// Step 3, last sentence: a switch whose group G holds P is refused when the
 /// 3.x records hold L leaving G with no later return.
-fn cuts_in_groups(opened: &Opened, records: &MoveRecords, s: &Stmt) -> Result<(), String> {
-    for (g, members) in &opened.meta.groups {
+fn cuts_in_groups(
+    groups: &BTreeMap<String, BTreeSet<String>>,
+    records: &MoveRecords,
+    s: &Stmt,
+) -> Result<(), String> {
+    for (g, members) in groups {
         if members.contains(&s.new_fp)
             && let Some(places) = records.left_at(g, &s.old)
         {
@@ -802,10 +1161,82 @@ fn seed(
             .insert(b.clone(), pqtrust::NO_HEAD.to_string());
     }
     s.generation = after.generation;
+    // A leave that only the deletion of the group recorded: every place that
+    // records `l` leaving `g` holds `g` as deleted with `l` among its members
+    // when it went. The standing of that deletion keeps `l`.
+    let deletion_leave = |g: &str, l: &str| -> bool {
+        records.left_at(g, l).is_some_and(|left| {
+            left.iter().all(|at| {
+                records
+                    .deleted_groups
+                    .get(g)
+                    .is_some_and(|ds| ds.iter().any(|d| d.place == *at && d.members.contains(l)))
+            })
+        })
+    };
+    // The cuts: a key that left a group stays out of it, as its new key.
+    let mut legacy_cuts = Vec::new();
+    for (g, left) in &records.left {
+        for l in left.keys() {
+            let at = records
+                .pins
+                .iter()
+                .filter_map(|(_, pin)| pin.sidecar.group_members_seen.get(g)?.get(l))
+                .filter(|seen| !seen.in_group)
+                .map(|seen| seen.at)
+                .max()
+                .unwrap_or(0);
+            // An unproven key erases no restriction: it is not cut from any
+            // group, mark or deleted group (SPEC.md, M6). Its cut is only
+            // noted, until a proven statement or a review resolves it.
+            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven))
+                && !deletion_leave(g, l)
+            {
+                s.record_group_removal(g, p, at);
+            }
+            // A cut on a key the move does not map is recorded too: it
+            // binds the key whoever later gets a statement (SPEC.md, M10).
+            // The leave that only a group's deletion recorded is no cut: the
+            // deleted group's standing keeps the key, and a recovery that
+            // applied it would cut that standing.
+            if !deletion_leave(g, l) {
+                legacy_cuts.push(LegacyCut {
+                    legacy: l.clone(),
+                    scope: format!("group:{g}"),
+                    generation: at,
+                });
+            }
+        }
+    }
+    // Every removal from the vault any place records, mapped or not.
+    for key in records.removed.keys() {
+        let at = records
+            .pins
+            .iter()
+            .filter_map(|(_, pin)| pin.removed.get(key))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        legacy_cuts.push(LegacyCut {
+            legacy: key.clone(),
+            scope: "vault".into(),
+            generation: at,
+        });
+    }
     // The deleted groups of each place are separate standings: this place's
-    // own, and every other place's as an inherited one.
+    // own, and every other place's as an inherited one. Each is cut on its
+    // own: a key a place recorded leaving a group stays in the standing of
+    // the place that deleted the group when its deletion is what recorded
+    // the leave (the standing is who the group had when it went).
+    let cut_standing = |g: &str, members: &BTreeSet<String>| -> BTreeSet<String> {
+        members
+            .iter()
+            .filter(|l| records.left_at(g, l).is_none() || deletion_leave(g, l))
+            .cloned()
+            .collect()
+    };
     for (g, members) in &after.sidecar.deleted_groups {
-        let m = translate(members);
+        let m = translate(&cut_standing(g, members));
         if !m.is_empty() {
             s.deleted_groups.insert(g.clone(), m);
         }
@@ -815,7 +1246,7 @@ fn seed(
             .iter()
             .filter(|d| Some(&d.place) != records.anchor_file.as_ref())
         {
-            let m = translate(&d.members);
+            let m = translate(&cut_standing(g, &d.members));
             if m.is_empty() {
                 continue;
             }
@@ -854,48 +1285,6 @@ fn seed(
             .unwrap_or(base.vault.generation);
         s.groups_changed_at.insert(g.clone(), at);
     }
-    // The cuts: a key that left a group stays out of it, as its new key.
-    let mut legacy_cuts = Vec::new();
-    for (g, left) in &records.left {
-        for l in left.keys() {
-            let at = records
-                .pins
-                .iter()
-                .filter_map(|(_, pin)| pin.sidecar.group_members_seen.get(g)?.get(l))
-                .filter(|seen| !seen.in_group)
-                .map(|seen| seen.at)
-                .max()
-                .unwrap_or(0);
-            // An unproven key erases no restriction: it is not cut from any
-            // group, mark or deleted group (SPEC.md, M6). Its cut is only
-            // noted, until a proven statement or a review resolves it.
-            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven)) {
-                s.record_group_removal(g, p, at);
-            }
-            // A cut on a key the move does not map is recorded too: it
-            // binds the key whoever later gets a statement (SPEC.md, M10).
-            legacy_cuts.push(LegacyCut {
-                legacy: l.clone(),
-                scope: format!("group:{g}"),
-                generation: at,
-            });
-        }
-    }
-    // Every removal from the vault any place records, mapped or not.
-    for key in records.removed.keys() {
-        let at = records
-            .pins
-            .iter()
-            .filter_map(|(_, pin)| pin.removed.get(key))
-            .copied()
-            .max()
-            .unwrap_or(0);
-        legacy_cuts.push(LegacyCut {
-            legacy: key.clone(),
-            scope: "vault".into(),
-            generation: at,
-        });
-    }
     s.migration = Some(MoveRecord {
         base: migrated.base.clone(),
         generation: candidate.body.generation,
@@ -913,44 +1302,90 @@ fn seed(
     Ok(s)
 }
 
-/// The groups the switch must hold: the base's, each old key replaced by its
-/// new key, less the groups the switch deleted (SPEC.md, M7).
-fn mapped_groups(
-    migrated: &Migrated,
-    base: &JudgedBase,
-    stmts: &BTreeMap<String, Stmt>,
-) -> registry::GroupMap {
-    let members = base_members(base);
-    stage::group_members(&base.murk.groups, &members)
-        .into_iter()
-        .filter(|(g, _)| !migrated.delete_groups.contains(g))
-        .map(|(g, m)| {
-            let keys = m
-                .iter()
-                .filter_map(|l| stmts.get(l).map(|s| s.new_fp.clone()))
-                .collect();
-            (g, keys)
-        })
-        .collect()
+/// What step 6 reads.
+struct Makers<'a> {
+    candidate: &'a Vault4,
+    migrated: &'a Migrated,
+    base: &'a JudgedBase,
+    known: Known,
+    stmts: &'a BTreeMap<String, Stmt>,
+    seeded: &'a PqTrust,
+    /// The switch's groups.
+    groups: &'a registry::GroupMap,
+    /// The signer's recipient fingerprint.
+    signer: &'a str,
+    /// The switch's display names: new recipient → name.
+    names: &'a BTreeMap<String, String>,
+}
+
+/// Each new audience key with its maker, as the review shows them, and what
+/// the makers' standing leaves to the reviewer.
+struct Made {
+    lines: Vec<String>,
+    /// The groups whose stager has no standing in them here.
+    unmade: BTreeSet<String>,
+    /// Whether the signer's pair counts here by this machine's records.
+    signer_counts: bool,
 }
 
 /// Step 6: the maker of each new audience key is a member of its audience,
 /// and each staged value is signed over the base digest it encrypts again
-/// (SPEC.md, M6 and M4).
+/// (SPEC.md, M6 and M4). What a person may accept at a terminal is a finding
+/// (M14); a signature that does not verify refuses.
 #[allow(clippy::too_many_lines)] // the groups' makers, then the private values'
-fn makers(
-    candidate: &Vault4,
-    migrated: &Migrated,
-    base: &JudgedBase,
-    stmts: &BTreeMap<String, Stmt>,
-    seeded: &PqTrust,
-) -> Result<(), String> {
+fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
+    let Makers {
+        candidate,
+        migrated,
+        base,
+        known,
+        stmts,
+        seeded,
+        groups,
+        signer,
+        names,
+    } = *m;
     let id = &candidate.body.vault_id;
-    let members = base_members(base);
-    let base_groups = stage::group_members(&base.murk.groups, &members);
     let by_new: BTreeMap<&str, &Stmt> = stmts.values().map(|s| (s.new_fp.as_str(), s)).collect();
-    let switch_groups = mapped_groups(migrated, base, stmts);
-    let counting = registry::believed(seeded, &switch_groups);
+    // Who the groups held in the base: its meta when this machine could open
+    // it, else the switch's members, each new key taken back to its old key.
+    let base_groups = if known == Known::Full {
+        stage::group_members(&base.murk.groups, &base_members(base))
+    } else {
+        groups
+            .iter()
+            .map(|(g, members)| {
+                let old = members
+                    .iter()
+                    .filter_map(|p| by_new.get(p.as_str()).map(|s| s.old.clone()))
+                    .collect();
+                (g.clone(), old)
+            })
+            .collect()
+    };
+    let counting = registry::believed(seeded, groups);
+    let counts =
+        |s: &Stmt| s.proven() && seeded.trusted.contains(&s.new_fp) && counting.contains(&s.new_fp);
+    let who = |fp: &str| {
+        by_new.get(fp).map_or_else(
+            || names.get(fp).cloned().unwrap_or_else(|| fp.to_string()),
+            |s| s.name.clone(),
+        )
+    };
+    let signer_counts = by_new.get(signer).is_some_and(|s| counts(s));
+    let mut made = Made {
+        lines: vec![format!(
+            "shared: made by {}, the signer ({})",
+            show(&who(signer)),
+            if signer_counts {
+                "whose pair counts on this machine"
+            } else {
+                "whose pair does not count on this machine yet"
+            }
+        )],
+        unmade: BTreeSet::new(),
+        signer_counts,
+    };
     for (g, mg) in &migrated.groups {
         let Some(old_members) = base_groups.get(g) else {
             return Err(compare::changes(
@@ -959,13 +1394,20 @@ fn makers(
             ));
         };
         let stager = canon(&mg.by);
-        let Some(by) = stmts.get(&stager).filter(|_| old_members.contains(&stager)) else {
+        let Some(by) = stmts.get(&stager) else {
             return Err(format!(
-                "group {} was staged by {}, who was not a member of it in the 3.x revision the move was made from. Nothing was changed",
+                "group {} was staged by {}, who has no handover statement in `migrated`. Nothing was changed",
                 show(g),
                 show_key(&mg.by)
             ));
         };
+        if !old_members.contains(&stager) {
+            findings.soft(format!(
+                "group {} was staged by {}, who was not a member of it in the 3.x revision the move was made from. Nothing was changed",
+                show(g),
+                show_key(&mg.by)
+            ))?;
+        }
         let Some(env) = candidate.body.envelopes.groups.get(g) else {
             return Err(compare::changes(
                 &format!("the members of group {}", show(g)),
@@ -989,38 +1431,72 @@ fn makers(
             .iter()
             .filter_map(|l| stmts.get(l).map(|s| &s.h))
             .collect();
-        let bad = stage::verify_group(id, g, &staging, &by.h, &handed).is_err()
+        // A staging that does not verify is refused in every review.
+        if stage::verify_group(id, g, &staging, &by.h, &handed).is_err()
             || handed.len() != old_members.len()
-            || vault4::seal::hex(&stage::group_base(
-                g,
-                old_members,
-                &stage::grouped_ciphertexts(&base.vault.secrets, g),
-            )) != mg.base;
-        if bad {
+        {
             return Err(compare::changes(
                 &format!("the members of group {}", show(g)),
                 &migrated.base,
             ));
         }
+        // What the stager encrypted again is what the base held, which only
+        // a base this machine found can say.
+        if known != Known::Missing
+            && vault4::seal::hex(&stage::group_base(
+                g,
+                old_members,
+                &stage::grouped_ciphertexts(&base.vault.secrets, g),
+            )) != mg.base
+        {
+            findings.soft(compare::changes(
+                &format!("the members of group {}", show(g)),
+                &migrated.base,
+            ))?;
+        }
         // A member whose handover is unproven here is a member of G only on
         // the word of a stager whose own pair counts for G (G7).
+        let stager_counts = counts(by);
+        let mut said = false;
         for l in old_members {
             let Some(st) = stmts.get(l).filter(|st| !st.proven()) else {
                 continue;
             };
-            let stager_counts =
-                by.proven() && seeded.trusted.contains(&by.new_fp) && counting.contains(&by.new_fp);
             if !stager_counts {
-                return Err(format!(
+                said = true;
+                findings.soft(format!(
                     "the move wraps group {} to recipient {} ({}), whose handover is not proven on this machine, on the word of {}, who has no standing in {} here. Nothing was changed. Review the move with `murk trust` at a terminal",
                     show(g),
                     st.new_fp,
                     show_key(&st.old),
                     show(&by.name),
                     show(g)
-                ));
+                ))?;
             }
         }
+        // Outside `murk trust` the 4.0 rules judge the maker as the vault
+        // opens, and refuse it: no maker is waived there.
+        if !stager_counts && findings.mode == Mode::Trust {
+            made.unmade.insert(g.clone());
+            if !said {
+                findings.soft(format!(
+                    "the key of group {} was made by {}, who has no standing in {} on this machine",
+                    show(g),
+                    show(&by.name),
+                    show(g)
+                ))?;
+            }
+        }
+        made.lines.push(format!(
+            "group {}: made by {} ({})",
+            show(g),
+            show(&by.name),
+            if stager_counts {
+                "a member of the group on this machine, whose pair counts there"
+            } else {
+                "no standing in the group on this machine"
+            }
+        ));
     }
     for (owner, values) in &migrated.private {
         let Some(st) = by_new.get(owner.as_str()) else {
@@ -1048,15 +1524,70 @@ fn makers(
                 base: mp.base.clone(),
                 sig: mp.sig.clone(),
             };
-            if blob.is_none()
-                || current.as_deref() != Some(mp.base.as_str())
-                || stage::verify_private(id, &st.h, k, &staged).is_err()
-            {
+            if blob.is_none() || stage::verify_private(id, &st.h, k, &staged).is_err() {
                 return Err(compare::changes(&show(k), &migrated.base));
             }
+            if known != Known::Missing && current.as_deref() != Some(mp.base.as_str()) {
+                findings.soft(compare::changes(&show(k), &migrated.base))?;
+            }
+        }
+        made.lines.push(format!(
+            "the private values of {}: made by {}, their owner",
+            show(&st.name),
+            show(&st.name)
+        ));
+    }
+    Ok(made)
+}
+
+/// What a person's word adds when they accept a review: the signer's pair is
+/// confirmed and trusted, and each other new pair that this machine holds none
+/// for is held on the signer's word (SPEC.md, M14, Reviewable). A pair already
+/// held keeps the standing it has. Returns what it records, as the lines the
+/// review shows before it asks.
+fn on_reviewer_word(
+    seeded: &mut PqTrust,
+    stmts: &BTreeMap<String, Stmt>,
+    signer: &str,
+) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    let Some(sig) = stmts.values().find(|s| s.new_fp == signer) else {
+        return Ok(said);
+    };
+    let confirmed = seeded
+        .pair_of(&sig.new_fp)
+        .is_some_and(|p| p.added_by.is_none());
+    let trusted = seeded.trusted.contains(&sig.new_fp);
+    seeded.trusted.insert(sig.new_fp.clone());
+    seeded.ever_trusted.insert(sig.new_fp.clone());
+    seeded.record_pair(&sig.new_fp, &sig.h.signer_fp.to_string(), None)?;
+    if !confirmed {
+        said.push(format!(
+            "the pair of {} (recipient {}, signer {}), who signed the switch, as confirmed",
+            show(&sig.name),
+            sig.new_fp,
+            sig.h.signer_fp
+        ));
+    }
+    if !trusted {
+        said.push(format!(
+            "{} as a signer this machine trusts",
+            show(&sig.name)
+        ));
+    }
+    for st in stmts.values().filter(|s| s.new_fp != signer) {
+        if seeded.pair_of(&st.new_fp).is_none() {
+            seeded.record_pair(&st.new_fp, &st.h.signer_fp.to_string(), Some(signer))?;
+            said.push(format!(
+                "the pair of {} (recipient {}, signer {}) on the word of {}, who signed the switch",
+                show(&st.name),
+                st.new_fp,
+                st.h.signer_fp,
+                show(&sig.name)
+            ));
         }
     }
-    Ok(())
+    Ok(said)
 }
 
 /// The refusal of a command run with a retired legacy key on a 4.0 vault
@@ -1064,13 +1595,20 @@ fn makers(
 /// no part of the move. `key_text` is the key the command resolved. `None`
 /// when the vault is no moved vault or the key is not a legacy key.
 pub fn retired_key_refusal(path: &Path, key_text: &str) -> Option<String> {
-    let identity = crate::crypto::parse_identity(key_text).ok()?;
     let bytes = vault4::read_file(path).ok()?;
     let file = format::parse(&bytes).ok()?;
     let migrated = file.body.migrated.as_ref()?;
     let id = &file.body.vault_id;
-    let me = canon(&identity.pubkey_string().ok()?);
     let n = migrated.base_generation + 1;
+    // A grant key is a legacy key: after the switch a grant load is refused
+    // (SPEC.md, M12, Agent grants).
+    if vault4::grant::is_grant_key_text(key_text) {
+        return Some(format!(
+            "this grant key is not post-quantum, and vault {id} moved to post-quantum keys at generation {n}. Ask an operator for a new grant (`murk agent grant`)"
+        ));
+    }
+    let identity = crate::crypto::parse_identity(key_text).ok()?;
+    let me = canon(&identity.pubkey_string().ok()?);
     for stored in &migrated.handovers {
         let parsed = STANDARD
             .decode(&stored.statement)

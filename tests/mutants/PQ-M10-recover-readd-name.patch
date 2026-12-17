@@ -1,0 +1,53 @@
+--- a/src/migration/recover.rs
++++ b/src/migration/recover.rs
+@@ -189,7 +189,12 @@
+ /// kept switch, which is its maker's word: a switch could put one member's
+ /// name on another's key, and the person would lift a cut they did not name.
+ /// The caller shows each key it resolves.
+-pub fn resolve_readd(records: &PqTrust, arg: &str) -> Result<String, String> {
++pub fn resolve_readd(
++    records: &PqTrust,
++    file: &Vault4,
++    names: &BTreeMap<String, String>,
++    arg: &str,
++) -> Result<String, String> {
+     if arg.starts_with("SHA256:") {
+         return Ok(arg.to_string());
+     }
+@@ -198,8 +203,25 @@
+         .iter()
+         .flat_map(|m| &m.mapping)
+         .find(|e| crate::recipients::same_recipient(&e.legacy, arg));
++    let kept = kept_statements(file);
++    let by_name: Vec<&String> = names
++        .iter()
++        .filter(|(_, n)| n.as_str() == arg)
++        .map(|(fp, _)| fp)
++        .collect();
+     match mapped {
+         Some(e) => Ok(e.key.clone()),
++        None if by_name.len() == 1 => Ok(kept
++            .get(by_name[0])
++            .and_then(|legacy| {
++                records
++                    .migration
++                    .iter()
++                    .flat_map(|m| &m.mapping)
++                    .find(|e| crate::recipients::same_recipient(&e.legacy, legacy))
++                    .map(|e| e.key.clone())
++            })
++            .unwrap_or_else(|| by_name[0].clone())),
+         None => Err(format!(
+             "--re-add {}: a recovery takes the full recipient fingerprint of the key (`SHA256:…`), or the legacy key that the move this machine recorded maps to it. A name is not taken: the names in the kept switch are its own word. Nothing was changed",
+             show(arg)
+--- a/src/commands/pq_recover.rs
++++ b/src/commands/pq_recover.rs
+@@ -108,7 +108,7 @@
+         .map(|arg| {
+             (
+                 arg.clone(),
+-                try_or_die(recover::resolve_readd(&records, arg)),
++                try_or_die(recover::resolve_readd(&records, &file, &names, arg)),
+             )
+         })
+         .collect();

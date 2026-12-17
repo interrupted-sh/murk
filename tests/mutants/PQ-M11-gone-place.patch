@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1429,7 +1429,7 @@
+         Ok(murk_cli::pqtrust::Standing::NoAnchor(pins)) => {
+             // Nothing is judged without a person: the refusal of every load
+             // names the pins, and only a terminal chooses among them.
+-            if !migrated || cannot_ask(yes).is_some() {
++            if true || !migrated || cannot_ask(yes).is_some() {
+                 die(&vault4::no_anchor_message(path, &id, &pins), 1)
+             }
+             chosen = Some(choose_anchor(&id, &pins));

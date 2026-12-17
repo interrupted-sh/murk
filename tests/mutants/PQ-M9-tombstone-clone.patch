@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1223,7 +1223,7 @@
+     for (g, places) in &records.deleted_groups {
+         for d in places
+             .iter()
+-            .filter(|d| Some(&d.place) != records.anchor_file.as_ref())
++            .filter(|_| false)
+         {
+             let m = translate(&cut_standing(g, &d.members));
+             if m.is_empty() {

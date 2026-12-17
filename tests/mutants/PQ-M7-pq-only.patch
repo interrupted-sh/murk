@@ -1,16 +1,15 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -324,8 +324,7 @@
-             &found.base_commit,
-         )
-         .map_err(|why| cannot_judge(path, &id, &migrated.base, &why))?,
--        None if mode == Mode::Trust => reduced_base(base_vault, &anchor),
--        None => return Err(NO_RETIRING_KEY.to_string()),
-+        None => reduced_base(base_vault, &anchor),
+@@ -459,7 +459,7 @@
+         (Some(vault), _, None) if mode == Mode::Trust => {
+             (reduced_base(vault, &anchor), Known::Header)
+         }
+-        (Some(_), _, None) => return Err(NO_RETIRING_KEY.to_string()),
++        (Some(vault), _, None) => (reduced_base(vault, &anchor), Known::Header),
+         _ => (missing_base(&id, &migrated, &anchor), Known::Missing),
      };
- 
-     // The steps below judge the switch itself. A later revision is judged
-@@ -407,7 +406,7 @@
+     let reduced = known != Known::Full;
+@@ -655,7 +655,7 @@
              crate::git::HeadState::Detached | crate::git::HeadState::NotARepo => true,
          },
      };

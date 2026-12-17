@@ -1,6 +1,6 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -1770,7 +1770,9 @@
+@@ -2490,7 +2490,9 @@
  }
  
  fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
@@ -8,6 +8,6 @@
 +    if o.kind_of(vault_id) == Some(Kind::Pq)
 +        && std::env::var_os("MURK_TRUSTED_SIGNERS").is_none()
 +    {
-         return Err(downgrade_message(vault_path, vault_id));
-     }
-     match &o.file {
+         if let FileState::Valid(t) = &o.file
+             && t.vault_id == vault_id
+             && let Some(m) = &t.migration

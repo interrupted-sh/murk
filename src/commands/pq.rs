@@ -769,10 +769,14 @@ fn from_copy(vault_path: &str, re_add: &[String], yes: bool) {
                 );
             }
         }
-        for k in &r.re_add {
+        for (k, name) in &r.re_add {
+            let who = name.as_deref().map_or_else(
+                || "the copy gives it no name".to_string(),
+                |n| format!("the copy names it {:?}", t(n)),
+            );
             let _ = writeln!(
                 text,
-                "  {k} was removed from vault {}: --re-add keeps it",
+                "  {k} ({who}) was removed from vault {}: --re-add keeps it",
                 r.old_id
             );
         }
@@ -1252,6 +1256,11 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     if trust_move(yes, re_add, vault_path) {
         return;
     }
+    // A vault that is another move than the one this machine recorded
+    // (SPEC.md, M10, Recovery from a recorded losing switch).
+    if super::pq_recover::trust_recovery(yes, re_add, vault_path) {
+        return;
+    }
     // Rule 6 and the collision rule are checked from the header before the
     // key is read, so a key of the other kind gets their refusal. The loss
     // state goes on to `murk trust`'s recovery.
@@ -1266,6 +1275,11 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     // The vault lock, as for 3.x: a save between the review and the
     // records would leave the mark on the revision reviewed.
     let _lock = lock(vault_path);
+    // A vault that moved from 3.x: each statement, for information only
+    // (SPEC.md, M12, A machine with no records for the vault id).
+    let moved = vault4::read(path)
+        .map(|(v, _)| murk_cli::migration::review::statement_lines(&v))
+        .unwrap_or_default();
     let show = |r: &vault4::Review| {
         eprintln!("{} {vault_path}", "trust".bold());
         if r.lost {
@@ -1276,6 +1290,26 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
             );
         }
         eprintln!("  vault id   {}", r.vault_id);
+        if let Some(old) = &r.legacy_pin {
+            eprintln!(
+                "  {}",
+                format!(
+                    "this machine's pin for this path names 3.x vault {old}, not {}: a move to post-quantum keys keeps the vault id, so this is another vault, and the records of {old} do not apply to it",
+                    r.vault_id
+                )
+                .yellow()
+            );
+        }
+        if !moved.is_empty() {
+            eprintln!(
+                "  {}",
+                "this vault moved from 3.x: each statement hands a legacy key over to a post-quantum key (shown for information; this machine judges no move here)"
+                    .yellow()
+            );
+            for line in &moved {
+                eprintln!("    {}", murk_cli::terminal_text(line, false));
+            }
+        }
         if let Some(old) = &r.replaces {
             eprintln!(
                 "  {}",
@@ -1322,14 +1356,30 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                     .dimmed()
             );
         }
+        // The key and the name the vault gives it, beside each other: the
+        // key is what is lifted, the name is the vault's own word.
         for (k, listed) in &r.re_add {
             if *listed {
-                eprintln!("  re-add     {k}");
+                let named = r
+                    .members
+                    .iter()
+                    .find(|m| m.recipient == *k)
+                    .and_then(|m| m.name.as_deref());
+                match named {
+                    Some(n) => eprintln!(
+                        "  re-add     {k} (the vault names it {})",
+                        murk_cli::terminal_text(&format!("{n:?}"), false)
+                    ),
+                    None => eprintln!("  re-add     {k} (the vault gives it no name)"),
+                }
             } else {
                 eprintln!(
                     "  re-add     {k}: this vault does not list it; it can be listed again on this machine, and the vault file is unchanged"
                 );
             }
+        }
+        for line in &r.chain {
+            eprintln!("  {}", murk_cli::terminal_text(line, false).yellow());
         }
         if !r.new_keys.is_empty() {
             eprintln!("  new audience keys");
@@ -1440,61 +1490,144 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
     }
 }
 
+/// The person's choice, at a terminal, of the 3.x pin that judges a move at
+/// a place with no anchor (SPEC.md, Which 3.x records judge a move). The
+/// list shows each pin's file, counter, signers and branch marks, never
+/// anything from the candidate vault.
+fn choose_anchor(id: &str, pins: &[String]) -> String {
+    let choices = try_or_die(murk_cli::migration::review::pin_choices(id, pins));
+    eprintln!(
+        "{} vault {id} has 3.x trust records at other places on this machine, and none for this path. Choose the one that judges this move:",
+        "trust".bold()
+    );
+    for (i, c) in choices.iter().enumerate() {
+        for line in c.lines(i + 1) {
+            eprintln!("  {}", murk_cli::terminal_text(&line, false));
+        }
+    }
+    eprint!("Which of them judges this move? [1-{}]: ", choices.len());
+    std::io::Write::flush(&mut std::io::stderr()).ok();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    match line.trim().parse::<usize>() {
+        Ok(n) if (1..=choices.len()).contains(&n) => choices[n - 1].file.clone(),
+        _ => die(&"no pin was chosen; nothing was changed", 1),
+    }
+}
+
+/// Whether the vault of id `id` at `vault_path` is another vault than the one
+/// the pin at the path names (SPEC.md, M11, and rule 7, Another vault id at a
+/// pinned path): the pin names a 3.x vault of another id, or a post-quantum
+/// vault of another id, and this machine's trust file for `id` does not list
+/// this exact place. Such a vault is never judged as a move or reviewed as a
+/// recovery: the review of another vault takes it.
+pub(super) fn other_vault_at_path(vault_path: &str, id: &str) -> bool {
+    try_or_die(murk_cli::pqtrust::pinned_legacy_other(vault_path, id)).is_some()
+        || murk_cli::pqtrust::pinned_other(vault_path, id).is_some()
+}
+
 /// `murk trust` of a switch at a vault id this machine holds as 3.x
 /// (SPEC.md, M6 and M14): the migration judgement, then a question at a
-/// terminal. A switch the judgement accepts is recorded; one it refuses
-/// stays refused (the review that takes a refused move is not built). With no
-/// legacy key the review says what it could not compare, and only a terminal
-/// accepts it. Returns whether the vault was such a move.
+/// terminal. A switch the judgement accepts is recorded. One it refuses for
+/// what only a person can decide (a base that cannot be found, a statement
+/// this machine cannot prove, an audience it could not compare) is shown in
+/// full and accepted only at a terminal, on the reviewer's word, never under
+/// `--yes`, in agent context, under `MURK_STRICT` or with no terminal. Every
+/// hard refusal (a signature, the vault id, a key collision, a stale
+/// statement, a change the comparison with the 3.x revision found, every cut
+/// of the 3.x records) stays a refusal. At a place with no anchor the person chooses
+/// which 3.x pin judges the move. Returns whether the vault was such a move.
+#[allow(clippy::too_many_lines)] // the review, then its question
 fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
     let path = Path::new(vault_path);
     let Some((true, id)) = murk_cli::pqtrust::vault_header(path) else {
         return false;
     };
+    // A vault whose id is not the id the pin at this path names is another
+    // vault, never judged as a move, whatever its `migrated` says
+    // (SPEC.md, M11): the review of another vault takes it.
+    if other_vault_at_path(vault_path, &id) {
+        return false;
+    }
+    let migrated = vault4::read(path).is_ok_and(|(v, _)| v.body.migrated.is_some());
+    let mut chosen = None;
     match murk_cli::pqtrust::standing(vault_path, &id) {
         Ok(murk_cli::pqtrust::Standing::Move) => {}
         Ok(murk_cli::pqtrust::Standing::NoAnchor(pins)) => {
-            die(&vault4::no_anchor_message(path, &id, &pins), 1)
+            // Nothing is judged without a person: the refusal of every load
+            // names the pins, and only a terminal chooses among them.
+            if !migrated || cannot_ask(yes).is_some() {
+                die(&vault4::no_anchor_message(path, &id, &pins), 1)
+            }
+            chosen = Some(choose_anchor(&id, &pins));
         }
         Ok(murk_cli::pqtrust::Standing::Records) => return false,
         Err(e) => die(&e, 1),
     }
-    let migrated = vault4::read(path).is_ok_and(|(v, _)| v.body.migrated.is_some());
     if !migrated {
         return false;
     }
     if !re_add.is_empty() {
         die(
-            &"`murk trust --re-add` does not take a vault that moved from 3.x yet: the move is judged first, and its review is not built",
+            &"`murk trust --re-add` does not take a switch this machine has not recorded. A key this machine recorded as removed is re-added in a 3.x checkout of the base commit with `murk trust --re-add KEY`, before the move is recorded",
             1,
         );
     }
     let me = member(vault_path);
     let _lock = lock(vault_path);
-    let pre = try_or_die(vault4::preflight(path)).for_trust();
+    let pre = try_or_die(vault4::preflight_trust(path, chosen.as_deref()));
     let opened = try_or_die(vault4::open_unrecorded(path, pre, &me));
     let Some(judged) = opened.judged_move() else {
         die(&"internal error: a move was not judged", 1);
     };
     eprintln!("{} {vault_path}", "trust".bold());
     eprintln!("  vault id   {}", opened.file.body.vault_id);
+    if let Some(file) = &chosen {
+        eprintln!(
+            "  {}",
+            format!("judged by the 3.x pin {file}, which you chose: it is not this path's own")
+                .yellow()
+        );
+    }
     eprintln!(
         "  {}",
         "this vault moved from 3.x: each statement hands a legacy key over to a post-quantum key"
             .yellow()
     );
+    eprintln!(
+        "  base       {}",
+        murk_cli::terminal_text(&judged.base_note, false)
+    );
+    eprintln!("  statements");
     for s in &judged.statements {
         eprintln!(
-            "    {}\n      from      {}\n      recipient {}\n      signer    {}\n      {}",
+            "    {}\n      from      {}\n      standing  {}\n      recipient {}\n      signer    {}\n      {}",
             murk_cli::terminal_text(&s.name, false),
             murk_cli::terminal_text(&s.old, false),
+            murk_cli::terminal_text(&s.standing, false),
             s.recipient,
             s.signer,
             if s.proven {
-                "proven on this machine"
+                "proven on this machine, and current"
             } else {
-                "not proven on this machine: it gets no standing here"
+                "not proven on this machine, and current: it gets no standing here"
             }
+        );
+    }
+    if !judged.makers.is_empty() {
+        eprintln!("  new audience keys");
+        for line in &judged.makers {
+            eprintln!("    {}", murk_cli::terminal_text(line, false));
+        }
+    }
+    for line in &judged.grants_dropped {
+        eprintln!(
+            "  {}",
+            format!(
+                "drops the agent grant {}: ask an operator for a new grant after the move",
+                murk_cli::terminal_text(line, false)
+            )
+            .yellow()
         );
     }
     let name_of = |fp: &str| {
@@ -1518,15 +1651,39 @@ fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
     for line in &judged.unchecked {
         eprintln!("  {}", murk_cli::terminal_text(line, false).yellow());
     }
-    if !judged.unchecked.is_empty()
-        && let Some(cause) = cannot_ask(yes)
-    {
-        die(
-            &format_args!(
-                "refusing to take a move that could not be compared under {cause}: nothing was changed. Pass your legacy key with --retiring-key FILE, or run `murk trust` at a terminal"
-            ),
-            1,
+    for line in &judged.findings {
+        eprintln!(
+            "  {}",
+            format!(
+                "not accepted by the judgement: {}",
+                murk_cli::terminal_text(line, false)
+            )
+            .yellow()
         );
+    }
+    let on_word = !judged.findings.is_empty() || !judged.unchecked.is_empty();
+    // What accepting records on a person's word, and nothing else: a pair
+    // this machine already holds keeps the standing it has.
+    for line in &judged.on_word {
+        eprintln!(
+            "  {}",
+            format!("accepting records {}", murk_cli::terminal_text(line, false)).yellow()
+        );
+    }
+    if on_word {
+        eprintln!(
+            "  {}",
+            "accepting rests on your word for each line above in yellow: what is shown as not compared or not accepted is taken as it is"
+                .yellow()
+        );
+        if let Some(cause) = cannot_ask(yes) {
+            die(
+                &format_args!(
+                    "refusing to take a move that the judgement does not accept under {cause}: nothing was changed. Pass your legacy key with --retiring-key FILE where it opens the 3.x revision, or run `murk trust` at a terminal"
+                ),
+                1,
+            );
+        }
     }
     if !yes {
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -1535,7 +1692,12 @@ fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
                 1,
             );
         }
-        if !confirm("Trust this vault?") {
+        let question = if on_word {
+            "Trust this vault despite what is shown above?"
+        } else {
+            "Trust this vault?"
+        };
+        if !confirm(question) {
             die(&"not trusted; nothing was written", 1);
         }
     }

@@ -564,6 +564,14 @@ pub(crate) fn pin_states_of(id: &str) -> PinStates {
     pins_of(id).into_iter().map(|p| (p.name, p.state)).collect()
 }
 
+/// The refusal for a pin of the id that does not read (SPEC.md, M14, Hard
+/// refusals): the move cannot be checked against this machine's records.
+fn unreadable_pin(id: &str, file: &str) -> String {
+    format!(
+        "the move cannot be checked against this machine's records for vault {id}: {file} does not read. Repair or restore it. Nothing was changed"
+    )
+}
+
 /// Every 3.x pin in the pin directory that records vault id `id`, with its
 /// sidecar, by file name: what "Which 3.x records judge a move" reads. A pin
 /// that does not parse but names the id, or whose sidecar does not parse, is
@@ -591,12 +599,13 @@ pub(crate) fn read_pins_of(id: &str) -> Result<Vec<(String, TrustPin)>, String> 
         };
         match serde_json::from_slice::<TrustPin>(&bytes) {
             Ok(p) if p.vault_id != id => {}
-            Ok(_) => out.push((name, crate::pins::read_pin_file(&path)?)),
-            Err(e) if bytes.windows(id.len()).any(|w| w == id.as_bytes()) => {
-                return Err(format!(
-                    "trust pin {} names vault {id} and does not read ({e}). Nothing was changed. Delete it and run `murk trust`, or move it aside",
-                    path.display()
-                ));
+            Ok(_) => {
+                let pin =
+                    crate::pins::read_pin_file(&path).map_err(|_| unreadable_pin(id, &name))?;
+                out.push((name, pin));
+            }
+            Err(_) if bytes.windows(id.len()).any(|w| w == id.as_bytes()) => {
+                return Err(unreadable_pin(id, &name));
             }
             Err(_) => {}
         }

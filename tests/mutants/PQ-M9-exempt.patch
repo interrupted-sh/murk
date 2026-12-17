@@ -28,10 +28,10 @@
 +        Ok(out)
      }
  
-     /// What a save that acts on these records publishes against.
+     /// [`MoveRecords::read`] for a place with no anchor, judged with the pin
 --- a/src/handover.rs
 +++ b/src/handover.rs
-@@ -1001,7 +1001,7 @@
+@@ -1010,7 +1010,7 @@
                  .removed
                  .iter()
                  .chain(&k.readded)

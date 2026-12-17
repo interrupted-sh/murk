@@ -670,6 +670,51 @@ impl PqTrust {
         self.pending_removals.retain(|r| r.key != key);
     }
 
+    /// Lift the cuts by legacy identity of the legacy key that the move this
+    /// machine recorded maps to `key`: from the vault, or from `group` only
+    /// (SPEC.md, M10, Recovery: a cut on L is lifted only by a deliberate
+    /// `murk trust --re-add` of the key a move maps from L). A removal's own
+    /// lift ([`PqTrust::lift_removal`]) leaves it.
+    pub fn lift_legacy_cuts(&mut self, key: &str, group: Option<&str>) {
+        let Some(m) = &mut self.migration else {
+            return;
+        };
+        let from: Vec<String> = m
+            .mapping
+            .iter()
+            .filter(|e| e.key == key)
+            .map(|e| e.legacy.clone())
+            .collect();
+        let scope = group.map_or_else(|| "vault".to_string(), |g| format!("group:{g}"));
+        m.legacy_cuts
+            .retain(|c| !(from.contains(&c.legacy) && c.scope == scope));
+    }
+
+    /// Add to `migration.legacy_cuts` each removal and removal from a group,
+    /// committed or pending, of a key the recorded move maps from a legacy
+    /// key, as a cut by that legacy key (SPEC.md, M10, Recovery). Only adds:
+    /// no recovery drops a cut, and a deliberate re-add lifts it
+    /// ([`PqTrust::lift_removal`]). Every write of the trust file runs it,
+    /// so a removal recorded under a move is kept by legacy identity as soon
+    /// as it is recorded.
+    pub fn sync_legacy_cuts(&mut self) {
+        if self.migration.is_none() {
+            return;
+        }
+        let derived = crate::migration::recover::kept_cuts(self);
+        if let Some(m) = &mut self.migration {
+            for c in derived {
+                if !m
+                    .legacy_cuts
+                    .iter()
+                    .any(|x| x.legacy == c.legacy && x.scope == c.scope)
+                {
+                    m.legacy_cuts.push(c);
+                }
+            }
+        }
+    }
+
     /// Lift the removal of `key` from `group`, committed and pending: a
     /// deliberate re-add to the group (`murk group add G --member K`). A
     /// recorded removal is cut first, as in [`PqTrust::lift_removal`].
@@ -1471,6 +1516,8 @@ pub fn legacy_file(id: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LegacyPin {
+    /// The pin's file name in the pin directory.
+    pub file: String,
     pub pin: TrustPin,
     pub sidecar: Option<pins::Sidecar>,
 }
@@ -1482,15 +1529,26 @@ pub struct LegacyPin {
 pub struct LegacyCopy {
     pub v: u64,
     pub vault_id: String,
+    /// The fork fingerprint of the switch whose first recording kept this
+    /// copy: the first move this machine recorded for the id.
+    pub switch: String,
+    /// The file name of the pin that judged the first recording: the anchor,
+    /// or the pin a person chose where the place had none. `null` when the
+    /// recording had neither.
+    pub anchor: Option<String>,
     pub pins: Vec<LegacyPin>,
 }
 
 impl LegacyCopy {
-    /// The copy of `pins` (each with its sidecar) for vault id `vault_id`.
-    pub fn new(vault_id: &str, pins: Vec<LegacyPin>) -> Self {
+    /// The copy of `pins` (each with its sidecar) for vault id `vault_id`,
+    /// kept by the first recording of the move whose switch has the fork
+    /// fingerprint `switch`, judged from the pin file `anchor`.
+    pub fn new(vault_id: &str, switch: &str, anchor: Option<String>, pins: Vec<LegacyPin>) -> Self {
         Self {
             v: TRUST_FILE_VERSION,
             vault_id: vault_id.to_string(),
+            switch: switch.to_string(),
+            anchor,
             pins,
         }
     }
@@ -1512,6 +1570,7 @@ pub fn parse_legacy(bytes: &[u8]) -> Result<LegacyCopy, String> {
         return Err(format!("v: {} is not {TRUST_FILE_VERSION}", c.v));
     }
     hex(&c.vault_id, 32, "vault_id")?;
+    hex(&c.switch, 32, "switch")?;
     Ok(c)
 }
 
@@ -1534,17 +1593,80 @@ pub fn read_legacy(id: &str) -> Result<Option<LegacyCopy>, String> {
     Ok(Some(c))
 }
 
+/// Whether the kept 3.x records are accounted for (SPEC.md, M6, The 3.x
+/// records stay): a first recording writes the copy before the trust file, so
+/// a copy has a trust file beside it (`trust_exists`) unless it was left by a
+/// first recording that stopped before it wrote the trust file and was
+/// abandoned (M13). The 3.x records have changed since then, say by a revoke,
+/// so such a copy is neither kept by the next first recording nor judged by
+/// a recovery.
+fn legacy_accounted(trust_exists: bool) -> bool {
+    trust_exists
+}
+
 /// Write the kept 3.x records once: a copy that a trust file accounts for
-/// (`trust_exists`, the trust file this write found) stays as it is. A copy
-/// with no trust file beside it is what a first recording left when it stopped
-/// before it wrote the trust file and was abandoned (SPEC.md, M13): the 3.x
-/// records have changed since, say by a revoke, so the next first recording
-/// keeps its own copy instead.
+/// (`trust_exists`, the trust file this write found) stays as it is, and the
+/// next first recording keeps its own copy instead of one it does not.
 fn write_legacy_once(path: &Path, copy: &[u8], trust_exists: bool) -> Result<(), String> {
-    if trust_exists && std::fs::symlink_metadata(path).is_ok() {
+    if legacy_accounted(trust_exists) && std::fs::symlink_metadata(path).is_ok() {
         return Ok(());
     }
     atomic_replace(path, copy, "legacy")
+}
+
+/// The kept 3.x records at `legacy`, refused when no trust file at `trust`
+/// accounts for them ([`legacy_accounted`]): a recovery judges by them, and
+/// a copy an abandoned first recording left stands for 3.x records that have
+/// changed since.
+fn check_accounted(legacy: &Path, trust: Option<&Path>) -> Result<(), String> {
+    let trust_exists = trust.is_some_and(|t| std::fs::symlink_metadata(t).is_ok());
+    if legacy_accounted(trust_exists) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is a copy of 3.x records that no trust file accounts for ({} is missing): a first recording that stopped before it wrote the trust file and was abandoned left it, and the 3.x records have changed since. Nothing was changed",
+        legacy.display(),
+        trust.map_or_else(|| "the trust file".to_string(), |t| t.display().to_string())
+    ))
+}
+
+/// Whether `copy` was kept for a move that `records` recorded (SPEC.md, M10,
+/// Recovery): the switch of the move `migration` records, or of one it
+/// accepted before (a recovery replaces `migration`, and the first move's
+/// switch stays among the accepted heads). A copy that no recorded move's
+/// switch names is not the copy of a recording this machine completed, and
+/// stands for 3.x records that may have changed since.
+fn legacy_belongs(copy: &LegacyCopy, records: &PqTrust) -> bool {
+    records
+        .migration
+        .as_ref()
+        .is_some_and(|m| m.switch == copy.switch)
+        || records.accepted_heads.iter().any(|h| h.fork == copy.switch)
+}
+
+/// [`read_legacy`] for a judgement that goes by the copy (a recovery): this
+/// machine's trust file of `id` must account for the copy
+/// ([`legacy_accounted`]), and `records`, its records, must have recorded the
+/// move the copy was kept for ([`legacy_belongs`]).
+pub fn read_kept_legacy(id: &str, records: &PqTrust) -> Result<Option<LegacyCopy>, String> {
+    let Some(copy) = read_legacy(id)? else {
+        return Ok(None);
+    };
+    if let Some(path) = legacy_file(id) {
+        check_accounted(&path, trust_file(id).as_deref())?;
+        if !legacy_belongs(&copy, records) {
+            return Err(format!(
+                "{} was kept for the move whose switch is {}, which this machine's trust records for vault {id} did not record (they record {}). It is not the copy of a recording this machine completed, so the kept move cannot be judged against it. Nothing was changed",
+                path.display(),
+                copy.switch,
+                records
+                    .migration
+                    .as_ref()
+                    .map_or("no move", |m| m.switch.as_str())
+            ));
+        }
+    }
+    Ok(Some(copy))
 }
 
 /// The files one vault path and vault id read: the pin at the path (for
@@ -1738,7 +1860,10 @@ fn note_lock_attempt() {
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
 /// writer goes on. `murk circle migrate` has one too, with
 /// `MURK_TEST_PAUSE_AFTER_JUDGE` (after it read the pins, the handover
-/// record and judged them, before it decides by them).
+/// record and judged them, before it decides by them), and so has the review
+/// of a recovery in `murk trust`, with `MURK_TEST_PAUSE_AFTER_REVIEW_READ`
+/// (after it showed what `--re-add` lifts from the records it read, before it
+/// reads them again under the vault lock).
 pub fn pause(var: &str) {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = var;
@@ -1894,7 +2019,7 @@ fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Whether `pin` (a 3.0 pin) is a 4.0 marker.
-fn is_marker(pin: &TrustPin) -> bool {
+pub(crate) fn is_marker(pin: &TrustPin) -> bool {
     pin.ever_trusted.iter().any(|k| k.starts_with("SHA256:"))
 }
 
@@ -2059,6 +2184,14 @@ impl Observed {
 pub fn downgrade_message(vault_path: &str, id: &str) -> String {
     format!(
         "{vault_path} is a 3.x vault, but this machine accepted vault {id} as a post-quantum (4.0) vault. Refusing a downgrade"
+    )
+}
+
+/// M10: a 3.x file at an id whose move this machine recorded, at generation
+/// `generation`.
+pub fn moved_downgrade_message(vault_path: &str, id: &str, generation: u64) -> String {
+    format!(
+        "{vault_path} is a 3.x revision of vault {id}, which moved to post-quantum keys at generation {generation} on this machine. A 3.x branch is not loaded or merged after the move. Merge it before the move, or read its values with `murk salvage REV --retiring-key FILE` and add them again"
     )
 }
 
@@ -2315,14 +2448,56 @@ pub fn pinned_other(vault_path: &str, vault_id: &str) -> Option<String> {
         .map(|p| p.vault_id)
 }
 
+/// The 3.x vault id other than `vault_id` that the pin at `vault_path` names
+/// (a pin with no 4.0 marker), when there is one (SPEC.md, M11). A pin or a
+/// trust file that cannot be read is an error, never "no such pin".
+///
+/// The one exception is rule 7's "No pin, or another pin": this machine's
+/// trust file for the vault lists this very path as a place it used the
+/// vault at, so the pin naming another vault is what an older murk left
+/// there after it, and the trust file decides for its own id. A vault this
+/// machine knows only from other places is another vault at this path, and
+/// the gate holds.
+pub fn pinned_legacy_other(vault_path: &str, vault_id: &str) -> Result<Option<String>, String> {
+    let Some(o) = observe(vault_path, vault_id)? else {
+        return Ok(None);
+    };
+    let Some(pin) = o
+        .pin
+        .as_ref()
+        .filter(|p| !p.marker && p.vault_id != vault_id && names_files(&p.vault_id))
+    else {
+        return Ok(None);
+    };
+    if let FileState::Valid(t) = &o.file
+        && t.vault_id == vault_id
+        && t.lists(&Place::of(vault_path))
+    {
+        return Ok(None);
+    }
+    Ok(Some(pin.vault_id.clone()))
+}
+
+/// M11: the refusal of a 4.0 vault of another id at a path whose pin names a
+/// 3.x vault.
+pub fn legacy_identity_gate_message(vault_path: &str, new: &str, old: &str) -> String {
+    format!(
+        "{vault_path} holds post-quantum vault {new}, but this machine's pin for {vault_path} names 3.x vault {old}. A move to post-quantum keys keeps the vault id, so this is another vault, and the records of {old} do not apply to it. Nothing was changed. Run `murk trust` at a terminal to review it as another vault at {vault_path}"
+    )
+}
+
 /// The identity gate (rule 7, Another vault id at a pinned path) for every
 /// load, save and keyed merge of the vault `vault_id` at `vault_path`:
 /// refused, before anything is read or written, when the pin there names
-/// another post-quantum vault id. Only `murk trust` at a terminal, which
-/// reviews the vault as another vault at the path, passes it.
+/// another post-quantum vault id, or (M11) a 3.x vault id. Only `murk trust`
+/// at a terminal, which reviews the vault as another vault at the path,
+/// passes it.
 pub fn identity_gate(vault_path: &str, vault_id: &str) -> Result<(), String> {
-    match pinned_other(vault_path, vault_id) {
-        Some(old) => Err(identity_gate_message(vault_path, vault_id, &old)),
+    if let Some(old) = pinned_other(vault_path, vault_id) {
+        return Err(identity_gate_message(vault_path, vault_id, &old));
+    }
+    match pinned_legacy_other(vault_path, vault_id)? {
+        Some(old) => Err(legacy_identity_gate_message(vault_path, vault_id, &old)),
         None => Ok(()),
     }
 }
@@ -2417,6 +2592,12 @@ fn legacy_too_large(trust: &Path) -> String {
 
 fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), String> {
     if o.kind_of(vault_id) == Some(Kind::Pq) {
+        if let FileState::Valid(t) = &o.file
+            && t.vault_id == vault_id
+            && let Some(m) = &t.migration
+        {
+            return Err(moved_downgrade_message(vault_path, vault_id, m.generation));
+        }
         return Err(downgrade_message(vault_path, vault_id));
     }
     match &o.file {
@@ -2640,6 +2821,7 @@ impl Txn {
     /// first when it is missing (rule 7, The loss witness), durable before
     /// the trust file, with the stop point `witness` in a first trust.
     pub fn write(&mut self, point: &str) -> Result<(), String> {
+        self.records.sync_legacy_cuts();
         let bytes = self.records.to_bytes()?;
         check_size(&self.records, bytes.len())?;
         if !self.witness_last
@@ -3416,6 +3598,66 @@ mod tests {
             b"second",
             "a copy a trust file accounts for stays as it is"
         );
+    }
+
+    /// Row PQ-M10-recover-legacy, SPEC.md, M6 (The 3.x records stay) and M10
+    /// (Recovery): a recovery judges by the kept 3.x records only while a
+    /// trust file accounts for them. A copy with no trust file beside it is
+    /// refused, naming it, by the accounting that decides which copy a first
+    /// recording keeps.
+    #[test]
+    fn row_pq_m10_recover_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir
+            .path()
+            .join("pq-00112233445566778899aabbccddeeff.legacy");
+        let trust = dir.path().join("pq-00112233445566778899aabbccddeeff.json");
+        std::fs::write(&legacy, b"copy").unwrap();
+        eprintln!("ROW PQ-M10-recover-legacy DECISIVE");
+        let refused = check_accounted(&legacy, Some(&trust)).unwrap_err();
+        assert!(
+            refused.contains("pq-00112233445566778899aabbccddeeff.legacy")
+                && refused.contains("no trust file accounts for"),
+            "{refused}"
+        );
+        assert!(check_accounted(&legacy, None).is_err());
+        // The same accounting decides what a first recording replaces.
+        write_legacy_once(&legacy, b"second", trust.exists()).unwrap();
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"second");
+        // A trust file beside it accounts for it.
+        std::fs::write(&trust, b"{}").unwrap();
+        check_accounted(&legacy, Some(&trust)).unwrap();
+        write_legacy_once(&legacy, b"third", trust.exists()).unwrap();
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"second");
+    }
+
+    /// A kept copy belongs to the move the trust file records, or to one it
+    /// accepted before (a recovery replaces `migration`, and the first move's
+    /// switch stays among the accepted heads); to no other.
+    #[test]
+    fn a_kept_copy_belongs_to_a_recorded_move_only() {
+        let id = "00112233445566778899aabbccddeeff";
+        let copy = LegacyCopy::new(id, &"a".repeat(32), None, Vec::new());
+        let mut r = PqTrust::fresh(id);
+        assert!(!legacy_belongs(&copy, &r), "no move is recorded");
+        r.migration = Some(MoveRecord {
+            base: "0".repeat(32),
+            generation: 3,
+            migrated_sha256: "0".repeat(64),
+            switch: "a".repeat(32),
+            mapping: Vec::new(),
+            legacy_cuts: Vec::new(),
+        });
+        assert!(legacy_belongs(&copy, &r), "the recorded move's switch");
+        if let Some(m) = r.migration.as_mut() {
+            m.switch = "b".repeat(32);
+        }
+        assert!(!legacy_belongs(&copy, &r), "a switch no move recorded");
+        r.accepted_heads.push(AcceptedHead {
+            fork: "a".repeat(32),
+            seq: 1,
+        });
+        assert!(legacy_belongs(&copy, &r), "a switch it accepted before");
     }
 
     /// A 3.x vault keeps its warning text for an oversized trust file at its
