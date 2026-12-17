@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1134,7 +1134,7 @@
+         .secrets
+         .get(key)
+         .is_some_and(|e| e.private.keys().any(|owner| owner != me));
+-    if own.is_some() && other_owners {
++    if false && own.is_some() && other_owners {
+         die(
+             &format_args!(
+                 "--rotated does not apply to {}: other members still hold personal overrides of it that this write does not rotate, and the owed rotation covers theirs too. The mark clears when a shared or group value replaces theirs, or when only one owner's override remains. Nothing was changed",

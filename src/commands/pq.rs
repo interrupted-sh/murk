@@ -1104,7 +1104,9 @@ fn add(
 /// - A personal override (`--group me`, `--scoped`) replaces neither, so
 ///   `--rotated` with one is refused. The exception is a write with no tier
 ///   flag to a key that holds no shared or group value and the writer's own
-///   override: that override is the value that carries the mark.
+///   override: that override is the value that carries the mark, but only
+///   while it is the only personal override the key holds. Another member's
+///   override keeps its exposed value, and the write does not rotate it.
 /// - A value equal to the plaintext the key holds now was not rotated.
 fn refuse_unrotated(
     key: &str,
@@ -1128,6 +1130,19 @@ fn refuse_unrotated(
         .get(key)
         .and_then(|m| m.get(me))
         .filter(|_| writes_override);
+    let other_owners = header
+        .secrets
+        .get(key)
+        .is_some_and(|e| e.private.keys().any(|owner| owner != me));
+    if own.is_some() && other_owners {
+        die(
+            &format_args!(
+                "--rotated does not apply to {}: other members still hold personal overrides of it that this write does not rotate, and the owed rotation covers theirs too. The mark clears when a shared or group value replaces theirs, or when only one owner's override remains. Nothing was changed",
+                key.bold()
+            ),
+            1,
+        );
+    }
     let unchanged = murk
         .values
         .get(key)
