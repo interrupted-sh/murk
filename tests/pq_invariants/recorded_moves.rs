@@ -45,7 +45,10 @@ fn a_keyed_merge_judges_the_move_and_records_it() -> Result<(), String> {
         &[
             "config",
             "merge.murk.driver",
-            &format!("murk --retiring-key '{legacy}' merge-driver -- %O %A %B %P"),
+            &format!(
+                "murk --retiring-key {} merge-driver -- %O %A %B %P",
+                terminal::sh_quote(&legacy)
+            ),
         ],
     )?;
     assert!(!t.has_pq_records("carol"), "no 4.0 record yet");
