@@ -3465,6 +3465,411 @@ fn row_pq_m15_rotated_own_override() {
     });
 }
 
+/// Whether `who`'s vault file marks `key` as owed a rotation.
+fn owed(t: &Team, who: &str, key: &str) -> Result<bool, String> {
+    t.vault(who).map(|v| v.revoked_at(key).is_some())
+}
+
+/// The value `who` reads for `key` after `murk get`.
+fn read_value(t: &Team, who: &str, key: &str) -> Option<String> {
+    let ran = t.murk(who, &["get", key]);
+    ran.ok.then(|| ran.stdout.trim_end().to_string())
+}
+
+/// M15, Adding values again, exposed overrides: `murk rotate KEY` clears the
+/// mark of KEY only while no member's override of it is a still-exposed
+/// carried override, the value the switch carried from 3.x that its owner has
+/// not written again (the staging the vault records for it still verifies over
+/// the owner's ciphertext). alice holds the shared K, bob holds an override of
+/// it from 3.x, and SOLO has no override. After the move alice's `murk rotate
+/// K` replaces the shared value and keeps K owed, saying so, and bob's `murk
+/// doctor` still reports K, while her rotation of SOLO clears it. Once bob
+/// has written a new value of his override, her rotation of K clears it.
+#[test]
+fn row_pq_m15_rotate_exposed() {
+    check("PQ-M15-rotate-exposed", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        for (k, v) in [("K", "alice-shared"), ("SOLO", "solo-1")] {
+            driver::add(t.m("alice"), k, v, None).need(&format!("alice adds {k}"))?;
+        }
+        t.w.commit_push("alice", "alice's values")?;
+        t.settle("bob")?;
+        driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob overrides K")?;
+        t.w.commit_push("bob", "bob's override")?;
+        t.settle("alice")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "K"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "K"])
+            .need("alice's first load of the move")?;
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        p.require(
+            t.vault("alice")?
+                .json
+                .at(&["migrated", "private", &bob_fp, "K"])
+                .is_some(),
+            "the switch carries bob's override of K",
+        )?;
+        for k in ["K", "SOLO"] {
+            p.require(owed(&t, "alice", k)?, format!("{k} is owed after the move"))?;
+        }
+        p.reached();
+        let kept = driver::rotate(t.m("alice"), "K", "alice-shared-2");
+        p.target(
+            kept.ok && owed(&t, "alice", "K")?,
+            format!(
+                "alice's rotation of K keeps its mark while bob's override of it is still the one the move carried: {}",
+                kept.summary()
+            ),
+        );
+        p.target(
+            kept.says("K keeps its mark") && kept.says("bob still holds a personal override"),
+            format!(
+                "the rotation says K keeps its mark and why: {}",
+                kept.summary()
+            ),
+        );
+        p.target(
+            read_value(&t, "alice", "K").as_deref() == Some("alice-shared-2"),
+            "the rotation replaced the shared value of K",
+        );
+        let solo = driver::rotate(t.m("alice"), "SOLO", "solo-2");
+        p.target(
+            solo.ok && !owed(&t, "alice", "SOLO")?,
+            format!(
+                "alice's rotation of SOLO, which no member overrides, clears it: {}",
+                solo.summary()
+            ),
+        );
+        t.w.commit_push("alice", "alice rotates")?;
+        t.w.pull("bob")?;
+        let doctor = t.murk("bob", &["doctor"]);
+        p.target(
+            doctor.says("K not rotated since the vault moved to post-quantum keys")
+                && !doctor.says("SOLO not rotated"),
+            format!(
+                "bob's `murk doctor` still reports K, and not SOLO: {}",
+                doctor.summary()
+            ),
+        );
+        driver::add(t.m("bob"), "K", "bob-new", Some("me")).need("bob replaces his override")?;
+        t.w.commit_push("bob", "bob's new override")?;
+        t.w.pull("alice")?;
+        p.target(
+            owed(&t, "alice", "K")?,
+            "writing a new override does not clear the mark by itself",
+        );
+        let control = driver::rotate(t.m("alice"), "K", "alice-shared-3");
+        p.target(
+            control.ok && !owed(&t, "alice", "K")?,
+            format!(
+                "once bob has replaced his override, alice's rotation of K clears it: {}",
+                control.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, own exposed override: alice holds the shared K
+/// and her own override of it from 3.x. Her `murk rotate K` replaces the
+/// shared value and keeps K owed, because her override is still the value the
+/// move carried. Her `--rotated` of K, to everyone or with no tier flag, is
+/// refused, saying that her own override is still exposed, and writes nothing.
+/// Once she has replaced her override with a new value, `--rotated` clears K.
+#[test]
+fn row_pq_m15_rotate_exposed_own() {
+    check("PQ-M15-rotate-exposed:own", |p| {
+        let mut t = Team::new(&["alice"])?;
+        driver::add(t.m("alice"), "K", "k-shared", None).need("alice adds K")?;
+        driver::add(t.m("alice"), "K", "alice-own", Some("me")).need("alice overrides K")?;
+        t.w.commit_push("alice", "alice's values")?;
+        t.move_setup(&["alice"], "alice")?;
+        t.use_pq("alice");
+        t.murk("alice", &["get", "K"])
+            .need("alice's first load of the move")?;
+        p.require(owed(&t, "alice", "K")?, "K is owed after the move")?;
+        p.reached();
+        let kept = driver::rotate(t.m("alice"), "K", "k-shared-2");
+        p.target(
+            kept.ok && owed(&t, "alice", "K")? && kept.says("K keeps its mark"),
+            format!(
+                "alice's rotation of K keeps its mark while her override is the carried one: {}",
+                kept.summary()
+            ),
+        );
+        let before = t.m("alice").vault();
+        for (how, args) in [
+            ("with no tier flag", vec!["add", "K", "--rotated"]),
+            (
+                "to everyone",
+                vec!["add", "K", "--group", "everyone", "--rotated"],
+            ),
+        ] {
+            let ran = driver::murk_in(t.m("alice"), &args, "k-shared-3");
+            p.target(
+                ran.refused() && ran.says("your own personal override of it is still the value"),
+                format!(
+                    "alice's --rotated of K {how} is refused while her carried override stays: {}",
+                    ran.summary()
+                ),
+            );
+            p.target(
+                t.m("alice").vault() == before && owed(&t, "alice", "K")?,
+                format!("the refusal {how} writes nothing and K stays owed"),
+            );
+        }
+        driver::add(t.m("alice"), "K", "alice-own-2", Some("me"))
+            .need("alice replaces her override")?;
+        p.target(
+            owed(&t, "alice", "K")?,
+            "replacing the override does not clear the mark by itself",
+        );
+        let clear = driver::add_rotated(t.m("alice"), "K", "k-shared-3");
+        p.target(
+            clear.ok && !owed(&t, "alice", "K")?,
+            format!(
+                "once her override is replaced, --rotated clears K: {}",
+                clear.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, never stuck: a mark that waits for overrides
+/// clears once they are replaced, whichever way. alice and bob each hold an
+/// override of K3 and K4, and bob holds one of the shared K1 and K2. After
+/// the move bob writes a new value of his override of K1, K2 and K3 and
+/// removes his override of K4 (`murk rm` removes only his override of a key
+/// that holds no shared value). Then alice's `murk rotate K1`, her `murk add
+/// K2 --rotated` (the shared value), her `murk add K3 --rotated` and her
+/// `murk add K4 --rotated` (each replacing her own override) clear them.
+#[test]
+fn row_pq_m15_rotate_exposed_never_stuck() {
+    check("PQ-M15-rotate-exposed:never-stuck", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        for k in ["K1", "K2"] {
+            driver::add(t.m("alice"), k, "alice-shared", None).need(&format!("alice adds {k}"))?;
+        }
+        for k in ["K3", "K4"] {
+            driver::add(t.m("alice"), k, "alice-own", Some("me"))
+                .need(&format!("alice overrides {k}"))?;
+        }
+        t.w.commit_push("alice", "alice's values")?;
+        t.settle("bob")?;
+        for k in ["K1", "K2", "K3", "K4"] {
+            driver::add(t.m("bob"), k, "bob-own", Some("me"))
+                .need(&format!("bob overrides {k}"))?;
+        }
+        t.w.commit_push("bob", "bob's overrides")?;
+        t.settle("alice")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "K1"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "K1"])
+            .need("alice's first load of the move")?;
+        for k in ["K1", "K2", "K3", "K4"] {
+            p.require(owed(&t, "bob", k)?, format!("{k} is owed after the move"))?;
+        }
+        for k in ["K1", "K2", "K3"] {
+            driver::add(t.m("bob"), k, "bob-new", Some("me"))
+                .need(&format!("bob replaces his override of {k}"))?;
+        }
+        driver::rm(t.m("bob"), "K4").need("bob removes his override of K4")?;
+        t.w.commit_push("bob", "bob replaces his overrides")?;
+        t.w.pull("alice")?;
+        for k in ["K1", "K2", "K3", "K4"] {
+            p.require(
+                owed(&t, "alice", k)?,
+                format!("{k} stays owed until it is rotated"),
+            )?;
+        }
+        p.reached();
+        let by_rotate = driver::rotate(t.m("alice"), "K1", "alice-shared-2");
+        p.target(
+            by_rotate.ok && !owed(&t, "alice", "K1")?,
+            format!(
+                "alice's `murk rotate K1` clears the mark once bob replaced his override: {}",
+                by_rotate.summary()
+            ),
+        );
+        for (k, what) in [
+            ("K2", "the shared value"),
+            ("K3", "her own override"),
+            ("K4", "her own override"),
+        ] {
+            let ran = driver::add_rotated(t.m("alice"), k, "alice-rotated");
+            p.target(
+                ran.ok && !owed(&t, "alice", k)?,
+                format!(
+                    "alice's `murk add {k} --rotated`, writing {what}, clears the mark once bob replaced or removed his override: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, overrides written after the move: an override a
+/// member wrote after the move was never exposed in 3.x history, so it is no
+/// reason to keep a mark. After the move bob writes an override of the shared
+/// K and of the shared K2. alice's `murk add K --rotated` with a new value
+/// clears K, and her `murk rotate K2` clears K2.
+#[test]
+fn row_pq_m15_rotate_exposed_written_after() {
+    check("PQ-M15-rotate-exposed:written-after", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        for k in ["K", "K2"] {
+            driver::add(t.m("alice"), k, "alice-shared", None).need(&format!("alice adds {k}"))?;
+        }
+        t.w.commit_push("alice", "alice's values")?;
+        t.settle("bob")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "K"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "K"])
+            .need("alice's first load of the move")?;
+        for k in ["K", "K2"] {
+            driver::add(t.m("bob"), k, "bob-after", Some("me"))
+                .need(&format!("bob overrides {k} after the move"))?;
+            p.require(owed(&t, "bob", k)?, format!("{k} is owed after the move"))?;
+        }
+        t.w.commit_push("bob", "bob's overrides")?;
+        t.w.pull("alice")?;
+        p.reached();
+        let by_add = driver::add_rotated(t.m("alice"), "K", "alice-rotated");
+        p.target(
+            by_add.ok && !owed(&t, "alice", "K")?,
+            format!(
+                "alice's --rotated of K is not refused for an override bob wrote after the move: {}",
+                by_add.summary()
+            ),
+        );
+        let by_rotate = driver::rotate(t.m("alice"), "K2", "alice-rotated");
+        p.target(
+            by_rotate.ok && !owed(&t, "alice", "K2")?,
+            format!(
+                "alice's rotation of K2 clears it, as bob's override of it was never exposed: {}",
+                by_rotate.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, doctor: while K is marked, `murk doctor` names
+/// the members who still owe its rotation, the ones whose override of it is a
+/// still-exposed carried override, by name, and `murk rotate --list` does too.
+/// alice, bob and carol hold the shared K, and bob and carol each hold an
+/// override of it from 3.x. After alice's rotation of K, which keeps the mark,
+/// her `murk doctor` names bob and carol and not alice, and not a key nobody
+/// overrides. A doctor with no key names them by recipient. After carol has
+/// replaced her override it names bob alone, and after bob has too, it names
+/// no one.
+#[test]
+fn row_pq_m15_rotate_exposed_doctor() {
+    check("PQ-M15-rotate-exposed:doctor", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        for (k, v) in [("K", "alice-shared"), ("SOLO", "solo-1")] {
+            driver::add(t.m("alice"), k, v, None).need(&format!("alice adds {k}"))?;
+        }
+        t.w.commit_push("alice", "alice's values")?;
+        for who in ["bob", "carol"] {
+            t.settle(who)?;
+            driver::add(t.m(who), "K", "own", Some("me")).need(&format!("{who} overrides K"))?;
+            t.w.commit_push(who, &format!("{who}'s override"))?;
+        }
+        for who in ["alice", "bob", "carol"] {
+            t.settle(who)?;
+        }
+        t.move_setup(&["alice", "bob", "carol"], "alice")?;
+        for who in ["alice", "bob", "carol"] {
+            t.use_pq(who);
+        }
+        for who in ["bob", "carol"] {
+            t.w.pull(who)?;
+        }
+        for who in ["alice", "bob", "carol"] {
+            t.murk(who, &["get", "K"])
+                .need(&format!("{who}'s first load of the move"))?;
+        }
+        driver::rotate(t.m("alice"), "K", "alice-shared-2").need("alice rotates K")?;
+        driver::rotate(t.m("alice"), "SOLO", "solo-2").need("alice rotates SOLO")?;
+        p.require(
+            owed(&t, "alice", "K")? && !owed(&t, "alice", "SOLO")?,
+            "K stays owed after the rotation, and SOLO is clear",
+        )?;
+        // The line a doctor report holds for `key`, or none.
+        let line = |ran: &Ran, key: &str| {
+            ran.stderr
+                .lines()
+                .find(|l| l.contains(&format!("{key} not rotated since")))
+                .map(str::to_string)
+        };
+        p.reached();
+        let doctor = t.murk("alice", &["doctor"]);
+        let k_line = line(&doctor, "K").unwrap_or_default();
+        p.target(
+            k_line.contains("bob") && k_line.contains("carol") && !k_line.contains("alice"),
+            format!("alice's `murk doctor` names bob and carol for K: {k_line}"),
+        );
+        p.target(
+            !k_line.is_empty() && k_line.contains("still hold a personal override"),
+            format!("and says what they owe: {k_line}"),
+        );
+        let list = t.murk("alice", &["rotate", "--list"]);
+        let list_line = line(&list, "K").unwrap_or_default();
+        p.target(
+            list_line.contains("bob") && list_line.contains("carol"),
+            format!("`murk rotate --list` names them too: {list_line}"),
+        );
+        let keyless = driver::murk_keyless(t.m("alice"), &["doctor"], &[]);
+        let keyless_line = line(&keyless, "K").unwrap_or_default();
+        p.target(
+            keyless_line.contains("still hold a personal override")
+                && keyless_line.contains("recipient SHA256:"),
+            format!("a doctor with no key names them by recipient: {keyless_line}"),
+        );
+        t.w.commit_push("alice", "alice rotates")?;
+        t.w.pull("carol")?;
+        driver::add(t.m("carol"), "K", "carol-new", Some("me"))
+            .need("carol replaces her override")?;
+        t.w.commit_push("carol", "carol's new override")?;
+        t.w.pull("alice")?;
+        let doctor = t.murk("alice", &["doctor"]);
+        let k_line = line(&doctor, "K").unwrap_or_default();
+        p.target(
+            k_line.contains("bob") && !k_line.contains("carol"),
+            format!("after carol replaced her override, doctor names bob alone: {k_line}"),
+        );
+        t.w.pull("bob")?;
+        driver::add(t.m("bob"), "K", "bob-new", Some("me")).need("bob replaces his override")?;
+        t.w.commit_push("bob", "bob's new override")?;
+        t.w.pull("alice")?;
+        let doctor = t.murk("alice", &["doctor"]);
+        let k_line = line(&doctor, "K").unwrap_or_default();
+        p.target(
+            !k_line.is_empty()
+                && !k_line.contains("bob")
+                && !k_line.contains("carol")
+                && !k_line.contains("still hold"),
+            format!("after bob replaced his too, doctor names no one for K: {k_line}"),
+        );
+        Ok(())
+    });
+}
+
 /// RH6 (M3, Current, not merely valid): bob hands over from one revision on
 /// two sibling branches, on two of his machines (one home directory cannot
 /// save twice at one generation), to two keys, so both statements have one

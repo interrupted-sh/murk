@@ -1,0 +1,11 @@
+--- a/src/commands/mod.rs
++++ b/src/commands/mod.rs
+@@ -367,7 +367,7 @@
+                         {
+                             continue;
+                         }
+-                        let held = murk_cli::migration::stage::exposed_overrides(body, k);
++                        let held: Vec<String> = Vec::new();
+                         if held.is_empty() {
+                             changes.rotated.insert(k.clone());
+                             continue;

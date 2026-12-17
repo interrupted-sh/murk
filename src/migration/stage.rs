@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::handover::Handover;
 use crate::pq::{self, MemberSeed, PqVerifyingKey, SignatureContext};
 use crate::types::{self, GroupStaging, PrivateStaging};
+use crate::vault4::format;
 use crate::vault4::seal::{self, Aud, AudienceKey, Slot};
 
 /// The tag of the digest a group staging records as its `base`.
@@ -519,6 +520,47 @@ pub fn is_current_private(
         return Err("the value changed".into());
     }
     verify_private(held.vault_id, statement, name, s)
+}
+
+/// The owners, by new recipient fingerprint, whose personal override of
+/// `name` in the moved vault `body` is a still-exposed carried override
+/// (SPEC.md, M15): the vault's `migrated.private[owner][name]` staging
+/// verifies, under the owner's statement of `migrated`, over the owner's
+/// ciphertext of `name` in `secrets`. The staging signs the SHA-256 of the
+/// blob the switch carried, and a save keeps the bytes of every value it does
+/// not change, so the signature verifies while the owner has not written a
+/// new value of `name`, and stops verifying with the owner's first write of it
+/// or when it is removed. Empty for a vault that was not moved.
+pub fn exposed_overrides(body: &format::Body, name: &str) -> Vec<String> {
+    let (Some(migrated), Some(entry)) = (&body.migrated, body.secrets.get(name)) else {
+        return Vec::new();
+    };
+    migrated
+        .private
+        .iter()
+        .filter_map(|(owner, values)| {
+            let mp = values.get(name)?;
+            let blob = entry.private.get(owner)?;
+            let statement = migrated.handovers.iter().find_map(|stored| {
+                let bytes = BASE64.decode(&stored.statement).ok()?;
+                let parsed = crate::handover::Statement::parse(&bytes).ok()?;
+                let recipient: age::pq::Recipient = parsed.new_recipient.parse().ok()?;
+                (pq::recipient_fingerprint(&recipient).to_string() == *owner)
+                    .then(|| {
+                        crate::handover::verify(stored, &parsed.old_recipient, &body.vault_id)
+                    })?
+                    .ok()
+            })?;
+            let staged = PrivateStaging {
+                blob: blob.clone(),
+                base: mp.base.clone(),
+                sig: mp.sig.clone(),
+            };
+            verify_private(&body.vault_id, &statement, name, &staged)
+                .is_ok()
+                .then(|| owner.clone())
+        })
+        .collect()
 }
 
 /// Where one staging stands in a vault.

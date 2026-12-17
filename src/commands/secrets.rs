@@ -447,8 +447,11 @@ pub(crate) fn cmd_rotate(
         "while murk waited for the new values",
         "re-run murk rotate to rotate the current vault",
     );
-    session.save_rotation(&mut vault, &current);
+    let kept = session.save_rotation(&mut vault, &current);
     outcome.report();
+    for note in kept {
+        eprintln!("{} {note}", "note".blue().bold());
+    }
 
     if outcome.rotated > 1 {
         eprintln!();
@@ -506,15 +509,16 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
         .as_ref()
         .map(|m| murk_cli::orphaned_groups(&vault, m))
         .unwrap_or_default();
-    report_rotation(&vault, &orphaned, (murk.is_some(), false), json);
+    report_rotation(&vault, &orphaned, (murk.is_some(), None), json);
 }
 
 /// Report what `rotate --list` lists for `vault`, whose orphaned groups are
-/// `orphaned`; `verified` when a key loaded and checked it.
+/// `orphaned`; `verified` when a key loaded and checked it. `moved` is `Some`
+/// for a vault moved from 3.x, with who still owes each of its marked keys.
 pub(crate) fn report_rotation(
     vault: &types::Vault,
     orphaned: &[murk_cli::OrphanedGroup],
-    (verified, moved): (bool, bool),
+    (verified, moved): (bool, Option<&OwedBy>),
     json: bool,
 ) {
     let issues = rotatable_issues(

@@ -387,13 +387,40 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
         let (me, o) = super::pq::open_vault(vault_path);
         let (view, murk) = super::pq::projection(&o, &me);
         let orphaned = murk_cli::orphaned_groups(&view, &murk);
-        let moved = o.file.body.migrated.is_some();
-        super::secrets::report_rotation(&view, &orphaned, (true, moved), json);
+        let moved = owed_by(&o.file, Some(&o));
+        super::secrets::report_rotation(&view, &orphaned, (true, moved.as_ref()), json);
     } else {
         let (v, _) = header(vault_path);
-        let moved = v.body.migrated.is_some();
-        super::secrets::report_rotation(&header_view(&v), &[], (false, moved), json);
+        let moved = owed_by(&v, None);
+        super::secrets::report_rotation(&header_view(&v), &[], (false, moved.as_ref()), json);
     }
+}
+
+/// For a moved vault, who still owes the rotation of each key that carries a
+/// mark: the members whose personal override of it is a still-exposed carried
+/// override ([`murk_cli::migration::stage::exposed_overrides`]), by name when
+/// `o` has the meta open. `None` for a vault that was not moved. A header
+/// read finds them too: the move's record and the ciphertexts are in the
+/// file, and no key is needed to check a signature.
+fn owed_by(v: &Vault4, o: Option<&Opened>) -> Option<OwedBy> {
+    v.body.migrated.as_ref()?;
+    Some(
+        v.body
+            .schema
+            .iter()
+            .filter(|(_, e)| e.revoked_at.is_some())
+            .filter_map(|(key, _)| {
+                let held = murk_cli::migration::stage::exposed_overrides(&v.body, key);
+                (!held.is_empty()).then(|| {
+                    let names = held
+                        .iter()
+                        .map(|owner| super::pq::owner_name(o, owner))
+                        .collect();
+                    (key.clone(), names)
+                })
+            })
+            .collect(),
+    )
 }
 
 /// The values this key reads, by key, as `get` and `export` read them
@@ -596,8 +623,9 @@ pub(crate) fn doctor(vault_path: &str) {
         };
         warn_if_keyless(vault_path);
         let issues = murk_cli::rotation_health(&view, murk_cli::time::UtcTime::now());
+        let moved = owed_by(v, loaded.as_ref().map(|(_, o)| o));
         for issue in rotatable_issues(&view, &orphaned, issues) {
-            findings.push(rotation_finding(&issue, v.body.migrated.is_some()));
+            findings.push(rotation_finding(&issue, moved.as_ref()));
         }
         super::verify::note_post_quantum(&murk_cli::quantum::vault4_exposure(v));
         for group in &orphaned {

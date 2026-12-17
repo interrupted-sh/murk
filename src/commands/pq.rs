@@ -1071,7 +1071,7 @@ fn add(
             value,
             tier.as_ref(),
             (&header, &murk, &me.recipient.to_string()),
-            others_override(&o, &me, key),
+            exposed_holders(&o, &me, key),
         );
     }
     let write = try_or_die(murk_cli::set_secret(
@@ -1111,19 +1111,24 @@ fn add(
 ///   flag to a key that holds no shared or group value and the writer's own
 ///   override: that override is the value that carries the mark.
 /// - A value equal to the plaintext the key holds now was not rotated.
-/// - Another member's override of the key (`other_owners`) keeps its exposed
-///   value, and a write of the writer's, to whatever tier, does not rotate
-///   it: while one is stored, `--rotated` is refused.
+/// - Another member's still-exposed carried override of the key
+///   (`other_owners`, the members' names) keeps its exposed value, and a
+///   write of the writer's, to whatever tier, does not rotate it: while one
+///   is stored, `--rotated` is refused. An override written after the move
+///   was never exposed and does not count.
 /// - A write to the shared tier or a group leaves the writer's own override
 ///   as it is, so for a key whose only value is that override it rotates
 ///   nothing the mark waits for: the write that replaces the override is the
 ///   one with no tier flag.
+/// - Nor does a write to a value the key holds besides it rotate the writer's
+///   own still-exposed carried override (`own_exposed`): the writer replaces
+///   that override first.
 fn refuse_unrotated(
     key: &str,
     value: &str,
     tier: Option<&murk_cli::SecretTier>,
     (header, murk, me): (&types::Vault, &types::Murk, &str),
-    other_owners: bool,
+    (other_owners, own_exposed): (Vec<String>, bool),
 ) {
     if tier == Some(&murk_cli::SecretTier::Me) {
         die(
@@ -1157,11 +1162,12 @@ fn refuse_unrotated(
             1,
         );
     }
-    if other_owners {
+    if !other_owners.is_empty() {
         die(
             &format_args!(
-                "--rotated does not apply to {}: other members still hold personal overrides of it, which this write does not rotate, and the owed rotation covers them. The mark clears when --rotated is written once no other member holds an override of it. Nothing was changed",
-                key.bold()
+                "--rotated does not apply to {}: other members still hold personal overrides of it that 3.x history exposed ({}), which this write does not rotate, and the owed rotation covers them. The mark clears when --rotated is written once each of them has replaced their override with a new value or removed it. Nothing was changed",
+                key.bold(),
+                other_owners.join(", ")
             ),
             1,
         );
@@ -1177,20 +1183,48 @@ fn refuse_unrotated(
             1,
         );
     }
+    if base && own_exposed {
+        die(
+            &format_args!(
+                "--rotated does not apply to a write of {}: your own personal override of it is still the value 3.x history exposed, and this write leaves it as it is. Replace it first with a new value (murk add {} --group me), then write {} with --rotated. Nothing was changed",
+                key.bold(),
+                key,
+                key
+            ),
+            1,
+        );
+    }
 }
 
-/// Whether a member other than `me` holds a personal override of `key`: an
-/// entry of its stored `private` map (the `scoped` entries) that is neither
-/// `me`'s own nor an agent grant's copy of the shared value. The grants are
-/// the ones the vault's meta records, as a save uses them to keep a grant's
-/// copy (`mint_grants`, `prune_grants`).
-fn others_override(o: &Opened, me: &Member, key: &str) -> bool {
+/// The members whose personal override of `key` is a still-exposed carried
+/// override ([`murk_cli::migration::stage::exposed_overrides`]): the value
+/// 3.x history exposes, which no write of theirs has replaced. The names of
+/// those other than `me`, and whether `me` is one. An override written after
+/// the move was never exposed, and an agent grant's copy of the shared value
+/// is no override of a member, so neither counts.
+fn exposed_holders(o: &Opened, me: &Member, key: &str) -> (Vec<String>, bool) {
     let mine = murk_cli::pq::Fingerprint::from_bytes(me.fp).to_string();
-    o.file.body.secrets.get(key).is_some_and(|e| {
-        e.private
-            .keys()
-            .any(|owner| *owner != mine && !o.meta.grants.values().any(|g| g.pubkey == *owner))
-    })
+    let exposed = murk_cli::migration::stage::exposed_overrides(&o.file.body, key);
+    let own = exposed.contains(&mine);
+    let others = exposed
+        .into_iter()
+        .filter(|owner| *owner != mine)
+        .map(|owner| owner_name(Some(o), &owner))
+        .collect();
+    (others, own)
+}
+
+/// The display name of the member with recipient fingerprint `fp` (as the
+/// vault writes it): its name when the meta is open, else the short form of
+/// the fingerprint.
+pub(crate) fn owner_name(o: Option<&Opened>, fp: &str) -> String {
+    o.and_then(|o| o.meta.recipients.get(fp)).map_or_else(
+        || match fp.parse::<murk_cli::pq::Fingerprint>() {
+            Ok(f) => format!("recipient {}", f.short()),
+            Err(_) => murk_cli::terminal_text(fp, false).into_owned(),
+        },
+        |n| murk_cli::terminal_text(n, false).into_owned(),
+    )
 }
 
 /// As 3.0's `murk rm`: the shared value, this member's own override and
