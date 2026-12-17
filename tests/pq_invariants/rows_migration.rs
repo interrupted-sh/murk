@@ -294,6 +294,24 @@ impl Team {
         pushed.is_ok()
     }
 
+    /// [`Self::move_all`] as setup, for a row whose decisive step comes after
+    /// the move: a step that fails breaks the scenario instead of failing a
+    /// target.
+    fn move_setup(&self, names: &[&str], by: &str) -> Result<(), String> {
+        for round in ["hands over", "stages"] {
+            for name in names {
+                self.settle(name)?;
+                self.hand_over_and_push(name)
+                    .need(&format!("{name} {round}"))?;
+            }
+        }
+        self.w.pull(by)?;
+        self.finish(by, &[])
+            .need(&format!("{by} switches the vault"))?;
+        self.w.commit(by, "move to post-quantum keys")?;
+        self.w.push(by)
+    }
+
     /// From now on `name` runs murk with their post-quantum key, as M8 asks,
     /// and passes the legacy key for the comparison of M7.
     fn use_pq(&mut self, name: &str) {
@@ -3124,6 +3142,105 @@ fn row_pq_m15_rotated_scope() {
             format!(
                 "a new shared value clears the mark of SEED_ALICE: {}",
                 shared.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M15, Adding values again, owners: `--rotated` of a key whose only values
+/// are personal overrides clears its mark only for the key's only private
+/// owner. alice and bob each hold an override of OV, and bob holds BOBPRIV
+/// alone. bob's `--rotated` of OV with a new value is refused, saying that
+/// other members still hold overrides of it, and writes nothing: OV stays
+/// owed, and alice, whose override still holds the value 3.x history exposes,
+/// reads it in `murk doctor`. BOBPRIV, which no other member holds, clears
+/// with a new value, and so does OV for alice once bob has removed his
+/// override and she is the only owner.
+#[test]
+fn row_pq_m15_rotated_other_owners() {
+    check("PQ-M15-rotated-scope:other-owners", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "OV", "alice-own", Some("me")).need("alice adds OV")?;
+        t.w.commit_push("alice", "alice's own value")?;
+        t.settle("bob")?;
+        driver::add(t.m("bob"), "OV", "bob-own", Some("me")).need("bob adds OV")?;
+        driver::add(t.m("bob"), "BOBPRIV", "bob-priv", Some("me")).need("bob adds BOBPRIV")?;
+        t.w.commit_push("bob", "bob's own values")?;
+        t.settle("alice")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "OV"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "OV"])
+            .need("alice's first load of the move")?;
+        let owed = |t: &Team, who: &str, k: &str| t.vault(who).map(|v| v.revoked_at(k).is_some());
+        let owners = |t: &Team, k: &str| {
+            t.vault("bob").map(|v| {
+                v.json
+                    .at(&["secrets", k, "scoped"])
+                    .map_or(0, |s| s.entries().len())
+            })
+        };
+        p.require(
+            owners(&t, "OV")? == 2,
+            "OV holds alice's and bob's override",
+        )?;
+        p.require(
+            owners(&t, "BOBPRIV")? == 1,
+            "BOBPRIV holds bob's override only",
+        )?;
+        for k in ["OV", "BOBPRIV"] {
+            p.require(owed(&t, "bob", k)?, format!("{k} is owed after the move"))?;
+        }
+        let owes = "OV not rotated since the vault moved to post-quantum keys";
+        p.require(
+            t.murk("alice", &["doctor"]).says(owes),
+            "alice's `murk doctor` reports OV after the move",
+        )?;
+        let before = t.m("bob").vault();
+        p.reached();
+        let ran = driver::add_rotated(t.m("bob"), "OV", "bob-rotated");
+        p.target(
+            ran.refused() && ran.says("other members still hold personal overrides of it"),
+            format!(
+                "bob's --rotated of OV is refused while alice holds an override: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            t.m("bob").vault() == before && owed(&t, "bob", "OV")?,
+            "the refusal writes nothing and OV stays owed",
+        );
+        t.w.commit_push("bob", "bob's write")?;
+        t.w.pull("alice")?;
+        let doctor = t.murk("alice", &["doctor"]);
+        p.target(
+            doctor.says(owes),
+            format!(
+                "alice's `murk doctor` still reports OV, whose value she did not rotate: {}",
+                doctor.summary()
+            ),
+        );
+        let sole = driver::add_rotated(t.m("bob"), "BOBPRIV", "bob-priv-rotated");
+        p.target(
+            sole.ok && !owed(&t, "bob", "BOBPRIV")?,
+            format!(
+                "bob, the only owner of BOBPRIV, clears it with a new value: {}",
+                sole.summary()
+            ),
+        );
+        driver::murk(t.m("bob"), &["rm", "OV"]).need("bob removes his override of OV")?;
+        t.w.commit_push("bob", "bob removes his override")?;
+        t.w.pull("alice")?;
+        let last = driver::add_rotated(t.m("alice"), "OV", "alice-rotated");
+        p.target(
+            last.ok && !owed(&t, "alice", "OV")?,
+            format!(
+                "alice, now the only owner of OV, clears it with a new value: {}",
+                last.summary()
             ),
         );
         Ok(())
