@@ -1467,9 +1467,11 @@ fn row_pq_m6_tombstone() {
 /// of his legacy key). The switch carries bob's staging of K, signed by his
 /// new key over the statement in `migrated.handovers`; carol cannot check
 /// that statement's legacy signature, so nothing on her machine ties the new
-/// key to bob. Today step 6 accepts it. The same switch loads on bob's
-/// machine, which holds his statement proven (control), and is refused on
-/// carol's, which records nothing.
+/// key to bob, and a switcher with a planted statement could replace bob's
+/// private values. The switch loads on bob's machine, which holds his
+/// statement proven (control), and is refused on carol's, naming bob and
+/// `murk trust`, which records nothing; `murk trust` at a terminal on carol's
+/// machine takes it, and it then loads there.
 ///
 /// The one place the guard goes: `makers()` in `src/migration/judge.rs`, the
 /// private loop (`for (owner, values) in &migrated.private`): require the
@@ -1522,7 +1524,33 @@ fn row_pq_m6_private_owner() {
                 ran.summary()
             ),
         );
+        p.target(
+            ran.says("murk trust"),
+            "the refusal tells carol to review the move with `murk trust`",
+        );
         p.target(same, "the refusal records nothing");
+        // The fix the refusal names: carol reviews the move at a terminal,
+        // which this platform's harness has only on Unix.
+        if cfg!(unix) {
+            let review = driver::trust_interactive(t.m("carol"), false);
+            p.target(
+                review.ok,
+                format!(
+                    "`murk trust` at a terminal takes the switch on carol's machine: {}",
+                    review.summary()
+                ),
+            );
+            let loaded = t.load("carol");
+            p.target(
+                loaded.ok,
+                format!(
+                    "the switch then loads on carol's machine: {}",
+                    loaded.summary()
+                ),
+            );
+        } else {
+            p.arm_not_applicable("carol's review", "needs a pty");
+        }
         Ok(())
     });
 }

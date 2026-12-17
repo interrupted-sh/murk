@@ -1329,9 +1329,10 @@ struct Made {
 }
 
 /// Step 6: the maker of each new audience key is a member of its audience,
-/// and each staged value is signed over the base digest it encrypts again
-/// (SPEC.md, M6 and M4). What a person may accept at a terminal is a finding
-/// (M14); a signature that does not verify refuses.
+/// the owner of each staged private value has a proven statement, and each
+/// staged value is signed over the base digest it encrypts again (SPEC.md, M6
+/// and M4). What a person may accept at a terminal is a finding (M14); a
+/// signature that does not verify refuses.
 #[allow(clippy::too_many_lines)] // the groups' makers, then the private values'
 fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
     let Makers {
@@ -1502,6 +1503,20 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         let Some(st) = by_new.get(owner.as_str()) else {
             return Err(compare::changes("the recipients", &migrated.base));
         };
+        // The owner's statement is proven here, as a member of a group is by
+        // G7: the staging is signed by the key a statement gives, so a
+        // statement this machine cannot prove would let a switcher with a
+        // planted one replace another member's private values.
+        if !st.proven() {
+            findings.soft(format!(
+                "the move carries private values ({}) of {} sealed to recipient {}, but {}'s handover is not proven on this machine, so nothing here shows that key is theirs. Nothing was changed. Review the move with `murk trust` at a terminal on this machine, and compare {}'s new pair with them",
+                values.keys().map(|k| show(k)).collect::<Vec<_>>().join(", "),
+                st.who(),
+                st.new_fp,
+                show(&st.name),
+                show(&st.name)
+            ))?;
+        }
         for (k, mp) in values {
             let blob = candidate
                 .body
