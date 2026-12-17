@@ -2273,14 +2273,33 @@ pub fn too_large_message(vault_id: &str, trust_file: &str, bytes: u64) -> String
 
 /// Rule 14, The trust file's size: a write whose trust file would be `bytes`
 /// long, more than the limit, is refused before anything is published.
-fn too_large_write_message(records: &PqTrust, bytes: u64) -> String {
+/// `replaced` says that the vault file was already renamed into place
+/// ([`closed`]).
+fn too_large_write_message(records: &PqTrust, bytes: u64, replaced: bool) -> String {
     let (branches, values, retired) = records.fill();
-    format!(
-        "this machine's trust records for vault {} would be {}, larger than the {} murk reads (branches with a mark: {branches}, judged values: {values}, retired digests: {retired}). Nothing was written. Run `murk trust --forget-branch <branch>` at a terminal for branches you no longer use",
-        records.vault_id,
-        size_text(bytes),
-        size_text(trust_limit())
+    closed(
+        format!(
+            "this machine's trust records for vault {} would be {}, larger than the {} murk reads (branches with a mark: {branches}, judged values: {values}, retired digests: {retired})",
+            records.vault_id,
+            size_text(bytes),
+            size_text(trust_limit())
+        ),
+        "Nothing was written. Run `murk trust --forget-branch <branch>` at a terminal for branches you no longer use",
+        replaced,
     )
+}
+
+/// A refusal of a write that changed nothing: the `cause`, then the
+/// sentences of `closing` that say so and say what to do about it. Once the
+/// vault file the write belongs to was renamed into place (`replaced`,
+/// [`Txn::vault_replaced`]) none of them holds, and the cause stands as the
+/// failing write reported it.
+fn closed(cause: String, closing: &str, replaced: bool) -> String {
+    if replaced {
+        cause
+    } else {
+        format!("{cause}. {closing}")
+    }
 }
 
 /// Rule 6: two vault files with one id, one of them post-quantum.
@@ -2733,6 +2752,7 @@ pub fn update_move<T>(
         legacy: None,
         listing: place.map(|(p, _)| p.clone()),
         replace_other: false,
+        replaced: false,
     };
     let out = f(&mut txn).map_err(Refused)?;
     let mut records = std::mem::replace(&mut txn.records, PqTrust::fresh(vault_id));
@@ -2747,6 +2767,7 @@ pub fn update_move<T>(
 /// The records of one [`update`], under the lock set. Derefs to the
 /// records; [`Txn::write`] replaces the trust file with them mid-way (rule
 /// 12's pending removal before the vault rename).
+#[allow(clippy::struct_excessive_bools)] // each a separate fact of this write
 pub struct Txn {
     records: PqTrust,
     /// The records as the lock set found them (pending removals completed):
@@ -2770,9 +2791,27 @@ pub struct Txn {
     /// Whether this write may replace a pin marker that names another
     /// post-quantum vault id ([`Txn::replace_other_marker`]).
     replace_other: bool,
+    /// Whether the vault file this write records was already renamed into
+    /// place ([`Txn::vault_replaced`]).
+    replaced: bool,
 }
 
 impl Txn {
+    /// Say that the vault file this write records is now renamed into place
+    /// (the publication of a move, SPEC.md, M13). A refusal of the write that
+    /// follows can no longer say that nothing was written or changed, or
+    /// advise as if so: [`Txn::closing`] and the size check leave those
+    /// sentences out and give the cause alone.
+    pub fn vault_replaced(&mut self) {
+        self.replaced = true;
+    }
+
+    /// The message of a refusal that changed nothing: `cause`, then
+    /// `closing`, which says so and what to do about it ([`closed`]).
+    pub fn closing(&self, cause: String, closing: &str) -> String {
+        closed(cause, closing, self.replaced)
+    }
+
     /// List the place this write may list (none for [`At::Unlisted`]) and
     /// mark `forks` as accepted now, for a write `f` makes itself before
     /// the update's own (`murk init --pq --from-copy`'s trust file before
@@ -2823,7 +2862,7 @@ impl Txn {
     pub fn write(&mut self, point: &str) -> Result<(), String> {
         self.records.sync_legacy_cuts();
         let bytes = self.records.to_bytes()?;
-        check_size(&self.records, bytes.len())?;
+        check_size(&self.records, bytes.len(), self.replaced)?;
         if !self.witness_last
             && let Some(w) = self.witness.take()
         {
@@ -2876,7 +2915,7 @@ impl Txn {
         let mut settled = records.clone();
         self.settle(&mut settled);
         let bytes = settled.canonical_in_place()?;
-        check_size(&settled, bytes.len())
+        check_size(&settled, bytes.len(), self.replaced)
     }
 
     /// What every write ends with, when `records` (the ones `f` changed)
@@ -2905,10 +2944,10 @@ impl Txn {
 
 /// Refuse the write of `records` as a file of `len` bytes when `len` is more
 /// than the limit (rule 14, The trust file's size).
-fn check_size(records: &PqTrust, len: usize) -> Result<(), String> {
+fn check_size(records: &PqTrust, len: usize, replaced: bool) -> Result<(), String> {
     let len = len as u64;
     if len > trust_limit() {
-        return Err(too_large_write_message(records, len));
+        return Err(too_large_write_message(records, len, replaced));
     }
     Ok(())
 }
@@ -3095,6 +3134,7 @@ fn update_locked<T>(
         legacy: None,
         listing: listed.cloned(),
         replace_other: false,
+        replaced: false,
     };
     let out = f(&mut txn).map_err(Refused)?;
     let mut records = std::mem::replace(&mut txn.records, PqTrust::fresh(vault_id));
@@ -3262,6 +3302,7 @@ pub fn recover(
         legacy: None,
         listing: place.map(|(p, _)| p.clone()),
         replace_other: false,
+        replaced: false,
     };
     f(&mut txn)?;
     let heads = new_heads(&PqTrust::fresh(vault_id), &txn.records);

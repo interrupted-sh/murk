@@ -1,0 +1,16 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -2295,11 +2295,8 @@
+ /// [`Txn::vault_replaced`]) none of them holds, and the cause stands as the
+ /// failing write reported it.
+ fn closed(cause: String, closing: &str, replaced: bool) -> String {
+-    if replaced {
+-        cause
+-    } else {
+-        format!("{cause}. {closing}")
+-    }
++    let _ = replaced;
++    format!("{cause}. {closing}")
+ }
+ 
+ /// Rule 6: two vault files with one id, one of them post-quantum.

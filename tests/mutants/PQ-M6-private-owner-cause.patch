@@ -1,0 +1,20 @@
+--- a/src/migration/publish.rs
++++ b/src/migration/publish.rs
+@@ -386,6 +386,17 @@
+ /// no load counts that comparison, so the next load refuses the switch and the
+ /// way on is a review at a terminal, or abandoning the move.
+ fn after_rename(vault_path: &str, vault_id: &str, why: &str, compared_owners: &[String]) -> String {
++    let why = why
++        .split(". ")
++        .map(|s| s.trim().trim_end_matches('.'))
++        .filter(|s| {
++            !s.is_empty()
++                && !matches!(*s, "Nothing was changed" | "Nothing was written")
++                && !s.contains("--forget-branch")
++        })
++        .collect::<Vec<_>>()
++        .join(". ");
++    let why = why.as_str();
+     let recorded = pqtrust::trust_file(vault_id).is_some_and(|f| f.exists());
+     if recorded {
+         format!(

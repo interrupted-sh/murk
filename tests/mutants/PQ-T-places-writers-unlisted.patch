@@ -1,6 +1,6 @@
 --- a/src/pqtrust.rs
 +++ b/src/pqtrust.rs
-@@ -2883,7 +2883,10 @@
+@@ -3131,7 +3131,10 @@
              .flatten(),
          witness_last: false,
          legacy: None,
@@ -10,5 +10,5 @@
 +            Some(Place::of(vault_path))
 +        },
          replace_other: false,
+         replaced: false,
      };
-     let out = f(&mut txn).map_err(Refused)?;

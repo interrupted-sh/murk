@@ -1735,8 +1735,9 @@ pub fn record_judged(path: &Path, judged: &Judged) -> Result<Option<String>, Str
 pub fn write_first_recording(txn: &mut Txn, judged: &Judged) -> Result<(), String> {
     let id = judged.seeded.vault_id.as_str();
     if handover::pin_states_of(id) != judged.states {
-        return Err(format!(
-            "this machine's 3.x records of vault {id} changed while the move was judged. Nothing was changed. Run the command again"
+        return Err(txn.closing(
+            format!("this machine's 3.x records of vault {id} changed while the move was judged"),
+            "Nothing was changed. Run the command again",
         ));
     }
     if judged.uncommitted {

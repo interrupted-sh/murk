@@ -34,7 +34,7 @@ use super::keys;
 use super::terminal;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{World, write_key};
-use crate::common::machines::Machine;
+use crate::common::machines::{Machine, copy_dir};
 use crate::common::rows::{Probe, check, not_applicable};
 
 /// The handover statement's tag and context string (M3).
@@ -1922,6 +1922,178 @@ fn row_pq_m6_private_owner_stop() {
             format!("and the next load records the move: {}", loaded.summary()),
         );
         p.target(plain.has_pq_records("alice"), "the move is recorded");
+        Ok(())
+    });
+}
+
+/// A 3.x team of alice and bob, ready for alice's `--finish`, and alice's
+/// machine moved to a home directory named `home` under the world's root,
+/// copied from her own, so that the path of every file murk writes for the
+/// move holds `home`.
+fn finish_world(home: &str) -> Result<(Team, Machine), String> {
+    let t = Team::new(&["alice", "bob"])?;
+    t.prepare_setup(&["alice", "bob"])?;
+    t.w.pull("alice")?;
+    let alice = t.m("alice");
+    let mut moved = alice.clone();
+    moved.home = t.w.root.path().join(home);
+    copy_dir(&alice.home, &moved.home);
+    Ok((t, moved))
+}
+
+/// `murk circle migrate --finish --to-key FILE --yes` for alice on `m`, her
+/// machine with another home, with `env`.
+fn finish_on(t: &Team, m: &Machine, env: &[(&str, &str)]) -> Ran {
+    let file = t.pq_file("alice").display().to_string();
+    let args = ["circle", "migrate", "--finish", "--to-key", &file, "--yes"];
+    driver::murk_env(m, &args, env)
+}
+
+/// M13, Each stop: a write that fails after the rename gives its cause whole.
+/// alice's switch pauses after its rename (`MURK_TEST_PAUSE_AFTER_RENAME`, a
+/// test-hooks point), a directory is put where the kept 3.x records go, and
+/// the run goes on: its write of them fails. alice's machine has a home
+/// directory named `--forget-branch. Nothing was written. here`, so the path
+/// the failing write names holds the words of the closing sentences that a
+/// write that changed nothing makes. The message names that path and the error
+/// the system gave for it, as they are, says that the move is not recorded,
+/// and has no sentence of a write that changed nothing. The control is the
+/// same switch on the same home with nothing in the way: it publishes.
+///
+/// The guard is in `after_rename` in `src/migration/publish.rs`: the cause
+/// goes into the message as the write reported it. A cleaning of it for
+/// those closing sentences, by their words, takes the path out of it.
+#[test]
+fn row_pq_m6_private_owner_cause() {
+    const ID: &str = "PQ-M6-private-owner:cause";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(ID, "needs test-hooks (the pause after the rename)");
+        return;
+    }
+    check(ID, |p| {
+        let home = "--forget-branch. Nothing was written. here";
+        let (t, m) = finish_world(home)?;
+        let (control, c) = finish_world(home)?;
+        let id = driver::vault_id_at(&t.m("alice").dir.join(".murk"))
+            .ok_or("the 3.x vault has an id")?;
+        let legacy = driver::pq_file_of(&m, &id)
+            .ok_or("the vault id names files")?
+            .with_extension("legacy");
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = pause.path().display().to_string();
+        let file = t.pq_file("alice").display().to_string();
+        let at = m.clone();
+        let finishing = std::thread::spawn(move || {
+            let args = ["circle", "migrate", "--finish", "--to-key", &file, "--yes"];
+            driver::murk_env(
+                &at,
+                &args,
+                &[("MURK_TEST_PAUSE_AFTER_RENAME", dir.as_str())],
+            )
+        });
+        let paused = pause.path().join("paused");
+        for _ in 0..3000 {
+            if paused.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            paused.exists(),
+            "alice's switch reaches its pause after the rename",
+        )?;
+        std::fs::create_dir_all(legacy.join("in-the-way")).map_err(|e| e.to_string())?;
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = finishing
+            .join()
+            .map_err(|_| "the switching thread panicked".to_string())?;
+
+        let shown = legacy.display().to_string();
+        p.target(
+            ran.refused() && ran.says("did not record the move"),
+            format!(
+                "a write that fails after the rename is refused, and says the move is not recorded: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            ran.says(&format!("cannot write {shown}: ")) && ran.says("(os error"),
+            format!(
+                "it gives the cause whole, the path and the error of the system: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            !ran.says("Nothing was changed")
+                && !ran.says("Run `murk trust --forget-branch")
+                && ran.stderr.matches("Nothing was written").count() == 1,
+            format!(
+                "and no sentence of a write that changed nothing: the words are in the path alone: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            Vault4::parse(&t.m("alice").vault()).is_ok_and(|v| v.is_pq()),
+            "the path holds the 4.0 vault",
+        );
+
+        // Control: nothing in the way, the same home.
+        let ran = finish_on(&control, &c, &[]);
+        p.target(
+            ran.ok,
+            format!(
+                "control: the same switch on the same home publishes: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M13, Each stop: a write that fails after the rename for a trust file past
+/// its limit gives its cause, "this machine's trust records ... larger than
+/// the limit", without the two sentences it adds for a write that changed
+/// nothing: that nothing was written, and the advice to forget branches with
+/// `murk trust --forget-branch`. The file at the path contradicts both. The
+/// same refusal before any rename keeps them (rule 14, The trust file's
+/// size: PQ-E9).
+///
+/// The one place the guard goes: the closing of the size refusal in
+/// `src/pqtrust.rs` is left out once the vault file was renamed into place.
+#[test]
+fn row_pq_m6_private_owner_advice() {
+    const ID: &str = "PQ-M6-private-owner:advice";
+    const LIMIT: &str = "MURK_TEST_TRUST_FILE_LIMIT";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            ID,
+            "needs test-hooks (the trust-file limit hook, to fail the write after the rename)",
+        );
+        return;
+    }
+    check(ID, |p| {
+        let (t, m) = finish_world("alice-moved")?;
+        p.reached();
+        let ran = finish_on(&t, &m, &[(LIMIT, "1")]);
+        p.target(
+            ran.refused() && ran.says("did not record the move") && ran.says("larger than"),
+            format!(
+                "a trust file past its limit fails the write after the rename, with its cause: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            !ran.says("Nothing was written") && !ran.says("--forget-branch"),
+            format!(
+                "without its claim that nothing was written or its advice to forget branches, which the file at the path contradicts: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            Vault4::parse(&t.m("alice").vault()).is_ok_and(|v| v.is_pq()),
+            "the path holds the 4.0 vault",
+        );
         Ok(())
     });
 }
