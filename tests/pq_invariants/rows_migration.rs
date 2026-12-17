@@ -298,6 +298,14 @@ impl Team {
     /// the move: a step that fails breaks the scenario instead of failing a
     /// target.
     fn move_setup(&self, names: &[&str], by: &str) -> Result<(), String> {
+        self.prepare_setup(names)?;
+        self.switch_setup(by)?;
+        self.w.push(by)
+    }
+
+    /// [`Self::prepare`] as setup: a step that fails breaks the scenario
+    /// instead of failing a target.
+    fn prepare_setup(&self, names: &[&str]) -> Result<(), String> {
         for round in ["hands over", "stages"] {
             for name in names {
                 self.settle(name)?;
@@ -305,11 +313,17 @@ impl Team {
                     .need(&format!("{name} {round}"))?;
             }
         }
+        Ok(())
+    }
+
+    /// [`Self::switch`] as setup: `by` pulls and switches, and the switch is
+    /// committed, not pushed.
+    fn switch_setup(&self, by: &str) -> Result<(), String> {
         self.w.pull(by)?;
         self.finish(by, &[])
             .need(&format!("{by} switches the vault"))?;
         self.w.commit(by, "move to post-quantum keys")?;
-        self.w.push(by)
+        Ok(())
     }
 
     /// From now on `name` runs murk with their post-quantum key, as M8 asks,
@@ -2129,53 +2143,30 @@ fn row_pq_m10_branches() {
 fn row_pq_m10_recover() {
     check("PQ-M10-recover", |p| {
         let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
-        p.reached();
-        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
-            return Ok(());
-        }
+        t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
         t.w.pull("alice")?;
         t.w.pull("bob")?;
         t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
-        let lost = t.finish("bob", &[]);
-        p.target(lost.ok, format!("bob switches `other`: {}", lost.summary()));
-        if !lost.ok {
-            return Ok(());
-        }
+        t.finish("bob", &[]).need("bob switches `other`")?;
         t.w.commit("bob", "switch other")?;
         t.w.git("bob", &["push", "-q", "origin", "other"])?;
         t.use_pq("carol");
-        let first = t.take("carol", "other")?;
-        p.target(
-            first.ok,
-            format!(
-                "carol's machine records `other`'s switch: {}",
-                first.summary()
-            ),
-        );
+        t.take("carol", "other")?
+            .need("carol's machine records `other`'s switch")?;
         t.use_pq("bob");
-        let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
-        p.target(
-            revoked.ok,
-            format!("bob revokes dave on `other`: {}", revoked.summary()),
-        );
+        t.murk("bob", &["circle", "revoke", "dave"])
+            .need("bob revokes dave on `other`")?;
         t.w.commit("bob", "revoke dave")?;
         t.w.git("bob", &["push", "-q", "origin", "other"])?;
         let (removal, _) = t.judge("carol", "other")?;
-        p.target(
-            removal.ok,
-            format!(
-                "carol's machine records dave's removal: {}",
-                removal.summary()
-            ),
-        );
+        removal.need("carol's machine records dave's removal")?;
         let dave_fp = t.pq("dave").recipient_fp().to_string();
         driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
             .need("alice revokes dave in 3.x")?;
         t.w.commit_push("alice", "revoke dave")?;
-        if !t.switch(p, "alice") {
-            return Ok(());
-        }
+        t.switch_setup("alice")?;
         t.w.push("alice")?;
+        p.reached();
         let (twice, same) = t.judge("carol", "main")?;
         p.target(
             twice.refused() && twice.says("twice"),
@@ -2937,9 +2928,7 @@ fn row_pq_m11_recovery() {
 #[test]
 fn row_pq_m10_recover_legacy_foreign() {
     check("PQ-M10-recover-legacy:foreign", |p| {
-        let Some(t) = recover_mapped_world(p, false)? else {
-            return Ok(());
-        };
+        let t = recover_mapped_world(false)?;
         let id = t
             .vault("carol")?
             .vault_id()
@@ -2949,10 +2938,10 @@ fn row_pq_m10_recover_legacy_foreign() {
         let mut copy: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&kept).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        p.target(
+        p.require(
             copy["switch"].is_string(),
-            "the first recording kept the switch it was made for",
-        );
+            "control: the first recording kept the switch it was made for",
+        )?;
         copy["switch"] = serde_json::Value::String("ab".repeat(16));
         std::fs::write(
             &kept,
@@ -2963,6 +2952,7 @@ fn row_pq_m10_recover_legacy_foreign() {
         let legacy = legacy_path(&t.w, "carol").display().to_string();
         let args = vec!["trust".to_string()];
         let answers = ["y", "y", "y"].map(String::from);
+        p.reached();
         let review = terminal::on_terminal(
             t.m("carol"),
             &args,
@@ -3613,62 +3603,35 @@ fn row_pq_m9_tombstone_clone() {
 /// `other`'s branch is gone. With `hostile`, the kept switch is published as
 /// a branch `hostile` whose meta names Q "bob" and bob's key "bobby", made by
 /// alice, a trusted signer. Returns the team with carol on the kept branch.
-fn recover_mapped_world(p: &mut Probe, hostile: bool) -> Result<Option<Team>, String> {
+fn recover_mapped_world(hostile: bool) -> Result<Team, String> {
     let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
-    p.reached();
-    if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
-        return Ok(None);
-    }
+    t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
     t.w.pull("alice")?;
     t.w.pull("bob")?;
     t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
-    let lost = t.finish("bob", &[]);
-    p.target(lost.ok, format!("bob switches `other`: {}", lost.summary()));
-    if !lost.ok {
-        return Ok(None);
-    }
+    t.finish("bob", &[]).need("bob switches `other`")?;
     t.w.commit("bob", "switch other")?;
     t.w.git("bob", &["push", "-q", "origin", "other"])?;
     t.use_pq("carol");
-    let first = t.take("carol", "other")?;
-    p.target(
-        first.ok,
-        format!(
-            "carol's machine records `other`'s switch: {}",
-            first.summary()
-        ),
-    );
+    t.take("carol", "other")?
+        .need("carol's machine records `other`'s switch")?;
     t.use_pq("bob");
-    let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
-    p.target(
-        revoked.ok,
-        format!("bob revokes dave on `other`: {}", revoked.summary()),
-    );
+    t.murk("bob", &["circle", "revoke", "dave"])
+        .need("bob revokes dave on `other`")?;
     t.w.commit("bob", "revoke dave")?;
     t.w.git("bob", &["push", "-q", "origin", "other"])?;
     let (removal, _) = t.judge("carol", "other")?;
-    p.target(
-        removal.ok,
-        format!(
-            "carol's machine records dave's removal: {}",
-            removal.summary()
-        ),
-    );
+    removal.need("carol's machine records dave's removal")?;
     t.w.pull("dave")?;
     let q = t.w.root.path().join("keys").join("dave-q.key");
     let q = q.display().to_string();
-    let again = driver::murk(
+    driver::murk(
         t.m("dave"),
         &["circle", "migrate", "--to-key", &q, "--replace", "--yes"],
-    );
-    p.target(
-        again.ok,
-        format!("dave hands over to Q on main: {}", again.summary()),
-    );
+    )
+    .need("dave hands over to Q on main")?;
     t.w.commit_push("dave", "dave hands over to Q")?;
-    if !t.switch(p, "alice") {
-        return Ok(None);
-    }
+    t.switch_setup("alice")?;
     let branch = if hostile {
         let alice = t.pq("alice");
         let mut v = t.vault("alice")?;
@@ -3694,7 +3657,7 @@ fn recover_mapped_world(p: &mut Probe, hostile: bool) -> Result<Option<Team>, St
     t.w.git("bob", &["push", "-q", "origin", "--delete", "other"])?;
     t.w.git("carol", &["branch", "-q", "-D", "other"])?;
     t.w.git("carol", &["fetch", "-q", "--prune", "origin"])?;
-    Ok(Some(t))
+    Ok(t)
 }
 
 /// RH2 (M10): as PQ-M10-recover, but the kept move maps dave to a new key
@@ -3704,10 +3667,9 @@ fn recover_mapped_world(p: &mut Probe, hostile: bool) -> Result<Option<Team>, St
 #[test]
 fn row_pq_m10_recover_mapped() {
     check("PQ-M10-recover-mapped", |p| {
-        let Some(t) = recover_mapped_world(p, false)? else {
-            return Ok(());
-        };
+        let t = recover_mapped_world(false)?;
         let before = t.files("carol");
+        p.reached();
         let review = driver::trust_interactive(t.m("carol"), false);
         p.target(
             review.refused() && review.says("dave"),
@@ -3731,9 +3693,7 @@ fn row_pq_m10_recover_mapped() {
 #[test]
 fn row_pq_m10_recover_readd() {
     check("PQ-M10-recover-readd", |p| {
-        let Some(t) = recover_mapped_world(p, false)? else {
-            return Ok(());
-        };
+        let t = recover_mapped_world(false)?;
         let dave_old = t.legacy["dave"].pubkey.clone();
         let dave_fp = t.pq("dave").recipient_fp().to_string();
         let legacy = legacy_path(&t.w, "carol").display().to_string();
@@ -3742,6 +3702,7 @@ fn row_pq_m10_recover_readd() {
             .map(|s| s.to_string())
             .collect();
         let before = t.files("carol");
+        p.reached();
         let declined = terminal::on_terminal(
             t.m("carol"),
             &args,
@@ -3808,9 +3769,7 @@ fn row_pq_m10_recover_readd() {
 #[test]
 fn row_pq_m10_recover_readd_name() {
     check("PQ-M10-recover-readd-name", |p| {
-        let Some(t) = recover_mapped_world(p, true)? else {
-            return Ok(());
-        };
+        let t = recover_mapped_world(true)?;
         let dave_fp = t.pq("dave").recipient_fp().to_string();
         let legacy = legacy_path(&t.w, "carol").display().to_string();
         let args: Vec<String> = ["trust", "--re-add", "bob"]
@@ -3818,6 +3777,7 @@ fn row_pq_m10_recover_readd_name() {
             .map(|s| s.to_string())
             .collect();
         let before = t.files("carol");
+        p.reached();
         let named = terminal::on_terminal(
             t.m("carol"),
             &args,
@@ -3863,9 +3823,7 @@ fn row_pq_m10_recover_readd_snapshot() {
         return;
     }
     check("PQ-M10-recover-readd:snapshot", |p| {
-        let Some(t) = recover_mapped_world(p, false)? else {
-            return Ok(());
-        };
+        let t = recover_mapped_world(false)?;
         let dave_old = t.legacy["dave"].pubkey.clone();
         let dave_fp = t.pq("dave").recipient_fp().to_string();
         let legacy = legacy_path(&t.w, "carol").display().to_string();
@@ -4114,66 +4072,38 @@ fn row_pq_m13_resume() {
 fn row_pq_m10_recover_chain() {
     check("PQ-M10-recover-chain", |p| {
         let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
-        p.reached();
-        if !t.prepare(p, &["alice", "bob", "carol", "dave"]) {
-            return Ok(());
-        }
+        t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
         for who in ["alice", "bob", "dave"] {
             t.w.pull(who)?;
         }
         let base = t.w.head("alice")?;
         // Move A, by bob, maps dave to P; bob then revokes P.
         t.w.git("bob", &["checkout", "-q", "-B", "a"])?;
-        let a = t.finish("bob", &[]);
-        p.target(a.ok, format!("bob makes move A: {}", a.summary()));
-        if !a.ok {
-            return Ok(());
-        }
+        t.finish("bob", &[]).need("bob makes move A")?;
         t.w.commit("bob", "move A")?;
         t.w.git("bob", &["push", "-q", "origin", "a"])?;
         t.use_pq("carol");
-        let seen = t.take("carol", "a")?;
-        p.target(
-            seen.ok,
-            format!("carol's machine records move A: {}", seen.summary()),
-        );
+        t.take("carol", "a")?
+            .need("carol's machine records move A")?;
         t.use_pq("bob");
-        let revoked = t.murk("bob", &["circle", "revoke", "dave"]);
-        p.target(
-            revoked.ok,
-            format!("bob revokes dave's key P: {}", revoked.summary()),
-        );
+        t.murk("bob", &["circle", "revoke", "dave"])
+            .need("bob revokes dave's key P")?;
         t.w.commit("bob", "revoke P")?;
         t.w.git("bob", &["push", "-q", "origin", "a"])?;
         let (cut, _) = t.judge("carol", "a")?;
-        p.target(
-            cut.ok,
-            format!("carol's machine records P's removal: {}", cut.summary()),
-        );
+        cut.need("carol's machine records P's removal")?;
         // Move B, by alice, omits dave (revoked in 3.x first).
         t.w.git("alice", &["checkout", "-q", "-B", "b", &base])?;
         driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
             .need("alice revokes dave in 3.x")?;
         t.w.commit("alice", "revoke dave")?;
-        let b = t.finish("alice", &[]);
-        p.target(
-            b.ok,
-            format!("alice makes move B without dave: {}", b.summary()),
-        );
-        if !b.ok {
-            return Ok(());
-        }
+        t.finish("alice", &[])
+            .need("alice makes move B without dave")?;
         t.w.commit("alice", "move B")?;
         t.w.git("alice", &["push", "-q", "origin", "b"])?;
         t.checkout("carol", "b")?;
-        let took_b = driver::trust_interactive(t.m("carol"), false);
-        p.target(
-            took_b.ok,
-            format!(
-                "carol's machine takes move B at a terminal: {}",
-                took_b.summary()
-            ),
-        );
+        driver::trust_interactive(t.m("carol"), false)
+            .need("carol's machine takes move B at a terminal")?;
         // A's branch is gone.
         t.w.git("bob", &["push", "-q", "origin", "--delete", "a"])?;
         t.w.git("carol", &["branch", "-q", "-D", "a"])?;
@@ -4182,27 +4112,22 @@ fn row_pq_m10_recover_chain() {
         t.w.git("dave", &["checkout", "-q", "-B", "c", &base])?;
         let q = t.w.root.path().join("keys").join("dave-q.key");
         let q = q.display().to_string();
-        let again = driver::murk(
+        driver::murk(
             t.m("dave"),
             &["circle", "migrate", "--to-key", &q, "--replace", "--yes"],
-        );
-        p.target(
-            again.ok,
-            format!("dave hands over to Q on c: {}", again.summary()),
-        );
+        )
+        .need("dave hands over to Q on c")?;
         t.w.commit("dave", "dave hands over to Q")?;
-        let c = driver::murk(
+        driver::murk(
             t.m("dave"),
             &["circle", "migrate", "--finish", "--to-key", &q, "--yes"],
-        );
-        p.target(c.ok, format!("dave makes move C: {}", c.summary()));
-        if !c.ok {
-            return Ok(());
-        }
+        )
+        .need("dave makes move C")?;
         t.w.commit("dave", "move C")?;
         t.w.git("dave", &["push", "-q", "origin", "c"])?;
         t.checkout("carol", "c")?;
         let before = t.files("carol");
+        p.reached();
         let review = driver::trust_interactive(t.m("carol"), false);
         p.target(
             review.refused() && review.says("dave"),
