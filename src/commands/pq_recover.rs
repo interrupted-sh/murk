@@ -139,7 +139,15 @@ pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> 
     }
     let anchor = choose_anchor(&id, &records);
     let re_add: Vec<String> = readd.into_iter().map(|(_, key)| key).collect();
-    let kept = try_or_die(recover::kept(vault_path, &id, anchor, &re_add));
+    // A test-hooks point: a run stops here, after it showed what `--re-add`
+    // lifts from the records it read, until the test lets it go
+    // (`MURK_TEST_PAUSE_AFTER_REVIEW_READ`).
+    #[cfg(feature = "test-hooks")]
+    murk_cli::pqtrust::pause("MURK_TEST_PAUSE_AFTER_REVIEW_READ");
+    // The records are read again under the lock, and must be those the review
+    // read: the lift, the judgement and the final compare all use the second
+    // read, so a change in between is refused, never lifted unshown.
+    let kept = try_or_die(recover::kept(vault_path, &id, anchor, &re_add, &records));
     let retiring = try_or_die(murk_cli::retiring_identity());
     let judged = try_or_die(recover::review(path, &file, &me, retiring.as_ref(), &kept));
     let mapping: Vec<murk_cli::pqtrust::Mapped> = judged

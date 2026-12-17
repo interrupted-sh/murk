@@ -1860,7 +1860,10 @@ fn note_lock_attempt() {
 /// `<dir>/paused` and waits (up to a minute) for `<dir>/resume`; every other
 /// writer goes on. `murk circle migrate` has one too, with
 /// `MURK_TEST_PAUSE_AFTER_JUDGE` (after it read the pins, the handover
-/// record and judged them, before it decides by them).
+/// record and judged them, before it decides by them), and so has the review
+/// of a recovery in `murk trust`, with `MURK_TEST_PAUSE_AFTER_REVIEW_READ`
+/// (after it showed what `--re-add` lifts from the records it read, before it
+/// reads them again under the vault lock).
 pub fn pause(var: &str) {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = var;

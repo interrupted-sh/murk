@@ -3662,7 +3662,17 @@ fn row_pq_m10_recover_readd() {
         );
         p.target(
             accepted.ok,
-            format!("accepted, the kept switch loads: {}", accepted.summary()),
+            format!("accepted, the review succeeds: {}", accepted.summary()),
+        );
+        // An independent load: a new process, with no `--re-add`, of the
+        // working vault, the kept switch, which lists Q.
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!(
+                "accepted, an independent load of the kept switch succeeds: {}",
+                loaded.summary()
+            ),
         );
         p.target(
             driver::pq_records(t.m("carol")).is_some_and(|r| !r.counts_removed(&dave_fp)),
@@ -3709,6 +3719,103 @@ fn row_pq_m10_recover_readd_name() {
         p.target(
             driver::pq_records(t.m("carol")).is_some_and(|r| r.counts_removed(&dave_fp)),
             "dave's removal stays",
+        );
+        Ok(())
+    });
+}
+
+/// M10, Recovery: what `--re-add` lifts is what the review showed. carol's
+/// review of the kept switch, with `--re-add` of dave's legacy key, shows
+/// what it lifts from the records it read, then waits
+/// (`MURK_TEST_PAUSE_AFTER_REVIEW_READ`, a test-hooks point) before it reads
+/// them again under the vault lock. Meanwhile another place of her machine,
+/// which shares the trust file, records a removal of dave's key from the group
+/// `prod`. The records the lock sees are not those the review read, so the run
+/// is refused, saying that the records changed while she reviewed, and writes
+/// nothing: the removal, which the review never showed, is not lifted.
+///
+/// Mutant: lift from the records read under the lock without comparing them
+/// with those the review read.
+#[test]
+fn row_pq_m10_recover_readd_snapshot() {
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(
+            "PQ-M10-recover-readd:snapshot",
+            "needs test-hooks (the pause hooks)",
+        );
+        return;
+    }
+    check("PQ-M10-recover-readd:snapshot", |p| {
+        let Some(t) = recover_mapped_world(p, false)? else {
+            return Ok(());
+        };
+        let dave_old = t.legacy["dave"].pubkey.clone();
+        let dave_fp = t.pq("dave").recipient_fp().to_string();
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let args: Vec<String> = ["trust", "--re-add", &dave_old]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let carol = t.m("carol").clone();
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = pause.path().display().to_string();
+        let at = carol.clone();
+        let reviewing = std::thread::spawn(move || {
+            terminal::on_terminal(
+                &at,
+                &args,
+                &[
+                    (RETIRING_VAR, legacy.as_str()),
+                    ("MURK_TEST_PAUSE_AFTER_REVIEW_READ", dir.as_str()),
+                ],
+                &["y".to_string()],
+                true,
+            )
+        });
+        let paused = pause.path().join("paused");
+        for _ in 0..3000 {
+            if paused.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            paused.exists(),
+            "carol's review reaches its pause after it read the records",
+        )?;
+        // Another place of carol's machine records a removal of dave's key
+        // from `prod` (the trust file is the machine's, shared by its places).
+        let file = driver::pq_file(&carol).ok_or("carol's trust file")?;
+        let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let empty = "\"group_removals\": [],";
+        p.require(
+            text.matches(empty).count() == 1,
+            "carol's trust file holds no group removal",
+        )?;
+        let removal = format!(
+            "\"group_removals\": [\n    {{\n      \"group\": \"prod\",\n      \"key\": \"{dave_fp}\",\n      \"at\": 99\n    }}\n  ],"
+        );
+        std::fs::write(&file, text.replace(empty, &removal)).map_err(|e| e.to_string())?;
+        let other_place = t.files("carol");
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = reviewing
+            .join()
+            .map_err(|_| "the reviewing thread panicked".to_string())?;
+        p.target(
+            ran.refused() && ran.says("the records changed while you reviewed"),
+            format!(
+                "the review is refused: the records changed while it reviewed: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            t.files("carol") == other_place,
+            "and writes nothing: the trust files are as the other place left them",
+        );
+        p.target(
+            driver::pq_records(t.m("carol")).is_some_and(|r| r.counts_removed(&dave_fp)),
+            "dave's removal stands",
         );
         Ok(())
     });

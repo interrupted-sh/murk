@@ -416,14 +416,29 @@ pub fn describe_pin(index: usize, lp: &pqtrust::LegacyPin, anchor: Option<&str>)
 /// records, with `anchor` the index of the pin that judges this place.
 /// `readd` names the keys (recipient fingerprints) whose removal, and the
 /// cuts by legacy identity under it, a deliberate `murk trust --re-add`
-/// lifts before the kept move is judged.
-pub fn kept(vault_path: &str, id: &str, anchor: usize, readd: &[String]) -> Result<Kept, String> {
+/// lifts before the kept move is judged. `shown` is the records the review
+/// showed what `readd` lifts from, and the pins it asked the anchor of:
+/// this reads them again, under the vault lock the caller holds, and refuses
+/// when they are not those, so what is lifted is what was shown (SPEC.md,
+/// M10: one snapshot of the records resolves, shows, judges and is compared).
+pub fn kept(
+    vault_path: &str,
+    id: &str,
+    anchor: usize,
+    readd: &[String],
+    shown: &PqTrust,
+) -> Result<Kept, String> {
     let states = handover::pin_states_of(id);
     let disk = pqtrust::records_of(vault_path, id).ok_or_else(|| {
         format!(
             "this machine's trust records for vault {id} do not read, so a recorded move cannot be reviewed. Nothing was changed"
         )
     })?;
+    if disk != *shown {
+        return Err(
+            "the records changed while you reviewed; run it again. Nothing was changed".into(),
+        );
+    }
     if disk.migration.is_none() {
         return Err(format!(
             "this machine recorded no move of vault {id}. Nothing was changed"
