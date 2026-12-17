@@ -1,9 +1,9 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -1151,7 +1151,7 @@
-         .secrets
-         .get(key)
-         .is_some_and(|e| e.private.keys().any(|owner| owner != me));
+@@ -1153,7 +1153,7 @@
+             1,
+         );
+     }
 -    if other_owners {
 +    if false && other_owners {
          die(

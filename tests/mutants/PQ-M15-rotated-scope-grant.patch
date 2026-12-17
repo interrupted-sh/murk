@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1185,7 +1185,7 @@
+     o.file.body.secrets.get(key).is_some_and(|e| {
+         e.private
+             .keys()
+-            .any(|owner| *owner != mine && !o.meta.grants.values().any(|g| g.pubkey == *owner))
++            .any(|owner| *owner != mine)
+     })
+ }
+ 
