@@ -545,8 +545,9 @@ fn open(vault_path: &str) -> (Member, Opened) {
 }
 
 /// [`open`] for a command that replaces the private values named in
-/// `repair` with values of its own: the load neither opens nor judges those
-/// (SPEC.md, Value encryption, V2, The way out).
+/// `repair` with values of its own: the load does not judge those, and reads
+/// one only to see that a write leaves it as it is (SPEC.md, Value
+/// encryption, V2, The way out).
 fn open_repairing(vault_path: &str, repair: &[&str]) -> (Member, Opened) {
     let (me, opened) = open_repairing_deferred(vault_path, repair);
     record_open(vault_path, &me, &opened);

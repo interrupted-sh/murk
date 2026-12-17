@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3573,7 +3573,7 @@
+         }
+         if let Some(v) = changes.private.get(name) {
+             let blob = match before.and_then(|b| b.private.get(&me_text)) {
+-                Some(blob) if o.private.get(name) == Some(v) => blob.clone(),
++                Some(blob) if false && o.private.get(name) == Some(v) => blob.clone(),
+                 // A member's own private value carries the owner tag (V2).
+                 _ => STANDARD.encode(seal::own_seal(
+                     &me.recipient,

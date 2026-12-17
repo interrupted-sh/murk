@@ -1034,7 +1034,7 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&O
                 },
                 fix: Some(if holders.is_some() {
                     format!(
-                        "each of them replaces their override with a new value (`murk add {key} --group me`), then `murk rotate {key}` clears the mark (`murk add {key} --rotated` when {key} holds only overrides)"
+                        "each of them replaces their override with a new value (`murk add {key} --group me`), then `murk rotate {key}` clears the mark. When {key} holds only overrides, `murk add {key} --rotated` clears it for a member who holds one of them, and `murk add {key} --group everyone --rotated` (a new value everyone can read) for a member who holds none"
                     )
                 } else {
                     format!("rotate it: `murk rotate {key}`")
