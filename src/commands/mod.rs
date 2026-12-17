@@ -346,32 +346,56 @@ impl Session {
 
     /// [`Session::save`] for `murk rotate`, the explicit rotation that
     /// clears `revoked_at`: in a 4.0 vault only this save clears it, for each
-    /// key the rotation cleared it on (SPEC.md, Adding values again).
-    pub(crate) fn save_rotation(self, vault: &mut types::Vault, current: &types::Murk) {
-        self.save_as(vault, current, true);
+    /// key the rotation cleared it on and on which no member's carried
+    /// override stays exposed (SPEC.md, Adding values again). Returns the
+    /// notes for the keys that keep their mark, to print after the save.
+    pub(crate) fn save_rotation(
+        self,
+        vault: &mut types::Vault,
+        current: &types::Murk,
+    ) -> Vec<String> {
+        self.save_as(vault, current, true)
     }
 
-    fn save_as(self, vault: &mut types::Vault, current: &types::Murk, rotation: bool) {
+    fn save_as(
+        self,
+        vault: &mut types::Vault,
+        current: &types::Murk,
+        rotation: bool,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
         match &self.kind {
             SessionKind::Legacy { original } => save_vault(&self.path, vault, original, current),
             SessionKind::Pq { me, opened } => {
                 let mut changes = pq::changes_of(opened, me, vault, current);
                 if rotation {
-                    changes.rotated = opened
-                        .file
-                        .body
-                        .schema
-                        .iter()
-                        .filter(|(k, e)| {
-                            e.revoked_at.is_some()
-                                && vault.schema.get(*k).is_some_and(|n| n.revoked_at.is_none())
-                        })
-                        .map(|(k, _)| k.clone())
-                        .collect();
+                    let body = &opened.file.body;
+                    for (k, e) in &body.schema {
+                        if e.revoked_at.is_none()
+                            || !vault.schema.get(k).is_some_and(|n| n.revoked_at.is_none())
+                        {
+                            continue;
+                        }
+                        let held = murk_cli::migration::stage::exposed_overrides(body, k);
+                        if held.is_empty() {
+                            changes.rotated.insert(k.clone());
+                            continue;
+                        }
+                        let names: Vec<String> = held
+                            .iter()
+                            .map(|owner| pq::owner_name(Some(opened), owner))
+                            .collect();
+                        notes.push(format!(
+                            "{k} keeps its mark: {} {} a personal override of it that 3.x history exposes, which this rotation does not replace. Each of them replaces theirs with a new value (`murk add {k} --group me`), then `murk rotate {k}` clears the mark",
+                            names.join(", "),
+                            if names.len() == 1 { "still holds" } else { "still hold" },
+                        ));
+                    }
                 }
                 pq::save(&self.path, opened, me, &changes);
             }
         }
+        notes
     }
 }
 
@@ -920,13 +944,19 @@ pub(crate) fn report_findings(findings: &[Finding], header: &str) {
     std::process::exit(1);
 }
 
-/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `moved` says
-/// the vault was moved from 3.x (it carries `migrated`): the switch marks
-/// every value it carries as owed a rotation, because the 3.x history of
-/// the vault is encrypted to legacy keys (SPEC.md, M15). A mark in a moved
-/// vault is explained so, not as a revoke: the vault cannot date the move, so a
-/// mark that a later revoke set reads the same, and it is owed for that too.
-pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: bool) -> Finding {
+/// Who still owes the rotation of each marked key of a moved vault: the names
+/// of the members whose carried personal override of it is still exposed
+/// (SPEC.md, M15). Only keys that have such a member are listed.
+pub(crate) type OwedBy = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Render a [`murk_cli::RotationIssue`] as a doctor [`Finding`]. `moved` is
+/// `Some` when the vault was moved from 3.x (it carries `migrated`), with who
+/// still owes each key: the switch marks every value it carries as owed a
+/// rotation, because the 3.x history of the vault is encrypted to legacy keys
+/// (SPEC.md, M15). A mark in a moved vault is explained so, not as a revoke:
+/// the vault cannot date the move, so a mark that a later revoke set reads the
+/// same, and it is owed for that too.
+pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: Option<&OwedBy>) -> Finding {
     use murk_cli::RotationIssue::*;
     // Show the date portion of stored end-of-day timestamps; they read cleaner.
     let day = |ts: &str| ts.split('T').next().unwrap_or(ts).to_string();
@@ -973,21 +1003,44 @@ pub(crate) fn rotation_finding(issue: &murk_cli::RotationIssue, moved: bool) -> 
             message: format!("{key} expires in {days_left}d ({})", day(expires_at)),
             fix: Some(format!("rotate it before it lapses: `murk rotate {key}`")),
         },
-        RevokePending { key, since } => Finding {
-            category: "rotation",
-            message: if moved {
-                format!(
-                    "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {})",
-                    day(since)
-                )
-            } else {
-                format!(
-                    "{key} not rotated since a recipient was revoked on {}",
-                    day(since)
-                )
-            },
-            fix: Some(format!("rotate it: `murk rotate {key}`")),
-        },
+        RevokePending { key, since } => {
+            let holders = moved.and_then(|owed| owed.get(key));
+            Finding {
+                category: "rotation",
+                message: match (moved, holders) {
+                    (Some(_), Some(names)) => format!(
+                        "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {}); {} {} a personal override of it that the move carried, which only {} can replace",
+                        day(since),
+                        names.join(", "),
+                        if names.len() == 1 {
+                            "still holds"
+                        } else {
+                            "still hold"
+                        },
+                        if names.len() == 1 {
+                            "they"
+                        } else {
+                            "each of them"
+                        },
+                    ),
+                    (Some(_), None) => format!(
+                        "{key} not rotated since the vault moved to post-quantum keys: its 3.x history is exposed to legacy keys (marked {})",
+                        day(since)
+                    ),
+                    (None, _) => format!(
+                        "{key} not rotated since a recipient was revoked on {}",
+                        day(since)
+                    ),
+                },
+                fix: Some(if holders.is_some() {
+                    format!(
+                        "each of them replaces their override with a new value (`murk add {key} --group me`), then `murk rotate {key}` clears the mark (`murk add {key} --rotated` when {key} holds only overrides)"
+                    )
+                } else {
+                    format!("rotate it: `murk rotate {key}`")
+                }),
+            }
+        }
     }
 }
 

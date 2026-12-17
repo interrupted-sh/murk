@@ -1,0 +1,23 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1204,7 +1204,19 @@
+ /// is no override of a member, so neither counts.
+ fn exposed_holders(o: &Opened, me: &Member, key: &str) -> (Vec<String>, bool) {
+     let mine = murk_cli::pq::Fingerprint::from_bytes(me.fp).to_string();
+-    let exposed = murk_cli::migration::stage::exposed_overrides(&o.file.body, key);
++    let exposed: Vec<String> = o
++        .file
++        .body
++        .secrets
++        .get(key)
++        .map(|e| {
++            e.private
++                .keys()
++                .filter(|k| !o.meta.grants.values().any(|g| g.pubkey == **k))
++                .cloned()
++                .collect()
++        })
++        .unwrap_or_default();
+     let own = exposed.contains(&mine);
+     let others = exposed
+         .into_iter()

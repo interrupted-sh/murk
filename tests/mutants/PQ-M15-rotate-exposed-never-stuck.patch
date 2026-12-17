@@ -1,0 +1,14 @@
+--- a/src/migration/stage.rs
++++ b/src/migration/stage.rs
+@@ -554,9 +554,8 @@
+                 base: mp.base.clone(),
+                 sig: mp.sig.clone(),
+             };
+-            verify_private(&body.vault_id, &statement, name, &staged)
+-                .is_ok()
+-                .then(|| owner.clone())
++            let _ = verify_private(&body.vault_id, &statement, name, &staged);
++            Some(owner.clone())
+         })
+         .collect()
+ }

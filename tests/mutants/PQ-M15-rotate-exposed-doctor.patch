@@ -1,0 +1,11 @@
+--- a/src/commands/mod.rs
++++ b/src/commands/mod.rs
+@@ -998,7 +998,7 @@
+             fix: Some(format!("rotate it before it lapses: `murk rotate {key}`")),
+         },
+         RevokePending { key, since } => {
+-            let holders = moved.and_then(|owed| owed.get(key));
++            let holders: Option<&Vec<String>> = None;
+             Finding {
+                 category: "rotation",
+                 message: match (moved, holders) {
