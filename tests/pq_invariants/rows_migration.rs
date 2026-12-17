@@ -2508,7 +2508,7 @@ fn row_pq_m12_persistent_merge() {
                 "config",
                 "merge.murk.driver",
                 &format!(
-                    "MURK_TRUSTED_SIGNERS='{pairs}' MURK_RETIRING_KEY_FILE={legacy_bob} murk merge-driver -- %O %A %B %P"
+                    "MURK_TRUSTED_SIGNERS='{pairs}' MURK_RETIRING_KEY_FILE='{legacy_bob}' murk merge-driver -- %O %A %B %P"
                 ),
             ],
         )?;
