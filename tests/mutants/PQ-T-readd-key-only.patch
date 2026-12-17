@@ -1,0 +1,24 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -689,12 +689,18 @@
+     h: &check::Header,
+     records: &pqtrust::PqTrust,
+ ) -> Result<String, String> {
+-    let named = h
++    let named = meta
+         .recipients
+         .iter()
+-        .find(|(r, _)| r.to_string() == arg)
+-        .map(|(_, f)| fp_text(f))
++        .find(|(_, n)| *n == arg)
++        .map(|(k, _)| k.clone())
+         .or_else(|| {
++            h.recipients
++                .iter()
++                .find(|(r, _)| r.to_string() == arg)
++                .map(|(_, f)| fp_text(f))
++        })
++        .or_else(|| {
+             arg.parse::<crate::pq::Fingerprint>()
+                 .ok()
+                 .map(|f| f.to_string())

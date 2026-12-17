@@ -1960,7 +1960,7 @@ fn row_pq_t_wrong_pair_re_add() {
             let m = w.m(who);
             let plain = driver::trust(m);
             p.target(plain.refused(), format!("murk trust on {who}'s machine does not accept a vault that replaces the pinned pair: {}", plain.summary()));
-            let readd = driver::trust_re_add(m, "carol");
+            let readd = driver::trust_re_add(m, &rfp(&carol));
             p.note(format!(
                 "{who}: murk trust --re-add carol: {}",
                 readd.summary()
@@ -2145,7 +2145,7 @@ fn row_pq_t_liveness_readd() {
 
         p.reached();
         let alice = driver::load(w.m("alice"));
-        let readd = driver::trust_re_add(w.m("bob"), "carol");
+        let readd = driver::trust_re_add(w.m("bob"), &rfp(&w.key("carol")));
         p.note(format!(
             "bob: murk trust --re-add carol: {}",
             readd.summary()
@@ -2166,6 +2166,123 @@ fn row_pq_t_liveness_readd() {
             found.is_empty(),
             format!("the re-authorized member's vault loads on both: {found:?}"),
         );
+        Ok(())
+    });
+}
+
+/// The world of `PQ-T-readd-key-only`: alice revokes carol and dave, and bob's
+/// machine records both removals. alice then authorizes dave's own bundle
+/// under carol's name, an ordinary `circle authorize`, so the vault bob's
+/// machine reviews lists dave's key, which it holds as removed, under the name
+/// carol, and its signer is trusted. bob's load of it is refused. Returns the
+/// world and the recipient fingerprints of carol and dave.
+fn readd_name_world() -> Result<(World, String, String), String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    let (carol, dave) = (rfp(&w.key("carol")), rfp(&w.key("dave")));
+    w.pull("alice")?;
+    for who in ["carol", "dave"] {
+        driver::revoke(w.m("alice"), who, &Revoke::default())
+            .need(&format!("alice revokes {who}"))?;
+    }
+    w.commit_push("alice", "revoke carol and dave")?;
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads the removals")?;
+    let held = driver::pq_records(w.m("bob")).ok_or("bob's trust file reads by the grammar")?;
+    if !(held.counts_removed(&carol) && held.counts_removed(&dave)) {
+        return Err("control: bob's machine records both removals".into());
+    }
+    let bundle = w.bundle_of("dave")?;
+    w.pull("alice")?;
+    driver::authorize(w.m("alice"), &bundle, "carol", &Confirm::Yes)
+        .need("alice authorizes dave's bundle under the name carol")?;
+    w.commit_push("alice", "dave's key under carol's name")?;
+    w.pull("bob")?;
+    let load = driver::load(w.m("bob"));
+    if load.ok {
+        return Err("control: bob's load of the vault that lists dave's removed key loads".into());
+    }
+    Ok((w, carol, dave))
+}
+
+/// C2 of the review of the move's recovery (SPEC.md, Display: `murk trust
+/// --re-add` in a 4.0 vault takes the full recipient fingerprint or the
+/// public key, never a name): the names in the vault under review are its
+/// signer's word. alice, a trusted signer, authorizes dave's bundle under
+/// the name carol, and bob, who means to re-add carol, runs `murk trust --yes
+/// --re-add carol`. It is refused, naming the key forms it takes, and writes
+/// nothing: both removals stand and the vault still does not load.
+///
+/// Mutant: resolve a `--re-add` argument through the names in the vault under
+/// review, as 3.x does.
+#[test]
+fn row_pq_t_readd_key_only() {
+    check("PQ-T-readd-key-only", |p| {
+        let (w, carol, dave) = readd_name_world()?;
+        let bob = w.m("bob");
+        let before = snapshot(bob);
+        p.reached();
+        let named = driver::trust_re_add(bob, "carol");
+        refused(
+            p,
+            "`murk trust --yes --re-add carol`, a name",
+            &named,
+            bob,
+            &before,
+        );
+        p.target(
+            named.says("takes no name") && named.says("fingerprint"),
+            format!(
+                "the refusal says a 4.0 vault takes no name: {}",
+                named.summary()
+            ),
+        );
+        p.target(
+            driver::pq_records(bob)
+                .is_some_and(|r| r.counts_removed(&carol) && r.counts_removed(&dave)),
+            "carol's and dave's removals stand",
+        );
+        p.target(
+            driver::load(bob).refused(),
+            "bob's load of the vault that lists dave's key is still refused",
+        );
+        Ok(())
+    });
+}
+
+/// C2, the other half: `murk trust --yes --re-add` with dave's full
+/// fingerprint, in the world of `PQ-T-readd-key-only`, prints the name the
+/// vault gives the key beside the key it re-adds, so a log of the run shows
+/// that the vault calls dave's key carol. It lifts dave's removal only, and
+/// the vault loads.
+///
+/// Mutant: print the re-added key without the name the vault gives it.
+#[test]
+fn row_pq_t_readd_key_only_named() {
+    check("PQ-T-readd-key-only:named", |p| {
+        let (w, carol, dave) = readd_name_world()?;
+        let bob = w.m("bob");
+        p.reached();
+        let by_key = driver::trust_re_add(bob, &dave);
+        p.target(
+            by_key.ok,
+            format!(
+                "`--re-add` of dave's full fingerprint is accepted: {}",
+                by_key.summary()
+            ),
+        );
+        p.target(
+            by_key.says(&format!("{dave} (the vault names it \"carol\")")),
+            format!(
+                "the output shows the name beside the key it re-adds: {}",
+                by_key.stderr
+            ),
+        );
+        p.target(
+            driver::pq_records(bob)
+                .is_some_and(|r| !r.counts_removed(&dave) && r.counts_removed(&carol)),
+            "dave's removal is lifted and carol's stands",
+        );
+        p.target(driver::load(bob).ok, "the vault loads after the re-add");
         Ok(())
     });
 }

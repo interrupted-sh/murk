@@ -523,10 +523,12 @@ pub enum Command {
         #[arg(long, conflicts_with = "yes")]
         print_key: bool,
         /// Trust a key this machine recorded as removed from the vault, or
-        /// holds as a revoked agent grant, again (its public key, or its name
-        /// in the vault). Repeat for each key. A vault signed by or listing a
-        /// removed key, or holding a revoked grant, is never trusted without
-        /// it
+        /// holds as a revoked agent grant, again. In 4.0, give the full
+        /// recipient fingerprint (SHA256:…) or public key. In recovery, give
+        /// the full fingerprint, or the legacy key this machine's move record
+        /// maps. A 3.x vault also accepts a name. Repeat for each key. A vault
+        /// signed by or listing a removed key, or holding a revoked grant, is
+        /// never trusted without it
         #[arg(long = "re-add", value_name = "KEY", conflicts_with = "print_key")]
         re_add: Vec<String>,
         /// Another vault file in this checkout with the same vault id. murk

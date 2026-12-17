@@ -1760,7 +1760,7 @@ fn row_pq_p4_pairs() {
         // refused load changes no record.
         for m in ["bob", "dave"] {
             if rec.of(m).is_some_and(|r| r.counts_removed(&carol_fp)) {
-                driver::trust_re_add(w.m(m), "carol").need(&format!("{m} re-adds carol"))?;
+                driver::trust_re_add(w.m(m), &carol_fp).need(&format!("{m} re-adds carol"))?;
                 driver::load(w.m(m)).need(&format!("{m} loads the vault after re-adding carol"))?;
             } else {
                 let ran = driver::load(w.m(m));
@@ -2195,7 +2195,7 @@ fn row_pq_p6_liveness() {
             driver::load(w.m("alice")),
         )];
         at_branch(&w, "bob", "main")?;
-        let re_add = driver::trust_re_add(w.m("bob"), "dave");
+        let re_add = driver::trust_re_add(w.m("bob"), &dave.recipient_fp().to_string());
         if !re_add.ok {
             loads.push(("bob's murk trust --re-add".to_string(), re_add));
         }
@@ -3491,7 +3491,10 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
             ),
             ("murk diff", driver::diff(bob, "HEAD~1")),
             ("a save", driver::add(bob, "LOSS", "x", None)),
-            ("murk trust --re-add", driver::trust_re_add(bob, "alice")),
+            (
+                "murk trust --re-add",
+                driver::trust_re_add(bob, &alice.recipient_fp().to_string()),
+            ),
         ];
         for (what, ran) in &refusals {
             refused(

@@ -1309,9 +1309,22 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                     .dimmed()
             );
         }
+        // The key and the name the vault gives it, beside each other: the
+        // key is what is lifted, the name is the vault's own word.
         for (k, listed) in &r.re_add {
             if *listed {
-                eprintln!("  re-add     {k}");
+                let named = r
+                    .members
+                    .iter()
+                    .find(|m| m.recipient == *k)
+                    .and_then(|m| m.name.as_deref());
+                match named {
+                    Some(n) => eprintln!(
+                        "  re-add     {k} (the vault names it {})",
+                        murk_cli::terminal_text(&format!("{n:?}"), false)
+                    ),
+                    None => eprintln!("  re-add     {k} (the vault gives it no name)"),
+                }
             } else {
                 eprintln!(
                     "  re-add     {k}: this vault does not list it; it can be listed again on this machine, and the vault file is unchanged"

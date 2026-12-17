@@ -2099,7 +2099,8 @@ fn readd_scene() -> Result<(World, [Vec<u8>; 3]), String> {
     w.commit_push("alice", "dave back in prod")?;
     w.pull("carol")?;
     if driver::load(w.m("carol")).refused() {
-        driver::trust_re_add(w.m("carol"), "dave").need("carol re-adds dave")?;
+        let dave = w.key("dave").recipient_fp().to_string();
+        driver::trust_re_add(w.m("carol"), &dave).need("carol re-adds dave")?;
     }
     driver::load(w.m("carol")).need("carol loads prod with dave again")?;
     let again = w.m("carol").vault();
