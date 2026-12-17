@@ -4055,6 +4055,333 @@ fn row_pq_m15_rotate_exposed_doctor() {
     });
 }
 
+/// The sealed bytes of `owner`'s personal override of `key`, as `who`'s vault
+/// file holds them.
+fn override_bytes(t: &Team, who: &str, owner: &str, key: &str) -> Result<Option<String>, String> {
+    let fp = t.pq(owner).recipient_fp().to_string();
+    Ok(t.vault(who)?
+        .json
+        .at(&["secrets", key, "scoped", &fp])
+        .and_then(|j| j.as_str().map(str::to_string)))
+}
+
+/// The line of a doctor report for `key`, or none.
+fn rotation_line(ran: &Ran, key: &str) -> String {
+    ran.stderr
+        .lines()
+        .find(|l| l.contains(&format!("{key} not rotated since")))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A moved vault where bob's overrides of K (beside alice's shared value) and
+/// of OV (the only value of it) are the ones the move carried. Both have
+/// loaded the move.
+fn carried_overrides_team() -> Result<Team, String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    for (k, v) in [("K", "alice-shared"), ("SOLO", "solo-1")] {
+        driver::add(t.m("alice"), k, v, None).need(&format!("alice adds {k}"))?;
+    }
+    t.w.commit_push("alice", "alice's values")?;
+    t.settle("bob")?;
+    driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob overrides K")?;
+    driver::add(t.m("bob"), "OV", "bob-ov", Some("me")).need("bob stores OV")?;
+    t.w.commit_push("bob", "bob's overrides")?;
+    t.settle("alice")?;
+    t.move_setup(&["alice", "bob"], "alice")?;
+    t.use_pq("alice");
+    t.use_pq("bob");
+    t.w.pull("bob")?;
+    t.murk("bob", &["get", "K"])
+        .need("bob's first load of the move")?;
+    t.murk("alice", &["get", "K"])
+        .need("alice's first load of the move")?;
+    let bob_fp = t.pq("bob").recipient_fp().to_string();
+    for k in ["K", "OV"] {
+        if t.vault("alice")?
+            .json
+            .at(&["migrated", "private", &bob_fp, k])
+            .is_none()
+        {
+            return Err(format!("the switch does not carry bob's override of {k}"));
+        }
+    }
+    Ok(t)
+}
+
+/// What each same-value row asks after bob has written his carried override's
+/// plaintext again, whatever the path: it still holds the carried bytes
+/// (`carried`), alice's `murk doctor` still names bob for K, and her `murk
+/// rotate K` keeps K's mark. As a control, once bob writes a new value of it
+/// (`murk add K --group me`), the bytes change and her rotation clears K.
+fn same_value_outcome(p: &mut Probe, t: &Team, carried: &Option<String>) -> Result<(), String> {
+    t.w.commit_push("bob", "bob writes his values again")?;
+    t.w.pull("alice")?;
+    let doctor = t.murk("alice", &["doctor"]);
+    let line = rotation_line(&doctor, "K");
+    p.target(
+        line.contains("bob") && line.contains("still holds a personal override"),
+        format!("alice's `murk doctor` still names bob for K: {line}"),
+    );
+    let kept = driver::rotate(t.m("alice"), "K", "alice-shared-2");
+    p.target(
+        kept.ok && owed(t, "alice", "K")? && kept.says("K keeps its mark"),
+        format!(
+            "alice's rotation of K keeps its mark while bob's override is the carried one: {}",
+            kept.summary()
+        ),
+    );
+    t.w.commit_push("alice", "alice rotates")?;
+    t.w.pull("bob")?;
+    driver::add(t.m("bob"), "K", "bob-new", Some("me")).need("bob writes a new value of K")?;
+    p.target(
+        override_bytes(t, "bob", "bob", "K")? != *carried,
+        "control: a new value of the override changes its bytes",
+    );
+    t.w.commit_push("bob", "bob's new override")?;
+    t.w.pull("alice")?;
+    let clear = driver::rotate(t.m("alice"), "K", "alice-shared-3");
+    p.target(
+        clear.ok && !owed(t, "alice", "K")?,
+        format!(
+            "control: once bob wrote a new value, alice's rotation of K clears it: {}",
+            clear.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// M15, Commands on a 4.0 vault, Writes, same value, personal-override
+/// writes: a member's override stays exposed until they write a new value of
+/// it, so writing the same plaintext again keeps its ciphertext. bob's
+/// overrides of K and OV are the ones the move carried. His `murk add K
+/// --group me`, `murk add K --scoped` and `murk add OV --group me`, each with
+/// the plaintext the override holds, leave its bytes as they were (these
+/// writes replace the value without judging it, V2, The way out, and must
+/// still read it to see that it is the same). Then alice's `murk doctor`
+/// still names bob for K and her `murk rotate K` keeps its mark.
+#[test]
+fn row_pq_m15_rotate_exposed_same_value() {
+    check("PQ-M15-rotate-exposed:same-value", |p| {
+        let t = carried_overrides_team()?;
+        let carried = override_bytes(&t, "bob", "bob", "K")?;
+        let carried_ov = override_bytes(&t, "bob", "bob", "OV")?;
+        p.require(
+            carried.is_some() && carried_ov.is_some(),
+            "bob holds his carried overrides of K and OV",
+        )?;
+        p.reached();
+        for (what, key, args, value) in [
+            (
+                "--group me",
+                "K",
+                vec!["add", "K", "--group", "me"],
+                "bob-own",
+            ),
+            ("--scoped", "K", vec!["add", "K", "--scoped"], "bob-own"),
+            (
+                "--group me",
+                "OV",
+                vec!["add", "OV", "--group", "me"],
+                "bob-ov",
+            ),
+        ] {
+            let ran = driver::murk_in(t.m("bob"), &args, value);
+            let before = if key == "K" { &carried } else { &carried_ov };
+            p.target(
+                ran.ok && override_bytes(&t, "bob", "bob", key)? == *before,
+                format!(
+                    "bob's `murk add {key} {what}` with the plaintext his override holds keeps its bytes: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        same_value_outcome(p, &t, &carried)
+    });
+}
+
+/// M15, Commands on a 4.0 vault, Writes, same value, the other writes: the
+/// writes that load the vault whole (no repair of a value) keep the bytes of
+/// a member's override they write the same plaintext to. With bob's carried
+/// overrides of K and OV: his `murk add OV` with no tier flag (OV holds only
+/// his override), `murk import --group me --force` of K, `murk import
+/// --force` of OV, a bulk `murk edit` that lists OV, his `murk rotate OV`
+/// and `murk describe K` leave their bytes as they were, and alice's `murk
+/// doctor` and `murk rotate K` still see bob's override of K as exposed.
+#[test]
+fn row_pq_m15_rotate_exposed_same_value_other() {
+    check("PQ-M15-rotate-exposed:same-value-other", |p| {
+        let t = carried_overrides_team()?;
+        let bob = t.m("bob");
+        let carried = override_bytes(&t, "bob", "bob", "K")?;
+        let carried_ov = override_bytes(&t, "bob", "bob", "OV")?;
+        p.require(
+            carried.is_some() && carried_ov.is_some(),
+            "bob holds his carried overrides of K and OV",
+        )?;
+        let k_env = bob.dir.join("same-k.env");
+        let ov_env = bob.dir.join("same-ov.env");
+        std::fs::write(&k_env, "K=bob-own\n").map_err(|e| e.to_string())?;
+        std::fs::write(&ov_env, "OV=bob-ov\n").map_err(|e| e.to_string())?;
+        let k_env = k_env.display().to_string();
+        let ov_env = ov_env.display().to_string();
+        p.reached();
+        let mut steps: Vec<(&str, &str, Ran)> = vec![
+            (
+                "`murk add OV` with no tier flag",
+                "OV",
+                driver::murk_in(bob, &["add", "OV"], "bob-ov"),
+            ),
+            (
+                "`murk import --group me --force` of K",
+                "K",
+                driver::murk(bob, &["import", &k_env, "--group", "me", "--force"]),
+            ),
+            (
+                "`murk import --force` of OV",
+                "OV",
+                driver::murk(bob, &["import", &ov_env, "--force"]),
+            ),
+            (
+                "`murk rotate OV`",
+                "OV",
+                driver::rotate(bob, "OV", "bob-ov"),
+            ),
+            (
+                "`murk describe K`",
+                "K",
+                driver::describe(bob, "K", "the key"),
+            ),
+        ];
+        if cfg!(unix) {
+            let editor = bob.dir.join("same-ov.sh");
+            std::fs::write(&editor, "#!/bin/sh\nprintf 'OV=bob-ov\\n' >> \"$1\"\n")
+                .map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+            }
+            steps.push((
+                "a bulk `murk edit` that lists OV",
+                "OV",
+                driver::murk_env(bob, &["edit"], &[("EDITOR", &editor.to_string_lossy())]),
+            ));
+        } else {
+            p.arm_not_applicable("edit", "the editor is a shell script");
+        }
+        for (what, key, ran) in steps {
+            let before = if key == "K" { &carried } else { &carried_ov };
+            p.target(
+                ran.ok && override_bytes(&t, "bob", "bob", key)? == *before,
+                format!(
+                    "bob's {what} with the plaintext his override holds keeps its bytes: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        same_value_outcome(p, &t, &carried)
+    });
+}
+
+/// M15, Commands on a 4.0 vault, Writes, a key that holds only overrides: the
+/// advice names the write that works for a member who holds none of them.
+/// bob alone holds an override of OV, the one the move carried. alice's
+/// `murk doctor` names bob for OV and gives both writes that clear the mark
+/// of a key that holds only overrides: `murk add OV --rotated` for a member
+/// who holds one of them, and `murk add OV --group everyone --rotated` for one
+/// who holds none, which she does. Her `--rotated` with no tier flag, and with
+/// `--group everyone` while bob's override is the carried one, are refused and
+/// write nothing. Once bob has written a new value, the no-tier write is
+/// refused, saying to choose who can read the new value with `--group`, and
+/// `murk add OV --group everyone --rotated` clears the mark.
+#[test]
+fn row_pq_m15_rotate_exposed_overrides_only() {
+    check("PQ-M15-rotate-exposed:overrides-only", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        t.w.commit_push("alice", "alice's values")?;
+        t.settle("bob")?;
+        driver::add(t.m("bob"), "OV", "bob-ov", Some("me")).need("bob stores OV")?;
+        t.w.commit_push("bob", "bob's override")?;
+        t.settle("alice")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("alice");
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        t.murk("bob", &["get", "OV"])
+            .need("bob's first load of the move")?;
+        t.murk("alice", &["get", "SEED_ALICE"])
+            .need("alice's first load of the move")?;
+        p.require(owed(&t, "alice", "OV")?, "OV is owed after the move")?;
+        let before = t.m("alice").vault();
+        p.reached();
+        let doctor = t.murk("alice", &["doctor"]);
+        p.target(
+            doctor.says("murk add OV --rotated")
+                && doctor.says("murk add OV --group everyone --rotated"),
+            format!(
+                "alice's `murk doctor` names both writes for OV, which holds only overrides: {}",
+                doctor.summary()
+            ),
+        );
+        for (what, args) in [
+            ("with no tier flag", vec!["add", "OV", "--rotated"]),
+            (
+                "to everyone",
+                vec!["add", "OV", "--group", "everyone", "--rotated"],
+            ),
+        ] {
+            let ran = driver::murk_in(t.m("alice"), &args, "ov-rotated");
+            p.target(
+                ran.refused() && ran.says("other members still hold personal overrides"),
+                format!(
+                    "alice's --rotated of OV {what} is refused while bob's override is the carried one: {}",
+                    ran.summary()
+                ),
+            );
+            p.target(
+                t.m("alice").vault() == before && owed(&t, "alice", "OV")?,
+                format!("the refusal {what} writes nothing and OV stays owed"),
+            );
+        }
+        t.w.pull("bob")?;
+        driver::add(t.m("bob"), "OV", "bob-new", Some("me")).need("bob replaces his override")?;
+        t.w.commit_push("bob", "bob's new override")?;
+        t.w.pull("alice")?;
+        let before = t.m("alice").vault();
+        let plain = driver::add_rotated(t.m("alice"), "OV", "ov-rotated");
+        p.target(
+            plain.refused() && plain.says("choose who can read the new value with --group"),
+            format!(
+                "alice, who holds no override of OV, is refused --rotated with no tier flag, with the way forward: {}",
+                plain.summary()
+            ),
+        );
+        p.target(
+            t.m("alice").vault() == before && owed(&t, "alice", "OV")?,
+            "the refusal writes nothing and OV stays owed",
+        );
+        let clear = driver::murk_in(
+            t.m("alice"),
+            &["add", "OV", "--group", "everyone", "--rotated"],
+            "ov-rotated",
+        );
+        p.target(
+            clear.ok && !owed(&t, "alice", "OV")?,
+            format!(
+                "alice's `murk add OV --group everyone --rotated` clears the mark once bob replaced his override: {}",
+                clear.summary()
+            ),
+        );
+        p.target(
+            read_value(&t, "alice", "OV").as_deref() == Some("ov-rotated"),
+            "alice reads the new shared value",
+        );
+        Ok(())
+    });
+}
+
 /// RH6 (M3, Current, not merely valid): bob hands over from one revision on
 /// two sibling branches, on two of his machines (one home directory cannot
 /// save twice at one generation), to two keys, so both statements have one
