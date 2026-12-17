@@ -244,6 +244,9 @@ fn a_private_value_with_no_staging_is_refused() -> Result<(), String> {
 /// standing only on a person's word. `murk trust --yes` with the legacy key
 /// refuses it and records nothing, even when no group holds the key; at a
 /// terminal the question says it asks despite what is shown.
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn a_statement_this_machine_cannot_prove_is_taken_only_at_a_terminal() -> Result<(), String> {
     let mut t = unproven_team(|_| Ok(()))?;

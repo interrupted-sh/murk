@@ -1046,6 +1046,15 @@ fn row_pq_m4_staging() {
 /// refused, naming bob's pair, and `--pair` lets her go on. carol holds
 /// alice's pair only on mallory's word, so the switch, whose prod wrap alice
 /// made, is refused on carol's machine until `murk trust` at a terminal.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m4_forged() {
+    not_applicable("PQ-M4-forged", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m4_forged() {
     check("PQ-M4-forged", |p| {
@@ -1962,6 +1971,15 @@ fn row_pq_m9_group() {
 /// RH3 (M14): a recorded group leave is a hard refusal. `murk trust` at a
 /// terminal on carol's machine does not take bob's switch of R, whose prod
 /// still holds bob, and records nothing.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m14_hard() {
+    not_applicable("PQ-M14-hard", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m14_hard() {
     check("PQ-M14-hard", |p| {
@@ -2139,6 +2157,15 @@ fn row_pq_m10_branches() {
 /// dropped, and dave's removal under it. The switch of main is refused as a
 /// second move, `murk trust --yes` refuses it, and `murk trust` at a
 /// terminal takes it and keeps dave's removal.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover() {
+    not_applicable("PQ-M10-recover", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover() {
     check("PQ-M10-recover", |p| {
@@ -2335,6 +2362,15 @@ fn row_pq_m12_what_others_see() {
 /// under pair entries after the move, is refused with the named sequence
 /// and no advice to delete the pin; after `murk trust --retiring-key` at a
 /// terminal on that runner, the same load passes.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m12_persistent() {
+    not_applicable("PQ-M12-persistent", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m12_persistent() {
     check("PQ-M12-persistent", |p| {
@@ -2412,6 +2448,15 @@ fn row_pq_m12_persistent() {
 /// The merge is refused as a load is, with the same sequence, and judges and
 /// records nothing; once `murk trust --retiring-key` recorded the move at a
 /// terminal, the same merge under the entries goes through.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m12_persistent_merge() {
+    not_applicable("PQ-M12-persistent:merge", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m12_persistent_merge() {
     check("PQ-M12-persistent:merge", |p| {
@@ -2679,6 +2724,15 @@ fn row_pq_m13_uncommitted() {
 
 /// M14: a switch whose base this machine cannot find needs `murk trust` at
 /// a terminal.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m14_review() {
+    not_applicable("PQ-M14", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m14_review() {
     check("PQ-M14", |p| {
@@ -2718,6 +2772,15 @@ fn row_pq_m14_review() {
 /// switcher re-sealed with another value is refused by `murk trust` at a
 /// terminal, whatever is answered, and records nothing; the honest switch is
 /// taken there.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m14_mismatch() {
+    not_applicable("PQ-M14-mismatch", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m14_mismatch() {
     check("PQ-M14-mismatch", |p| {
@@ -2784,6 +2847,15 @@ fn row_pq_m14_mismatch() {
 /// held on another member's word: accepting records alice's pair as
 /// confirmed and bob's on alice's word, and says so, without the claim that
 /// every pair is recorded one way.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m14_recorded() {
+    not_applicable("PQ-M14-recorded", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m14_recorded() {
     check("PQ-M14-recorded", |p| {
@@ -2849,6 +2921,15 @@ fn row_pq_m14_recorded() {
 /// `murk trust` at a terminal reviews it as such, after the place decision
 /// of a vault this machine knows from another place, and never as a recovery
 /// from the recorded move.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m11_recovery() {
+    not_applicable("PQ-M11-recovery", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m11_recovery() {
     check("PQ-M11-recovery", |p| {
@@ -2925,6 +3006,15 @@ fn row_pq_m11_recovery() {
 /// copy of a recording this machine completed. A copy kept for a switch that
 /// the trust file never recorded (here one it names another) is refused by
 /// `murk trust` at a terminal, naming the file, and nothing is written.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_legacy_foreign() {
+    not_applicable("PQ-M10-recover-legacy:foreign", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_legacy_foreign() {
     check("PQ-M10-recover-legacy:foreign", |p| {
@@ -3647,6 +3737,15 @@ fn row_pq_m5_nonsigning() {
 /// loaded a revision that held it. After the move at her first clone,
 /// alice's re-creation of `ops` is refused there; after alice revokes bob on
 /// purpose, it loads.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m9_tombstone_clone() {
+    not_applicable("PQ-M9-tombstone-clone", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m9_tombstone_clone() {
     check("PQ-M9-tombstone-clone", |p| {
@@ -3784,6 +3883,15 @@ fn recover_mapped_world(hostile: bool) -> Result<Team, String> {
 /// Q (dave handed over again with `--replace` on main). carol's machine
 /// keeps dave's removal under the dropped move on Q, so the terminal review
 /// of the kept switch, which lists Q, is refused and records nothing.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_mapped() {
+    not_applicable("PQ-M10-recover-mapped", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_mapped() {
     check("PQ-M10-recover-mapped", |p| {
@@ -3810,6 +3918,15 @@ fn row_pq_m10_recover_mapped() {
 /// recorded under; it no longer says it keeps every removal and cut, and the
 /// question names the lift. Declined, it writes nothing; accepted, the kept
 /// switch, which lists Q, loads and dave's removal is gone.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_readd() {
+    not_applicable("PQ-M10-recover-readd", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd() {
     check("PQ-M10-recover-readd", |p| {
@@ -3886,6 +4003,15 @@ fn row_pq_m10_recover_readd() {
 /// resolved through the names of the switch, would lift dave's removal and
 /// cut: it is refused instead, naming the keys it takes, and writes nothing;
 /// dave's removal stays.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_readd_name() {
+    not_applicable("PQ-M10-recover-readd-name", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd_name() {
     check("PQ-M10-recover-readd-name", |p| {
@@ -3933,6 +4059,15 @@ fn row_pq_m10_recover_readd_name() {
 ///
 /// Mutant: lift from the records read under the lock without comparing them
 /// with those the review read.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_readd_snapshot() {
+    not_applicable("PQ-M10-recover-readd:snapshot", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd_snapshot() {
     if !cfg!(feature = "test-hooks") {
@@ -4021,6 +4156,15 @@ fn row_pq_m10_recover_readd_snapshot() {
 /// machine, which has no pin, `murk trust --yes` refuses the move;
 /// `murk trust` at a terminal takes it with the pin she chooses and keeps
 /// that pin's records.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m11_gone_place() {
+    not_applicable("PQ-M11-gone-place", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m11_gone_place() {
     check("PQ-M11-gone-place", |p| {
@@ -4188,6 +4332,15 @@ fn row_pq_m13_resume() {
 /// machine records move A (dave mapped to P) and P's removal; then accepts,
 /// at a terminal, move B, which omits dave; then the branch of A is deleted;
 /// move C maps dave to Q, and the terminal review of C is refused.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m10_recover_chain() {
+    not_applicable("PQ-M10-recover-chain", "needs a pty");
+}
+
+// It answers a pseudo-terminal, which this platform's harness has only on
+// Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_chain() {
     check("PQ-M10-recover-chain", |p| {
