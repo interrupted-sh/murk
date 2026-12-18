@@ -19,10 +19,11 @@
 #
 # The working tree is never modified. Builds go to target/row-mutants.
 #
-# --shard K/N runs only the rows of the patches in shard K of N: the selected
-# rows' patches, sorted, go to shards in turn (the first to shard 0, the
-# second to shard 1, ...), so the rows of one patch share a shard and its one
-# build. A shard runs the baseline of its own rows only, then its patches.
+# --shard K/N runs only the rows of the patches in shard K of N, so the rows
+# of one patch share a shard and its one build. A shard runs the baseline of
+# its own rows only, then its patches. The patches are dealt out slowest
+# first, each to the shard with the least work so far (by `slow` below); the
+# order is fixed, so every machine computes the same shards.
 # Shards 0 to N-1 together run every selected row exactly once;
 # tests/mutants/check-shards.sh checks that. --list prints the rows a run
 # would check (id, binary, test, patch) and stops before building anything.
@@ -83,10 +84,29 @@ if [ -z "$lines" ]; then
   echo "no enforced rows selected" >&2
   exit 1
 fi
+# Seconds a hosted runner takes for the patches far slower than the rest,
+# with the baseline of their rows: the authority grid rows, which run every
+# cell twice. Any other patch counts as 30 s. Only the balance of the shards
+# depends on these numbers.
+slow='tests/mutants/R-GA-load-signer.patch 1950
+tests/mutants/R-GA-differs.patch 1050'
 if [ -n "$shard" ]; then
-  # The byte order of the patch paths, the same on every machine.
+  # Slowest first, ties in the byte order of the paths; each patch goes to
+  # the shard with the least work, the lowest numbered on a tie.
   mine="$(printf '%s\n' "$lines" | cut -f4 | LC_ALL=C sort -u |
-    awk -v k="$shard_k" -v n="$shard_n" '(NR - 1) % n == k')"
+    SLOW="$slow" awk '
+      BEGIN { n = split(ENVIRON["SLOW"], s, "\n"); for (i = 1; i <= n; i++) { split(s[i], f, " "); w[f[1]] = f[2] } }
+      { print ($0 in w ? w[$0] : 30) "\t" $0 }
+    ' | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 |
+    awk -F'\t' -v k="$shard_k" -v n="$shard_n" '
+      BEGIN { for (i = 0; i < n; i++) load[i] = 0 }
+      {
+        best = 0
+        for (i = 1; i < n; i++) if (load[i] < load[best]) best = i
+        load[best] += $1
+        if (best == k) print $2
+      }
+    ')"
   lines="$(printf '%s\n' "$lines" | MINE="$mine" awk -F'\t' '
     BEGIN { split(ENVIRON["MINE"], p, "\n"); for (i in p) keep[p[i]] = 1 }
     $4 in keep

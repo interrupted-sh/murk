@@ -19,7 +19,7 @@ name: Mutants
 # - lib (4 at a time), then trust-git (4), then lib-scoped (2);
 # - once both lanes are done, row-mutants (12 at a time).
 # Each later job runs unless the run was cancelled, so one failing profile
-# does not skip the rest. The full run takes about 4.5 hours.
+# does not skip the rest. The full run takes about 4 hours.
 # A manual run with rows_only runs the row mutants and nothing else.
 # Nightly and on pull requests the plan job runs first, then up to 12 shards.
 # .github/workflows/watchdog.yaml opens or updates the tracking issue
@@ -319,11 +319,12 @@ jobs:
   # lib tests do not reach: each enforced row names a patch that disables its
   # guard, and the row's own test must fail with the patch applied. The
   # patches are split across shards (tests/mutants/run.sh --shard). Runs after
-  # both lanes, alone. On a runner a patch takes about 28 s to build and run
-  # its rows (the 4.0 table: 565 patches for 665 rows); the grid rows take 7
-  # and 12 minutes, once on the unpatched tree and once under their patch.
-  # Measured there, 12 shards take 24 to 53 minutes each, the longest holding
-  # R-GRID-v. Resize from the per-patch timings each shard prints.
+  # both lanes, alone. On a runner a patch takes about 27 s to build and run
+  # its rows on the 4.0 table (565 patches for 665 rows), 11 s on 3.x; the
+  # grid rows R-GRID-m and R-GRID-v take 6 to 9 and 11 to 17 minutes, once on
+  # the unpatched tree and once under their patch, so run.sh gives each a
+  # shard of its own. On the 4.0 table 12 shards take about 25 to 40 minutes
+  # each. Resize from the per-patch timings each shard prints.
   row-mutants:
     name: Invariant row mutants ${{ strategy.job-index }}/${{ strategy.job-total }}
     needs: [trust, lib-scoped]
