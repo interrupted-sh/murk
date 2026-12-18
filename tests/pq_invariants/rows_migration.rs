@@ -4970,6 +4970,17 @@ fn row_pq_m15_rotate_exposed_json() {
 ///
 /// The one place the guard goes: `from_copy` in `src/vault4/copy.rs` refuses
 /// before it reviews, when `exposed_overrides` lists the operator for a key.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m15_rotate_exposed_copy() {
+    not_applicable("PQ-M15-rotate-exposed:copy", "needs a pty");
+}
+
+// `murk init --pq --from-copy` refuses without a terminal or with `--yes`
+// before it reads the vault (`copy::gates`), so every step of the row, the
+// refusal included, runs at a pseudo-terminal, which this platform's harness
+// has only on Unix.
+#[cfg(unix)]
 #[test]
 fn row_pq_m15_rotate_exposed_copy() {
     check("PQ-M15-rotate-exposed:copy", |p| {
@@ -4985,55 +4996,51 @@ fn row_pq_m15_rotate_exposed_copy() {
             Ok((t.m("bob").vault(), t.files("bob"), key))
         };
         p.reached();
-        if cfg!(unix) {
-            let args: Vec<String> = ["init", "--pq", "--from-copy"]
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            let answers = ["y"].map(String::from);
-            let before = state(&t)?;
-            let ran = terminal::on_terminal(t.m("bob"), &args, &[], &answers, false);
-            p.target(
-                ran.refused()
-                    && ran.says("personal override of K, OV")
-                    && ran.says("Nothing was changed"),
-                format!(
-                    "the copy is refused while bob holds carried overrides, naming K and OV: {}",
-                    ran.summary()
-                ),
-            );
-            p.target(
-                state(&t)? == before,
-                "the refusal writes nothing: not the vault, a trust file, a witness or a key file",
-            );
-            for k in ["K", "OV"] {
-                driver::add(t.m("bob"), k, "bob-new", Some("me"))
-                    .need(&format!("bob writes a new value of his override of {k}"))?;
-            }
-            let ran = terminal::on_terminal(t.m("bob"), &args, &[], &answers, false);
-            p.target(
-                ran.ok,
-                format!(
-                    "once bob wrote a new value of each override the copy is allowed: {}",
-                    ran.summary()
-                ),
-            );
-            let copy = t.vault("bob")?;
-            p.target(
-                copy.vault_id() != old_id && copy.vault_id().is_some(),
-                "the copy has a new vault id",
-            );
-            p.target(
-                copy.revoked_at("K").is_some() && copy.revoked_at("OV").is_some(),
-                "and it still carries the marks of K and OV",
-            );
-            p.target(
-                read_value(&t, "bob", "K").as_deref() == Some("bob-new"),
-                "bob reads his new override of K from the copy",
-            );
-        } else {
-            p.arm_not_applicable("the copy", "needs a pty");
+        let args: Vec<String> = ["init", "--pq", "--from-copy"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let answers = ["y"].map(String::from);
+        let before = state(&t)?;
+        let ran = terminal::on_terminal(t.m("bob"), &args, &[], &answers, false);
+        p.target(
+            ran.refused()
+                && ran.says("personal override of K, OV")
+                && ran.says("Nothing was changed"),
+            format!(
+                "the copy is refused while bob holds carried overrides, naming K and OV: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            state(&t)? == before,
+            "the refusal writes nothing: not the vault, a trust file, a witness or a key file",
+        );
+        for k in ["K", "OV"] {
+            driver::add(t.m("bob"), k, "bob-new", Some("me"))
+                .need(&format!("bob writes a new value of his override of {k}"))?;
         }
+        let ran = terminal::on_terminal(t.m("bob"), &args, &[], &answers, false);
+        p.target(
+            ran.ok,
+            format!(
+                "once bob wrote a new value of each override the copy is allowed: {}",
+                ran.summary()
+            ),
+        );
+        let copy = t.vault("bob")?;
+        p.target(
+            copy.vault_id() != old_id && copy.vault_id().is_some(),
+            "the copy has a new vault id",
+        );
+        p.target(
+            copy.revoked_at("K").is_some() && copy.revoked_at("OV").is_some(),
+            "and it still carries the marks of K and OV",
+        );
+        p.target(
+            read_value(&t, "bob", "K").as_deref() == Some("bob-new"),
+            "bob reads his new override of K from the copy",
+        );
         Ok(())
     });
 }
@@ -5056,6 +5063,17 @@ fn row_pq_m15_rotate_exposed_copy() {
 /// The one place the guard goes: `owed_by` in `src/commands/pq_commands.rs`
 /// reads whether a marked key holds only overrides from the file's tiers,
 /// whether or not the vault has `migrated`.
+#[cfg(not(unix))]
+#[test]
+fn row_pq_m15_rotate_exposed_copy_advice() {
+    not_applicable("PQ-M15-rotate-exposed:copy-advice", "needs a pty");
+}
+
+// The copy the row reads is made by `murk init --pq --from-copy`, which runs
+// only at a terminal (`copy::gates`), at a pseudo-terminal this platform's
+// harness has only on Unix. PQ-M15-rotate-exposed:native-advice checks the
+// same guard, advice in a vault with no `migrated`, with no terminal.
+#[cfg(unix)]
 #[test]
 fn row_pq_m15_rotate_exposed_copy_advice() {
     check("PQ-M15-rotate-exposed:copy-advice", |p| {
@@ -5071,44 +5089,42 @@ fn row_pq_m15_rotate_exposed_copy_advice() {
                 .need(&format!("bob writes a new value of his override of {k}"))?;
         }
         p.reached();
-        if cfg!(unix) {
-            let args: Vec<String> = ["init", "--pq", "--from-copy"]
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            let ran = terminal::on_terminal(t.m("bob"), &args, &[], &["y".to_string()], false);
-            p.target(
-                ran.ok,
-                format!("bob gives the vault a copy of its own: {}", ran.summary()),
-            );
-            let copy = t.vault("bob")?;
-            p.target(
-                copy.json.at(&["migrated"]).is_none()
-                    && ["K", "OV", "SOLO"]
-                        .iter()
-                        .all(|k| copy.revoked_at(k).is_some()),
-                "the copy records no move and carries the marks of K, OV and SOLO",
-            );
-            let doctor = t.murk("bob", &["doctor"]);
-            let list = t.murk("bob", &["rotate", "--list"]);
-            let keyless = driver::murk_keyless(t.m("bob"), &["doctor"], &[]);
-            for (what, ran) in [
-                ("`murk doctor`", &doctor),
-                ("`murk rotate --list`", &list),
-                ("`murk doctor` with no key", &keyless),
-            ] {
-                for k in ["K", "SOLO"] {
-                    let advice = rotation_advice(ran, k);
-                    p.target(
-                        advice.contains(&format!("murk rotate {k}"))
-                            && !advice.contains("--rotated"),
-                        format!(
-                            "{what} advises `murk rotate {k}`, which holds a shared value: {advice}"
-                        ),
-                    );
-                }
-                let ov = rotation_advice(ran, "OV");
+        let args: Vec<String> = ["init", "--pq", "--from-copy"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let ran = terminal::on_terminal(t.m("bob"), &args, &[], &["y".to_string()], false);
+        p.target(
+            ran.ok,
+            format!("bob gives the vault a copy of its own: {}", ran.summary()),
+        );
+        let copy = t.vault("bob")?;
+        p.target(
+            copy.json.at(&["migrated"]).is_none()
+                && ["K", "OV", "SOLO"]
+                    .iter()
+                    .all(|k| copy.revoked_at(k).is_some()),
+            "the copy records no move and carries the marks of K, OV and SOLO",
+        );
+        let doctor = t.murk("bob", &["doctor"]);
+        let list = t.murk("bob", &["rotate", "--list"]);
+        let keyless = driver::murk_keyless(t.m("bob"), &["doctor"], &[]);
+        for (what, ran) in [
+            ("`murk doctor`", &doctor),
+            ("`murk rotate --list`", &list),
+            ("`murk doctor` with no key", &keyless),
+        ] {
+            for k in ["K", "SOLO"] {
+                let advice = rotation_advice(ran, k);
                 p.target(
+                    advice.contains(&format!("murk rotate {k}")) && !advice.contains("--rotated"),
+                    format!(
+                        "{what} advises `murk rotate {k}`, which holds a shared value: {advice}"
+                    ),
+                );
+            }
+            let ov = rotation_advice(ran, "OV");
+            p.target(
                     ov.contains("murk add OV --rotated")
                         && ov.contains("murk add OV --group everyone --rotated")
                         && !ov.contains("rotate it"),
@@ -5116,55 +5132,53 @@ fn row_pq_m15_rotate_exposed_copy_advice() {
                         "{what} advises the two --rotated writes for OV, which holds only an override: {ov}"
                     ),
                 );
-            }
-            let json = t.murk("bob", &["rotate", "--list", "--json"]);
-            let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
-            let listed: Vec<&str> = json["issues"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|i| i["key"].as_str()).collect())
-                .unwrap_or_default();
-            p.target(
-                json.get("owed_by").is_none()
-                    && ["K", "OV", "SOLO"].iter().all(|k| listed.contains(k)),
-                format!("`murk rotate --list --json` lists K, OV and SOLO, with no `owed_by`: {listed:?}"),
-            );
-            // The advice works.
-            let rotated = driver::rotate(t.m("bob"), "OV", "bob-rotated");
-            p.target(
-                rotated.ok && owed(&t, "bob", "OV")?,
-                format!(
-                    "bob's `murk rotate OV` keeps OV's mark, as the advice says: {}",
-                    rotated.summary()
-                ),
-            );
-            let clear = driver::add_rotated(t.m("bob"), "OV", "ov-rotated");
-            p.target(
-                clear.ok && !owed(&t, "bob", "OV")?,
-                format!(
-                    "the advice for OV works, bob's `murk add OV --rotated` clears the mark: {}",
-                    clear.summary()
-                ),
-            );
-            for k in ["K", "SOLO"] {
-                let by_rotate = driver::rotate(t.m("bob"), k, "k-rotated");
-                p.target(
-                    by_rotate.ok && !owed(&t, "bob", k)?,
-                    format!(
-                        "the advice for {k} works, bob's `murk rotate {k}` clears the mark: {}",
-                        by_rotate.summary()
-                    ),
-                );
-            }
-            let after = t.murk("bob", &["doctor"]);
-            p.target(
-                ["K", "OV", "SOLO"]
-                    .iter()
-                    .all(|k| rotation_line(&after, k).is_empty()),
-                "after the three writes no report names K, OV or SOLO",
-            );
-        } else {
-            p.arm_not_applicable("the copy", "needs a pty");
         }
+        let json = t.murk("bob", &["rotate", "--list", "--json"]);
+        let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
+        let listed: Vec<&str> = json["issues"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|i| i["key"].as_str()).collect())
+            .unwrap_or_default();
+        p.target(
+            json.get("owed_by").is_none() && ["K", "OV", "SOLO"].iter().all(|k| listed.contains(k)),
+            format!(
+                "`murk rotate --list --json` lists K, OV and SOLO, with no `owed_by`: {listed:?}"
+            ),
+        );
+        // The advice works.
+        let rotated = driver::rotate(t.m("bob"), "OV", "bob-rotated");
+        p.target(
+            rotated.ok && owed(&t, "bob", "OV")?,
+            format!(
+                "bob's `murk rotate OV` keeps OV's mark, as the advice says: {}",
+                rotated.summary()
+            ),
+        );
+        let clear = driver::add_rotated(t.m("bob"), "OV", "ov-rotated");
+        p.target(
+            clear.ok && !owed(&t, "bob", "OV")?,
+            format!(
+                "the advice for OV works, bob's `murk add OV --rotated` clears the mark: {}",
+                clear.summary()
+            ),
+        );
+        for k in ["K", "SOLO"] {
+            let by_rotate = driver::rotate(t.m("bob"), k, "k-rotated");
+            p.target(
+                by_rotate.ok && !owed(&t, "bob", k)?,
+                format!(
+                    "the advice for {k} works, bob's `murk rotate {k}` clears the mark: {}",
+                    by_rotate.summary()
+                ),
+            );
+        }
+        let after = t.murk("bob", &["doctor"]);
+        p.target(
+            ["K", "OV", "SOLO"]
+                .iter()
+                .all(|k| rotation_line(&after, k).is_empty()),
+            "after the three writes no report names K, OV or SOLO",
+        );
         Ok(())
     });
 }
