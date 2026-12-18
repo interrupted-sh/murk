@@ -7,18 +7,26 @@
 //! attached to even when stdin and stdout are pipes or files: stdin never
 //! answers a question asked here.
 //!
-//! A question asked where no one can answer it would wait forever, where on
-//! Unix the same command finds no terminal and refuses. So a console counts
-//! as a terminal only when someone can type into it: one hosted by a
-//! terminal program through a pseudoconsole (Windows Terminal, an IDE's
-//! terminal), whose window is the pseudoconsole's stand-in, or a console
-//! window that is shown. These have none:
+//! A question asked where no one can answer it would wait until the process
+//! is killed, where on Unix the same command finds no terminal and refuses.
+//! So a console counts as a terminal only when someone can type into it:
 //!
-//! - a process with no console (a detached process, a service);
-//! - a console that is a hidden buffer with no window, as a CI job's steps
-//!   run in (`CREATE_NO_WINDOW`);
-//! - a console window started hidden (`SW_HIDE`), as a scheduled task or a
-//!   hidden `Start-Process` gets.
+//! - one hosted by a terminal program through a pseudoconsole (Windows
+//!   Terminal, an IDE's terminal, an SSH server), whose window is the
+//!   pseudoconsole's stand-in: the host relays what its user types;
+//! - a classic console window that is shown, on the desktop of a signed-in
+//!   user: the process is in a user's session (not session 0), in the window
+//!   station `WinSta0`, and that window station is visible.
+//!
+//! These have none, and a question refuses at once:
+//!
+//! - a process with no console (`DETACHED_PROCESS`, a service);
+//! - a console that is a hidden buffer with no window (`CREATE_NO_WINDOW`),
+//!   as a CI job's steps run in;
+//! - a classic console window started hidden (`SW_HIDE`);
+//! - a classic console window on a desktop no one uses: a service's, or one
+//!   in a window station other than the visible `WinSta0`, as a task
+//!   scheduled to run whether or not a user is signed in.
 //!
 //! A console whose input closes while murk waits on it ends the read, and
 //! the question is not answered yes.
@@ -41,7 +49,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{GetConsoleWindow, ReadConsoleW, WriteConsoleW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, UOI_NAME, USEROBJECTFLAGS,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible, WSF_VISIBLE};
 
 /// UTF-16 units read per call: a typed line longer than this is read over
 /// several calls.
@@ -53,7 +65,8 @@ const READ_UNITS: usize = 4096;
 const PSEUDOCONSOLE_WINDOW: &str = "PseudoConsoleWindow";
 
 /// Whether someone can type into this process's console: it is hosted
-/// through a pseudoconsole, or its window is shown.
+/// through a pseudoconsole, or its window is shown on a signed-in user's
+/// desktop.
 fn can_type() -> bool {
     // SAFETY: no arguments; returns this process's console window or null.
     let window = unsafe { GetConsoleWindow() };
@@ -71,8 +84,56 @@ fn can_type() -> bool {
         )
     };
     let class = String::from_utf16_lossy(&class[..usize::try_from(n).unwrap_or(0)]);
+    if class == PSEUDOCONSOLE_WINDOW {
+        return true;
+    }
     // SAFETY: as above.
-    class == PSEUDOCONSOLE_WINDOW || unsafe { IsWindowVisible(window) } != 0
+    (unsafe { IsWindowVisible(window) } != 0) && on_a_users_desktop()
+}
+
+/// Whether this process runs where a signed-in user sees its windows: in a
+/// session other than session 0 (services), in the window station
+/// `WinSta0`, which is visible.
+fn on_a_users_desktop() -> bool {
+    let mut session = 0u32;
+    // SAFETY: this process's id and a live out-pointer.
+    if unsafe { ProcessIdToSessionId(std::process::id(), &raw mut session) } == 0 || session == 0 {
+        return false;
+    }
+    // SAFETY: no arguments; the handle returned is not to be closed.
+    let station = unsafe { GetProcessWindowStation() };
+    if station.is_null() {
+        return false;
+    }
+    let mut name = [0u16; 64];
+    let mut needed = 0u32;
+    // SAFETY: a live window station handle and a buffer of the byte length
+    // given.
+    let named = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            u32::try_from(size_of_val(&name)).unwrap_or(0),
+            &raw mut needed,
+        )
+    } != 0;
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    if !named || !String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("WinSta0") {
+        return false;
+    }
+    let mut flags = USEROBJECTFLAGS::default();
+    // SAFETY: as above, with a live flags struct of the size given.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_FLAGS,
+            (&raw mut flags).cast(),
+            u32::try_from(size_of::<USEROBJECTFLAGS>()).unwrap_or(0),
+            &raw mut needed,
+        )
+    } != 0;
+    read && flags.dwFlags & u32::try_from(WSF_VISIBLE).unwrap_or(0) != 0
 }
 
 /// The console this process is attached to, opened for one question.
@@ -208,6 +269,12 @@ impl Write for Console {
             };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if wrote == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "the console took none of the text",
+                ));
             }
             done += wrote as usize;
         }
