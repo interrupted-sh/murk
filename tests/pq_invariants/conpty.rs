@@ -34,18 +34,22 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    WAIT_OBJECT_0,
+    GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT, GetConsoleMode, HPCON,
-    SetConsoleMode,
+    COORD, CTRL_CLOSE_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
+    GetConsoleMode, GetConsoleWindow, HPCON, SetConsoleCtrlHandler, SetConsoleMode,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW,
+    GetProcessWindowStation, HDESK, HWINSTA, SetProcessWindowStation,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -54,7 +58,7 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE};
 
 use crate::driver::Ran;
 use crate::terminal::{broken, std_command};
@@ -328,17 +332,17 @@ pub fn run(
     answers: &[String],
     stdout_to: Option<&Path>,
 ) -> Ran {
-    run_with(cmd, stdin, answers, stdout_to, false)
+    run_with(cmd, stdin, answers, stdout_to, None)
 }
 
-/// [`run`], with the console's input closed before the command starts when
-/// `close_input`: no one can type into it.
+/// [`run`], with the console's input closed once the screen shows
+/// `close_after`: from then on no one can type into it.
 fn run_with(
     cmd: &Command,
     stdin: Option<&str>,
     answers: &[String],
     stdout_to: Option<&Path>,
-    close_input: bool,
+    close_after: Option<&str>,
 ) -> Ran {
     let spec = Spec {
         program: cmd.get_program().to_owned(),
@@ -366,9 +370,6 @@ fn run_with(
         Ok(session) => session,
         Err(e) => return broken(e),
     };
-    if close_input {
-        session.input = None;
-    }
 
     let start = Instant::now();
     let mut last = start;
@@ -389,6 +390,9 @@ fn run_with(
                 break;
             }
             continue;
+        }
+        if close_after.is_some_and(|shows| plain(&shown).contains(shows)) {
+            session.input = None;
         }
         let quiet = last.elapsed() >= Duration::from_millis(250);
         let overdue = start.elapsed() > Duration::from_secs(180);
@@ -608,30 +612,48 @@ fn shim(spec: &Path) -> i32 {
     child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
 }
 
+/// Keep the probe alive for a moment when its console host goes away, so it
+/// can report how its read ended before Windows ends it.
+unsafe extern "system" fn hold_on_close(event: u32) -> i32 {
+    if event == CTRL_CLOSE_EVENT {
+        std::thread::sleep(Duration::from_secs(4));
+        return 1;
+    }
+    0
+}
+
 /// Not a check: a reader of the console through murk's own
-/// [`murk_cli::console::Console`], started by [`run`] in
-/// [`console_answers_round_trip`]. It asks one question at the console and
-/// writes `got [<the line read>]`, or `no console`, to the file
-/// `MURK_TEST_CONSOLE_PROBE` names; in a normal test run the variable is
+/// [`murk_cli::console::Console`], started by [`run`]. It asks one question
+/// at the console (`answer? `), writes `asked` to the file
+/// `MURK_TEST_CONSOLE_PROBE` names just before it reads, and then one more
+/// line: `got [<the line read>]`, `eof`, or `error: <why>`. Without a
+/// console it writes `no console`. In a normal test run the variable is
 /// unset and it does nothing.
 #[test]
 fn console_probe() {
     let Some(out) = std::env::var_os(PROBE_VAR) else {
         return;
     };
-    let text = match murk_cli::console::Console::open() {
-        None => "no console".to_string(),
-        Some(mut console) => {
-            let mut line = String::new();
-            let asked = write!(console, "answer? ")
-                .and_then(|()| BufReader::new(&console).read_line(&mut line));
-            match asked {
-                Ok(_) => format!("got [{}]", line.trim_end_matches(['\r', '\n'])),
-                Err(e) => format!("could not read the console: {e}"),
-            }
-        }
+    let Some(mut console) = murk_cli::console::Console::open() else {
+        let _ = fs::write(&out, "no console");
+        std::process::exit(0);
     };
-    let _ = fs::write(&out, text);
+    // SAFETY: a handler that lives for the whole process.
+    unsafe { SetConsoleCtrlHandler(Some(hold_on_close), 1) };
+    let mut line = String::new();
+    let asked = write!(console, "answer? ").and_then(|()| {
+        fs::write(&out, "asked\n")?;
+        BufReader::new(&console).read_line(&mut line)
+    });
+    let result = match asked {
+        Ok(0) => "eof".to_string(),
+        Ok(_) => format!("got [{}]", line.trim_end_matches(['\r', '\n'])),
+        Err(e) => format!("error: {e}"),
+    };
+    let _ = fs::OpenOptions::new()
+        .append(true)
+        .open(&out)
+        .and_then(|mut f| f.write_all(result.as_bytes()));
     std::process::exit(0);
 }
 
@@ -652,22 +674,30 @@ fn probe_command(out: &Path) -> Result<Command, String> {
     Ok(cmd)
 }
 
-/// A console no one can type into, because its input closed, does not
-/// leave a question waiting: the read ends, and no answer is read.
+/// A question waiting at a console whose input then closes does not wait
+/// on: the probe is asked, and only then the input closes; its read ends at
+/// end of input or with an error, and no answer is read. A probe that never
+/// asked, or never reported how its read ended, fails this.
 #[test]
 fn closed_console_input_ends_the_question() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("probe.txt");
     let start = Instant::now();
-    let ran = run_with(&probe_command(&out).unwrap(), None, &[], None, true);
+    let ran = run_with(
+        &probe_command(&out).unwrap(),
+        None,
+        &[],
+        None,
+        Some("answer?"),
+    );
     assert!(
         start.elapsed() < Duration::from_secs(60),
         "the question waited on a console with no input: {ran:?}"
     );
     let read = fs::read_to_string(&out).unwrap_or_default();
     assert!(
-        read.is_empty() || read == "got []" || read.starts_with("could not read the console"),
-        "no answer is read from a closed console: {read:?} {ran:?}"
+        read == "asked\neof" || read.starts_with("asked\nerror: "),
+        "the read waiting when the input closed ends with no answer: {read:?} {ran:?}"
     );
 }
 
@@ -678,10 +708,10 @@ fn closed_console_input_ends_the_question() {
 #[test]
 fn console_answers_round_trip() {
     let typed = r"Zoë Ünïcødé 日本語 🦀 C:\Users\Zoë\vault.murk";
-    assert_eq!(probe(None, typed).unwrap(), format!("got [{typed}]"));
+    assert_eq!(probe(None, typed).unwrap(), format!("asked\ngot [{typed}]"));
     assert_eq!(
         probe(Some("from-stdin\n"), "from-console").unwrap(),
-        "got [from-console]",
+        "asked\ngot [from-console]",
         "stdin never answers a question asked at the console"
     );
 }
@@ -734,10 +764,17 @@ fn plain_reads_the_pseudoconsoles_drawing() {
     assert_eq!(plain(drawn), "first line\n  indented gap\n\nlast \u{2713}");
 }
 
-/// `cmd` started in a new console window that is hidden (`SW_HIDE`), its
-/// stdin `NUL` and its stdout and stderr the file `log`. Returns its exit
-/// status.
-fn run_in_hidden_window(cmd: &Command, log: &Path) -> Result<u32, String> {
+/// Where [`run_in_new_console`] opens its console window.
+enum NewWindow {
+    /// Hidden (`SW_HIDE`), on this process's desktop.
+    Hidden,
+    /// Shown, on the desktop `station\desktop` named here.
+    ShownOn(String),
+}
+
+/// `cmd` started in a new console window placed as `window` says, its stdin
+/// `NUL` and its stdout and stderr the file `log`. Returns its exit status.
+fn run_in_new_console(cmd: &Command, log: &Path, window: &NewWindow) -> Result<u32, String> {
     let file = File::create(log).map_err(|e| e.to_string())?;
     let out = OwnedHandle::from(file);
     // SAFETY: a live handle; only its inherit flag changes.
@@ -777,8 +814,20 @@ fn run_in_hidden_window(cmd: &Command, log: &Path) -> Result<u32, String> {
     } != 0;
     let mut info = STARTUPINFOEXW::default();
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    info.StartupInfo.wShowWindow = SW_HIDE as u16;
+    let mut desktop: Vec<u16> = match window {
+        NewWindow::Hidden => Vec::new(),
+        NewWindow::ShownOn(name) => name.encode_utf16().chain([0]).collect(),
+    };
+    match window {
+        NewWindow::Hidden => {
+            info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+            info.StartupInfo.wShowWindow = SW_HIDE as u16;
+        }
+        NewWindow::ShownOn(_) => {
+            info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            info.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        }
+    }
     info.StartupInfo.hStdInput = nul.as_raw_handle();
     info.StartupInfo.hStdOutput = out.as_raw_handle();
     info.StartupInfo.hStdError = out.as_raw_handle();
@@ -867,7 +916,7 @@ fn no_console_is_no_terminal() {
         assert!(ran.stderr.contains(refusal), "{what}: {ran:?}");
     }
     let log = alice.home.join("hidden.log");
-    let code = run_in_hidden_window(&unverify(), &log);
+    let code = run_in_new_console(&unverify(), &log, &NewWindow::Hidden);
     let said = fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(code, Ok(1), "a hidden console window: {said}");
     assert!(said.contains(refusal), "a hidden console window: {said}");
@@ -877,5 +926,151 @@ fn no_console_is_no_terminal() {
     assert!(
         !ran.stdout.contains(refusal) && ran.stdout.contains("records no pair"),
         "at the pseudoconsole the question can be asked: {ran:?}"
+    );
+}
+
+/// A window station of this test's own with a desktop `Default`. No user
+/// signs in to it, as none signs in to a service's window station or to the
+/// one of a task that runs whether or not a user is signed in.
+struct Station {
+    station: HWINSTA,
+    desktop: HDESK,
+    name: String,
+}
+
+impl Station {
+    fn create() -> Result<Self, String> {
+        let name = format!("murk-test-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated name and no security attributes; the
+        // handle is closed on drop.
+        let station =
+            unsafe { CreateWindowStationW(wide.as_ptr(), 0, GENERIC_ALL, std::ptr::null()) };
+        if station.is_null() {
+            return Err(os_error("CreateWindowStationW failed"));
+        }
+        // A desktop is made in the process's window station, so this process
+        // moves to the new one for that call and back.
+        // SAFETY: no arguments; the handle returned is not to be closed.
+        let own = unsafe { GetProcessWindowStation() };
+        let default: Vec<u16> = "Default".encode_utf16().chain([0]).collect();
+        // SAFETY: live window station handles, a NUL-terminated name, and no
+        // device, mode or security attributes.
+        let desktop = unsafe {
+            if SetProcessWindowStation(station) == 0 {
+                std::ptr::null_mut()
+            } else {
+                let desktop = CreateDesktopW(
+                    default.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    GENERIC_ALL,
+                    std::ptr::null(),
+                );
+                SetProcessWindowStation(own);
+                desktop
+            }
+        };
+        if desktop.is_null() {
+            let e = os_error("could not make a desktop in the new window station");
+            // SAFETY: the window station was made above and is closed once.
+            unsafe { CloseWindowStation(station) };
+            return Err(e);
+        }
+        Ok(Self {
+            station,
+            desktop,
+            name,
+        })
+    }
+
+    /// The `station\desktop` name a process is started on.
+    fn desktop_name(&self) -> String {
+        format!("{}\\Default", self.name)
+    }
+}
+
+impl Drop for Station {
+    fn drop(&mut self) {
+        // SAFETY: both were made in `create` and are closed once.
+        unsafe {
+            CloseDesktop(self.desktop);
+            CloseWindowStation(self.station);
+        }
+    }
+}
+
+/// The console window probe's environment variable: the file it writes to.
+const WINDOW_PROBE_VAR: &str = "MURK_TEST_CONSOLE_WINDOW_PROBE";
+/// The console window probe's test name in this binary.
+const WINDOW_PROBE_TEST: &str = "conpty::console_window_probe";
+
+/// Not a check: started by [`a_shown_window_no_one_can_use_is_no_terminal`]
+/// in a console window of its own. It writes to the file
+/// `MURK_TEST_CONSOLE_WINDOW_PROBE` names whether its console has a window,
+/// whether that window is shown, and whether murk counts the console as a
+/// terminal: `window=<yes|no> shown=<yes|no> terminal=<yes|no>`. In a normal
+/// test run the variable is unset and it does nothing.
+#[test]
+fn console_window_probe() {
+    let Some(out) = std::env::var_os(WINDOW_PROBE_VAR) else {
+        return;
+    };
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    // SAFETY: no arguments; returns this process's console window or null.
+    let window = unsafe { GetConsoleWindow() };
+    // SAFETY: a window handle or null; null is not shown.
+    let shown = !window.is_null() && unsafe { IsWindowVisible(window) } != 0;
+    let terminal = murk_cli::console::Console::open().is_some();
+    let _ = fs::write(
+        &out,
+        format!(
+            "window={} shown={} terminal={}",
+            yes(!window.is_null()),
+            yes(shown),
+            yes(terminal)
+        ),
+    );
+    std::process::exit(0);
+}
+
+/// A console window that is shown, but on a desktop no signed-in user has
+/// (a window station other than the visible `WinSta0`, where a service or a
+/// task that runs whether or not a user is signed in gets its windows), is no
+/// terminal: murk refuses at once where it would otherwise wait until killed.
+/// A probe in the same place shows that its console window exists and is
+/// shown, so the refusal comes from the desktop, not from a missing window.
+#[test]
+fn a_shown_window_no_one_can_use_is_no_terminal() {
+    let station = Station::create().unwrap();
+    let place = NewWindow::ShownOn(station.desktop_name());
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("window.txt");
+    let exe = std::env::current_exe().unwrap();
+    let mut probe = Command::new(exe);
+    probe
+        .args([WINDOW_PROBE_TEST, "--exact", "--quiet"])
+        .env(WINDOW_PROBE_VAR, &out);
+    let code = run_in_new_console(&probe, &dir.path().join("probe.log"), &place);
+    let seen = fs::read_to_string(&out).unwrap_or_default();
+    assert_eq!(
+        seen, "window=yes shown=yes terminal=no",
+        "a shown console window on the test's own window station (probe exit {code:?})"
+    );
+
+    let w = crate::world::World::team(&["alice"]).unwrap();
+    let alice = w.m("alice");
+    let fp = format!("SHA256:{}", "A".repeat(43));
+    let mut cmd = std_command(alice, &[]);
+    cmd.args(["trust", "--unverify", &fp]);
+    let log = alice.home.join("station.log");
+    let code = run_in_new_console(&cmd, &log, &place);
+    let said = fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(code, Ok(1), "murk on a desktop no one uses: {said}");
+    assert!(
+        said.contains("murk trust --unverify asks at a terminal"),
+        "murk on a desktop no one uses: {said}"
     );
 }

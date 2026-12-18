@@ -1718,6 +1718,15 @@ fn row_pq_t_terminal_stdin() {
             "the declined check writes no vault",
         );
         p.target(
+            oracles::p9_unchanged(
+                &before.files,
+                &driver::trust_files(alice),
+                "an authorize declined at the terminal",
+            )
+            .is_empty(),
+            "the declined check records nothing in the trust files",
+        );
+        p.target(
             pair_for(alice, &erin).is_none(),
             "the declined check records no pair for erin",
         );
