@@ -1122,17 +1122,11 @@ fn row_pq_m4_forged() {
             ),
         );
         p.target(same, "the refusal records nothing");
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("carol"), false);
-            p.target(
-                review.ok,
-                format!("`murk trust` at a terminal takes it: {}", review.summary()),
-            );
-        } else {
-            p.arm_not_applicable("carol takes the switch at a terminal", "needs a pty");
-        }
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!("`murk trust` at a terminal takes it: {}", review.summary()),
+        );
         Ok(())
     });
 }
@@ -1389,15 +1383,6 @@ fn row_pq_m6_unproven() {
 /// is the only former member of `ops` on carol's machine, and his statement
 /// is unproven there, so alice's re-creation of `ops` after the move is
 /// refused; once alice revokes bob's new key on purpose, it loads.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m6_tombstone() {
-    not_applicable("PQ-M6-tombstone", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m6_tombstone() {
     check("PQ-M6-tombstone", |p| {
@@ -1538,28 +1523,23 @@ fn row_pq_m6_private_owner() {
             "the refusal tells carol to review the move with `murk trust`",
         );
         p.target(same, "the refusal records nothing");
-        // The fix the refusal names: carol reviews the move at a terminal,
-        // which this platform's harness has only on Unix.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("carol"), false);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust` at a terminal takes the switch on carol's machine: {}",
-                    review.summary()
-                ),
-            );
-            let loaded = t.load("carol");
-            p.target(
-                loaded.ok,
-                format!(
-                    "the switch then loads on carol's machine: {}",
-                    loaded.summary()
-                ),
-            );
-        } else {
-            p.arm_not_applicable("carol's review", "needs a pty");
-        }
+        // The fix the refusal names: carol reviews the move at a terminal.
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the switch on carol's machine: {}",
+                review.summary()
+            ),
+        );
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!(
+                "the switch then loads on carol's machine: {}",
+                loaded.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -1629,26 +1609,22 @@ fn row_pq_m6_private_owner_pair() {
             ),
         );
         p.target(same, "the refusal records nothing");
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("carol"), false);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust` at a terminal takes the switch on carol's machine: {}",
-                    review.summary()
-                ),
-            );
-            let loaded = t.load("carol");
-            p.target(
-                loaded.ok,
-                format!(
-                    "the switch then loads on carol's machine: {}",
-                    loaded.summary()
-                ),
-            );
-        } else {
-            p.arm_not_applicable("carol's review", "needs a pty");
-        }
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the switch on carol's machine: {}",
+                review.summary()
+            ),
+        );
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok,
+            format!(
+                "the switch then loads on carol's machine: {}",
+                loaded.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -1679,32 +1655,28 @@ fn row_pq_m6_private_owner_terminal() {
                 yes.summary()
             ),
         );
-        if cfg!(unix) {
-            let file = t.pq_file("carol").display().to_string();
-            let args: Vec<String> = ["circle", "migrate", "--finish", "--to-key", &file]
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            let answers = ["y", "y"].map(String::from);
-            let ran = terminal::on_terminal(t.m("carol"), &args, &[], &answers, false);
-            p.target(
-                ran.ok,
-                format!(
-                    "carol compares bob's pair at a terminal and the switch publishes: {}",
-                    ran.summary()
-                ),
-            );
-            let bob_fp = t.pq("bob").recipient_fp().to_string();
-            p.target(
-                t.vault("carol")?
-                    .json
-                    .at(&["migrated", "private", &bob_fp, "K"])
-                    .is_some(),
-                "the switch at the path carries bob's staged K",
-            );
-        } else {
-            p.arm_not_applicable("carol's comparison", "needs a pty");
-        }
+        let file = t.pq_file("carol").display().to_string();
+        let args: Vec<String> = ["circle", "migrate", "--finish", "--to-key", &file]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let answers = ["y", "y"].map(String::from);
+        let ran = terminal::on_terminal(t.m("carol"), &args, &[], &answers, false);
+        p.target(
+            ran.ok,
+            format!(
+                "carol compares bob's pair at a terminal and the switch publishes: {}",
+                ran.summary()
+            ),
+        );
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        p.target(
+            t.vault("carol")?
+                .json
+                .at(&["migrated", "private", &bob_fp, "K"])
+                .is_some(),
+            "the switch at the path carries bob's staged K",
+        );
         Ok(())
     });
 }
@@ -1810,27 +1782,23 @@ fn row_pq_m6_private_owner_stop() {
             ),
         );
         // The route the refusal names.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(ended.m("dave"), false);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust` at a terminal takes the switch on dave's machine: {}",
-                    review.summary()
-                ),
-            );
-            let loaded = ended.load("dave");
-            p.target(
-                loaded.ok,
-                format!(
-                    "the vault then loads on dave's machine: {}",
-                    loaded.summary()
-                ),
-            );
-            p.target(ended.has_pq_records("dave"), "and the move is recorded");
-        } else {
-            p.arm_not_applicable("dave's review", "needs a pty");
-        }
+        let review = driver::trust_interactive(ended.m("dave"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the switch on dave's machine: {}",
+                review.summary()
+            ),
+        );
+        let loaded = ended.load("dave");
+        p.target(
+            loaded.ok,
+            format!(
+                "the vault then loads on dave's machine: {}",
+                loaded.summary()
+            ),
+        );
+        p.target(ended.has_pq_records("dave"), "and the move is recorded");
 
         // A write that fails after the rename says what to do.
         let ran = finish_with_pair(&failed, &recipient, &signer, &[(LIMIT, "1")]);
@@ -2209,25 +2177,19 @@ fn row_pq_m7_pq_only() {
         );
         p.target(same, "and records nothing");
         t.checkout("bob", "main")?;
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("bob"), false);
-            p.target(
-                review.ok && review.says("could not compare"),
-                format!(
-                    "`murk trust` at a terminal with no legacy key takes the honest switch, naming what it could not compare: {}",
-                    review.summary()
-                ),
-            );
-            let after = driver::load(t.m("bob"));
-            p.target(
-                after.ok && after.values().get("DB").map(String::as_str) == Some("postgres://one"),
-                format!("the honest switch then loads: {}", after.summary()),
-            );
-        } else {
-            p.arm_not_applicable("the honest switch taken at a terminal", "needs a pty");
-        }
+        let review = driver::trust_interactive(t.m("bob"), false);
+        p.target(
+            review.ok && review.says("could not compare"),
+            format!(
+                "`murk trust` at a terminal with no legacy key takes the honest switch, naming what it could not compare: {}",
+                review.summary()
+            ),
+        );
+        let after = driver::load(t.m("bob"));
+        p.target(
+            after.ok && after.values().get("DB").map(String::as_str) == Some("postgres://one"),
+            format!("the honest switch then loads: {}", after.summary()),
+        );
         Ok(())
     });
 }
@@ -2554,15 +2516,6 @@ fn row_pq_m9_group() {
 /// RH3 (M14): a recorded group leave is a hard refusal. `murk trust` at a
 /// terminal on carol's machine does not take bob's switch of R, whose prod
 /// still holds bob, and records nothing.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m14_hard() {
-    not_applicable("PQ-M14-hard", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m14_hard() {
     check("PQ-M14-hard", |p| {
@@ -2784,24 +2737,18 @@ fn row_pq_m10_recover() {
             format!("`murk trust --yes` does not take it: {}", yes.summary()),
         );
         p.target(t.files("carol") == before, "and records nothing");
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("carol"), false);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust` at a terminal takes the kept switch: {}",
-                    review.summary()
-                ),
-            );
-            p.target(
-                driver::pq_records(t.m("carol")).is_some_and(|r| r.counts_removed(&dave_fp)),
-                "dave's removal recorded under the dropped move stays",
-            );
-        } else {
-            p.arm_not_applicable("the kept switch taken at a terminal", "needs a pty");
-        }
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the kept switch: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            driver::pq_records(t.m("carol")).is_some_and(|r| r.counts_removed(&dave_fp)),
+            "dave's removal recorded under the dropped move stays",
+        );
         Ok(())
     });
 }
@@ -2988,34 +2935,28 @@ fn row_pq_m12_persistent() {
             "the refusal never advises deleting the pin",
         );
         p.target(t.files("ci") == before, "the refusal writes nothing");
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let args: Vec<String> = ["trust", "--retiring-key", &legacy_bob]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let answers = ["y", "n"].map(String::from);
-            let review = terminal::on_terminal(t.m("ci"), &args, &[], &answers, true);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust --retiring-key` at a terminal: {}",
-                    review.summary()
-                ),
-            );
-            let after = driver::murk_env(
-                t.m("ci"),
-                &["export", "--json"],
-                &[("MURK_TRUSTED_SIGNERS", &pairs)],
-            );
-            p.target(
-                after.ok,
-                format!("the CI load then passes: {}", after.summary()),
-            );
-        } else {
-            p.arm_not_applicable("the move recorded at a terminal", "needs a pty");
-        }
+        let args: Vec<String> = ["trust", "--retiring-key", &legacy_bob]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answers = ["y", "n"].map(String::from);
+        let review = terminal::on_terminal(t.m("ci"), &args, &[], &answers, true);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust --retiring-key` at a terminal: {}",
+                review.summary()
+            ),
+        );
+        let after = driver::murk_env(
+            t.m("ci"),
+            &["export", "--json"],
+            &[("MURK_TRUSTED_SIGNERS", &pairs)],
+        );
+        p.target(
+            after.ok,
+            format!("the CI load then passes: {}", after.summary()),
+        );
         Ok(())
     });
 }
@@ -3107,33 +3048,27 @@ fn row_pq_m12_persistent_merge() {
             "the refused merge judges and records nothing",
         );
         t.w.reset_to("ci", &ours)?;
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let args: Vec<String> = ["trust", "--retiring-key", &legacy_bob]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let answers = ["y", "n"].map(String::from);
-            let review = terminal::on_terminal(t.m("ci"), &args, &[], &answers, true);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust --retiring-key` at a terminal: {}",
-                    review.summary()
-                ),
-            );
-            let merged = t.w.merge("ci", "origin/bb");
-            p.target(
-                merged.clean(),
-                format!(
-                    "once the move is recorded, the same merge goes through: {}",
-                    merged.git.summary()
-                ),
-            );
-        } else {
-            p.arm_not_applicable("the move recorded at a terminal", "needs a pty");
-        }
+        let args: Vec<String> = ["trust", "--retiring-key", &legacy_bob]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answers = ["y", "n"].map(String::from);
+        let review = terminal::on_terminal(t.m("ci"), &args, &[], &answers, true);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust --retiring-key` at a terminal: {}",
+                review.summary()
+            ),
+        );
+        let merged = t.w.merge("ci", "origin/bb");
+        p.target(
+            merged.clean(),
+            format!(
+                "once the move is recorded, the same merge goes through: {}",
+                merged.git.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -3324,18 +3259,12 @@ fn row_pq_m14_review() {
             format!("`murk trust --yes` does not take it: {}", yes.summary()),
         );
         p.target(same, "the refusals record nothing");
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let review = driver::trust_interactive(t.m("bob"), false);
-            p.target(
-                review.ok,
-                format!("`murk trust` at a terminal takes it: {}", review.summary()),
-            );
-            p.target(t.load("bob").ok, "and the vault then loads");
-        } else {
-            p.arm_not_applicable("the switch taken at a terminal", "needs a pty");
-        }
+        let review = driver::trust_interactive(t.m("bob"), false);
+        p.target(
+            review.ok,
+            format!("`murk trust` at a terminal takes it: {}", review.summary()),
+        );
+        p.target(t.load("bob").ok, "and the vault then loads");
         Ok(())
     });
 }
@@ -3345,15 +3274,6 @@ fn row_pq_m14_review() {
 /// switcher re-sealed with another value is refused by `murk trust` at a
 /// terminal, whatever is answered, and records nothing; the honest switch is
 /// taken there.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m14_mismatch() {
-    not_applicable("PQ-M14-mismatch", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m14_mismatch() {
     check("PQ-M14-mismatch", |p| {
@@ -3420,15 +3340,6 @@ fn row_pq_m14_mismatch() {
 /// held on another member's word: accepting records alice's pair as
 /// confirmed and bob's on alice's word, and says so, without the claim that
 /// every pair is recorded one way.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m14_recorded() {
-    not_applicable("PQ-M14-recorded", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m14_recorded() {
     check("PQ-M14-recorded", |p| {
@@ -3494,15 +3405,6 @@ fn row_pq_m14_recorded() {
 /// `murk trust` at a terminal reviews it as such, after the place decision
 /// of a vault this machine knows from another place, and never as a recovery
 /// from the recorded move.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m11_recovery() {
-    not_applicable("PQ-M11-recovery", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m11_recovery() {
     check("PQ-M11-recovery", |p| {
@@ -3579,15 +3481,6 @@ fn row_pq_m11_recovery() {
 /// copy of a recording this machine completed. A copy kept for a switch that
 /// the trust file never recorded (here one it names another) is refused by
 /// `murk trust` at a terminal, naming the file, and nothing is written.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_legacy_foreign() {
-    not_applicable("PQ-M10-recover-legacy:foreign", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_legacy_foreign() {
     check("PQ-M10-recover-legacy:foreign", |p| {
@@ -4952,17 +4845,6 @@ fn row_pq_m15_rotate_exposed_json() {
 ///
 /// The one place the guard goes: `from_copy` in `src/vault4/copy.rs` refuses
 /// before it reviews, when `exposed_overrides` lists the operator for a key.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m15_rotate_exposed_copy() {
-    not_applicable("PQ-M15-rotate-exposed:copy", "needs a pty");
-}
-
-// `murk init --pq --from-copy` refuses without a terminal or with `--yes`
-// before it reads the vault (`copy::gates`), so every step of the row, the
-// refusal included, runs at a pseudo-terminal, which this platform's harness
-// has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m15_rotate_exposed_copy() {
     check("PQ-M15-rotate-exposed:copy", |p| {
@@ -5045,17 +4927,6 @@ fn row_pq_m15_rotate_exposed_copy() {
 /// The one place the guard goes: `owed_by` in `src/commands/pq_commands.rs`
 /// reads whether a marked key holds only overrides from the file's tiers,
 /// whether or not the vault has `migrated`.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m15_rotate_exposed_copy_advice() {
-    not_applicable("PQ-M15-rotate-exposed:copy-advice", "needs a pty");
-}
-
-// The copy the row reads is made by `murk init --pq --from-copy`, which runs
-// only at a terminal (`copy::gates`), at a pseudo-terminal this platform's
-// harness has only on Unix. PQ-M15-rotate-exposed:native-advice checks the
-// same guard, advice in a vault with no `migrated`, with no terminal.
-#[cfg(unix)]
 #[test]
 fn row_pq_m15_rotate_exposed_copy_advice() {
     check("PQ-M15-rotate-exposed:copy-advice", |p| {
@@ -5455,15 +5326,6 @@ fn row_pq_m5_nonsigning() {
 /// loaded a revision that held it. After the move at her first clone,
 /// alice's re-creation of `ops` is refused there; after alice revokes bob on
 /// purpose, it loads.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m9_tombstone_clone() {
-    not_applicable("PQ-M9-tombstone-clone", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m9_tombstone_clone() {
     check("PQ-M9-tombstone-clone", |p| {
@@ -5601,15 +5463,6 @@ fn recover_mapped_world(hostile: bool) -> Result<Team, String> {
 /// Q (dave handed over again with `--replace` on main). carol's machine
 /// keeps dave's removal under the dropped move on Q, so the terminal review
 /// of the kept switch, which lists Q, is refused and records nothing.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_mapped() {
-    not_applicable("PQ-M10-recover-mapped", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_mapped() {
     check("PQ-M10-recover-mapped", |p| {
@@ -5636,15 +5489,6 @@ fn row_pq_m10_recover_mapped() {
 /// recorded under; it no longer says it keeps every removal and cut, and the
 /// question names the lift. Declined, it writes nothing; accepted, the kept
 /// switch, which lists Q, loads and dave's removal is gone.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_readd() {
-    not_applicable("PQ-M10-recover-readd", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd() {
     check("PQ-M10-recover-readd", |p| {
@@ -5721,15 +5565,6 @@ fn row_pq_m10_recover_readd() {
 /// resolved through the names of the switch, would lift dave's removal and
 /// cut: it is refused instead, naming the keys it takes, and writes nothing;
 /// dave's removal stays.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_readd_name() {
-    not_applicable("PQ-M10-recover-readd-name", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd_name() {
     check("PQ-M10-recover-readd-name", |p| {
@@ -5777,15 +5612,6 @@ fn row_pq_m10_recover_readd_name() {
 ///
 /// Mutant: lift from the records read under the lock without comparing them
 /// with those the review read.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_readd_snapshot() {
-    not_applicable("PQ-M10-recover-readd:snapshot", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_readd_snapshot() {
     if !cfg!(feature = "test-hooks") {
@@ -5902,35 +5728,26 @@ fn row_pq_m11_gone_place() {
             ),
         );
         p.target(t.files("alice2") == before, "the refusal records nothing");
-        // The review answers a pseudo-terminal, which this platform's
-        // harness has only on Unix.
-        if cfg!(unix) {
-            let legacy = legacy_path(&t.w, "alice").display().to_string();
-            let args: Vec<String> = ["trust", "--retiring-key", &legacy]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let answers = ["1", "y", "n"].map(String::from);
-            let review = terminal::on_terminal(t.m("alice2"), &args, &[], &answers, true);
-            p.target(
-                review.ok,
-                format!(
-                    "`murk trust` at a terminal takes the move with the chosen pin: {}",
-                    review.summary()
-                ),
-            );
-            p.target(
-                driver::pin_dir(t.m("alice2"))
-                    .join(format!("pq-{id}.legacy"))
-                    .is_file(),
-                "the 3.x records it judged by are kept",
-            );
-        } else {
-            p.arm_not_applicable(
-                "the move taken at a terminal with the chosen pin",
-                "needs a pty",
-            );
-        }
+        let legacy = legacy_path(&t.w, "alice").display().to_string();
+        let args: Vec<String> = ["trust", "--retiring-key", &legacy]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answers = ["1", "y", "n"].map(String::from);
+        let review = terminal::on_terminal(t.m("alice2"), &args, &[], &answers, true);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the move with the chosen pin: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            driver::pin_dir(t.m("alice2"))
+                .join(format!("pq-{id}.legacy"))
+                .is_file(),
+            "the 3.x records it judged by are kept",
+        );
         Ok(())
     });
 }
@@ -6050,15 +5867,6 @@ fn row_pq_m13_resume() {
 /// machine records move A (dave mapped to P) and P's removal; then accepts,
 /// at a terminal, move B, which omits dave; then the branch of A is deleted;
 /// move C maps dave to Q, and the terminal review of C is refused.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_m10_recover_chain() {
-    not_applicable("PQ-M10-recover-chain", "needs a pty");
-}
-
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_m10_recover_chain() {
     check("PQ-M10-recover-chain", |p| {

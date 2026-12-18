@@ -50,6 +50,9 @@
 
 mod common;
 
+#[cfg(windows)]
+#[path = "pq_invariants/conpty.rs"]
+mod conpty;
 #[path = "pq_invariants/driver.rs"]
 mod driver;
 #[path = "pq_invariants/forge.rs"]

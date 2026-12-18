@@ -126,6 +126,15 @@ schemars = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The Windows console as murk's terminal (src/console.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+# The Windows terminal runner of the invariant harness
+# (tests/pq_invariants/conpty.rs): a pseudoconsole and the process on it.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
 [features]
 default = []
 python = ["pyo3"]

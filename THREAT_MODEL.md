@@ -670,6 +670,7 @@ murk finds the other files by name only: git-tracked files named `.murk`, `.murk
 - **No downgrade.** A post-quantum vault refuses legacy, SSH, `github:` and plugin recipients, and a machine that accepted it refuses a 3.x file with the same vault id. A machine that accepted a 3.x vault refuses a 4.0 file with its id, except a move with `murk circle migrate` that it judges against its 3.x records (below). The refusal rests on this machine's trust file for the vault id (`pq-<vault id>.json`), its loss witness and the marker murk leaves in the trust pin. When the trust file is lost while the witness remains, murk refuses the vault at every place until `murk trust`, and while a pin's marker remains, at that place; it never loads it as 3.x. A damaged file for a vault id never refuses a 3.x vault.
 - **A member with no registry entry.** A post-quantum vault may list a member whose registry entry the revision does not carry, for example a key a trusted writer added without a bundle. That member reads the `shared` audience from that save on, as any listed recipient does, but cannot sign a vault that loads until a vouched entry for them reaches this machine or `murk trust` confirms their pair.
 - **Moving a 3.x vault keeps its records** (specified, not built; SPEC.md, Moving a 3.x vault to 4.0). `murk circle migrate` moves a 3.x vault to post-quantum keys with the same vault id. Each member's new key counts on a machine only through a statement that both their legacy key, as this machine's 3.x records hold it, and the new key signed, and it gets exactly the standing its legacy key had there, never more. A removed member cannot hand over. The switch changes no recipient, group membership or value against a 3.x revision that this machine judges by its 3.x rules, and the 4.0 vault it writes holds no legacy ciphertext. A machine refuses a post-quantum vault of another vault id at a path where it knew a 3.x vault, until a person reviews it with `murk trust` at a terminal.
+- **Reviews read the terminal** (SPEC.md, Terminals). Every review question (a pair comparison, the place decision, the review of `murk init --pq --from-copy`) reads its answer from the controlling terminal (`/dev/tty`, or the Windows console), never from stdin, so piped or redirected input cannot answer it. Where no one can type at a terminal, the question is not asked: the command refuses, or leaves the pair unverified. That is the case with no terminal, in agent context, under `MURK_STRICT`, and on Windows with a console that has no window or whose window is hidden (a CI job's steps, a scheduled task).
 
 **What it does not protect.**
 
@@ -699,6 +700,7 @@ murk finds the other files by name only: git-tracked files named `.murk`, `.murk
     - **What the move cannot reach.** The records of a move do not stop murk 0.15.x, a machine that never runs this release, or an agent grant from reading the 3.x revisions their legacy keys open. A git fast-forward that never runs the merge driver brings the switch in unjudged; the next load judges it.
     - **Open branches.** After the switch, a 3.x branch neither loads nor merges on a machine that recorded the move. Its values are read with `murk salvage --retiring-key` and added again by hand. A removal recorded on any branch blocks the handover of the removed key until it is merged into the branch that moves.
     - **The cost.** Every member takes part, every grant and every `MURK_TRUSTED_SIGNERS` entry is replaced, and every value owes a rotation at its source.
+18. **Whoever types at the terminal answers.** A review trusts the terminal, not the person: a program that drives it (a pseudo-terminal, or a Windows pseudoconsole such as a terminal emulator or an IDE's terminal hosts) answers as the person would, and murk cannot tell them apart. On Windows, a console window that is shown counts as a terminal even if no one watches it, for example one a service opens on a desktop no one uses.
 
 ## Trust boundaries
 
@@ -1114,12 +1116,13 @@ Auto-discovery hashes the literal vault path, without resolving symlinks, so a s
 - The invariant tests scan source text, not types. The type-aware lints in `lints/murk_lints` are run by hand and are not part of CI.
 - The Python and Node bindings do not turn off core dumps or set the non-dumpable flag. The host process owns those settings.
 
-**Memory safety (CWE-787, CWE-125, CWE-416).** murk is written in Rust. Non-test `unsafe` code is in four places:
+**Memory safety (CWE-787, CWE-125, CWE-416).** murk is written in Rust. Non-test `unsafe` code is in five places:
 
 - `src/hardening.rs`: `setrlimit` in `disable_core_dumps`, `prctl` in `deny_same_user_inspection`, `statfs` in `is_ram_backed`, and borrowing the stdout file descriptor in `stdout_is_regular_file`.
 - `src/commands/signals.rs`: `sigaction`, `kill`, `getpgid`, `waitid`, `signal`, `pthread_sigmask`, `raise` and reading the sender from `siginfo`. The signal handler uses only atomics and `kill(2)`.
 - `src/commands/editor.rs`: process-group and terminal control for `murk edit` (`setpgid`, `waitpid`, `kill`, `raise`, `isatty`, `getpgrp`, `tcgetpgrp`, `tcsetpgrp`, `pthread_sigmask`, and a `pre_exec` hook that makes only async-signal-safe calls).
 - `src/mcp.rs`: `killpg` in `ExecChild::kill`, which sends SIGKILL to the process group of an MCP `murk_exec` child.
+- `src/console.rs` (Windows only): the console calls behind murk's terminal on Windows (`CreateFileW` of `CONIN$` and `CONOUT$`, `ReadConsoleW`, `WriteConsoleW`, `GetConsoleWindow`, `GetClassNameW`, `IsWindowVisible`), each on a handle the module owns and a buffer of the length it passes.
 
 Each block has a comment that explains why it is sound. All other `unsafe` in `src/` is in tests (`std::env::set_var` and `remove_var`). The Python bindings (`src/python.rs`) and Node bindings (`node/src/`) have no hand-written `unsafe`. *Gaps:* there is no `forbid(unsafe_code)` or `deny(unsafe_code)` lint, so review is what stops new `unsafe` code. Dependencies contain their own `unsafe`. CI runs `cargo audit --deny unsound` on dependency changes (`.github/workflows/ci.yaml`).
 

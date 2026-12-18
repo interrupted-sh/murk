@@ -34,6 +34,8 @@ pub mod agents;
 pub mod cli;
 pub(crate) mod codename;
 pub mod connect;
+#[cfg(windows)]
+pub mod console;
 pub mod crypto;
 pub mod dotenv;
 pub(crate) mod env;

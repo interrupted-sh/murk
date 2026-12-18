@@ -1,0 +1,21 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -47,7 +47,7 @@
+         std::fs::OpenOptions::new()
+             .read(true)
+             .write(true)
+-            .open("/dev/tty")
++            .open("/dev/stdin")
+             .ok()
+     }
+     #[cfg(windows)]
+--- a/src/console.rs
++++ b/src/console.rs
+@@ -158,6 +158,7 @@
+ 
+ impl Read for &Console {
+     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        return std::io::stdin().read(buf);
+         if buf.is_empty() {
+             return Ok(0);
+         }

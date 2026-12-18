@@ -1355,7 +1355,6 @@ fn row_pq_t_group_mark_only_other_branch() {
 /// declines and nothing is written. The decisive step is the review.
 ///
 /// Mutant: the review shows no group known at other branches' marks.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_elsewhere() {
     check("PQ-T-trust-new-keys:elsewhere", |p| {

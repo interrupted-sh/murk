@@ -295,8 +295,9 @@ type Decider = Box<dyn Fn(&Question) -> Answer + Send + Sync>;
 
 static DECIDER: OnceLock<Decider> = OnceLock::new();
 
-/// Install the place decision's question (the command line's, at
-/// `/dev/tty`). Without one, the decision cannot be asked.
+/// Install the place decision's question (the command line's, at the
+/// terminal: `/dev/tty`, or the Windows console). Without one, the decision
+/// cannot be asked.
 pub fn set_decider(f: impl Fn(&Question) -> Answer + Send + Sync + 'static) {
     let _ = DECIDER.set(Box::new(f));
 }
