@@ -41,7 +41,7 @@ list=
 while [ $# -gt 0 ]; do
   case "$1" in
     --shard)
-      [ $# -ge 2 ] || usage
+      [ $# -ge 2 ] && [ -n "$2" ] || usage
       shard="$2"
       shift 2
       ;;
@@ -87,9 +87,19 @@ fi
 # Seconds a hosted runner takes for the patches far slower than the rest,
 # with the baseline of their rows: the authority grid rows, which run every
 # cell twice. Any other patch counts as 30 s. Only the balance of the shards
-# depends on these numbers.
+# depends on these numbers, but a renamed patch would lose its weight
+# silently, so each entry must be the patch of an enforced row.
 slow='tests/mutants/R-GA-load-signer.patch 1950
 tests/mutants/R-GA-differs.patch 1050'
+unknown="$(SLOW="$slow" awk -F'\t' '
+  BEGIN { n = split(ENVIRON["SLOW"], s, "\n"); for (i = 1; i <= n; i++) { split(s[i], f, " "); want[f[1]] = 1 } }
+  !/^#/ && $2 == "enforced" { delete want[$6] }
+  END { for (p in want) print p }
+' "$table")"
+if [ -n "$unknown" ]; then
+  echo "run.sh: slow names a patch no enforced row uses: $unknown" >&2
+  exit 1
+fi
 if [ -n "$shard" ]; then
   # Slowest first, ties in the byte order of the paths; each patch goes to
   # the shard with the least work, the lowest numbered on a tie.
