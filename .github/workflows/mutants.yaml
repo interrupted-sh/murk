@@ -319,12 +319,12 @@ jobs:
   # lib tests do not reach: each enforced row names a patch that disables its
   # guard, and the row's own test must fail with the patch applied. The
   # patches are split across shards (tests/mutants/run.sh --shard). Runs after
-  # both lanes, alone. On a runner a patch takes about 27 s to build and run
-  # its rows on the 4.0 table (565 patches for 665 rows), 11 s on 3.x; the
-  # grid rows R-GRID-m and R-GRID-v take 6 to 9 and 11 to 17 minutes, once on
-  # the unpatched tree and once under their patch, so run.sh gives each a
-  # shard of its own. On the 4.0 table 12 shards take about 25 to 40 minutes
-  # each. Resize from the per-patch timings each shard prints.
+  # both lanes, alone. Most patches take a few tens of seconds on a runner to
+  # build and run their rows. The authority grid patches take many minutes,
+  # since their rows run every grid cell on the unpatched tree and again under
+  # the patch. run.sh weighs each patch by its expected time (`slow` there) and
+  # deals the patches out so that the shards finish close together. Resize
+  # from the per-patch timings each shard prints.
   row-mutants:
     name: Invariant row mutants ${{ strategy.job-index }}/${{ strategy.job-total }}
     needs: [trust, lib-scoped]
@@ -349,15 +349,21 @@ jobs:
 
   # The one result of the row mutants: green only when every shard passed. A
   # shard that failed, timed out, was cancelled or never ran turns it red.
+  # The matrix result alone is not enough: GitHub has reported a matrix as
+  # success when one of its jobs was cancelled before a runner picked it up.
+  # So the gate also reads each shard job's own conclusion in this run
+  # attempt from the Actions API.
   row-mutants-result:
     name: Invariant row mutants
     needs: row-mutants
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every shard passed
+      - name: The matrix finished as success
         env:
           RESULT: ${{ needs.row-mutants.result }}
         run: |
@@ -365,3 +371,22 @@ jobs:
             echo "::error title=Invariant row mutants::the row mutant shards finished as $RESULT"
             exit 1
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: The job check gives the right verdicts on canned listings
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-matrix-gate.sh
+      - name: Every shard job succeeded in this run attempt
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The size of the row-mutants matrix. A different size names other
+          # jobs, which turns this step red until the two agree.
+          SHARDS: 12
+        run: |
+          names=()
+          for ((k = 0; k < SHARDS; k++)); do names+=("Invariant row mutants $k/$SHARDS"); done
+          scripts/matrix-gate.sh '^Invariant row mutants [0-9]+/[0-9]+$' "${names[@]}"
