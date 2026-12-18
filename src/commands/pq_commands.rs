@@ -387,12 +387,50 @@ pub(crate) fn rotate_list(json: bool, vault_path: &str) {
         let (me, o) = super::pq::open_vault(vault_path);
         let (view, murk) = super::pq::projection(&o, &me);
         let orphaned = murk_cli::orphaned_groups(&view, &murk);
-        let moved = o.file.body.migrated.is_some();
-        super::secrets::report_rotation(&view, &orphaned, (true, moved), json);
+        let marks = owed_by(&o.file, Some(&o));
+        super::secrets::report_rotation(&view, &orphaned, (true, Some(&marks)), json);
     } else {
         let (v, _) = header(vault_path);
-        let moved = v.body.migrated.is_some();
-        super::secrets::report_rotation(&header_view(&v), &[], (false, moved), json);
+        let marks = owed_by(&v, None);
+        super::secrets::report_rotation(&header_view(&v), &[], (false, Some(&marks)), json);
+    }
+}
+
+/// For a 4.0 vault, what each key that carries a mark waits for: whether the
+/// key holds only personal overrides now, from which the write that clears its
+/// mark follows, and who still owes its rotation, the members whose personal
+/// override of it is a still-exposed carried override
+/// ([`murk_cli::migration::stage::exposed_overrides`]), by name when `o` has
+/// the meta open. The tiers decide the write whether or not the vault was
+/// moved: a copy of a moved vault carries the marks and no `migrated`, and
+/// the key that holds only overrides needs the same write there. A header read
+/// finds them too: the move's record and the ciphertexts are in the file, and
+/// no key is needed to check a signature.
+fn owed_by(v: &Vault4, o: Option<&Opened>) -> OwedBy {
+    OwedBy {
+        moved: v.body.migrated.is_some(),
+        keys: v
+            .body
+            .schema
+            .iter()
+            .filter(|(_, e)| e.revoked_at.is_some())
+            .map(|(key, _)| {
+                let owners = murk_cli::migration::stage::exposed_overrides(&v.body, key)
+                    .iter()
+                    .map(|owner| super::pq::owner_name(o, owner))
+                    .collect();
+                let only_overrides = v.body.secrets.get(key).is_some_and(|e| {
+                    e.shared.is_empty() && e.grouped.is_empty() && !e.private.is_empty()
+                });
+                (
+                    key.clone(),
+                    Owed {
+                        owners,
+                        only_overrides,
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -596,8 +634,9 @@ pub(crate) fn doctor(vault_path: &str) {
         };
         warn_if_keyless(vault_path);
         let issues = murk_cli::rotation_health(&view, murk_cli::time::UtcTime::now());
+        let marks = owed_by(v, loaded.as_ref().map(|(_, o)| o));
         for issue in rotatable_issues(&view, &orphaned, issues) {
-            findings.push(rotation_finding(&issue, v.body.migrated.is_some()));
+            findings.push(rotation_finding(&issue, Some(&marks)));
         }
         super::verify::note_post_quantum(&murk_cli::quantum::vault4_exposure(v));
         for group in &orphaned {

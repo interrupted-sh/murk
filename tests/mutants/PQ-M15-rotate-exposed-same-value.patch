@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1461,7 +1461,7 @@
+     // like any other, so that a write of the same plaintext keeps its bytes
+     // (SPEC.md, Commands on a 4.0 vault, Writes): the save re-seals only a
+     // value it changes.
+-    if !repaired.is_empty()
++    if false && !repaired.is_empty()
+         && records.as_ref().is_none_or(|r| {
+             check_vault_values(r, &v, &h, &meta, me, &place, &[] as &[&str]).is_ok()
+         })

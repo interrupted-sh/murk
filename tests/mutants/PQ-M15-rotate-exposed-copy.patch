@@ -1,0 +1,11 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -134,7 +134,7 @@
+         .filter(|name| crate::migration::stage::exposed_overrides(&v.body, name).contains(&mine))
+         .map(|name| show(name))
+         .collect();
+-    if !exposed.is_empty() {
++    if false {
+         return Err(format!(
+             "your personal override of {} in {p} is still the value the move from 3.x carried, which 3.x history exposes, and a copy would seal it again under a new vault id, where nothing records that. Nothing was changed. Write a new value of each (`murk add KEY --group me`) or remove it (`murk rm KEY`, which removes every value of KEY you can read), then run `murk init --pq --from-copy` again",
+             exposed.join(", ")

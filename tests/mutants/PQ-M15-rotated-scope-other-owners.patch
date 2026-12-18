@@ -1,11 +1,11 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -1153,7 +1153,7 @@
+@@ -1162,7 +1162,7 @@
              1,
          );
      }
--    if other_owners {
-+    if false && other_owners {
+-    if !other_owners.is_empty() {
++    if false && !other_owners.is_empty() {
          die(
              &format_args!(
-                 "--rotated does not apply to {}: other members still hold personal overrides of it, which this write does not rotate, and the owed rotation covers them. The mark clears when --rotated is written once no other member holds an override of it. Nothing was changed",
+                 "--rotated does not apply to {}: other members still hold personal overrides of it that 3.x history exposed ({}), which this write does not rotate, and the owed rotation covers them. The mark clears when --rotated is written once each of them has replaced their override with a new value or removed it. Nothing was changed",

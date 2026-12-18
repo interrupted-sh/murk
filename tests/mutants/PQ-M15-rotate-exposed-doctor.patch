@@ -1,0 +1,11 @@
+--- a/src/commands/mod.rs
++++ b/src/commands/mod.rs
+@@ -1026,7 +1026,7 @@
+         },
+         RevokePending { key, since } => {
+             let owed = marks.and_then(|m| m.keys.get(key));
+-            let holders = owed.map(|o| &o.owners).filter(|names| !names.is_empty());
++            let holders: Option<&Vec<String>> = None;
+             Finding {
+                 category: "rotation",
+                 message: match (marks.is_some_and(|m| m.moved), holders) {

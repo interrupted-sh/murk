@@ -1,0 +1,11 @@
+--- a/src/commands/mod.rs
++++ b/src/commands/mod.rs
+@@ -1066,7 +1066,7 @@
+         .unwrap_or_default();
+     if owed.is_some_and(|o| o.only_overrides) {
+         format!(
+-            "{replace}`murk add {key} --rotated` clears the mark for a member who holds an override of it, and `murk add {key} --group everyone --rotated` (a new value everyone can read) for a member who holds none. {key} holds only personal overrides, so `murk rotate {key}` does not clear it"
++            "{replace}`murk add {key} --rotated` clears the mark for a member who holds an override of it. {key} holds only personal overrides, so `murk rotate {key}` does not clear it"
+         )
+     } else if replace.is_empty() {
+         format!("rotate it: `murk rotate {key}`")

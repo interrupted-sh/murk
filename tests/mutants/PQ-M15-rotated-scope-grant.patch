@@ -1,11 +1,17 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -1185,7 +1185,7 @@
-     o.file.body.secrets.get(key).is_some_and(|e| {
-         e.private
-             .keys()
--            .any(|owner| *owner != mine && !o.meta.grants.values().any(|g| g.pubkey == *owner))
-+            .any(|owner| *owner != mine)
-     })
- }
- 
+@@ -1204,7 +1204,13 @@
+ /// is no override of a member, so neither counts.
+ fn exposed_holders(o: &Opened, me: &Member, key: &str) -> (Vec<String>, bool) {
+     let mine = murk_cli::pq::Fingerprint::from_bytes(me.fp).to_string();
+-    let exposed = murk_cli::migration::stage::exposed_overrides(&o.file.body, key);
++    let exposed: Vec<String> = o
++        .file
++        .body
++        .secrets
++        .get(key)
++        .map(|e| e.private.keys().cloned().collect())
++        .unwrap_or_default();
+     let own = exposed.contains(&mine);
+     let others = exposed
+         .into_iter()

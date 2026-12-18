@@ -1,0 +1,11 @@
+--- a/src/migration/publish.rs
++++ b/src/migration/publish.rs
+@@ -396,7 +396,7 @@
+         format!(
+             "the post-quantum vault is at {vault_path} and this machine recorded the move, but its last write failed: {why}. Commit {vault_path}. The next write on this machine restores what is missing (the witness, the pin marker)"
+         )
+-    } else if compared_owners.is_empty() {
++    } else if !compared_owners.is_empty() {
+         format!(
+             "the post-quantum vault is at {vault_path}, uncommitted, but this machine did not record the move: {why}. The next load of {vault_path} judges the switch against the committed base and records it; `git restore {vault_path}` abandons the move"
+         )

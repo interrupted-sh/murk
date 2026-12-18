@@ -447,8 +447,11 @@ pub(crate) fn cmd_rotate(
         "while murk waited for the new values",
         "re-run murk rotate to rotate the current vault",
     );
-    session.save_rotation(&mut vault, &current);
+    let kept = session.save_rotation(&mut vault, &current);
     outcome.report();
+    for note in kept {
+        eprintln!("{} {note}", "note".blue().bold());
+    }
 
     if outcome.rotated > 1 {
         eprintln!();
@@ -506,15 +509,16 @@ pub(crate) fn cmd_rotate_list(json: bool, vault_path: &str) {
         .as_ref()
         .map(|m| murk_cli::orphaned_groups(&vault, m))
         .unwrap_or_default();
-    report_rotation(&vault, &orphaned, (murk.is_some(), false), json);
+    report_rotation(&vault, &orphaned, (murk.is_some(), None), json);
 }
 
 /// Report what `rotate --list` lists for `vault`, whose orphaned groups are
-/// `orphaned`; `verified` when a key loaded and checked it.
+/// `orphaned`; `verified` when a key loaded and checked it. `marks` is `Some`
+/// for a 4.0 vault, with what each of its marked keys still waits for.
 pub(crate) fn report_rotation(
     vault: &types::Vault,
     orphaned: &[murk_cli::OrphanedGroup],
-    (verified, moved): (bool, bool),
+    (verified, marks): (bool, Option<&OwedBy>),
     json: bool,
 ) {
     let issues = rotatable_issues(
@@ -537,6 +541,23 @@ pub(crate) fn report_rotation(
                 .map(|g| serde_json::json!({ "group": g.name, "keys": g.keys }))
                 .collect();
         }
+        // Present only for a vault moved from 3.x with a listed key that a
+        // member's carried override still holds exposed (SPEC.md, M15): the
+        // key's name, and the names of those members, as the text lists them.
+        let owed_by: serde_json::Map<String, serde_json::Value> = issues
+            .iter()
+            .filter_map(|issue| match issue {
+                murk_cli::RotationIssue::RevokePending { key, .. } => marks?
+                    .keys
+                    .get(key)
+                    .filter(|o| !o.owners.is_empty())
+                    .map(|o| (key.clone(), serde_json::json!(o.owners))),
+                _ => None,
+            })
+            .collect();
+        if !owed_by.is_empty() {
+            out["owed_by"] = owed_by.into();
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
         if refuse {
             refuse_unverified();
@@ -554,7 +575,7 @@ pub(crate) fn report_rotation(
 
     let findings: Vec<Finding> = issues
         .iter()
-        .map(|issue| rotation_finding(issue, moved))
+        .map(|issue| rotation_finding(issue, marks))
         .chain(orphaned.iter().flat_map(orphan_findings))
         .collect();
     report_findings(&findings, "rotation");

@@ -1,0 +1,11 @@
+--- a/src/commands/secrets.rs
++++ b/src/commands/secrets.rs
+@@ -554,7 +554,7 @@
+                 _ => None,
+             })
+             .collect();
+-        if !owed_by.is_empty() {
++        if false {
+             out["owed_by"] = owed_by.into();
+         }
+         println!("{}", serde_json::to_string_pretty(&out).unwrap());

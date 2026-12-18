@@ -100,6 +100,13 @@ pub struct Judged {
     pub on_word: Vec<String>,
     /// Each agent grant of the base that the switch drops (SPEC.md, M12).
     pub grants_dropped: Vec<String>,
+    /// Each owner of private values whose statement this machine does not
+    /// prove and whose pair only the switcher's run compared
+    /// ([`Ctx::compared`]), as a message names them. Empty outside the
+    /// judgement of the switcher's own switch. No other load counts that
+    /// comparison, so a switch stopped before it is recorded needs a review
+    /// here for each of them (SPEC.md, M13, Each stop).
+    pub compared_owners: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -128,6 +135,13 @@ pub struct Ctx<'a> {
     /// The recovery from a recorded losing switch this judges (SPEC.md, M10):
     /// the records this machine holds and the 3.x records it kept.
     pub recovery: Option<&'a Kept>,
+    /// The pairs (recipient fingerprint, signer fingerprint) that the
+    /// switcher's own run compared with `--pair` or at a terminal, which the
+    /// judgement of the switch before it publishes counts as proof of those
+    /// statements for the owner of a private value (SPEC.md, M6, step 6). Only
+    /// that judgement has any; a load, a review and a merge never do, and
+    /// nothing is recorded for them.
+    pub compared: &'a [(String, String)],
 }
 
 /// How much of the base this machine could read.
@@ -187,6 +201,13 @@ struct Stmt {
 impl Stmt {
     fn proven(&self) -> bool {
         !matches!(self.proof, Proof::Unproven)
+    }
+
+    /// Whether the switcher's run compared this statement's exact pair
+    /// ([`Ctx::compared`]).
+    fn compared(&self, pairs: &[(String, String)]) -> bool {
+        let signer = self.h.signer_fp.to_string();
+        pairs.iter().any(|(r, s)| *r == self.new_fp && *s == signer)
     }
 
     /// How a message names the member.
@@ -271,6 +292,7 @@ pub fn judge_recovery(
         &Ctx {
             anchor_file: None,
             recovery: Some(kept),
+            compared: &[],
         },
     )
     .map(|(j, _)| j)
@@ -281,13 +303,15 @@ pub fn judge_recovery(
 /// 3.x base, HEAD's file). It is taken as the uncommitted working file: the
 /// base is HEAD's file at the path, and the switch is never looked for in
 /// the history. Nothing is written; the result stays valid after the switch
-/// is renamed into place ([`write_first_recording`]).
+/// is renamed into place ([`write_first_recording`]). `compared` holds the
+/// pairs the switcher's run compared ([`Ctx::compared`]).
 pub fn judge_candidate(
     path: &Path,
     candidate: &Vault4,
     candidate_bytes: &[u8],
     me: &Member,
     retiring: Option<&MurkIdentity>,
+    compared: &[(String, String)],
 ) -> Result<Judged, String> {
     let header = check::header(candidate)?;
     judge(
@@ -299,7 +323,10 @@ pub fn judge_candidate(
         Mode::CurrentLoad,
         &[],
         Some(candidate_bytes),
-        &Ctx::default(),
+        &Ctx {
+            compared,
+            ..Ctx::default()
+        },
     )
     .map(|(j, _)| j)
 }
@@ -531,6 +558,7 @@ fn judge(
             groups: &groups,
             signer: &signer,
             names: &switch_meta.recipients,
+            compared: ctx.compared,
         },
         &mut findings,
     )?;
@@ -720,6 +748,7 @@ fn judge(
             findings: findings.list,
             base_note,
             makers: made.lines,
+            compared_owners: made.compared_owners,
             on_word,
             grants_dropped: base
                 .vault
@@ -1316,6 +1345,8 @@ struct Makers<'a> {
     signer: &'a str,
     /// The switch's display names: new recipient → name.
     names: &'a BTreeMap<String, String>,
+    /// The pairs the switcher's run compared ([`Ctx::compared`]).
+    compared: &'a [(String, String)],
 }
 
 /// Each new audience key with its maker, as the review shows them, and what
@@ -1326,12 +1357,16 @@ struct Made {
     unmade: BTreeSet<String>,
     /// Whether the signer's pair counts here by this machine's records.
     signer_counts: bool,
+    /// The owners of private values that only the switcher's run proved
+    /// ([`Judged::compared_owners`]).
+    compared_owners: Vec<String>,
 }
 
 /// Step 6: the maker of each new audience key is a member of its audience,
-/// and each staged value is signed over the base digest it encrypts again
-/// (SPEC.md, M6 and M4). What a person may accept at a terminal is a finding
-/// (M14); a signature that does not verify refuses.
+/// the owner of each staged private value has a proven statement, and each
+/// staged value is signed over the base digest it encrypts again (SPEC.md, M6
+/// and M4). What a person may accept at a terminal is a finding (M14); a
+/// signature that does not verify refuses.
 #[allow(clippy::too_many_lines)] // the groups' makers, then the private values'
 fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
     let Makers {
@@ -1344,6 +1379,7 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         groups,
         signer,
         names,
+        compared,
     } = *m;
     let id = &candidate.body.vault_id;
     let by_new: BTreeMap<&str, &Stmt> = stmts.values().map(|s| (s.new_fp.as_str(), s)).collect();
@@ -1385,6 +1421,7 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         )],
         unmade: BTreeSet::new(),
         signer_counts,
+        compared_owners: Vec::new(),
     };
     for (g, mg) in &migrated.groups {
         let Some(old_members) = base_groups.get(g) else {
@@ -1502,6 +1539,27 @@ fn makers(m: &Makers<'_>, findings: &mut Findings) -> Result<Made, String> {
         let Some(st) = by_new.get(owner.as_str()) else {
             return Err(compare::changes("the recipients", &migrated.base));
         };
+        // Whom only this run's comparison proves: a stop before the move is
+        // recorded must name them ([`Judged::compared_owners`]).
+        if !st.proven() && st.compared(compared) {
+            made.compared_owners.push(st.who());
+        }
+        // The owner's statement is proven here, as a member of a group is by
+        // G7: the staging is signed by the key a statement gives, so a
+        // statement this machine cannot prove would let a switcher with a
+        // planted one replace another member's private values.
+        // The switcher proved it on their own machine by comparing its pair in
+        // this run, which counts here and records nothing.
+        if !st.proven() && !st.compared(compared) {
+            findings.soft(format!(
+                "the move carries private values ({}) of {} sealed to recipient {}, but {}'s handover is not proven on this machine, so nothing here shows that key is theirs. Nothing was changed. Review the move with `murk trust` at a terminal on this machine, and compare {}'s new pair with them",
+                values.keys().map(|k| show(k)).collect::<Vec<_>>().join(", "),
+                st.who(),
+                st.new_fp,
+                show(&st.name),
+                show(&st.name)
+            ))?;
+        }
         for (k, mp) in values {
             let blob = candidate
                 .body
@@ -1677,8 +1735,9 @@ pub fn record_judged(path: &Path, judged: &Judged) -> Result<Option<String>, Str
 pub fn write_first_recording(txn: &mut Txn, judged: &Judged) -> Result<(), String> {
     let id = judged.seeded.vault_id.as_str();
     if handover::pin_states_of(id) != judged.states {
-        return Err(format!(
-            "this machine's 3.x records of vault {id} changed while the move was judged. Nothing was changed. Run the command again"
+        return Err(txn.closing(
+            format!("this machine's 3.x records of vault {id} changed while the move was judged"),
+            "Nothing was changed. Run the command again",
         ));
     }
     if judged.uncommitted {

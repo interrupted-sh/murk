@@ -214,8 +214,9 @@ pub struct Opened {
     pub grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>>,
     /// This member's own private values.
     pub private: BTreeMap<String, Zeroizing<String>>,
-    /// The private values this load neither opened nor judged, because the
-    /// command replaces them (V2, The way out): a repair names exactly these.
+    /// The private values this load did not judge, because the command
+    /// replaces them (V2, The way out): a repair names exactly these. One
+    /// that opens, and that rule 14 does not refuse, is still in `private`.
     pub repair: BTreeSet<String>,
     /// Warnings to show.
     pub warnings: Vec<String>,
@@ -1247,8 +1248,9 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
 }
 
 /// [`open_unrecorded`] for a command that replaces the private values named
-/// in `repair` with values of its own: the load neither opens nor judges
-/// those (V2, The way out), and every other check stands.
+/// in `repair` with values of its own: the load does not judge those (V2,
+/// The way out), and reads one only to see that a write leaves it as it is.
+/// Every other check stands.
 #[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_repairing(
     path: &Path,
@@ -1281,6 +1283,7 @@ pub fn open_repairing(
             &crate::migration::judge::Ctx {
                 anchor_file,
                 recovery: None,
+                compared: &[],
             },
         );
     }
@@ -1400,6 +1403,9 @@ pub fn open_repairing(
     let mut values = BTreeMap::new();
     let mut grouped: BTreeMap<String, BTreeMap<String, Zeroizing<String>>> = BTreeMap::new();
     let mut private = BTreeMap::new();
+    // The values of the names `repair` replaces that open: kept only when
+    // nothing refuses them, below.
+    let mut repaired = BTreeMap::new();
     // The bytes move into the string without a copy; bytes that are not
     // UTF-8 are wiped on the way out.
     let text = |name: &str, mut bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<String>, String> {
@@ -1436,6 +1442,13 @@ pub fn open_repairing(
             && !me_grant
         {
             private.insert(name.clone(), text(name, own.open(name, blob)?)?);
+        } else if repair.contains(&name.as_str())
+            && !me_grant
+            && let Some(blob) = entry.private.get(&me_text)
+            && let Ok(plain) = own.open(name, blob)
+            && let Ok(value) = text(name, plain)
+        {
+            repaired.insert(name.clone(), value);
         }
     }
 
@@ -1446,6 +1459,18 @@ pub fn open_repairing(
         && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place, repair)
     {
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+    }
+    // A repair replaces the values it names without needing them to open or
+    // to pass rule 14. One that opens and that rule 14 judges clean is read
+    // like any other, so that a write of the same plaintext keeps its bytes
+    // (SPEC.md, Commands on a 4.0 vault, Writes): the save re-seals only a
+    // value it changes.
+    if !repaired.is_empty()
+        && records.as_ref().is_none_or(|r| {
+            check_vault_values(r, &v, &h, &meta, me, &place, &[] as &[&str]).is_ok()
+        })
+    {
+        private.extend(repaired);
     }
 
     let mut warnings: Vec<String> = tomb_warning.into_iter().collect();

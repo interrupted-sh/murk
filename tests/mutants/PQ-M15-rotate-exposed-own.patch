@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1183,7 +1183,7 @@
+             1,
+         );
+     }
+-    if base && own_exposed {
++    if false && base && own_exposed {
+         die(
+             &format_args!(
+                 "--rotated does not apply to a write of {}: your own personal override of it is still the value 3.x history exposed, and this write leaves it as it is. Replace it first with a new value (murk add {} --group me), then write {} with --rotated. Nothing was changed",

@@ -1076,7 +1076,11 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         pairs: typed_pairs(args.pairs),
         compare: (!args.yes).then_some(&ask as switch::Compare<'_>),
     };
-    let (switch, meta) = try_or_die(switch::build_switch(
+    let switch::Built {
+        switch,
+        meta,
+        compared,
+    } = try_or_die(switch::build_switch(
         &vault, &murk, &records, &identity, &me_new, &opts,
     ));
     let me =
@@ -1104,6 +1108,7 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         meta: &meta,
         me: &me_new,
         legacy: &identity,
+        compared: &compared,
         token,
     }));
     eprintln!(
@@ -1113,7 +1118,7 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
         switch.body.generation
     );
     eprintln!(
-        "  every value it carries is owed a rotation at its source: `murk doctor` lists them, `murk rotate KEY` or `murk add KEY --rotated` clears each"
+        "  every value it carries is owed a rotation at its source: `murk doctor` lists them, names the write that clears each, and names the members who must first replace a personal override of it"
     );
 }
 

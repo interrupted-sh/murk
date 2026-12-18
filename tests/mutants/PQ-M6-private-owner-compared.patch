@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1533,7 +1533,7 @@
+         // planted one replace another member's private values.
+         // The switcher proved it on their own machine by comparing its pair in
+         // this run, which counts here and records nothing.
+-        if !st.proven() && !st.compared(compared) {
++        if !st.proven() {
+             findings.soft(format!(
+                 "the move carries private values ({}) of {} sealed to recipient {}, but {}'s handover is not proven on this machine, so nothing here shows that key is theirs. Nothing was changed. Review the move with `murk trust` at a terminal on this machine, and compare {}'s new pair with them",
+                 values.keys().map(|k| show(k)).collect::<Vec<_>>().join(", "),
