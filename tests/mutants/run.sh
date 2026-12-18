@@ -19,8 +19,47 @@
 #
 # The working tree is never modified. Builds go to target/row-mutants.
 #
-# Usage: tests/mutants/run.sh [ROW-ID...]   (default: every enforced row)
+# --shard K/N runs only the rows of the patches in shard K of N: the selected
+# rows' patches, sorted, go to shards in turn (the first to shard 0, the
+# second to shard 1, ...), so the rows of one patch share a shard and its one
+# build. A shard runs the baseline of its own rows only, then its patches.
+# Shards 0 to N-1 together run every selected row exactly once;
+# tests/mutants/check-shards.sh checks that. --list prints the rows a run
+# would check (id, binary, test, patch) and stops before building anything.
+#
+# Usage: tests/mutants/run.sh [--shard K/N] [--list] [ROW-ID...]
+#        (default: every enforced row, in one run)
 set -euo pipefail
+
+usage() {
+  echo "usage: $0 [--shard K/N] [--list] [ROW-ID...]" >&2
+  exit 2
+}
+shard=
+list=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --shard)
+      [ $# -ge 2 ] || usage
+      shard="$2"
+      shift 2
+      ;;
+    --list)
+      list=1
+      shift
+      ;;
+    --*) usage ;;
+    *) break ;;
+  esac
+done
+if [ -n "$shard" ]; then
+  if ! [[ "$shard" =~ ^([0-9]+)/([0-9]+)$ ]] || [ "${BASH_REMATCH[1]}" -ge "${BASH_REMATCH[2]}" ]; then
+    echo "--shard $shard: expected K/N with 0 <= K < N" >&2
+    exit 2
+  fi
+  shard_k="${BASH_REMATCH[1]}"
+  shard_n="${BASH_REMATCH[2]}"
+fi
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -43,6 +82,23 @@ lines="$(awk -F'\t' -v want=" $* " '
 if [ -z "$lines" ]; then
   echo "no enforced rows selected" >&2
   exit 1
+fi
+if [ -n "$shard" ]; then
+  # The byte order of the patch paths, the same on every machine.
+  mine="$(printf '%s\n' "$lines" | cut -f4 | LC_ALL=C sort -u |
+    awk -v k="$shard_k" -v n="$shard_n" '(NR - 1) % n == k')"
+  lines="$(printf '%s\n' "$lines" | MINE="$mine" awk -F'\t' '
+    BEGIN { split(ENVIRON["MINE"], p, "\n"); for (i in p) keep[p[i]] = 1 }
+    $4 in keep
+  ')"
+  if [ -z "$lines" ]; then
+    echo "shard $shard selects no rows: use fewer shards" >&2
+    exit 1
+  fi
+fi
+if [ -n "$list" ]; then
+  printf '%s\n' "$lines"
+  exit 0
 fi
 
 # A fixed path keeps cargo's fingerprints, so only what a patch touches is
@@ -92,8 +148,16 @@ has_marker() {
   grep -Fq "ROW $1 DECISIVE"
 }
 
+# Sets $lap to the seconds since the last call.
+lap_at=$SECONDS
+lap() {
+  lap=$((SECONDS - lap_at))
+  lap_at=$SECONDS
+}
+
 fresh_tree
-echo "== baseline: every selected row passes on the unpatched tree"
+echo "== baseline${shard:+ of shard $shard}: every selected row passes on the unpatched tree"
+lap
 while IFS=$'\t' read -r id binary test patch; do
   if ! run_test "$binary" "$test" --nocapture >"$scratch/log"; then
     cat "$scratch/log"
@@ -105,15 +169,21 @@ while IFS=$'\t' read -r id binary test patch; do
     echo "::error title=Row prints no decisive marker::$id ($binary $test) passes without printing ROW $id DECISIVE" >&2
     exit 1
   fi
-  echo "ok   $id $test"
+  lap
+  echo "ok   $id $test (${lap}s)"
 done <<<"$lines"
+patches_at=$SECONDS
 
 failures=0
 caught=0
 total=0
+# One line per patch: seconds, then the patch (for the slowest-patch summary).
+timings="$scratch/timings"
+: >"$timings"
 
 for patch in $(printf '%s\n' "$lines" | cut -f4 | sort -u); do
   echo "== $patch"
+  lap
   fresh_tree
   # The tree sits inside this repository's target/, and git apply run inside
   # a repository resolves paths against it (a patch with `diff --git` headers
@@ -157,8 +227,13 @@ for patch in $(printf '%s\n' "$lines" | cut -f4 | sort -u); do
         ;;
     esac
   done <<<"$lines"
+  lap
+  echo "   $patch: ${lap}s"
+  printf '%s\t%s\n' "$lap" "$patch" >>"$timings"
 done
 
+echo "baseline ${patches_at}s, patches $((SECONDS - patches_at))s; slowest patches:"
+sort -rn "$timings" | awk -F'\t' 'NR <= 10 { printf "  %6ds  %s\n", $1, $2 }'
 echo "$caught of $total row mutant checks caught at the decisive step"
 if [ "$failures" -ne 0 ]; then
   echo "$failures row mutant check(s) failed" >&2

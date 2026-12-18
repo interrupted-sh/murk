@@ -40,6 +40,11 @@ on:
       - "src/signing.rs"
       - "src/git.rs"
   workflow_dispatch:
+    inputs:
+      rows_only:
+        description: Run only the invariant row mutants
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,7 +63,7 @@ jobs:
   # ubuntu-latest), 8 shards of about 40 minutes. First job of the second lane.
   lib:
     name: lib profile ${{ matrix.shard }}/8
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1'
+    if: (github.event_name == 'workflow_dispatch' && !inputs.rows_only) || github.event.schedule == '0 8 * * 1'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -87,7 +92,7 @@ jobs:
   lib-scoped:
     name: lib profile (${{ matrix.name }})
     needs: trust-git
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && !inputs.rows_only) || github.event.schedule == '0 8 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -152,7 +157,7 @@ jobs:
   # The first lane: 8 at a time, beside the 4 of the second lane.
   trust:
     name: trust profile ${{ matrix.shard }}/45
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1'
+    if: (github.event_name == 'workflow_dispatch' && !inputs.rows_only) || github.event.schedule == '0 8 * * 1'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -189,7 +194,7 @@ jobs:
   trust-git:
     name: trust profile git.rs ${{ matrix.shard }}/8
     needs: lib
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && !inputs.rows_only) || github.event.schedule == '0 8 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -314,14 +319,42 @@ jobs:
   # guard, and the row's own test must fail with the patch applied. Runs beside
   # lib-scoped, after trust-git.
   row-mutants:
-    name: Invariant row mutants
+    name: Invariant row mutants ${{ strategy.job-index }}/${{ strategy.job-total }}
     needs: trust-git
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Every enforced row fails with its guard disabled
-        run: tests/mutants/run.sh
+      # The shard number and count come from the matrix itself, so the
+      # shards run here are exactly the ones checked.
+      - name: The shards run every enforced row once
+        run: tests/mutants/check-shards.sh ${{ strategy.job-total }}
+      - name: Every enforced row of the shard fails with its guard disabled
+        run: tests/mutants/run.sh --shard ${{ strategy.job-index }}/${{ strategy.job-total }}
+
+  # The one result of the row mutants: green only when every shard passed. A
+  # shard that failed, timed out, was cancelled or never ran turns it red.
+  row-mutants-result:
+    name: Invariant row mutants
+    needs: row-mutants
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.row-mutants.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error title=Invariant row mutants::the row mutant shards finished as $RESULT"
+            exit 1
+          fi
