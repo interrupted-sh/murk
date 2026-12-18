@@ -63,7 +63,13 @@ fn can_type() -> bool {
     let mut class = [0u16; 64];
     // SAFETY: a window handle (a stale one fails) and a buffer of the
     // length given.
-    let n = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len().try_into().unwrap_or(0)) };
+    let n = unsafe {
+        GetClassNameW(
+            window,
+            class.as_mut_ptr(),
+            class.len().try_into().unwrap_or(0),
+        )
+    };
     let class = String::from_utf16_lossy(&class[..usize::try_from(n).unwrap_or(0)]);
     // SAFETY: as above.
     class == PSEUDOCONSOLE_WINDOW || unsafe { IsWindowVisible(window) } != 0
