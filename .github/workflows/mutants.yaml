@@ -14,12 +14,13 @@ name: Mutants
 # GitHub Free gives the organization 20 concurrent jobs (5 on macOS), shared
 # with CI, so a run of this workflow holds at most 12 at once and leaves 8 for
 # CI. max-parallel caps one matrix, not the workflow, so the full run is two
-# lanes whose caps add up to 12 at every moment:
+# lanes whose caps add up to 12 at every moment, then the row mutants alone:
 # - trust, 8 at a time;
-# - lib (4 at a time), then trust-git (4), then lib-scoped (2) with
-#   row-mutants (1).
-# Each later job in the second lane runs unless the run was cancelled, so one
-# failing profile does not skip the rest. The full run takes about 3.5 hours.
+# - lib (4 at a time), then trust-git (4), then lib-scoped (2);
+# - once both lanes are done, row-mutants (12 at a time).
+# Each later job runs unless the run was cancelled, so one failing profile
+# does not skip the rest. The full run takes about 3.5 hours.
+# A manual run with rows_only runs the row mutants and nothing else.
 # Nightly and on pull requests the plan job runs first, then up to 12 shards.
 # .github/workflows/watchdog.yaml opens or updates the tracking issue
 # when a scheduled run fails, is cancelled, times out or never runs.
@@ -316,17 +317,18 @@ jobs:
 
   # The invariant rows (tests/invariant_rows.tsv) whose guards live in code the
   # lib tests do not reach: each enforced row names a patch that disables its
-  # guard, and the row's own test must fail with the patch applied. Runs beside
-  # lib-scoped, after trust-git.
+  # guard, and the row's own test must fail with the patch applied. The
+  # patches are split across shards (tests/mutants/run.sh --shard). Runs after
+  # both lanes, alone.
   row-mutants:
     name: Invariant row mutants ${{ strategy.job-index }}/${{ strategy.job-total }}
-    needs: trust-git
+    needs: [trust, lib-scoped]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 12
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
