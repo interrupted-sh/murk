@@ -28,8 +28,9 @@
 //!   in a window station other than the visible `WinSta0`, as a task
 //!   scheduled to run whether or not a user is signed in.
 //!
-//! A console whose input closes while murk waits on it ends the read, and
-//! the question is not answered yes.
+//! When a pseudoconsole's input closes while murk waits on it, the console
+//! host goes away and Windows ends the processes on it: the question ends
+//! with murk, unanswered, before anything is written.
 //!
 //! Text goes through the wide-character calls (`ReadConsoleW`,
 //! `WriteConsoleW`), so an answer reads back as the UTF-8 that was typed and

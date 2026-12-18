@@ -42,8 +42,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    COORD, CTRL_CLOSE_EVENT, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT,
-    GetConsoleMode, GetConsoleWindow, HPCON, SetConsoleCtrlHandler, SetConsoleMode,
+    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_ECHO_INPUT, GetConsoleMode,
+    GetConsoleWindow, HPCON, SetConsoleMode,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::StationsAndDesktops::{
@@ -612,21 +612,11 @@ fn shim(spec: &Path) -> i32 {
     child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
 }
 
-/// Keep the probe alive for a moment when its console host goes away, so it
-/// can report how its read ended before Windows ends it.
-unsafe extern "system" fn hold_on_close(event: u32) -> i32 {
-    if event == CTRL_CLOSE_EVENT {
-        std::thread::sleep(Duration::from_secs(4));
-        return 1;
-    }
-    0
-}
-
 /// Not a check: a reader of the console through murk's own
 /// [`murk_cli::console::Console`], started by [`run`]. It asks one question
 /// at the console (`answer? `), writes `asked` to the file
-/// `MURK_TEST_CONSOLE_PROBE` names just before it reads, and then one more
-/// line: `got [<the line read>]`, `eof`, or `error: <why>`. Without a
+/// `MURK_TEST_CONSOLE_PROBE` names just before it reads, and then how the
+/// read ended: `got [<the line read>]`, `eof`, or `error: <why>`. Without a
 /// console it writes `no console`. In a normal test run the variable is
 /// unset and it does nothing.
 #[test]
@@ -638,8 +628,6 @@ fn console_probe() {
         let _ = fs::write(&out, "no console");
         std::process::exit(0);
     };
-    // SAFETY: a handler that lives for the whole process.
-    unsafe { SetConsoleCtrlHandler(Some(hold_on_close), 1) };
     let mut line = String::new();
     let asked = write!(console, "answer? ").and_then(|()| {
         fs::write(&out, "asked\n")?;
@@ -674,10 +662,15 @@ fn probe_command(out: &Path) -> Result<Command, String> {
     Ok(cmd)
 }
 
+/// What Windows ends a process with when its console host goes away
+/// (`STATUS_CONTROL_C_EXIT`).
+const CONSOLE_CLOSED: i32 = 0xC000_013A_u32 as i32;
+
 /// A question waiting at a console whose input then closes does not wait
-/// on: the probe is asked, and only then the input closes; its read ends at
-/// end of input or with an error, and no answer is read. A probe that never
-/// asked, or never reported how its read ended, fails this.
+/// on. The probe is asked, and only then the input closes: the console host
+/// goes away and Windows ends the processes on it, so the probe ends at once
+/// with no answer read. A probe that never asked, that read an answer, or
+/// that ended any other way fails this.
 #[test]
 fn closed_console_input_ends_the_question() {
     let dir = tempfile::tempdir().unwrap();
@@ -695,9 +688,14 @@ fn closed_console_input_ends_the_question() {
         "the question waited on a console with no input: {ran:?}"
     );
     let read = fs::read_to_string(&out).unwrap_or_default();
-    assert!(
-        read == "asked\neof" || read.starts_with("asked\nerror: "),
-        "the read waiting when the input closed ends with no answer: {read:?} {ran:?}"
+    assert_eq!(
+        read, "asked\n",
+        "the probe was asked and read no answer: {ran:?}"
+    );
+    assert_eq!(
+        ran.code,
+        Some(CONSOLE_CLOSED),
+        "Windows ended the waiting probe with its console: {ran:?}"
     );
 }
 
@@ -1006,7 +1004,7 @@ const WINDOW_PROBE_VAR: &str = "MURK_TEST_CONSOLE_WINDOW_PROBE";
 /// The console window probe's test name in this binary.
 const WINDOW_PROBE_TEST: &str = "conpty::console_window_probe";
 
-/// Not a check: started by [`a_shown_window_no_one_can_use_is_no_terminal`]
+/// Not a check: started by [`a_window_on_a_desktop_no_one_uses_is_no_terminal`]
 /// in a console window of its own. It writes to the file
 /// `MURK_TEST_CONSOLE_WINDOW_PROBE` names whether its console has a window,
 /// whether that window is shown, and whether murk counts the console as a
@@ -1035,14 +1033,15 @@ fn console_window_probe() {
     std::process::exit(0);
 }
 
-/// A console window that is shown, but on a desktop no signed-in user has
-/// (a window station other than the visible `WinSta0`, where a service or a
-/// task that runs whether or not a user is signed in gets its windows), is no
-/// terminal: murk refuses at once where it would otherwise wait until killed.
-/// A probe in the same place shows that its console window exists and is
-/// shown, so the refusal comes from the desktop, not from a missing window.
+/// A console window on a desktop no signed-in user has (a window station
+/// other than the visible `WinSta0`, where a service or a task that runs
+/// whether or not a user is signed in gets its windows) is no terminal: murk
+/// refuses at once where it would otherwise wait until killed. A probe in
+/// the same place shows that its console has a window, so the refusal is not
+/// for want of one. (Windows reports such a window as not shown, so the
+/// visibility check alone already refuses here.)
 #[test]
-fn a_shown_window_no_one_can_use_is_no_terminal() {
+fn a_window_on_a_desktop_no_one_uses_is_no_terminal() {
     let station = Station::create().unwrap();
     let place = NewWindow::ShownOn(station.desktop_name());
 
@@ -1055,9 +1054,9 @@ fn a_shown_window_no_one_can_use_is_no_terminal() {
         .env(WINDOW_PROBE_VAR, &out);
     let code = run_in_new_console(&probe, &dir.path().join("probe.log"), &place);
     let seen = fs::read_to_string(&out).unwrap_or_default();
-    assert_eq!(
-        seen, "window=yes shown=yes terminal=no",
-        "a shown console window on the test's own window station (probe exit {code:?})"
+    assert!(
+        seen.starts_with("window=yes ") && seen.ends_with(" terminal=no"),
+        "a console window on the test's own window station: {seen:?} (probe exit {code:?})"
     );
 
     let w = crate::world::World::team(&["alice"]).unwrap();
