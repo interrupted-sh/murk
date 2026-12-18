@@ -2996,12 +2996,15 @@ fn row_pq_t_verified_unverify_refusals() {
                 yes.run(alice, &with(&["--print-key"])),
             ),
         ];
-        {
+        // A read-only directory is made with Unix permissions.
+        if cfg!(unix) {
             let _guard = ReadOnly::on(&driver::pin_dir(alice))?;
             runs.push((
                 "a read-only pin directory, on a terminal",
                 yes.run(alice, &unverify),
             ));
+        } else {
+            p.arm_not_applicable("a read-only pin directory", "needs Unix permissions");
         }
         for (what, ran) in &runs {
             p.note(format!("--unverify, {what}: {}", ran.summary()));
