@@ -1,13 +1,22 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1029,8 +1029,8 @@
-     current: &BTreeSet<String>,
+@@ -1052,8 +1052,7 @@
+     current_generation: u64,
      rev: &BTreeSet<String>,
  ) -> BTreeSet<String> {
--    let mut out = recorded_removals(records);
+-    let mut out = removed_keys(records, current, current_generation);
 -    out.extend(rev.difference(current).cloned());
-+    let out = recorded_removals(records);
-+    let _ = (current, rev);
++    let out = removed_keys(records, current, current_generation);
+     out
+ }
+ 
+@@ -1075,9 +1074,6 @@
+         .map(|r| r.key.clone())
+         .chain(records.pending_removals.iter().map(|r| r.key.clone()))
+         .collect();
+-    if current_generation > records.generation {
+-        out.extend(records.trusted.difference(current).cloned());
+-    }
      out
  }
  

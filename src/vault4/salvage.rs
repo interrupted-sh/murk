@@ -215,7 +215,7 @@ pub fn removed(
         .iter()
         .map(|(_, f)| fp_text(f))
         .collect();
-    super::salvage_removed(records, &listed, members)
+    super::salvage_removed(records, &listed, current.file.body.generation, members)
 }
 
 /// How the run attributes the revision's signer.
