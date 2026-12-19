@@ -1,16 +1,16 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -442,6 +442,13 @@
+@@ -448,6 +448,13 @@
+             let (o, records) = current_vault(vault_path, WHAT);
+             let ev = evidence(a.pair, a.bundle, a.unattributed);
+             let r = read_revision(vault_path, &commit, &o, &records, &ev, WHAT);
++            if let Evidence::Pair { recipient, signer } = &ev {
++                let at = murk_cli::pqtrust::At::Unlisted;
++                let id = &o.file.body.vault_id;
++                let _ = murk_cli::pqtrust::update(vault_path, id, "trust", at, |txn| {
++                    vault4::registry::confirm(txn, recipient, signer, true)
++                });
++            }
+             (r, ev)
+         }
      };
-     let name = |fp: &str| show_name(&r.names, fp);
- 
-+    if let Evidence::Pair { recipient, signer } = &ev {
-+        let at = murk_cli::pqtrust::At::Unlisted;
-+        let id = &o.file.body.vault_id;
-+        let _ = murk_cli::pqtrust::update(vault_path, id, "trust", at, |txn| {
-+            vault4::registry::confirm(txn, recipient, signer, true)
-+        });
-+    }
-     for note in &r.attribution.notes {
-         eprintln!("{} {note}", "warn".yellow().bold());
-     }
