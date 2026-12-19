@@ -244,6 +244,171 @@ pub struct Review {
     /// When other places share the trust records this changes: the note
     /// naming them (rule 7, Changes reach every place).
     pub places: Option<String>,
+    /// Each group the vault deletes that a non-member of it deleted while a
+    /// member is still a recipient (rule 9, A group deleted by a
+    /// non-member): the group and who deleted it, then the members it
+    /// revokes, the entries marked `revoked_at`, and the group's values in
+    /// the revision accepted at the mark, or that no earlier list is
+    /// available.
+    pub deleted_groups: Vec<String>,
+}
+
+/// A revision of the vault in git history that this machine accepted at a
+/// mark: its commit, the vault, and its meta when this key opens it.
+struct AtMark {
+    commit: String,
+    vault: format::Vault4,
+    meta: Option<format::Meta4>,
+}
+
+/// The revision of the vault at `path` with vault id `id` and fork
+/// fingerprint `fork` among the first revisions of its path in git history
+/// from HEAD (the lineage walk's), when its signature verifies.
+fn revision_at_mark(path: &Path, id: &str, fork: &str, me: &Member) -> Option<AtMark> {
+    let abs = std::path::absolute(path).ok()?;
+    let mut found = None;
+    crate::git::lineage_walk_commits(
+        &abs,
+        places::LINEAGE_REVISIONS,
+        places::LINEAGE_BYTES,
+        |commit, bytes| {
+            let Ok(v) = format::parse(bytes) else {
+                return false;
+            };
+            if v.body.vault_id != id || v.fork_fingerprint() != fork {
+                return false;
+            }
+            let Ok(h) = check::header(&v) else {
+                return false;
+            };
+            let meta = open_meta(&v, &h, me);
+            found = Some(AtMark {
+                commit: commit.to_string(),
+                vault: v,
+                meta,
+            });
+            true
+        },
+    );
+    found
+}
+
+/// The meta of `v`, when `me` opens its shared envelope.
+fn open_meta(v: &format::Vault4, h: &check::Header, me: &Member) -> Option<format::Meta4> {
+    let vid = v.vault_id();
+    let shared = AudienceKey::unwrap(
+        &me.seed.identity(),
+        &vid,
+        Aud::Shared,
+        seal::unhex16(&v.body.envelopes.shared.epoch)?,
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    )
+    .ok()??;
+    let plain = shared.open(&vid, &Slot::Meta, &b64d(&v.body.meta)).ok()?;
+    format::parse_meta(&plain).ok()
+}
+
+/// The review's lines for each group that `r` records on `branch` (at its
+/// mark, else overall) with a member who is still a recipient, and that the
+/// vault `v` (meta `meta`, signed by `signer`, listing `listed`) deletes
+/// though its signer is not a member of it here (rule 9, A group deleted by
+/// a non-member). A group already accepted as deleted is not shown again.
+#[allow(clippy::too_many_arguments)] // the vault as reviewed, and the records judging it
+fn deletion_lines(
+    r: &pqtrust::PqTrust,
+    branch: Option<&str>,
+    v: &format::Vault4,
+    meta: &format::Meta4,
+    signer: &str,
+    listed: &BTreeSet<String>,
+    path: &Path,
+    me: &Member,
+) -> Vec<String> {
+    let recorded = branch
+        .and_then(|b| r.groups_at_mark.get(b))
+        .unwrap_or(&r.groups);
+    let deleted: Vec<(&String, &BTreeSet<String>)> = recorded
+        .iter()
+        .filter(|(g, members)| {
+            !meta.groups.contains_key(*g)
+                && !r.deleted_groups.contains_key(*g)
+                && !members.contains(signer)
+                && members.iter().any(|k| listed.contains(k))
+        })
+        .collect();
+    if deleted.is_empty() {
+        return Vec::new();
+    }
+    let fork = branch
+        .and_then(|b| r.branch_heads.get(b))
+        .unwrap_or(&r.head);
+    let earlier = revision_at_mark(path, &r.vault_id, fork, me);
+    let label = |k: &str| {
+        let name = meta.recipients.get(k).or_else(|| {
+            earlier
+                .as_ref()
+                .and_then(|at| at.meta.as_ref())
+                .and_then(|m| m.recipients.get(k))
+        });
+        match name {
+            Some(n) => format!("{} ({k})", show(n)),
+            None => k.to_string(),
+        }
+    };
+    let marked: Vec<String> = v
+        .body
+        .schema
+        .iter()
+        .filter(|(_, e)| e.revoked_at.is_some())
+        .map(|(k, _)| show(k))
+        .collect();
+    let mut lines = Vec::new();
+    for (g, members) in deleted {
+        lines.push(format!(
+            "group {} is deleted by {}, who is not a member of it on this machine",
+            show(g),
+            label(signer)
+        ));
+        let revoked: Vec<String> = members
+            .iter()
+            .filter(|k| !listed.contains(*k))
+            .map(|k| label(k))
+            .collect();
+        lines.push(if revoked.is_empty() {
+            "  the vault revokes none of its members".to_string()
+        } else {
+            format!("  revoked from it: {}", revoked.join(", "))
+        });
+        lines.push(if marked.is_empty() {
+            "  no entry is marked revoked_at".to_string()
+        } else {
+            format!("  entries marked revoked_at: {}", marked.join(", "))
+        });
+        lines.push(match &earlier {
+            Some(at) => {
+                let values: Vec<String> = at
+                    .vault
+                    .body
+                    .secrets
+                    .iter()
+                    .filter(|(_, e)| e.grouped.contains_key(g))
+                    .map(|(k, _)| show(k))
+                    .collect();
+                let short = &at.commit[..at.commit.len().min(12)];
+                if values.is_empty() {
+                    format!("  it held no values in the revision accepted at the mark (commit {short})")
+                } else {
+                    format!(
+                        "  its values in the revision accepted at the mark (commit {short}): {}",
+                        values.join(", ")
+                    )
+                }
+            }
+            None => "  no earlier list of the group's values is available: git holds no verified revision this machine accepted at the mark".to_string(),
+        });
+    }
+    lines
 }
 
 /// How `murk trust` ended.
@@ -1087,6 +1252,10 @@ pub fn trust(
         }
         None => Vec::new(),
     };
+    let deleted_groups = lifted
+        .as_ref()
+        .map(|r| deletion_lines(r, branch.as_deref(), &v, &meta, &signer, &listed, path, me))
+        .unwrap_or_default();
     // At an id change, the names each group the loading key is in gains and
     // loses against the old id's record (rule 7, Another vault id at a
     // pinned path): never a value, which is not compared across vault ids.
@@ -1191,6 +1360,7 @@ pub fn trust(
         places: records
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
+        deleted_groups,
     };
     // The stop point of the trust file's replace: `--re-add`'s or a trust
     // decision's.
