@@ -2854,6 +2854,37 @@ fn diff_shows_no_changes() {
         .stderr(predicate::str::contains("no changes"));
 }
 
+/// `murk salvage` and `murk add --salvaged-from` read revisions of a
+/// post-quantum vault only: on a 3.x vault each refuses and changes nothing.
+#[test]
+fn salvage_refuses_a_3x_vault() {
+    let dir = TempDir::new().unwrap();
+    let (key, _pubkey) = init_vault(&dir);
+    let vault_path = dir.path().join("test.murk");
+    let before = fs::read(&vault_path).unwrap();
+    murk(&dir, &key)
+        .args(["salvage", "HEAD", "--vault", "test.murk"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("for post-quantum vaults"));
+    murk(&dir, &key)
+        .args([
+            "add",
+            "KEY",
+            "--salvaged-from",
+            "0123456789abcdef0123456789abcdef01234567",
+            "--group",
+            "everyone",
+            "--vault",
+            "test.murk",
+        ])
+        .write_stdin("value")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("for post-quantum vaults"));
+    assert_eq!(fs::read(&vault_path).unwrap(), before);
+}
+
 #[test]
 fn diff_rejects_invalid_vault_in_git_history() {
     let dir = TempDir::new().unwrap();
