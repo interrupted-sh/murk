@@ -1,9 +1,7 @@
-diff --git a/src/commands/pq_salvage.rs b/src/commands/pq_salvage.rs
-index 2ed242d..fa02cf8 100644
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -317,6 +317,13 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
-     let r = read_revision(vault_path, &commit, &o, &records, &ev, WHAT);
+@@ -442,6 +442,13 @@
+     };
      let name = |fp: &str| show_name(&r.names, fp);
  
 +    if let Evidence::Pair { recipient, signer } = &ev {

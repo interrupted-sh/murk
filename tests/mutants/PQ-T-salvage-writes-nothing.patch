@@ -1,8 +1,8 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -78,6 +78,7 @@ fn current_vault(vault_path: &str, what: &str) -> (Opened, PqTrust) {
+@@ -78,6 +78,7 @@
      let me = operator_key(vault_path, what);
-     let o = vault4::preflight(path)
+     let o = vault4::preflight_unrecorded(path)
          .and_then(|pre| vault4::open_unrecorded(path, pre, &me))
 +        .and_then(|o| vault4::record_open(path, &o, &me).map(|()| o))
          .unwrap_or_else(|e| {

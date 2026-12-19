@@ -1,11 +1,11 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -249,7 +249,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
-     if std::io::BufReader::new(&mut tty)
-         .read_line(&mut line)
-         .is_err()
--        || line.trim() != short
-+        || !short.starts_with(line.trim())
-     {
+@@ -452,7 +452,7 @@
+     );
+     let _ = std::io::stderr().flush();
+     let mut line = String::new();
+-    if std::io::BufReader::new(&tty).read_line(&mut line).is_err() || line.trim() != short {
++    if std::io::BufReader::new(&tty).read_line(&mut line).is_err() || !short.starts_with(line.trim()) {
          die(
              &format_args!("that is not the start of commit {short}…: nothing was shown"),
+             1,
