@@ -7710,57 +7710,6 @@ fn row_pq_t_salvage_left_key_no_attribution() {
     });
 }
 
-/// SPEC.md, M10: what that salvage shows is shown "as salvage does with no
-/// verified pair": with `--unattributed` every value is marked owed rotation
-/// (SPEC.md, Owed rotation).
-///
-/// In the [`Left`] scene, dave's salvage of `REV` with `--unattributed`
-/// marks each value it shows (the team's seed values among them) owed
-/// rotation, in text and in `--json`, where
-/// each value has no replay and is not compared with the current vault.
-///
-/// Mutant: leave a value unmarked.
-#[test]
-fn row_pq_t_salvage_left_key_owed() {
-    check("PQ-T-salvage:left-key-owed", |p| {
-        let s = Left::new()?;
-        let before = s.frozen()?;
-        p.reached();
-        let ran = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
-        let lines: Vec<&str> = ran.stdout.lines().filter(|l| l.contains(" = ")).collect();
-        p.note(format!("dave's salvage: {}", ran.summary()));
-        p.target(
-            ran.ok
-                && ["SHARED", "OPS", "MINE", "NOTE"]
-                    .iter()
-                    .all(|k| lines.iter().any(|l| l.contains(&format!("{k} ("))))
-                && lines.iter().all(|l| l.contains("Rotate it at its source")),
-            format!("each value shown is marked owed rotation: {lines:?}"),
-        );
-        let json = s.salvage("dave", &driver::Evidence::Unattributed, true, &[]);
-        let doc: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
-        let values = doc["values"].as_array().cloned().unwrap_or_default();
-        p.target(
-            json.ok
-                && values.len() == lines.len()
-                && values.iter().all(|v| {
-                    v["owed_rotation"] == true
-                        && v["replay"].is_null()
-                        && v["current"] == "not-compared"
-                }),
-            format!(
-                "with --json each value is owed rotation, with no replay and not compared: {}",
-                json.stdout
-            ),
-        );
-        p.target(
-            s.frozen()? == before,
-            "no run wrote anything on dave's machine",
-        );
-        Ok(())
-    });
-}
-
 /// SPEC.md, M10: `murk salvage REV --retiring-key FILE` "marks every value
 /// it shows owed rotation, because a 3.x revision is encrypted to legacy keys
 /// (M15), and its review says that it reads a 3.x revision with the retiring
@@ -7771,6 +7720,13 @@ fn row_pq_t_salvage_left_key_owed() {
 /// key and bob's new pair typed (attributed, so nothing else marks it),
 /// marks `SIDE` owed rotation and prints its `murk add --salvaged-from`
 /// command; the review says it reads a 3.x revision with the retiring key.
+///
+/// The same holds for the other way to read a 3.x revision (M10, a legacy
+/// operator key that has no statement in `migrated`): in the [`Left`]
+/// scene, dave's salvage of `REV` with `--unattributed` marks each value it
+/// shows (the team's seed values among them) owed rotation, in text and in
+/// `--json`, where each value has no replay and is not compared with the
+/// current vault; nothing is written on his machine.
 ///
 /// Mutant: mark a 3.x revision's values by their schema entries only.
 #[test]
@@ -7793,6 +7749,8 @@ fn row_pq_t_salvage_retiring_key_owed() {
         let mine = legacy_path(&t.w, "alice").display().to_string();
         let bob = t.pq("bob");
         let bob_pair = driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp());
+        let left = Left::new()?;
+        let before = left.frozen()?;
         p.reached();
         let ran = terminal::salvage_tty(
             t.m("alice"),
@@ -7822,6 +7780,40 @@ fn row_pq_t_salvage_retiring_key_owed() {
         p.target(
             ran.says("3.x revision of this vault, read with the retiring key"),
             "the review says it reads a 3.x revision with the retiring key",
+        );
+
+        let ran = left.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        let lines: Vec<&str> = ran.stdout.lines().filter(|l| l.contains(" = ")).collect();
+        p.note(format!("dave's salvage: {}", ran.summary()));
+        p.target(
+            ran.ok
+                && ["SHARED", "OPS", "MINE", "NOTE"]
+                    .iter()
+                    .all(|k| lines.iter().any(|l| l.contains(&format!("{k} ("))))
+                && lines.iter().all(|l| l.contains("Rotate it at its source")),
+            format!(
+                "with a legacy operator key each value shown is marked owed rotation: {lines:?}"
+            ),
+        );
+        let json = left.salvage("dave", &driver::Evidence::Unattributed, true, &[]);
+        let doc: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
+        let values = doc["values"].as_array().cloned().unwrap_or_default();
+        p.target(
+            json.ok
+                && values.len() == lines.len()
+                && values.iter().all(|v| {
+                    v["owed_rotation"] == true
+                        && v["replay"].is_null()
+                        && v["current"] == "not-compared"
+                }),
+            format!(
+                "with --json each value is owed rotation, with no replay and not compared: {}",
+                json.stdout
+            ),
+        );
+        p.target(
+            left.frozen()? == before,
+            "no run wrote anything on dave's machine",
         );
         Ok(())
     });
