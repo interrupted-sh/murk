@@ -2308,15 +2308,6 @@ fn atomic_unverify(p: &mut Probe, half: Half) -> Result<(), String> {
 ///
 /// Mutant: write the trust file in place in `--unverify`, or change another
 /// field with it.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_trust_file_atomic_unverify() {
-    not_applicable("PQ-T-trust-file:atomic-unverify", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_file_atomic_unverify() {
     if !has_stop_hook(row_of(Replace::Unverify)) {
@@ -4271,15 +4262,6 @@ fn row_pq_t_trust_file_every_mode_epoch() {
 /// under the variable (rule 9, line 1286).
 ///
 /// Mutant: skip the deleted-group check when `MURK_TRUSTED_SIGNERS` is set.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_trust_file_every_mode_deleted_group() {
-    not_applicable("PQ-T-trust-file:every-mode-deleted-group", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_file_every_mode_deleted_group() {
     check("PQ-T-trust-file:every-mode-deleted-group", |p| {

@@ -746,7 +746,7 @@ pub fn accept(path: &Path, judged: &Judged, k: &Kept) -> Result<(), String> {
     pqtrust::write_guard(&vault_path)?;
     let bytes = vault4::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = crate::vault4::format::parse(&bytes)?;
-    let info = places::assess(path, &bytes, &file, Some(&k.disk));
+    let info = places::assess(path, &bytes, &file, Some(&k.disk), places::Cache::Write);
     let cleared = if info.read_only() {
         Some(places::decide(
             path,

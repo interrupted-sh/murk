@@ -5,10 +5,6 @@
 //! 4.0 vault; tested refusals "One trust file for each vault id"; property
 //! 9). Every case plays on one machine with several places of a vault: two
 //! clones A and B sharing a `HOME`, worktrees, and other git layouts.
-//!
-//! The rows that answer on a pseudo-terminal run only on Unix; their
-//! helpers are unused elsewhere.
-#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -43,7 +39,7 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Every file of `m`'s pin directory.
-fn pins(m: &Machine) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn pins(m: &Machine) -> BTreeMap<String, Vec<u8>> {
     tree(&driver::pin_dir(m))
 }
 
@@ -175,7 +171,7 @@ fn team3() -> Result<(World, String), String> {
 /// A vault with `of`'s vault id and members and no shared history,
 /// `ahead` generations past `of`'s working vault, signed by `signer`, with
 /// one more member `extra` when given.
-fn separate_vault(
+pub(super) fn separate_vault(
     w: &World,
     of: &str,
     ahead: u64,
@@ -202,7 +198,12 @@ fn separate_vault(
 
 /// A place at `dir` (a new git repository holding `bytes` as `.murk`,
 /// committed on `main`) on `of`'s machine, registered as `name`.
-fn repo_with(w: &mut World, of: &str, name: &str, bytes: &[u8]) -> Result<Machine, String> {
+pub(super) fn repo_with(
+    w: &mut World,
+    of: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Machine, String> {
     let dir = w.root.path().join(name);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let m = w.adopt(
@@ -598,13 +599,6 @@ fn row_pq_t_places_cross_clone_revoke() {
 /// decision answered "same"): the key loads again in A and in B.
 ///
 /// Mutant: `murk trust --re-add` lifts no removal.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_cross_clone_re_add() {
-    not_applicable("PQ-T-places:cross-clone-re-add", "needs a pty");
-}
-
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_cross_clone_re_add() {
     check("PQ-T-places:cross-clone-re-add", |p| {
@@ -834,15 +828,6 @@ fn marks_row(p: &mut crate::common::rows::Probe, removal: bool) -> Result<(), St
 /// byte unchanged. Answering "same" lists B and the save goes through.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_t1() {
-    not_applicable("PQ-T-places:t1", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t1() {
     check("PQ-T-places:t1", |p| {
@@ -919,15 +904,6 @@ fn row_pq_t_places_t1() {
 /// "different" records nothing.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_t2() {
-    not_applicable("PQ-T-places:t2", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t2() {
     check("PQ-T-places:t2", |p| {
@@ -977,15 +953,6 @@ fn row_pq_t_places_t2() {
 /// branch's mark and names A.
 ///
 /// Mutant: skip the lineage check (a new place is written as a known one).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_t3() {
-    not_applicable("PQ-T-places:t3", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_t3() {
     check("PQ-T-places:t3", |p| {
@@ -1055,15 +1022,6 @@ fn row_pq_t_places_t3() {
 ///
 /// Mutant: compare nothing before the copy's rename (write the new vault
 /// whatever the file holds).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy() {
-    not_applicable("PQ-T-places:from-copy", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy() {
     if !cfg!(feature = "test-hooks") {
@@ -1177,15 +1135,6 @@ fn row_pq_t_places_from_copy() {
 /// the operator's entry and the pairs the review confirmed.
 ///
 /// Mutant: refuse nothing in the old id's loss state.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_records() {
-    not_applicable("PQ-T-places:from-copy-records", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_records() {
     check("PQ-T-places:from-copy-records", |p| {
@@ -1260,15 +1209,6 @@ fn row_pq_t_places_from_copy_records() {
 /// as they were.
 ///
 /// Mutant: resolve the argument through the names in the copy first.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_readd_key_only() {
-    not_applicable("PQ-T-places:from-copy-readd-key-only", "needs a pty");
-}
-
-// Its decisive step answers on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_readd_key_only() {
     check("PQ-T-places:from-copy-readd-key-only", |p| {
@@ -1307,15 +1247,6 @@ fn row_pq_t_places_from_copy_readd_key_only() {
 /// person sees what the copy calls it.
 ///
 /// Mutant: print the key without the name the copy gives it.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_readd_named() {
-    not_applicable("PQ-T-places:from-copy-readd-named", "needs a pty");
-}
-
-// Its decisive step answers on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_readd_named() {
     check("PQ-T-places:from-copy-readd-named", |p| {
@@ -1351,15 +1282,6 @@ fn row_pq_t_places_from_copy_readd_named() {
 /// SPEC.md `--from-copy` and the old records, removals: a stale copy
 /// listing a key this machine removed is refused, and with `--re-add K` the
 /// review shows K and the new vault lists it.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_removed() {
-    not_applicable("PQ-T-places:from-copy-removed", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_removed() {
     check("PQ-T-places:from-copy-removed", |p| {
@@ -1448,15 +1370,6 @@ fn row_pq_t_places_from_copy_removed() {
 /// write adds the place once.
 ///
 /// Mutant: never list a new place.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_first_use() {
-    not_applicable("PQ-T-places:first-use", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_first_use() {
     check("PQ-T-places:first-use", |p| {
@@ -1779,15 +1692,6 @@ fn row_pq_t_places_diverged() {
 /// against the highest mark over every place (refused as rolled back, which
 /// at a new place needs the place decision), and after "same", `murk trust`
 /// there lowers the mark for every place, naming A.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_marks_outside_git() {
-    not_applicable("PQ-T-places:marks-outside-git", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_marks_outside_git() {
     check("PQ-T-places:marks-outside-git", |p| {
@@ -2168,15 +2072,6 @@ fn row_pq_t_places_decision_refusals() {
 /// waits before its lock), the command is refused and writes nothing.
 ///
 /// Mutant: list the place without comparing the facts the question showed.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_decision_race() {
-    not_applicable("PQ-T-places:decision-race", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_decision_race() {
     if !cfg!(feature = "test-hooks") {
@@ -2239,15 +2134,6 @@ fn row_pq_t_places_decision_race() {
 /// a grant, is refused with no override, and nothing is written.
 ///
 /// Mutant: drop the tombstone and grant-reuse checks of `--from-copy`.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_grant_reuse() {
-    not_applicable("PQ-T-places:from-copy-grant-reuse", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_grant_reuse() {
     check("PQ-T-places:from-copy-grant-reuse", |p| {
@@ -2306,15 +2192,6 @@ fn row_pq_t_places_from_copy_grant_reuse() {
 /// is unchanged.
 ///
 /// Mutant: rename the new vault whatever the file holds.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_from_copy_changed() {
-    not_applicable("PQ-T-places:from-copy-changed", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_from_copy_changed() {
     if !cfg!(feature = "test-hooks") {
@@ -2537,15 +2414,6 @@ fn plant_verified(m: &Machine, id: &str, who: &str) -> Result<(), String> {
 /// each, and a headless save is still refused at the end.
 ///
 /// Mutant: list the place in every trust-file write again.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_writers_unlisted() {
-    not_applicable("PQ-T-places:writers-unlisted", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_writers_unlisted() {
     check("PQ-T-places:writers-unlisted", |p| {
@@ -2605,15 +2473,6 @@ fn row_pq_t_places_writers_unlisted() {
 /// refused, and A keeps loading.
 ///
 /// Mutant: list the place in every trust-file write again.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_unverify_new_place() {
-    not_applicable("PQ-T-places:unverify-new-place", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_unverify_new_place() {
     check("PQ-T-places:unverify-new-place", |p| {
@@ -2667,15 +2526,6 @@ fn row_pq_t_places_unverify_new_place() {
 ///
 /// Mutant: let a `murk trust` that already loads write at a new place
 /// without the decision.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_re_add_new_place() {
-    not_applicable("PQ-T-places:re-add-new-place", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_re_add_new_place() {
     check("PQ-T-places:re-add-new-place", |p| {
@@ -2742,13 +2592,6 @@ fn row_pq_t_places_re_add_new_place() {
 /// B and the merge goes on.
 ///
 /// Mutant: the keyed merge writes unlisted, with no place decision.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_merge_new_place() {
-    not_applicable("PQ-T-places:merge-new-place", "needs a pty");
-}
-
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_merge_new_place() {
     check("PQ-T-places:merge-new-place", |p| {
@@ -2836,13 +2679,6 @@ fn row_pq_t_places_merge_new_place() {
 /// leaves the trust file unchanged.
 ///
 /// Mutant: `circle revoke --yes` asks the place decision.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_places_revoke_yes() {
-    not_applicable("PQ-T-places:revoke-yes", "needs a pty");
-}
-
-#[cfg(unix)]
 #[test]
 fn row_pq_t_places_revoke_yes() {
     check("PQ-T-places:revoke-yes", |p| {

@@ -8,9 +8,9 @@
 //! pairs).
 //!
 //! Every question that compares a pair reads its answer from the terminal
-//! (`/dev/tty`), never from stdin, and is asked only outside agent context
-//! and `MURK_STRICT`, without `--yes` ([`compare`]). Only a yes there sets a
-//! pair's verified flag.
+//! (`/dev/tty`, or the Windows console), never from stdin, and is asked only
+//! outside agent context and `MURK_STRICT`, without `--yes` ([`compare`]).
+//! Only a yes there sets a pair's verified flag.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
@@ -25,23 +25,42 @@ use murk_cli::vault4::{self, Changes, Confirmation, Member, Opened, members, reg
 use super::*;
 
 /// Whether a verification question can be asked: a terminal this process
-/// can open as `/dev/tty`, outside agent context and `MURK_STRICT`.
+/// can open ([`open_tty`]), outside agent context and `MURK_STRICT`.
 pub(crate) fn can_ask() -> bool {
     !murk_cli::hardening::strict_mode() && open_tty().is_some()
 }
 
-pub(crate) fn open_tty() -> Option<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .ok()
+/// The controlling terminal, opened for one question: `/dev/tty`.
+#[cfg(not(windows))]
+pub(crate) type Tty = std::fs::File;
+
+/// The controlling terminal, opened for one question: the console.
+#[cfg(windows)]
+pub(crate) type Tty = murk_cli::console::Console;
+
+/// Open the controlling terminal: `/dev/tty`, or on Windows the console
+/// (`CONIN$` and `CONOUT$`). Either reaches the person at the terminal even
+/// when stdin and stdout are redirected. `None` without one.
+pub(crate) fn open_tty() -> Option<Tty> {
+    #[cfg(not(windows))]
+    {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .ok()
+    }
+    #[cfg(windows)]
+    {
+        murk_cli::console::Console::open()
+    }
 }
 
 /// The place decision's question at the terminal (SPEC.md rule 7, The place
 /// decision): never when the command was given `--yes` (`yes`) or without a
 /// terminal (agent context and `MURK_STRICT` are refused before it is
-/// asked). Reads the answer from `/dev/tty`, never from stdin.
+/// asked). Reads the answer from the terminal ([`open_tty`]), never from
+/// stdin.
 pub(crate) fn install_place_decider(yes: bool) {
     vault4::places::set_decider(move |q| {
         use vault4::places::Answer;

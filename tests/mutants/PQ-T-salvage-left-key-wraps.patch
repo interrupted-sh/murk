@@ -1,0 +1,30 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -348,14 +348,6 @@
+             1,
+         );
+     }
+-    if murk_cli::retiring_key_path().is_some() {
+-        die(
+-            &format_args!(
+-                "--retiring-key reads a revision with the legacy key you handed over from, next to your post-quantum key. This run's key ({shown_key}) is itself a legacy key: run without --retiring-key. Nothing was shown"
+-            ),
+-            1,
+-        );
+-    }
+     let path = Path::new(vault_path);
+     let pre = vault4::preflight_unrecorded(path).unwrap_or_else(|e| {
+         die(
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -939,7 +939,9 @@
+             current.body.vault_id
+         ));
+     }
+-    let (vault, murk, signer, _) = verify_legacy(commit, bytes, &current.body.vault_id, key)?;
++    let other = crate::env::retiring_identity()?;
++    let (vault, murk, signer, _) =
++        verify_legacy(commit, bytes, &current.body.vault_id, other.as_ref().unwrap_or(key))?;
+     Ok(LegacyRevision {
+         commit: commit.to_string(),
+         vault,

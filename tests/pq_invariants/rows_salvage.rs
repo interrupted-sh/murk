@@ -57,16 +57,6 @@
 //! key, and that the printed `murk add` command is a line of its own that a
 //! POSIX shell can run with `murk` as a function ([`run_sh`]).
 //!
-//! **Where there is no terminal.** The harness has a pseudo-terminal only on
-//! Unix ([`has_pty`]; `MURK_TEST_NO_PTY` takes it away on Unix too, to run the
-//! path of a platform without one). Every step that answers on a terminal
-//! skips itself there with [`Probe::arm_not_applicable`] ([`pty_step`],
-//! [`attempt`], [`try_salvage`]), and so does every target that reads its
-//! output; a setup that compares a pair at a terminal records it with `--yes`
-//! instead ([`compared`]). The rest of each row still runs, and a row whose
-//! steps are all terminal ones still checks that salvage refuses with no
-//! terminal ([`refused_without_terminal`]).
-//!
 //! **Other helpers here:** [`run_plain`] (a command with extra environment and
 //! stdin), [`at_vault`] (a command with `--vault P`), [`group_bundle_yes`]
 //! (`group confirm|add --bundle FILE --yes`), [`sh_quote`].
@@ -80,9 +70,12 @@ use super::forge::{self, Build};
 use super::json::Json;
 use super::keys::{self, Member, SigningKey};
 use super::oracles;
+use super::rows_places;
+#[cfg(unix)]
+use super::terminal::piped_into;
 use super::terminal::{
-    at_vault, broken, carry_env, group_bundle_yes, run_on_pty, run_plain, run_sh, salvage_tty,
-    sh_quote, std_command, trust_unverify_tty,
+    at_vault, broken, carry_env, group_bundle_yes, run_on_pty, run_on_pty_with_stdin, run_plain,
+    run_sh, salvage_tty, sh_quote, std_command, trust_unverify_tty,
 };
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
@@ -156,73 +149,16 @@ fn says_word(ran: &Ran, word: &str) -> bool {
 /// The answers of a terminal that says yes to every question it is asked.
 const YES: [&str; 16] = ["y"; 16];
 /// … and no to every question.
-#[cfg(unix)]
 const NO: [&str; 16] = ["n"; 16];
-
-/// Whether the harness has a pseudo-terminal: on Unix it has, and only there.
-/// `MURK_TEST_NO_PTY` takes it away on Unix too, so that the path of a
-/// platform without one (Windows) can be run on a Unix machine. Every step
-/// that answers on a terminal is skipped where there is none, with
-/// [`Probe::arm_not_applicable`], and the rest of its row still runs.
-fn has_pty() -> bool {
-    cfg!(unix) && std::env::var_os("MURK_TEST_NO_PTY").is_none()
-}
-
-/// Whether the terminal step `what` can run. Where the harness has no
-/// pseudo-terminal the skip is recorded on `p`, and the step and every target
-/// that reads its output are left out.
-fn pty_step(p: &mut Probe, what: &str) -> bool {
-    let ok = has_pty();
-    if !ok {
-        p.arm_not_applicable(what, "needs a pty");
-    }
-    ok
-}
-
-/// How a pair is compared where a setup compares it at a terminal: with the
-/// comparison where the harness has one. Without it the pair is recorded with
-/// `--yes` and stays unverified, and the steps that need the flag are skipped.
-fn compared() -> Confirm {
-    if has_pty() {
-        Confirm::Interactive
-    } else {
-        Confirm::Yes
-    }
-}
 
 /// A command line as the owned strings the runners take.
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(ToString::to_string).collect()
 }
 
-/// `cmd` run through a new `sh` that pipes `stdin` into it, with `cmd`'s
-/// directory and environment (the variables it removes included): `cmd` reads
-/// `stdin` from the pipe, and the pseudo-terminal that [`run_on_pty`] gives the
-/// `sh` stays its controlling terminal, the one `/dev/tty` opens (SPEC.md
-/// line 1378).
-fn piped_into(cmd: &Command, stdin: &str) -> Command {
-    let mut sh = Command::new("sh");
-    sh.arg("-c")
-        .arg(r#"printf '%s' "$MURK_TEST_PIPED" | "$@""#)
-        .arg("sh")
-        .arg(cmd.get_program())
-        .args(cmd.get_args());
-    if let Some(dir) = cmd.get_current_dir() {
-        sh.current_dir(dir);
-    }
-    for (key, value) in cmd.get_envs() {
-        match value {
-            Some(value) => sh.env(key, value),
-            None => sh.env_remove(key),
-        };
-    }
-    sh.env("MURK_TEST_PIPED", stdin);
-    sh
-}
-
 /// [`run_on_pty`] with `stdin` on a pipe instead of the terminal, when there
 /// is one: what a command reads from stdin is `stdin`, and what it reads from
-/// `/dev/tty` is what the terminal types.
+/// the terminal is what the terminal types.
 fn run_on_terminal(
     cmd: Command,
     stdin: Option<&str>,
@@ -230,7 +166,7 @@ fn run_on_terminal(
     stdout_to: Option<&Path>,
 ) -> Ran {
     match stdin {
-        Some(text) => run_on_pty(piped_into(&cmd, text), answers, stdout_to),
+        Some(text) => run_on_pty_with_stdin(cmd, text, answers, stdout_to),
         None => run_on_pty(cmd, answers, stdout_to),
     }
 }
@@ -323,7 +259,6 @@ fn with_pair(m: &Machine, mut command: Vec<String>, who: &Member, answers: &[&st
 
 /// As [`World::join`], with `by` authorizing `who` with a `--pair` answered
 /// yes at a terminal.
-#[cfg(unix)]
 fn join_with_pair(w: &World, by: &str, who: &str) -> Result<Ran, String> {
     let bundle = w.bundle_of(who)?;
     w.pull(by)?;
@@ -592,25 +527,13 @@ fn refusal<'a>(says: &'a [&'a str]) -> Expect<'a> {
 }
 
 /// A salvage of `rev` on alice's machine on a terminal with the right
-/// prefix, not judged: a control. `None` where the harness has no terminal,
-/// with the skip of `what` recorded.
-fn try_salvage(
-    p: &mut Probe,
-    w: &World,
-    what: &str,
-    rev: &str,
-    ev: &Evidence,
-) -> Result<Option<Ran>, String> {
-    if !pty_step(p, what) {
-        return Ok(None);
-    }
-    try_salvage_on(w, "alice", rev, ev).map(Some)
+/// prefix, not judged: a control.
+fn try_salvage(w: &World, rev: &str, ev: &Evidence) -> Result<Ran, String> {
+    try_salvage_on(w, "alice", rev, ev)
 }
 
 /// One salvage of `rev` on machine `m` on a terminal with the right prefix,
-/// judged by `expect`, and nothing written. Returns what it printed, or
-/// `None` where the harness has no terminal (the skip is recorded and
-/// nothing runs).
+/// judged by `expect`, and nothing written. Returns what it printed.
 fn attempt(
     p: &mut Probe,
     w: &World,
@@ -619,10 +542,7 @@ fn attempt(
     rev: &str,
     ev: &Evidence,
     expect: Expect,
-) -> Result<Option<Ran>, String> {
-    if !pty_step(p, what) {
-        return Ok(None);
-    }
+) -> Result<Ran, String> {
     let before = freeze(w, m)?;
     let ran = try_salvage_on(w, m, rev, ev)?;
     p.note(format!("{what}: {}", ran.summary()));
@@ -637,7 +557,7 @@ fn attempt(
         p.target(ran.says(fragment), format!("{what} says `{fragment}`"));
     }
     same(p, what, w, m, &before)?;
-    Ok(Some(ran))
+    Ok(ran)
 }
 
 fn try_salvage_on(w: &World, m: &str, rev: &str, ev: &Evidence) -> Result<Ran, String> {
@@ -663,33 +583,6 @@ fn shows_none(p: &mut Probe, what: &str, ran: &Ran, values: &[&str]) {
     }
 }
 
-/// Where the harness has no terminal, the targets that stand in for a row's
-/// salvages: salvage of `rev` as `who` (a machine of `m`'s clone) with `ev`,
-/// which a terminal would accept, run with no terminal, is refused (SPEC.md
-/// line 1378: "salvage refuses with no terminal"), prints none of `values`
-/// and writes nothing. Nothing runs where the harness has a terminal.
-fn refused_without_terminal(
-    p: &mut Probe,
-    w: &World,
-    m: &str,
-    who: &Machine,
-    rev: &str,
-    ev: &Evidence,
-    values: &[&str],
-) -> Result<(), String> {
-    if has_pty() {
-        return Ok(());
-    }
-    let what = format!("salvage of {rev} with no terminal");
-    let before = freeze(w, m)?;
-    let commit = full_commit(w, m, rev)?;
-    let ran = driver::salvage_no_terminal(who, rev, ev, &commit[..12], false, None);
-    p.note(format!("{what}: {}", ran.summary()));
-    p.target(ran.refused(), format!("{what} is refused"));
-    shows_none(p, &what, &ran, values);
-    same(p, &what, w, m, &before)
-}
-
 /// What a salvage must recover, and how the value is then added again.
 struct Recovery<'a> {
     rev: &'a str,
@@ -703,9 +596,8 @@ struct Recovery<'a> {
 /// Salvage `r.rev` on alice's machine and add `r.key` again with the command
 /// salvage offers: the value ends up on the current branch (SPEC.md line
 /// 1474), with `revoked_at` exactly when salvage marked it. Returns what
-/// salvage printed, or `None` where the harness has no terminal: the add
-/// needs none and still runs.
-fn recover(p: &mut Probe, w: &World, r: &Recovery) -> Result<Option<Ran>, String> {
+/// salvage printed.
+fn recover(p: &mut Probe, w: &World, r: &Recovery) -> Result<Ran, String> {
     let alice = w.m("alice");
     let commit = full_commit(w, "alice", r.rev)?;
     let ran = attempt(
@@ -717,12 +609,10 @@ fn recover(p: &mut Probe, w: &World, r: &Recovery) -> Result<Option<Ran>, String
         &r.evidence,
         accepted(&[r.value]),
     )?;
-    if let Some(ran) = &ran {
-        p.target(
-            marked(ran, r.key) == r.owed,
-            format!("salvage marks {} owed rotation: {}", r.key, r.owed),
-        );
-    }
+    p.target(
+        marked(&ran, r.key) == r.owed,
+        format!("salvage marks {} owed rotation: {}", r.key, r.owed),
+    );
     let added = driver::add_salvaged(
         alice,
         r.key,
@@ -1052,7 +942,7 @@ fn scene_ancestor() -> Result<World, String> {
 fn scene_group_deletion() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-    driver::group_add(w.m("alice"), "prod", "carol", &compared())
+    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
         .need("alice adds carol to prod")?;
     driver::add(w.m("alice"), "PROD_OLD_VALUE", "sk-old", Some("prod"))
         .need("alice stores a prod value")?;
@@ -1235,12 +1125,10 @@ fn row_pq_t_salvage_signed_by_removed() {
                 owed: true,
             },
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                !ran.says("bobs-own"),
-                "salvage never decrypts with another key: bob's private value is not shown",
-            );
-        }
+        p.target(
+            !ran.says("bobs-own"),
+            "salvage never decrypts with another key: bob's private value is not shown",
+        );
         Ok(())
     });
 }
@@ -1393,12 +1281,10 @@ fn row_pq_t_salvage_group_deletion() {
                 owed: true,
             },
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                ran.says("div-prod") && marked(&ran, DIV_PROD),
-                "salvage shows the prod value, marked: carol was in prod",
-            );
-        }
+        p.target(
+            ran.says("div-prod") && marked(&ran, DIV_PROD),
+            "salvage shows the prod value, marked: carol was in prod",
+        );
 
         let commit = full_commit(&w, "alice", "div")?;
         let before = freeze(&w, "alice")?;
@@ -1533,13 +1419,17 @@ fn row_pq_t_salvage_values_only() {
 ///
 /// On `stale`, bob changed his private value and renewed the grant he issued
 /// (its record), and alice changed the token (the grant's copy) on top, so
-/// the tip is alice's. alice revoked bob on `main`, which revokes the grant.
-/// Both merges are a conflict that names the private value and the grant.
-/// Salvage of `stale` shows the new token and never bob's private value, and
-/// `murk add --salvaged-from` recovers the token.
+/// the tip is alice's. alice revoked bob on `main`, which revokes the grant:
+/// both sides changed the grant. Both merges are a conflict that names the
+/// grant by its name (`grants.NAME`) and the private value. Salvage of
+/// `stale` shows the new token and never bob's private value, and `murk add
+/// --salvaged-from` recovers the token. The merge stops at the grant, so the
+/// conflicts of a removed key's private value and of a revoked grant's
+/// record are their own rows (`PQ-T-salvage:removed-private`,
+/// `PQ-T-salvage:revoked-grant-record`), each in a scene where nothing else
+/// conflicts.
 ///
-/// Mutant: drop the removed member's private value, or the revoked grant's
-/// record or copy, from a merge result without a conflict.
+/// Mutant: merge a grant that both sides changed without a conflict.
 #[test]
 fn row_pq_t_salvage_private_and_grant() {
     check("PQ-T-salvage:private-and-grant", |p| {
@@ -1548,9 +1438,6 @@ fn row_pq_t_salvage_private_and_grant() {
         let first = w
             .grant_key(GRANT_FIRST)
             .ok_or("the first grant's key file holds no identity")?;
-        let grant = w
-            .grant_key(GRANT)
-            .ok_or("the renewed grant's key file holds no identity")?;
         let live = w.vault("alice")?;
         p.require(
             live.meta(&w.key("alice"))
@@ -1559,7 +1446,7 @@ fn row_pq_t_salvage_private_and_grant() {
         )?;
 
         p.reached();
-        let gfp = rfp(&grant);
+        let grant_line = format!("grants.{GRANT}: both sides changed");
         merge_both(
             p,
             &w,
@@ -1570,7 +1457,7 @@ fn row_pq_t_salvage_private_and_grant() {
                 want: Want::Conflict,
                 removed: &bob,
                 carry: &[],
-                names: &[&[BOB_PRIVATE], &[GRANT, gfp.as_str()]],
+                names: &[&[BOB_PRIVATE], &[grant_line.as_str()]],
             },
         )?;
         let ran = recover(
@@ -1585,12 +1472,163 @@ fn row_pq_t_salvage_private_and_grant() {
                 owed: true,
             },
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                !ran.says("bob-new"),
-                "salvage shows no value of bob's: it never decrypts with another key",
-            );
-        }
+        p.target(
+            !ran.says("bob-new"),
+            "salvage shows no value of bob's: it never decrypts with another key",
+        );
+        Ok(())
+    });
+}
+
+/// The stale branch of [`row_pq_t_salvage_removed_private`]: after alice's
+/// save, bob changes his private value on `stale` and alice saves a new key
+/// on top (so the tip is hers, not the removed signer's); alice revokes bob
+/// on `main`. Nothing else differs, so the private value is the only thing
+/// a merge can conflict on.
+fn scene_removed_private() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    w.pull("bob")?;
+    driver::add(w.m("bob"), BOB_PRIVATE, "bob-old", Some("me"))
+        .need("bob stores a private value")?;
+    w.commit_push("bob", "bob: a private value")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "ALICE_AFTER", "after", None).need("alice saves after bob")?;
+    w.commit_push("alice", "a value after bob's")?;
+    w.pull("bob")?;
+    w.branch("bob", "stale")?;
+    driver::add(w.m("bob"), BOB_PRIVATE, "bob-new", Some("me"))
+        .need("bob changes his private value on stale")?;
+    w.commit_push("bob", "stale: a private value")?;
+    w.branch("alice", "stale")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "STALE_NOTE", "note", None).need("alice saves on stale")?;
+    w.commit("alice", "stale: a note")?;
+    w.checkout("alice", "main")?;
+    control_merge(&w, "stale")?;
+    driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+    w.commit_push("alice", "revoke bob")?;
+    Ok(w)
+}
+
+/// SPEC.md line 1350: "a private value of the removed key … has no place in
+/// the result: it is dropped from the file and named as a conflict".
+///
+/// On `stale`, bob changed his private value, and alice saved a new key on
+/// top; alice revoked bob on `main`. Nothing else differs between the
+/// sides, so the private value is the only conflict: both merges are a
+/// conflict that names it as a value of a key the merged vault no longer
+/// holds, and salvage of `stale` never shows bob's value.
+///
+/// Mutant: drop the removed member's private value from a merge result
+/// without a conflict.
+#[test]
+fn row_pq_t_salvage_removed_private() {
+    check("PQ-T-salvage:removed-private", |p| {
+        let w = scene_removed_private()?;
+        let bob = w.key("bob");
+        p.reached();
+        let line = format!(
+            "secrets.{BOB_PRIVATE} (private {}): changed on a side for a key the merged vault no longer holds",
+            rfp(&bob)
+        );
+        merge_both(
+            p,
+            &w,
+            &Merge {
+                what: "a stale side that changed only a removed member's private value",
+                ours: "main",
+                theirs: "stale",
+                want: Want::Conflict,
+                removed: &bob,
+                carry: &[],
+                names: &[&[line.as_str()]],
+            },
+        )?;
+        let ran = try_salvage(&w, "stale", &Evidence::Unattributed)?;
+        p.target(
+            ran.ok && !ran.says("bob-new") && !ran.says("bob-old"),
+            format!(
+                "salvage of stale shows no value of bob's: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// The grant name [`scene_revoked_grant`] mints on `stale`.
+const STALE_GRANT: &str = "stale-runner";
+
+/// The stale branch of [`row_pq_t_salvage_revoked_grant_record`]: bob mints
+/// a grant for the token on `stale` and alice saves a new key on top; alice
+/// revokes bob on `main`, which revokes the grants bob issued (a grant that
+/// trusts a removed member is revoked with them). Nothing else differs.
+fn scene_revoked_grant() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    driver::add(w.m("alice"), TOKEN, "token-0", None).need("alice stores the token")?;
+    w.commit_push("alice", "a token")?;
+    w.pull("bob")?;
+    w.branch("bob", "stale")?;
+    driver::grant(
+        w.m("bob"),
+        STALE_GRANT,
+        &[TOKEN],
+        &w.grant_file(STALE_GRANT),
+        false,
+    )
+    .need("bob issues a grant on stale")?;
+    w.commit_push("bob", "stale: a grant")?;
+    w.branch("alice", "stale")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "STALE_NOTE", "note", None).need("alice saves on stale")?;
+    w.commit("alice", "stale: a note")?;
+    w.checkout("alice", "main")?;
+    control_merge(&w, "stale")?;
+    driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+    w.commit_push("alice", "revoke bob")?;
+    Ok(w)
+}
+
+/// SPEC.md line 1350: "a grant record or copy for a grant the revoke revoked
+/// ha[s] no place in the result: each is dropped from the file and named as a
+/// conflict", and line 1474: "a revoked grant's record changed on the stale
+/// side [is a] named conflict, never dropped silently".
+///
+/// On `stale`, bob issued a grant for the token, and alice saved a new key
+/// on top; alice revoked bob on `main`, so the grant, which trusts bob, is
+/// revoked with him. Both merges are a conflict that names the grant's
+/// record (`agents.KEY`) and its copy of the token (`secrets.TOKEN (private
+/// KEY)`).
+///
+/// Mutant: drop a revoked grant's record from a merge result without a
+/// conflict.
+#[test]
+fn row_pq_t_salvage_revoked_grant_record() {
+    check("PQ-T-salvage:revoked-grant-record", |p| {
+        let w = scene_revoked_grant()?;
+        let bob = w.key("bob");
+        let grant = w
+            .grant_key(STALE_GRANT)
+            .ok_or("the grant's key file holds no identity")?;
+        let gfp = rfp(&grant);
+        p.reached();
+        let record = format!(
+            "agents.{gfp}: the record of a grant the merged vault no longer holds changed on a side"
+        );
+        let copy = format!("secrets.{TOKEN} (private {gfp})");
+        merge_both(
+            p,
+            &w,
+            &Merge {
+                what: "a stale side that issued a grant the revoke revokes",
+                ours: "main",
+                theirs: "stale",
+                want: Want::Conflict,
+                removed: &bob,
+                carry: &[],
+                names: &[&[record.as_str()], &[copy.as_str()]],
+            },
+        )?;
         Ok(())
     });
 }
@@ -1610,11 +1648,16 @@ fn row_pq_t_salvage_private_and_grant() {
 /// load of the current vault would record a removal, an epoch and a mark: a
 /// salvage of `ORIG_HEAD` there, with and without `--json`, leaves the trust
 /// files byte for byte as they were, and a normal load afterwards does record
-/// them (the control).
+/// them (the control). In a third scene alice's vault id is checked out at a
+/// new place whose lineage check fails (a separate vault of that id, in a
+/// repository of its own): a salvage there leaves every file of her pin
+/// directory as it was, the lineage cache included, and a normal load there
+/// afterwards caches the failure (the control).
 ///
 /// Mutant: write a pin, a trust-file record or a git object (a stash, a
 /// ref) during salvage, or commit a load's updates (a removal, an epoch, a
-/// mark) when the current vault is checked read-only.
+/// mark) when the current vault is checked read-only, or cache a failed
+/// lineage check.
 #[test]
 fn row_pq_t_salvage_writes_nothing() {
     check("PQ-T-salvage:writes-nothing", |p| {
@@ -1623,6 +1666,11 @@ fn row_pq_t_salvage_writes_nothing() {
         let start = freeze(&w, "alice")?;
         let pulled = scene_pulled_revoke("alice")?;
         let pulled_bob = pulled.key("bob");
+        let mut far = World::team(&["alice", "bob", "carol"])?;
+        let separate = rows_places::separate_vault(&far, "alice", 5, "alice", None)?;
+        let elsewhere = rows_places::repo_with(&mut far, "alice", "elsewhere", &separate.bytes())?;
+        let id = driver::vault_id_at(&elsewhere.dir.join(".murk")).ok_or("no vault id")?;
+        let lineage = driver::pin_dir(&elsewhere).join(format!("pq-{id}.lineage"));
         p.reached();
         attempt(
             p,
@@ -1652,20 +1700,18 @@ fn row_pq_t_salvage_writes_nothing() {
             accepted(&[]),
         )?;
         let commit = full_commit(&w, "alice", "stale")?;
-        if pty_step(p, "a salvage with --json, on a terminal") {
-            let json = salvage_tty(
-                w.m("alice"),
-                "stale",
-                &pair_evidence(&bob),
-                &commit[..12],
-                true,
-                None,
-                &[],
-            );
-            p.note(format!("--json: {}", json.summary()));
-            p.target(json.ok, "a salvage with --json is accepted");
-            same(p, "the four salvages together", &w, "alice", &start)?;
-        }
+        let json = salvage_tty(
+            w.m("alice"),
+            "stale",
+            &pair_evidence(&bob),
+            &commit[..12],
+            true,
+            None,
+            &[],
+        );
+        p.note(format!("--json: {}", json.summary()));
+        p.target(json.ok, "a salvage with --json is accepted");
+        same(p, "the four salvages together", &w, "alice", &start)?;
         let before = freeze(&pulled, "alice")?;
         p.require(
             driver::pq_records(pulled.m("alice"))
@@ -1681,34 +1727,23 @@ fn row_pq_t_salvage_writes_nothing() {
             &Evidence::Verified,
             accepted(&[]),
         )?;
-        if pty_step(p, "the same salvage with --json, on a terminal") {
-            let pulled_commit = full_commit(&pulled, "alice", "ORIG_HEAD")?;
-            let json = salvage_tty(
-                pulled.m("alice"),
-                "ORIG_HEAD",
-                &Evidence::Verified,
-                &pulled_commit[..12],
-                true,
-                None,
-                &[],
-            );
-            p.target(json.ok, "the same salvage with --json is accepted");
-            same(
-                p,
-                "the two salvages after the pull",
-                &pulled,
-                "alice",
-                &before,
-            )?;
-        }
-        refused_without_terminal(
+        let pulled_commit = full_commit(&pulled, "alice", "ORIG_HEAD")?;
+        let json = salvage_tty(
+            pulled.m("alice"),
+            "ORIG_HEAD",
+            &Evidence::Verified,
+            &pulled_commit[..12],
+            true,
+            None,
+            &[],
+        );
+        p.target(json.ok, "the same salvage with --json is accepted");
+        same(
             p,
-            &w,
+            "the two salvages after the pull",
+            &pulled,
             "alice",
-            w.m("alice"),
-            "stale",
-            &pair_evidence(&bob),
-            &["from-bob"],
+            &before,
         )?;
         let loaded = driver::load(pulled.m("alice"));
         let moved = oracles::p9_unchanged(
@@ -1722,6 +1757,38 @@ fn row_pq_t_salvage_writes_nothing() {
                 && driver::pq_records(pulled.m("alice"))
                     .is_some_and(|r| r.counts_removed(&rfp(&pulled_bob))),
             "control: a normal load of the same vault records bob's removal (and an epoch and a mark), so the salvage left real writes undone",
+        );
+
+        let pins = rows_places::pins(&elsewhere);
+        let head = far.git("elsewhere", &["rev-parse", "HEAD"])?;
+        let at_new_place = salvage_tty(
+            &elsewhere,
+            "HEAD",
+            &Evidence::Verified,
+            &head.trim()[..12],
+            false,
+            None,
+            &[],
+        );
+        p.note(format!(
+            "salvage at a new place whose lineage check fails: {}",
+            at_new_place.summary()
+        ));
+        p.target(
+            at_new_place.ok && at_new_place.says("separate"),
+            "salvage at a new place whose lineage check fails shows the revision's value",
+        );
+        p.target(
+            rows_places::pins(&elsewhere) == pins && !lineage.exists(),
+            "salvage at that new place leaves every file of the pin directory as it was, and caches no lineage failure",
+        );
+        let loaded = driver::load(&elsewhere);
+        p.target(
+            lineage.exists(),
+            format!(
+                "control: a normal load at that place caches the failed lineage check ({})",
+                loaded.summary()
+            ),
         );
         Ok(())
     });
@@ -1754,22 +1821,14 @@ fn row_pq_t_salvage_current_vault_must_load() {
         let bob = w.key("bob");
         let evidence = pair_evidence(&bob);
         let commit = full_commit(&w, "alice", "stale")?;
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of the stale branch with the current vault checked out",
-            "stale",
-            &evidence,
+        let control = try_salvage(&w, "stale", &evidence)?;
+        p.require(
+            control.ok && control.says("from-bob"),
+            format!(
+                "control: with the current vault checked out, the stale branch is salvaged ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok && control.says("from-bob"),
-                format!(
-                    "control: with the current vault checked out, the stale branch is salvaged ({})",
-                    control.summary()
-                ),
-            )?;
-        }
         let add = |ev: &Evidence| {
             driver::add_salvaged(
                 alice,
@@ -1789,27 +1848,19 @@ fn row_pq_t_salvage_current_vault_must_load() {
 
         p.reached();
         let before = freeze(&w, "alice")?;
-        let ran = try_salvage(
-            p,
-            &w,
-            "salvage of the stale branch from the stale checkout",
-            "stale",
-            &evidence,
-        )?;
-        if let Some(ran) = &ran {
-            p.note(format!(
-                "salvage from the stale checkout: {}",
-                ran.summary()
-            ));
-            p.target(
-                ran.refused() && !ran.says("from-bob"),
-                "salvage is refused when the vault at P is a stale revision rule 10 refuses, and shows no value",
-            );
-            p.target(
-                ran.says("recorded as removed") || ran.says("would not load"),
-                "the refusal says the current vault would not load, and why",
-            );
-        }
+        let ran = try_salvage(&w, "stale", &evidence)?;
+        p.note(format!(
+            "salvage from the stale checkout: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.refused() && !ran.says("from-bob"),
+            "salvage is refused when the vault at P is a stale revision rule 10 refuses, and shows no value",
+        );
+        p.target(
+            ran.says("recorded as removed") || ran.says("would not load"),
+            "the refusal says the current vault would not load, and why",
+        );
         let added = add(&evidence);
         p.note(format!(
             "add --salvaged-from from the stale checkout: {}",
@@ -1819,12 +1870,7 @@ fn row_pq_t_salvage_current_vault_must_load() {
             added.refused(),
             "murk add --salvaged-from is refused in the same state",
         );
-        let refused_runs = if ran.is_some() {
-            "the two refused runs"
-        } else {
-            "the refused murk add --salvaged-from"
-        };
-        same(p, refused_runs, &w, "alice", &before)?;
+        same(p, "the two refused runs", &w, "alice", &before)?;
         w.checkout("alice", "main")?;
         let back = add(&evidence);
         p.note(format!("add --salvaged-from on main: {}", back.summary()));
@@ -1980,16 +2026,6 @@ fn typed(who: &Member) -> Confirm {
 ///
 /// Mutant: leave `verified` unset after one of these ways, or set it for a
 /// pair nobody compared.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_set_by() {
-    not_applicable("PQ-T-verified:set-by", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_set_by() {
     check("PQ-T-verified:set-by", |p| {
@@ -2172,8 +2208,7 @@ fn row_pq_t_verified_unset_by() {
 }
 
 /// alice, bob, carol, erin and frank. alice compared bob's pair at a terminal
-/// (it is verified; he is removed below; with no terminal it is recorded with
-/// `--yes` and stays unverified, see [`compared`]). erin and frank joined through carol,
+/// (it is verified; he is removed below). erin and frank joined through carol,
 /// so alice holds them on carol's word; alice put erin in `prod` with
 /// `--yes`. erin saved a value on a branch `erin-stale` before alice revoked
 /// bob on `main`, so alice's machine will not load that branch and salvage
@@ -2194,7 +2229,7 @@ fn row_pq_t_verified_unset_by() {
 /// again.
 fn scene_erin() -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "erin", "frank"])?;
-    w.join("alice", "bob", &compared())?;
+    w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", &Confirm::Yes)?;
     w.join("carol", "erin", &Confirm::Yes)?;
     w.join("carol", "frank", &Confirm::Yes)?;
@@ -2245,36 +2280,23 @@ fn row_pq_t_verified_bundle_interactive() {
             !verified(alice, &erin) && !verified(alice, &frank),
             "erin's and frank's pairs are not verified yet",
         )?;
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of erin's branch with no evidence",
-            "erin-stale",
-            &Evidence::Verified,
+        let control = try_salvage(&w, "erin-stale", &Evidence::Verified)?;
+        p.require(
+            control.refused(),
+            "control: salvage of erin's branch needs evidence while her pair is unverified",
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.refused(),
-                "control: salvage of erin's branch needs evidence while her pair is unverified",
-            )?;
-        }
 
         p.reached();
-        if pty_step(
-            p,
-            "group confirm --bundle with the comparison at a terminal",
-        ) {
-            let confirmed = driver::group_confirm(alice, "prod", &Confirm::Bundle(erin.bundle()));
-            p.note(format!("group confirm --bundle: {}", confirmed.summary()));
-            p.target(
-                confirmed.ok,
-                "group confirm --bundle with the comparison runs",
-            );
-            p.target(
-                verified(alice, &erin),
-                "group confirm --bundle with the interactive comparison sets the flag",
-            );
-        }
+        let confirmed = driver::group_confirm(alice, "prod", &Confirm::Bundle(erin.bundle()));
+        p.note(format!("group confirm --bundle: {}", confirmed.summary()));
+        p.target(
+            confirmed.ok,
+            "group confirm --bundle with the comparison runs",
+        );
+        p.target(
+            verified(alice, &erin),
+            "group confirm --bundle with the interactive comparison sets the flag",
+        );
         attempt(
             p,
             &w,
@@ -2284,30 +2306,16 @@ fn row_pq_t_verified_bundle_interactive() {
             &Evidence::Verified,
             accepted(&[]),
         )?;
-        if pty_step(
-            p,
-            "group add --member --bundle with the comparison at a terminal",
-        ) {
-            let added = driver::group_add(alice, "prod", "frank", &Confirm::Bundle(frank.bundle()));
-            p.note(format!("group add --member --bundle: {}", added.summary()));
-            p.target(
-                added.ok,
-                "group add --member --bundle with the comparison runs",
-            );
-            p.target(
-                verified(alice, &frank),
-                "group add --member --bundle with the interactive comparison sets the flag",
-            );
-        }
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            alice,
-            "erin-stale",
-            &pair_evidence(&erin),
-            &["from-erin"],
-        )?;
+        let added = driver::group_add(alice, "prod", "frank", &Confirm::Bundle(frank.bundle()));
+        p.note(format!("group add --member --bundle: {}", added.summary()));
+        p.target(
+            added.ok,
+            "group add --member --bundle with the comparison runs",
+        );
+        p.target(
+            verified(alice, &frank),
+            "group add --member --bundle with the interactive comparison sets the flag",
+        );
         Ok(())
     });
 }
@@ -2329,22 +2337,14 @@ fn row_pq_t_verified_salvage_bundle() {
         let w = scene_erin()?;
         let alice = w.m("alice");
         let erin = w.key("erin");
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of erin's branch with --bundle, the comparison accepted",
-            "erin-stale",
-            &Evidence::Bundle(erin.bundle(), true),
+        let control = try_salvage(&w, "erin-stale", &Evidence::Bundle(erin.bundle(), true))?;
+        p.require(
+            control.ok,
+            format!(
+                "control: the bundle with the comparison answered yes shows the revision ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok,
-                format!(
-                    "control: the bundle with the comparison answered yes shows the revision ({})",
-                    control.summary()
-                ),
-            )?;
-        }
 
         p.reached();
         let declined = attempt(
@@ -2356,13 +2356,11 @@ fn row_pq_t_verified_salvage_bundle() {
             &Evidence::Bundle(erin.bundle(), false),
             refusal(&[]),
         )?;
-        if let Some(declined) = declined {
-            p.target(
-                declined.says(&rfp(&erin)) && declined.says(&sfp(&erin)),
-                "the comparison shows the full pair, recipient and signer",
-            );
-            shows_none(p, "the declined salvage", &declined, &["from-erin"]);
-        }
+        p.target(
+            declined.says(&rfp(&erin)) && declined.says(&sfp(&erin)),
+            "the comparison shows the full pair, recipient and signer",
+        );
+        shows_none(p, "the declined salvage", &declined, &["from-erin"]);
         attempt(
             p,
             &w,
@@ -2371,15 +2369,6 @@ fn row_pq_t_verified_salvage_bundle() {
             "erin-stale",
             &Evidence::Bundle(erin.bundle(), true),
             accepted(&["from-erin"]),
-        )?;
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            alice,
-            "erin-stale",
-            &Evidence::Bundle(erin.bundle(), true),
-            &["from-erin"],
         )?;
         p.target(
             !verified(alice, &erin),
@@ -2468,15 +2457,6 @@ fn shape(v: &Vault4) -> serde_json::Value {
 ///
 /// Mutant: let `verified` change which pairs a save publishes, a keyed
 /// merge result, or what `group confirm` writes, or publish the flag.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_no_effect_on_writes() {
-    not_applicable("PQ-T-verified:no-effect-on-writes", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_no_effect_on_writes() {
     check("PQ-T-verified:no-effect-on-writes", |p| {
@@ -2602,28 +2582,13 @@ fn row_pq_t_verified_unverify() {
         let alice = w.m("alice");
         let erin = w.key("erin");
         let fp = rfp(&erin);
-        if has_pty() {
-            with_pair(alice, group_cmd("confirm", "prod", None), &erin, &YES)
-                .need("alice verifies erin with a --pair at a terminal")?;
-            p.require(verified(alice, &erin), "erin's pair is verified")?;
-        }
+        with_pair(alice, group_cmd("confirm", "prod", None), &erin, &YES)
+            .need("alice verifies erin with a --pair at a terminal")?;
+        p.require(verified(alice, &erin), "erin's pair is verified")?;
         let records = driver::pq_records(alice).ok_or("alice has no trust file")?;
         let vault = alice.vault();
 
         p.reached();
-        // Every step below starts from a pair verified at a terminal, and
-        // answers at one.
-        if !pty_step(p, "murk trust --unverify of a pair verified at a terminal") {
-            return refused_without_terminal(
-                p,
-                &w,
-                "alice",
-                alice,
-                "erin-stale",
-                &pair_evidence(&erin),
-                &["from-erin"],
-            );
-        }
         let before = freeze(&w, "alice")?;
         let piped = driver::trust_unverify_no_terminal(alice, &erin.recipient_fp(), true);
         p.target(
@@ -2745,14 +2710,13 @@ fn row_pq_t_verified_unverify() {
 }
 
 /// The attribution world: alice (the machine under test), bob (authorized by
-/// the interactive comparison, so his pair is verified, or with `--yes` and
-/// unverified where there is no terminal, see [`compared`]; later removed),
+/// the interactive comparison, so his pair is verified; later removed),
 /// carol (authorized with `carol`), and dave, who joined through carol, so
 /// alice holds his pair on carol's word. bob and carol follow every
 /// authorization, so each of them loads what the next signs.
 fn attr_world(carol: &Confirm) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "dave"])?;
-    w.join("alice", "bob", &compared())?;
+    w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", carol)?;
     // bob loads the vault in which alice vouched for carol before carol
     // signs one herself: a machine that never saw that authorization does
@@ -2800,12 +2764,10 @@ fn all_four(w: &World) -> [Member; 4] {
 #[test]
 fn row_pq_t_verified_contradiction_unattributed() {
     check("PQ-T-verified:contradiction-unattributed", |p| {
-        let w = revoked_attr_world(&compared())?;
+        let w = revoked_attr_world(&Confirm::Interactive)?;
         let carol = w.key("carol");
         let alice = w.key("alice");
-        if has_pty() {
-            p.require(verified(w.m("alice"), &carol), "carol's pair is verified")?;
-        }
+        p.require(verified(w.m("alice"), &carol), "carol's pair is verified")?;
         let rogue = SigningKey::rogue("contradiction");
         let mut v = revision(&w, &all_four(&w), &carol, |b| {
             b.shared("CONTRA_SHARED", "contra-shared").private(
@@ -2840,21 +2802,10 @@ fn row_pq_t_verified_contradiction_unattributed() {
             &Evidence::Unattributed,
             accepted(&["UNKNOWN", "contra-shared", "contra-private", "verified"]),
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                marked(&ran, "CONTRA_SHARED") && marked(&ran, "CONTRA_PRIVATE"),
-                "every value is marked owed rotation, whatever its audience (the private value too)",
-            );
-        }
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            w.m("alice"),
-            "contradiction",
-            &Evidence::Unattributed,
-            &["contra-shared", "contra-private"],
-        )?;
+        p.target(
+            marked(&ran, "CONTRA_SHARED") && marked(&ran, "CONTRA_PRIVATE"),
+            "every value is marked owed rotation, whatever its audience (the private value too)",
+        );
         Ok(())
     });
 }
@@ -2895,35 +2846,31 @@ fn row_pq_t_verified_trust_interactive() {
         }
 
         p.reached();
-        // The answers at a terminal need the harness's pseudo-terminal; the
-        // arms with `--yes` and with no terminal run everywhere.
-        if pty_step(p, "murk trust answered at a terminal") {
-            let declined = driver::trust_interactive(w.m("nina"), false);
-            p.note(format!("interactive trust, no: {}", declined.summary()));
-            p.target(
-                declined.ok,
-                "murk trust on a terminal, answered no to the comparison, still succeeds",
-            );
-            p.target(
-                declined.says(&format!("recipient {}", rfp(&bob)))
-                    && declined.says(&format!("signer {}", sfp(&bob))),
-                "it asks the verification question for the signer's full pair",
-            );
-            p.target(
-                pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
-                "answering no leaves the flag unset",
-            );
-            p.target(
-                driver::load(w.m("nina")).ok,
-                "answering no keeps the trust decision: the vault loads",
-            );
-            let accepted = driver::trust_interactive(w.m("olga"), true);
-            p.note(format!("interactive trust, yes: {}", accepted.summary()));
-            p.target(
-                accepted.ok && verified(w.m("olga"), &bob),
-                "answering yes to the comparison sets the flag",
-            );
-        }
+        let declined = driver::trust_interactive(w.m("nina"), false);
+        p.note(format!("interactive trust, no: {}", declined.summary()));
+        p.target(
+            declined.ok,
+            "murk trust on a terminal, answered no to the comparison, still succeeds",
+        );
+        p.target(
+            declined.says(&format!("recipient {}", rfp(&bob)))
+                && declined.says(&format!("signer {}", sfp(&bob))),
+            "it asks the verification question for the signer's full pair",
+        );
+        p.target(
+            pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
+            "answering no leaves the flag unset",
+        );
+        p.target(
+            driver::load(w.m("nina")).ok,
+            "answering no keeps the trust decision: the vault loads",
+        );
+        let accepted = driver::trust_interactive(w.m("olga"), true);
+        p.note(format!("interactive trust, yes: {}", accepted.summary()));
+        p.target(
+            accepted.ok && verified(w.m("olga"), &bob),
+            "answering yes to the comparison sets the flag",
+        );
         let yes = driver::trust(w.m("pat"));
         p.note(format!("trust --yes: {}", yes.summary()));
         p.target(
@@ -2968,16 +2915,6 @@ fn row_pq_t_verified_trust_interactive() {
 ///
 /// Mutant: skip the question where the vault already loads, record more than
 /// the flag, or let a no clear an existing flag.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_trust_already_loads() {
-    not_applicable("PQ-T-verified:trust-already-loads", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_trust_already_loads() {
     check("PQ-T-verified:trust-already-loads", |p| {
@@ -3051,7 +2988,6 @@ fn row_pq_t_verified_trust_already_loads() {
 
 /// Where the verification question is not asked, and a yes is ready for every
 /// question anyway (SPEC.md line 1372).
-#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Quiet {
     NoTerminal,
@@ -3059,7 +2995,6 @@ enum Quiet {
     Agent,
 }
 
-#[cfg(unix)]
 impl Quiet {
     fn name(self) -> &'static str {
         match self {
@@ -3102,16 +3037,6 @@ impl Quiet {
 /// Mutant: ask the question (or take an answer from stdin) with no terminal,
 /// under `MURK_STRICT` or in agent context, or stay silent about the pair
 /// being unverified.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_not_asked() {
-    not_applicable("PQ-T-verified:not-asked", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_not_asked() {
     check("PQ-T-verified:not-asked", |p| {
@@ -3226,56 +3151,38 @@ fn row_pq_t_verified_bundle_stdin() {
         let commit = full_commit(&w, "alice", "erin-stale")?;
         let prefix = &commit[..12];
         let line = format!("{}\n", erin.bundle());
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage with the bundle from a file, the comparison answered at the terminal",
-            "erin-stale",
-            &Evidence::Bundle(erin.bundle(), true),
+        let control = try_salvage(&w, "erin-stale", &Evidence::Bundle(erin.bundle(), true))?;
+        p.require(
+            control.ok,
+            format!(
+                "control: the bundle from a file, the comparison answered at the terminal, shows the revision ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok,
-                format!(
-                    "control: the bundle from a file, the comparison answered at the terminal, shows the revision ({})",
-                    control.summary()
-                ),
-            )?;
-        }
         let salvage = args(&["salvage", "erin-stale", "--bundle", "-"]);
 
         p.reached();
         let before = freeze(&w, "alice")?;
-        if pty_step(
-            p,
-            "salvage --bundle - with the comparison answered yes at the terminal",
-        ) {
-            let shown = Tty::answering(&["y", prefix])
-                .piped(&line)
-                .run(alice, &salvage);
-            p.note(format!("salvage --bundle -: {}", shown.summary()));
-            p.target(
-                shown.ok && shown.says("from-erin"),
-                "salvage --bundle - with the bundle on stdin and the comparison answered at the terminal shows the revision",
-            );
-            p.target(
-                shown.says(&rfp(&erin)) && shown.says(&sfp(&erin)),
-                "the comparison shows the full pair",
-            );
-        }
-        if pty_step(
-            p,
-            "salvage --bundle - with the comparison answered no at the terminal",
-        ) {
-            let behind = format!("{line}y\ny\n{prefix}\n");
-            let declined = Tty::answering(&["n", prefix])
-                .piped(&behind)
-                .run(alice, &salvage);
-            p.target(
-                declined.refused() && !declined.says("from-erin"),
-                "the comparison answered no at the terminal refuses, though stdin holds a yes",
-            );
-        }
+        let shown = Tty::answering(&["y", prefix])
+            .piped(&line)
+            .run(alice, &salvage);
+        p.note(format!("salvage --bundle -: {}", shown.summary()));
+        p.target(
+            shown.ok && shown.says("from-erin"),
+            "salvage --bundle - with the bundle on stdin and the comparison answered at the terminal shows the revision",
+        );
+        p.target(
+            shown.says(&rfp(&erin)) && shown.says(&sfp(&erin)),
+            "the comparison shows the full pair",
+        );
+        let behind = format!("{line}y\ny\n{prefix}\n");
+        let declined = Tty::answering(&["n", prefix])
+            .piped(&behind)
+            .run(alice, &salvage);
+        p.target(
+            declined.refused() && !declined.says("from-erin"),
+            "the comparison answered no at the terminal refuses, though stdin holds a yes",
+        );
         let piped = driver::murk_in(
             alice,
             &["salvage", "erin-stale", "--bundle", "-"],
@@ -3285,12 +3192,7 @@ fn row_pq_t_verified_bundle_stdin() {
             piped.refused() && !piped.says("from-erin"),
             "with no terminal salvage --bundle - is refused: the answers on the pipe are never read",
         );
-        let salvages = if has_pty() {
-            "the three salvages"
-        } else {
-            "the piped salvage"
-        };
-        same(p, salvages, &w, "alice", &before)?;
+        same(p, "the three salvages", &w, "alice", &before)?;
         p.target(
             !verified(alice, &erin),
             "a bundle on stdin never sets the flag by itself",
@@ -3310,17 +3212,15 @@ fn row_pq_t_verified_bundle_stdin() {
             headless.ok && !verified(alice, &erin),
             "group confirm --bundle - with no terminal works and leaves the pair unverified",
         );
-        if pty_step(p, "group confirm --bundle - on a terminal, answered yes") {
-            let on_terminal = Tty::answering(&YES).piped(&line).run(alice, &confirm);
-            p.note(format!(
-                "group confirm --bundle -, terminal: {}",
-                on_terminal.summary()
-            ));
-            p.target(
-                on_terminal.ok && verified(alice, &erin),
-                "group confirm --bundle - on a terminal, answered yes, sets the flag",
-            );
-        }
+        let on_terminal = Tty::answering(&YES).piped(&line).run(alice, &confirm);
+        p.note(format!(
+            "group confirm --bundle -, terminal: {}",
+            on_terminal.summary()
+        ));
+        p.target(
+            on_terminal.ok && verified(alice, &erin),
+            "group confirm --bundle - on a terminal, answered yes, sets the flag",
+        );
         Ok(())
     });
 }
@@ -3341,15 +3241,6 @@ fn row_pq_t_verified_bundle_stdin() {
 ///
 /// Mutant: drop one of those refusals (an `--unverify` that runs where the
 /// question cannot be asked, or with another flag).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_unverify_refusals() {
-    not_applicable("PQ-T-verified:unverify-refusals", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
@@ -3405,12 +3296,15 @@ fn row_pq_t_verified_unverify_refusals() {
                 yes.run(alice, &with(&["--print-key"])),
             ),
         ];
-        {
+        // A read-only directory is made with Unix permissions.
+        if cfg!(unix) {
             let _guard = ReadOnly::on(&driver::pin_dir(alice))?;
             runs.push((
                 "a read-only pin directory, on a terminal",
                 yes.run(alice, &unverify),
             ));
+        } else {
+            p.arm_not_applicable("a read-only pin directory", "needs Unix permissions");
         }
         for (what, ran) in &runs {
             p.note(format!("--unverify, {what}: {}", ran.summary()));
@@ -3462,16 +3356,6 @@ fn row_pq_t_verified_unverify_refusals() {
 /// Mutant: store the own pair as verified (after init, after a first record
 /// or after a yes in `murk trust`), overwrite a stored true with false, or let
 /// `--unverify` run on the current own pair.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_own_pair() {
-    not_applicable("PQ-T-verified:own-pair", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_own_pair() {
     check("PQ-T-verified:own-pair", |p| {
@@ -3588,22 +3472,14 @@ fn row_pq_t_verified_own_key_change() {
             key_file: w.key_file("alice2").ok_or("no key file for alice2")?,
             ..alice.clone()
         };
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of her own old revision with her first key loaded",
-            "old-key",
-            &Evidence::Verified,
+        let control = try_salvage(&w, "old-key", &Evidence::Verified)?;
+        p.require(
+            control.ok && control.says("old-key-value"),
+            format!(
+                "control: with her first key loaded, her own old revision needs no evidence ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok && control.says("old-key-value"),
-                format!(
-                    "control: with her first key loaded, her own old revision needs no evidence ({})",
-                    control.summary()
-                ),
-            )?;
-        }
         let commit = full_commit(&w, "alice", "old-key")?;
         let salvage_as = |evidence: &Evidence| {
             salvage_tty(
@@ -3618,21 +3494,6 @@ fn row_pq_t_verified_own_key_change() {
         };
 
         p.reached();
-        // Every step below salvages, compares or unverifies at a terminal.
-        if !pty_step(
-            p,
-            "salvage with the second key loaded, and the old pair compared and unverified at a terminal",
-        ) {
-            return refused_without_terminal(
-                p,
-                &w,
-                "alice",
-                &alice,
-                "old-key",
-                &Evidence::Verified,
-                &["old-key-value"],
-            );
-        }
         let without = salvage_as(&Evidence::Verified);
         p.note(format!("second key, no evidence: {}", without.summary()));
         p.target(
@@ -3692,15 +3553,6 @@ fn row_pq_t_verified_own_key_change() {
 ///
 /// Mutant: let a removed or pending-removed key count as own, so that its
 /// pair cannot be unverified or is attributed as own.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_removed_key_not_own() {
-    not_applicable("PQ-T-verified:removed-key-not-own", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_removed_key_not_own() {
     if !cfg!(feature = "test-hooks") {
@@ -3831,13 +3683,11 @@ fn row_pq_t_verified_re_add_same_load() {
             driver::load(&as_bob).ok,
             "bob's key loads the vault that re-added him",
         );
-        if pty_step(p, "--unverify of bob's own pair at a terminal") {
-            let unverify = trust_unverify_tty(&as_bob, &rfp(&bob), true);
-            p.target(
-                unverify.refused(),
-                "after the re-add, with bob's key loaded, his pair is own again: --unverify is refused",
-            );
-        }
+        let unverify = trust_unverify_tty(&as_bob, &rfp(&bob), true);
+        p.target(
+            unverify.refused(),
+            "after the re-add, with bob's key loaded, his pair is own again: --unverify is refused",
+        );
         Ok(())
     });
 }
@@ -3875,7 +3725,7 @@ fn row_pq_t_verified_stored_contradicts_own() {
         let rogue_fp = rogue.fingerprint().to_string();
         let wrong = keys::bundle(&carol.recipient_str(), &rogue);
         w.pull("alice")?;
-        driver::authorize(w.m("alice"), &wrong, "carol", &compared())
+        driver::authorize(w.m("alice"), &wrong, "carol", &Confirm::Interactive)
             .need("alice authorizes carol from a bundle that is not hers, and compares it")?;
         w.commit_push("alice", "authorize carol from a wrong bundle")?;
         w.pull("carol")?;
@@ -3893,29 +3743,13 @@ fn row_pq_t_verified_stored_contradicts_own() {
         })?;
         commit_revision(&w, "carols-own", &v)?;
         p.require(
-            pair_for(&alice, &carol)
-                .is_some_and(|r| (r.verified || !has_pty()) && r.signer == rogue_fp),
+            pair_for(&alice, &carol).is_some_and(|r| r.verified && r.signer == rogue_fp),
             "alice's machine holds the wrong pair for carol, verified",
         )?;
         let commit = full_commit(&w, "alice", "carols-own")?;
         let prefix = &commit[..12];
 
         p.reached();
-        // Every step below salvages or unverifies at a terminal.
-        if !pty_step(
-            p,
-            "salvage with carol's key loaded and --unverify of her stored pair, at a terminal",
-        ) {
-            return refused_without_terminal(
-                p,
-                &w,
-                "alice",
-                &as_carol,
-                "carols-own",
-                &Evidence::Unattributed,
-                &["own-contra"],
-            );
-        }
         let before = freeze(&w, "alice")?;
         let ran = salvage_tty(
             &as_carol,
@@ -4043,16 +3877,11 @@ fn row_pq_t_verified_authorize_pair_yes() {
             mismatch_yes.refused(),
             "a --pair that does not match is refused under --yes",
         );
-        if pty_step(
-            p,
-            "a --pair that does not match, on a terminal without --yes",
-        ) {
-            let mismatch_tty = Tty::answering(&YES).run(&alice, &with(&["--pair", &r, &other]));
-            p.target(
-                mismatch_tty.refused(),
-                "a --pair that does not match is refused on a terminal without --yes",
-            );
-        }
+        let mismatch_tty = Tty::answering(&YES).run(&alice, &with(&["--pair", &r, &other]));
+        p.target(
+            mismatch_tty.refused(),
+            "a --pair that does not match is refused on a terminal without --yes",
+        );
         let mismatch_piped = run_plain(&alice, &with(&["--pair", &r, &other]), &[], "y\ny\n");
         p.target(
             mismatch_piped.refused(),
@@ -4117,9 +3946,6 @@ fn row_pq_t_verified_grant_key_never() {
 
         p.reached();
         for (what, env) in runs {
-            if !pty_step(p, &format!("murk trust with the grant key {what}")) {
-                continue;
-            }
             let ran = Tty::answering(&YES)
                 .env(env)
                 .run(&runner, &args(&["trust"]));
@@ -4130,18 +3956,6 @@ fn row_pq_t_verified_grant_key_never() {
             p.target(
                 driver::pq_records(&runner).is_none_or(|r| r.pairs.iter().all(|x| !x.verified)),
                 format!("a run with the grant key {what} marks no pair verified"),
-            );
-        }
-        if !has_pty() {
-            // No terminal answers: a yes is piped, which never answers.
-            let ran = run_plain(&runner, &args(&["trust"]), &[], &"y\n".repeat(16));
-            p.note(format!(
-                "murk trust with the grant key, no terminal: {}",
-                ran.summary()
-            ));
-            p.target(
-                driver::pq_records(&runner).is_none_or(|r| r.pairs.iter().all(|x| !x.verified)),
-                "a run with the grant key and no terminal marks no pair verified",
             );
         }
         Ok(())
@@ -4173,15 +3987,13 @@ fn share(w: &World, branch: &str, to: &str) -> Result<(), String> {
 #[test]
 fn row_pq_t_attr_contradiction() {
     check("PQ-T-attr:contradiction", |p| {
-        let w = revoked_attr_world(&compared())?;
+        let w = revoked_attr_world(&Confirm::Interactive)?;
         let (bob, carol) = (w.key("bob"), w.key("carol"));
         let members = all_four(&w);
-        if has_pty() {
-            p.require(
-                verified(w.m("alice"), &bob) && verified(w.m("alice"), &carol),
-                "bob's and carol's pairs are verified",
-            )?;
-        }
+        p.require(
+            verified(w.m("alice"), &bob) && verified(w.m("alice"), &carol),
+            "bob's and carol's pairs are verified",
+        )?;
         let genuine = revision(&w, &members, &bob, |b| b.shared("GENUINE_VALUE", "genuine"))?;
         commit_revision(&w, "genuine", &genuine)?;
         let forged = [
@@ -4198,22 +4010,14 @@ fn row_pq_t_attr_contradiction() {
             claim(&mut v, who, rogue);
             commit_revision(&w, rev, &v)?;
         }
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of bob's genuine revision",
-            "genuine",
-            &Evidence::Verified,
+        let control = try_salvage(&w, "genuine", &Evidence::Verified)?;
+        p.require(
+            control.ok,
+            format!(
+                "control: bob's genuine revision is accepted ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok,
-                format!(
-                    "control: bob's genuine revision is accepted ({})",
-                    control.summary()
-                ),
-            )?;
-        }
 
         p.reached();
         for (rev, who, rogue, value) in &forged {
@@ -4226,13 +4030,11 @@ fn row_pq_t_attr_contradiction() {
                 &Evidence::Verified,
                 refusal(&[CONTRADICTION]),
             )?;
-            if let Some(ran) = ran {
-                p.target(
-                    ran.says(&sfp(who)) && ran.says(&rogue.fingerprint().to_string()),
-                    format!("the refusal of {rev} names both signers"),
-                );
-                shows_none(p, rev, &ran, &[value]);
-            }
+            p.target(
+                ran.says(&sfp(who)) && ran.says(&rogue.fingerprint().to_string()),
+                format!("the refusal of {rev} names both signers"),
+            );
+            shows_none(p, rev, &ran, &[value]);
             attempt(
                 p,
                 &w,
@@ -4243,15 +4045,6 @@ fn row_pq_t_attr_contradiction() {
                 refusal(&[CONTRADICTION]),
             )?;
         }
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            w.m("alice"),
-            "genuine",
-            &pair_evidence(&bob),
-            &["GENUINE_VALUE"],
-        )?;
         Ok(())
     });
 }
@@ -4330,9 +4123,7 @@ fn evidence_arms(
             evidence,
             refusal(&[]),
         )?;
-        if let Some(ran) = ran {
-            shows_none(p, what, &ran, &[value.as_str()]);
-        }
+        shows_none(p, what, &ran, &[value.as_str()]);
     }
     let typed_pair = attempt(
         p,
@@ -4343,12 +4134,10 @@ fn evidence_arms(
         &Evidence::Pair(who.recipient_fp(), who.signer_fp()),
         accepted(&[value.as_str()]),
     )?;
-    if let Some(typed_pair) = typed_pair {
-        p.target(
-            typed_pair.says("--pair"),
-            format!("{label}: the banner says the pair was typed"),
-        );
-    }
+    p.target(
+        typed_pair.says("--pair"),
+        format!("{label}: the banner says the pair was typed"),
+    );
     attempt(
         p,
         w,
@@ -4358,21 +4147,10 @@ fn evidence_arms(
         &Evidence::Bundle(who.bundle(), true),
         accepted(&[value.as_str()]),
     )?;
-    refused_without_terminal(
-        p,
-        w,
-        machine,
-        w.m(machine),
-        rev,
-        &Evidence::Pair(who.recipient_fp(), who.signer_fp()),
-        &[value.as_str()],
-    )?;
-    if has_pty() {
-        p.target(
-            pair_for(w.m(machine), who) == recorded && !verified(w.m(machine), who),
-            format!("{label}: the evidence is recorded nowhere, and the pair is still unverified"),
-        );
-    }
+    p.target(
+        pair_for(w.m(machine), who) == recorded && !verified(w.m(machine), who),
+        format!("{label}: the evidence is recorded nowhere, and the pair is still unverified"),
+    );
     Ok(())
 }
 
@@ -4525,20 +4303,6 @@ fn row_pq_t_attr_unverified_contradiction_warns() {
                 "on carol's word",
             ]),
         )?;
-        for (rev, who, signer, value) in [
-            ("as-dave", &dave, other.fingerprint(), "warn-one"),
-            ("as-carol", &carol, dave.signer_fp(), "warn-two"),
-        ] {
-            refused_without_terminal(
-                p,
-                &w,
-                "alice",
-                w.m("alice"),
-                rev,
-                &Evidence::Pair(who.recipient_fp(), signer),
-                &[value],
-            )?;
-        }
         Ok(())
     });
 }
@@ -4611,15 +4375,6 @@ fn row_pq_t_attr_removed_claims_real_signer() {
             &Evidence::Pair(erin.recipient_fp(), erin.signer_fp()),
             accepted(&["erin-value", "mallory", "unverified", "on carol's word"]),
         )?;
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            w.m("alice"),
-            "erin-genuine",
-            &Evidence::Pair(erin.recipient_fp(), erin.signer_fp()),
-            &["erin-value"],
-        )?;
         Ok(())
     });
 }
@@ -4644,15 +4399,13 @@ fn row_pq_t_attr_removed_claims_real_signer() {
 #[test]
 fn row_pq_t_attr_rule3_verified_other_recipient() {
     check("PQ-T-attr:rule3-verified-other-recipient", |p| {
-        let w = revoked_attr_world(&compared())?;
+        let w = revoked_attr_world(&Confirm::Interactive)?;
         let (bob, carol, dave) = (w.key("bob"), w.key("carol"), w.key("dave"));
         let members = all_four(&w);
-        if has_pty() {
-            p.require(
-                verified(w.m("alice"), &bob) && verified(w.m("alice"), &carol),
-                "bob's and carol's pairs are verified",
-            )?;
-        }
+        p.require(
+            verified(w.m("alice"), &bob) && verified(w.m("alice"), &carol),
+            "bob's and carol's pairs are verified",
+        )?;
         let arms = [
             ("under-carol", &carol, "rule3-carol"),
             ("under-bob", &bob, "rule3-bob"),
@@ -4678,9 +4431,7 @@ fn row_pq_t_attr_rule3_verified_other_recipient() {
                 &Evidence::Pair(dave.recipient_fp(), key_of.signer_fp()),
                 refusal(&[TWO_RECIPIENTS]),
             )?;
-            if let Some(ran) = ran {
-                shows_none(p, rev, &ran, &[value]);
-            }
+            shows_none(p, rev, &ran, &[value]);
             let ran = attempt(
                 p,
                 &w,
@@ -4690,21 +4441,10 @@ fn row_pq_t_attr_rule3_verified_other_recipient() {
                 &Evidence::Unattributed,
                 accepted(&["UNKNOWN", value]),
             )?;
-            if let Some(ran) = ran {
-                p.target(
-                    !ran.says("CONFIRMED by") && marked(&ran, "RULE3_VALUE"),
-                    format!("{rev} with --unattributed is shown as UNKNOWN, never attributed, and its value is marked owed rotation"),
-                );
-            }
-            refused_without_terminal(
-                p,
-                &w,
-                "alice",
-                w.m("alice"),
-                rev,
-                &Evidence::Unattributed,
-                &[value],
-            )?;
+            p.target(
+                !ran.says("CONFIRMED by") && marked(&ran, "RULE3_VALUE"),
+                format!("{rev} with --unattributed is shown as UNKNOWN, never attributed, and its value is marked owed rotation"),
+            );
         }
         Ok(())
     });
@@ -4742,22 +4482,14 @@ fn row_pq_t_attr_two_recipients_one_signer() {
         )?;
         let two = commit_revision(&w, "two-recipients", &v)?;
         let pair = Evidence::Pair(dave.recipient_fp(), rogue.fingerprint());
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of the revision with dave's entry alone",
-            "one-recipient",
-            &pair,
+        let control = try_salvage(&w, "one-recipient", &pair)?;
+        p.require(
+            control.ok && control.says("two-value"),
+            format!(
+                "control: with dave's entry alone the revision is accepted with its declared pair ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok && control.says("two-value"),
-                format!(
-                    "control: with dave's entry alone the revision is accepted with its declared pair ({})",
-                    control.summary()
-                ),
-            )?;
-        }
 
         p.reached();
         for (what, evidence) in [
@@ -4773,9 +4505,7 @@ fn row_pq_t_attr_two_recipients_one_signer() {
                 evidence,
                 refusal(&[]),
             )?;
-            if let Some(ran) = ran {
-                shows_none(p, what, &ran, &["two-value"]);
-            }
+            shows_none(p, what, &ran, &["two-value"]);
             let before = freeze(&w, "alice")?;
             let added = driver::add_salvaged(
                 w.m("alice"),
@@ -4861,14 +4591,12 @@ fn row_pq_t_attr_unattributed() {
             &Evidence::Unattributed,
             accepted(&[UNKNOWN_IDENTITY, "unk-shared", "unk-private", "gone-again"]),
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                ["UNK_SHARED", "UNK_PRIVATE", OWED_GONE]
-                    .iter()
-                    .all(|k| marked(&ran, k)),
-                "every value is marked owed rotation, whatever its audience",
-            );
-        }
+        p.target(
+            ["UNK_SHARED", "UNK_PRIVATE", OWED_GONE]
+                .iter()
+                .all(|k| marked(&ran, k)),
+            "every value is marked owed rotation, whatever its audience",
+        );
         let bad = attempt(
             p,
             &w,
@@ -4878,9 +4606,7 @@ fn row_pq_t_attr_unattributed() {
             &Evidence::Unattributed,
             refusal(&[]),
         )?;
-        if let Some(bad) = bad {
-            shows_none(p, "the tampered revision", &bad, &["unk-shared"]);
-        }
+        shows_none(p, "the tampered revision", &bad, &["unk-shared"]);
 
         let before = freeze(&w, "alice")?;
         let refused = driver::add_salvaged(
@@ -4942,22 +4668,17 @@ fn row_pq_t_attr_unattributed() {
             ("--pair", args(&["--pair", &r, &s]), vec![prefix]),
             ("--bundle", args(&["--bundle", &bundle]), vec!["y", prefix]),
         ] {
-            if pty_step(
-                p,
-                &format!("salvage with --unattributed and {what}, on a terminal"),
-            ) {
-                let mut salvage = args(&["salvage", "zed-valid", "--unattributed"]);
-                salvage.extend(extra.iter().cloned());
-                let ran = Tty::answering(&answers).run(w.m("alice"), &salvage);
-                p.note(format!(
-                    "salvage, --unattributed and {what}: {}",
-                    ran.summary()
-                ));
-                p.target(
-                    ran.refused() && !ran.says("unk-shared"),
-                    format!("salvage with --unattributed and {what} is refused and shows no value"),
-                );
-            }
+            let mut salvage = args(&["salvage", "zed-valid", "--unattributed"]);
+            salvage.extend(extra.iter().cloned());
+            let ran = Tty::answering(&answers).run(w.m("alice"), &salvage);
+            p.note(format!(
+                "salvage, --unattributed and {what}: {}",
+                ran.summary()
+            ));
+            p.target(
+                ran.refused() && !ran.says("unk-shared"),
+                format!("salvage with --unattributed and {what} is refused and shows no value"),
+            );
             let mut add = args(&[
                 "add",
                 "UNK_SHARED",
@@ -5002,33 +4723,20 @@ fn row_pq_t_attr_group_confirm() {
     check("PQ-T-attr:group-confirm", |p| {
         let w = scene_erin()?;
         let erin = w.key("erin");
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of erin's branch before group confirm",
-            "erin-stale",
-            &Evidence::Verified,
+        let control = try_salvage(&w, "erin-stale", &Evidence::Verified)?;
+        p.require(
+            control.refused(),
+            "control: salvage needs evidence before group confirm",
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.refused(),
-                "control: salvage needs evidence before group confirm",
-            )?;
-        }
 
         p.reached();
-        if pty_step(
-            p,
-            "murk group confirm prod with the comparison at a terminal",
-        ) {
-            let confirmed = driver::group_confirm(w.m("alice"), "prod", &Confirm::Interactive);
-            p.note(format!("group confirm: {}", confirmed.summary()));
-            p.target(confirmed.ok, "murk group confirm prod runs");
-            p.target(
-                verified(w.m("alice"), &erin),
-                "group confirm verifies the member's pair",
-            );
-        }
+        let confirmed = driver::group_confirm(w.m("alice"), "prod", &Confirm::Interactive);
+        p.note(format!("group confirm: {}", confirmed.summary()));
+        p.target(confirmed.ok, "murk group confirm prod runs");
+        p.target(
+            verified(w.m("alice"), &erin),
+            "group confirm verifies the member's pair",
+        );
         attempt(
             p,
             &w,
@@ -5037,15 +4745,6 @@ fn row_pq_t_attr_group_confirm() {
             "erin-stale",
             &Evidence::Verified,
             accepted(&["from-erin"]),
-        )?;
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
-            w.m("alice"),
-            "erin-stale",
-            &pair_evidence(&erin),
-            &["from-erin"],
         )?;
         Ok(())
     });
@@ -5085,15 +4784,13 @@ fn starting(ran: &Ran, start: &str) -> Vec<String> {
 #[test]
 fn row_pq_t_attr_banner() {
     check("PQ-T-attr:banner", |p| {
-        let w = revoked_attr_world(&compared())?;
+        let w = revoked_attr_world(&Confirm::Interactive)?;
         let (alice, bob, carol, dave) =
             (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
-        if has_pty() {
-            p.require(
-                verified(w.m("alice"), &carol) && !verified(w.m("alice"), &dave),
-                "carol's pair is verified and dave's is held on carol's word",
-            )?;
-        }
+        p.require(
+            verified(w.m("alice"), &carol) && !verified(w.m("alice"), &dave),
+            "carol's pair is verified and dave's is held on carol's word",
+        )?;
         let zed = Member::new("zed");
         let members = [
             alice.clone(),
@@ -5177,9 +4874,7 @@ fn row_pq_t_attr_banner() {
         ];
         for (rev, name, evidence, signer, identity, never) in &arms {
             let what = format!("the banner of {rev} ({name}) under {evidence:?}");
-            let Some(ran) = attempt(p, &w, "alice", &what, rev, evidence, accepted(&[]))? else {
-                continue;
-            };
+            let ran = attempt(p, &w, "alice", &what, rev, evidence, accepted(&[]))?;
             let ident = starting(&ran, "Identity:");
             let commit = full_commit(&w, "alice", rev)?;
             p.target(
@@ -5224,56 +4919,45 @@ fn row_pq_t_attr_banner() {
                 p.target(ran.says(part), format!("{what}: the banner says `{part}`"));
             }
         }
-        if pty_step(p, "salvage with --json, on a terminal") {
-            let commit = full_commit(&w, "alice", "by-alice")?;
-            let json = salvage_tty(
-                w.m("alice"),
-                "by-alice",
-                &Evidence::Verified,
-                &commit[..12],
-                true,
-                None,
-                &[],
-            );
-            p.note(format!("--json: {}", json.summary()));
-            p.target(
-                json_of(&json).is_some_and(|v| json_has_string(&v, "banner-value")),
-                "with --json stdout is JSON and carries the value",
-            );
-            p.target(
-                json.stderr.contains("Content:")
-                    && json.stderr.contains("Type the first 12 characters"),
-                "with --json the banner and the question go to stderr",
-            );
-            p.target(
-                !json.stdout.contains("Content:") && !json.stdout.contains("SALVAGE."),
-                "with --json the banner is not on stdout",
-            );
-            let person = salvage_tty(
-                w.m("alice"),
-                "by-carol",
-                &Evidence::Verified,
-                &full_commit(&w, "alice", "by-carol")?[..12],
-                true,
-                None,
-                &[],
-            );
-            p.target(
-                person.ok
-                    && json_of(&json).is_some_and(|v| json_mentions(&v, "own"))
-                    && !json_of(&person).is_some_and(|v| json_mentions(&v, "own")),
-                "--json names an own pair apart from a pair a person verified",
-            );
-        }
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
+        let commit = full_commit(&w, "alice", "by-alice")?;
+        let json = salvage_tty(
             w.m("alice"),
             "by-alice",
             &Evidence::Verified,
-            &["banner-value"],
-        )?;
+            &commit[..12],
+            true,
+            None,
+            &[],
+        );
+        p.note(format!("--json: {}", json.summary()));
+        p.target(
+            json_of(&json).is_some_and(|v| json_has_string(&v, "banner-value")),
+            "with --json stdout is JSON and carries the value",
+        );
+        p.target(
+            json.stderr.contains("Content:")
+                && json.stderr.contains("Type the first 12 characters"),
+            "with --json the banner and the question go to stderr",
+        );
+        p.target(
+            !json.stdout.contains("Content:") && !json.stdout.contains("SALVAGE."),
+            "with --json the banner is not on stdout",
+        );
+        let person = salvage_tty(
+            w.m("alice"),
+            "by-carol",
+            &Evidence::Verified,
+            &full_commit(&w, "alice", "by-carol")?[..12],
+            true,
+            None,
+            &[],
+        );
+        p.target(
+            person.ok
+                && json_of(&json).is_some_and(|v| json_mentions(&v, "own"))
+                && !json_of(&person).is_some_and(|v| json_mentions(&v, "own")),
+            "--json names an own pair apart from a pair a person verified",
+        );
         Ok(())
     });
 }
@@ -5327,22 +5011,14 @@ fn row_pq_t_attr_refusals() {
         })?;
         let commit = commit_revision(&w, "mine", &v)?;
         let prefix = commit[..12].to_string();
-        let control = try_salvage(
-            p,
-            &w,
-            "control: salvage of alice's own revision on a terminal",
-            "mine",
-            &Evidence::Verified,
+        let control = try_salvage(&w, "mine", &Evidence::Verified)?;
+        p.require(
+            control.ok && control.says("refuse-me"),
+            format!(
+                "control: salvage of alice's own revision on a terminal shows the value ({})",
+                control.summary()
+            ),
         )?;
-        if let Some(control) = control {
-            p.require(
-                control.ok && control.says("refuse-me"),
-                format!(
-                    "control: salvage of alice's own revision on a terminal shows the value ({})",
-                    control.summary()
-                ),
-            )?;
-        }
         let outside = outside_git(&w, "alice")?;
         let grant_file = w.grant_file("g1").display().to_string();
         let other = full_commit(&w, "alice", "main")?;
@@ -5356,66 +5032,58 @@ fn row_pq_t_attr_refusals() {
             Ok(ran)
         };
         let before = freeze(&w, "alice")?;
-        if pty_step(p, "salvage outside git, on a terminal") {
-            refuse(
-                p,
-                "salvage outside git",
-                salvage_tty(
-                    &outside,
-                    &commit,
-                    &Evidence::Verified,
-                    &prefix,
-                    false,
-                    None,
-                    &[],
-                ),
-            )?;
-        }
-        if pty_step(p, "salvage with a grant key, on a terminal") {
-            refuse(
-                p,
-                "salvage with a grant key",
-                salvage_tty(
-                    machine,
-                    "mine",
-                    &Evidence::Verified,
-                    &prefix,
-                    false,
-                    None,
-                    &[("MURK_KEY_FILE", grant_file.as_str())],
-                ),
-            )?;
-        }
-        if pty_step(p, "salvage under MURK_STRICT, on a terminal") {
-            refuse(
-                p,
-                "salvage under MURK_STRICT",
-                salvage_tty(
-                    machine,
-                    "mine",
-                    &Evidence::Verified,
-                    &prefix,
-                    false,
-                    None,
-                    &[("MURK_STRICT", "1")],
-                ),
-            )?;
-        }
-        if pty_step(p, "salvage in agent context, on a terminal") {
-            refuse(
-                p,
-                "salvage in agent context, on a terminal",
-                salvage_tty(
-                    machine,
-                    "mine",
-                    &Evidence::Verified,
-                    &prefix,
-                    false,
-                    None,
-                    &[("MURK_AGENT", "1")],
-                ),
-            )?;
-        }
+        refuse(
+            p,
+            "salvage outside git",
+            salvage_tty(
+                &outside,
+                &commit,
+                &Evidence::Verified,
+                &prefix,
+                false,
+                None,
+                &[],
+            ),
+        )?;
+        refuse(
+            p,
+            "salvage with a grant key",
+            salvage_tty(
+                machine,
+                "mine",
+                &Evidence::Verified,
+                &prefix,
+                false,
+                None,
+                &[("MURK_KEY_FILE", grant_file.as_str())],
+            ),
+        )?;
+        refuse(
+            p,
+            "salvage under MURK_STRICT",
+            salvage_tty(
+                machine,
+                "mine",
+                &Evidence::Verified,
+                &prefix,
+                false,
+                None,
+                &[("MURK_STRICT", "1")],
+            ),
+        )?;
+        refuse(
+            p,
+            "salvage in agent context, on a terminal",
+            salvage_tty(
+                machine,
+                "mine",
+                &Evidence::Verified,
+                &prefix,
+                false,
+                None,
+                &[("MURK_AGENT", "1")],
+            ),
+        )?;
         refuse(
             p,
             "salvage with no terminal",
@@ -5426,51 +5094,45 @@ fn row_pq_t_attr_refusals() {
             "salvage with no terminal, --json",
             driver::salvage_no_terminal(machine, "mine", &Evidence::Verified, &prefix, true, None),
         )?;
-        if pty_step(p, "salvage with a wrong prefix typed, on a terminal") {
-            refuse(
-                p,
-                "salvage with a wrong prefix typed",
-                salvage_tty(
-                    machine,
-                    "mine",
-                    &Evidence::Verified,
-                    &other[..12],
-                    false,
-                    None,
-                    &[],
-                ),
-            )?;
-        }
-        if pty_step(p, "salvage with nothing typed, on a terminal") {
-            refuse(
-                p,
-                "salvage with nothing typed",
-                salvage_tty(machine, "mine", &Evidence::Verified, "", false, None, &[]),
-            )?;
-        }
+        refuse(
+            p,
+            "salvage with a wrong prefix typed",
+            salvage_tty(
+                machine,
+                "mine",
+                &Evidence::Verified,
+                &other[..12],
+                false,
+                None,
+                &[],
+            ),
+        )?;
+        refuse(
+            p,
+            "salvage with nothing typed",
+            salvage_tty(machine, "mine", &Evidence::Verified, "", false, None, &[]),
+        )?;
         same(p, "the refused salvages", &w, "alice", &before)?;
 
-        if pty_step(p, "salvage in the loss state, on a terminal") {
-            let pq = driver::pq_file(machine).ok_or("alice has no trust file")?;
-            fs::remove_file(&pq).map_err(|e| e.to_string())?;
-            let lost = refuse(
-                p,
-                "salvage in the loss state",
-                salvage_tty(
-                    machine,
-                    "mine",
-                    &Evidence::Verified,
-                    &prefix,
-                    false,
-                    None,
-                    &[],
-                ),
-            )?;
-            p.target(
-                lost.says(LOSS),
-                "the loss state says the trust records are missing or cannot be read",
-            );
-        }
+        let pq = driver::pq_file(machine).ok_or("alice has no trust file")?;
+        fs::remove_file(&pq).map_err(|e| e.to_string())?;
+        let lost = refuse(
+            p,
+            "salvage in the loss state",
+            salvage_tty(
+                machine,
+                "mine",
+                &Evidence::Verified,
+                &prefix,
+                false,
+                None,
+                &[],
+            ),
+        )?;
+        p.target(
+            lost.says(LOSS),
+            "the loss state says the trust records are missing or cannot be read",
+        );
         Ok(())
     });
 }
@@ -5514,73 +5176,60 @@ fn row_pq_t_attr_escaped_values() {
             &Evidence::Verified,
             accepted(&[]),
         )?;
-        if let Some(ran) = ran {
-            let screen = text(&ran);
-            p.target(
-                !screen
-                    .chars()
-                    .any(|c| matches!(c, '\u{1b}' | '\u{7}' | '\u{202e}' | '\u{200b}')),
-                "no raw escape, bell or invisible character reaches the terminal",
-            );
-            p.target(
-                starting(&ran, "SALVAGE.").len() == 1 && starting(&ran, "Identity:").len() == 1,
-                "there is one banner and one identity line: the value forged none",
-            );
-            p.target(
-                [
-                    "SALVAGE. forged banner",
-                    "Identity: CONFIRMED forged",
-                    "last",
-                    "Rotate it at its source: forged mark",
-                ]
-                .iter()
-                .all(|start| starting(&ran, start).is_empty()),
-                "no line begins with text from inside a value",
-            );
-            p.target(
-                value_line(&ran, "NASTY_SHARED").is_some_and(|l| l.contains("forged banner")),
-                "the shared value prints on one line, with its name",
-            );
-            p.target(
-                value_line(&ran, "FAKE_MARK_PRIVATE").is_some_and(|l| l.contains("forged mark")),
-                "the private value prints on one line, with its name",
-            );
-            p.target(
-                !marked(&ran, "FAKE_MARK_PRIVATE")
-                    || starting(&ran, "Rotate it at its source: forged mark").is_empty(),
-                "the forged mark in a value is not a label",
-            );
-        }
-        if pty_step(p, "salvage with --json, on a terminal") {
-            let json = salvage_tty(
-                w.m("alice"),
-                "nasty",
-                &Evidence::Verified,
-                &commit[..12],
-                true,
-                None,
-                &[],
-            );
-            p.note(format!("--json: {}", json.summary()));
-            p.target(
-                json_of(&json)
-                    .is_some_and(|v| json_has_string(&v, NASTY) && json_has_string(&v, FAKE_MARK)),
-                "--json carries the exact bytes of both values",
-            );
-            p.target(
-                json_of(&json).is_some_and(|v| json_has_true(&v, "salvage")),
-                "--json says \"salvage\": true",
-            );
-        }
-        refused_without_terminal(
-            p,
-            &w,
-            "alice",
+        let screen = text(&ran);
+        p.target(
+            !screen
+                .chars()
+                .any(|c| matches!(c, '\u{1b}' | '\u{7}' | '\u{202e}' | '\u{200b}')),
+            "no raw escape, bell or invisible character reaches the terminal",
+        );
+        p.target(
+            starting(&ran, "SALVAGE.").len() == 1 && starting(&ran, "Identity:").len() == 1,
+            "there is one banner and one identity line: the value forged none",
+        );
+        p.target(
+            [
+                "SALVAGE. forged banner",
+                "Identity: CONFIRMED forged",
+                "last",
+                "Rotate it at its source: forged mark",
+            ]
+            .iter()
+            .all(|start| starting(&ran, start).is_empty()),
+            "no line begins with text from inside a value",
+        );
+        p.target(
+            value_line(&ran, "NASTY_SHARED").is_some_and(|l| l.contains("forged banner")),
+            "the shared value prints on one line, with its name",
+        );
+        p.target(
+            value_line(&ran, "FAKE_MARK_PRIVATE").is_some_and(|l| l.contains("forged mark")),
+            "the private value prints on one line, with its name",
+        );
+        p.target(
+            !marked(&ran, "FAKE_MARK_PRIVATE")
+                || starting(&ran, "Rotate it at its source: forged mark").is_empty(),
+            "the forged mark in a value is not a label",
+        );
+        let json = salvage_tty(
             w.m("alice"),
             "nasty",
             &Evidence::Verified,
-            &["NASTY_SHARED", "FAKE_MARK_PRIVATE"],
-        )?;
+            &commit[..12],
+            true,
+            None,
+            &[],
+        );
+        p.note(format!("--json: {}", json.summary()));
+        p.target(
+            json_of(&json)
+                .is_some_and(|v| json_has_string(&v, NASTY) && json_has_string(&v, FAKE_MARK)),
+            "--json carries the exact bytes of both values",
+        );
+        p.target(
+            json_of(&json).is_some_and(|v| json_has_true(&v, "salvage")),
+            "--json says \"salvage\": true",
+        );
         Ok(())
     });
 }
@@ -5751,29 +5400,6 @@ fn row_pq_t_attr_replay_odd_path() {
                 if r.json { ", --json" } else { "" }
             );
             let commit = full_commit(&w, "alice", r.rev)?;
-            if !pty_step(p, &format!("{what}: salvage --vault P on a terminal")) {
-                // Where there is no terminal, salvage refuses (SPEC.md line
-                // 1378) and prints no command to replay.
-                let before = freeze(&w, "alice")?;
-                let ran = driver::salvage_no_terminal(
-                    alice,
-                    r.rev,
-                    &r.evidence,
-                    &commit[..12],
-                    r.json,
-                    Some(ODD),
-                );
-                p.note(format!(
-                    "{what}: salvage with no terminal {}",
-                    ran.summary()
-                ));
-                p.target(
-                    ran.refused() && !ran.says(r.key),
-                    format!("{what}: salvage --vault P with no terminal is refused and prints no command"),
-                );
-                same(p, &format!("{what}: that refusal"), &w, "alice", &before)?;
-                continue;
-            }
             let ran = salvage_tty(
                 alice,
                 r.rev,
@@ -5877,35 +5503,31 @@ fn row_pq_t_attr_full_commit() {
             &Evidence::Verified,
             accepted(&["full-value"]),
         )?;
-        if let Some(ran) = ran {
-            let line = replay_line(&ran, "FULL_SHARED");
-            p.target(
-                line.as_ref().is_some_and(|l| {
-                    l.contains(&commit) && l.contains("--vault") && !l.contains("old-work")
-                }),
-                format!("the printed command carries the full commit id and --vault, not the branch name: {line:?}"),
-            );
-        }
-        if pty_step(p, "salvage by a branch name with --json, on a terminal") {
-            let json = salvage_tty(
-                w.m("alice"),
-                "old-work",
-                &Evidence::Verified,
-                &commit[..12],
-                true,
-                None,
-                &[],
-            );
-            let argv = replay_argv(&json, "FULL_SHARED");
-            p.target(
-                argv.as_ref().is_some_and(|a| {
-                    a.windows(2)
-                        .any(|v| v[0] == "--salvaged-from" && v[1] == commit)
-                        && a.windows(2).any(|v| v[0] == "--vault")
-                }),
-                format!("the --json argv carries the full commit id and --vault: {argv:?}"),
-            );
-        }
+        let line = replay_line(&ran, "FULL_SHARED");
+        p.target(
+            line.as_ref().is_some_and(|l| {
+                l.contains(&commit) && l.contains("--vault") && !l.contains("old-work")
+            }),
+            format!("the printed command carries the full commit id and --vault, not the branch name: {line:?}"),
+        );
+        let json = salvage_tty(
+            w.m("alice"),
+            "old-work",
+            &Evidence::Verified,
+            &commit[..12],
+            true,
+            None,
+            &[],
+        );
+        let argv = replay_argv(&json, "FULL_SHARED");
+        p.target(
+            argv.as_ref().is_some_and(|a| {
+                a.windows(2)
+                    .any(|v| v[0] == "--salvaged-from" && v[1] == commit)
+                    && a.windows(2).any(|v| v[0] == "--vault")
+            }),
+            format!("the --json argv carries the full commit id and --vault: {argv:?}"),
+        );
         for (what, rev) in [
             ("a branch name", "old-work"),
             ("a 12-character id", &commit[..12]),
@@ -5981,24 +5603,21 @@ fn row_pq_t_attr_group() {
             &Evidence::Verified,
             accepted(&["group-value", "shared-value"]),
         )?;
-        if let Some(ran) = ran {
-            p.target(
-                replay_line(&ran, "GROUP_VALUE").is_some_and(|l| l.contains(&sh_quote("prod"))),
-                "the printed command for the group value carries --group 'prod'",
-            );
-            p.target(
-                replay_line(&ran, "GROUP_SHARED")
-                    .is_some_and(|l| l.contains(&sh_quote("everyone"))),
-                "the printed command for the shared value carries --group 'everyone'",
-            );
-            p.target(
-                lines(&ran)
-                    .iter()
-                    .filter(|l| l.contains("murk add"))
-                    .all(|l| l.contains("--salvaged-from")),
-                "salvage prints only the --salvaged-from command, never a plain murk add",
-            );
-        }
+        p.target(
+            replay_line(&ran, "GROUP_VALUE").is_some_and(|l| l.contains(&sh_quote("prod"))),
+            "the printed command for the group value carries --group 'prod'",
+        );
+        p.target(
+            replay_line(&ran, "GROUP_SHARED").is_some_and(|l| l.contains(&sh_quote("everyone"))),
+            "the printed command for the shared value carries --group 'everyone'",
+        );
+        p.target(
+            lines(&ran)
+                .iter()
+                .filter(|l| l.contains("murk add"))
+                .all(|l| l.contains("--salvaged-from")),
+            "salvage prints only the --salvaged-from command, never a plain murk add",
+        );
         let try_add = |group: Option<&str>| {
             driver::add_salvaged(
                 w.m("alice"),
@@ -6095,21 +5714,20 @@ fn row_pq_t_attr_plain_add_warning() {
     });
 }
 
-/// SPEC.md line 1476, "`murk add --salvaged-from` asks for no prefix, and
-/// refuses under `MURK_STRICT`, in agent context, outside git, with a grant
-/// key and in the loss state", and line 1418: "`murk add --salvaged-from`
-/// shows no value of the revision, so it asks for no typed commit prefix: the
-/// full commit id on its command line is the confirmation".
-///
-/// The control adds a value with only the value on a pipe (no terminal, no
-/// prefix) and succeeds. Then each of `MURK_STRICT=1`, `MURK_AGENT=1`, a copy
-/// of the vault outside git, a grant key and, last, the loss state is
-/// refused and writes nothing.
-///
-/// Mutant: ask for a prefix, or drop one of the refusals.
-#[test]
-fn row_pq_t_add_salvaged_refusals() {
-    check("PQ-T-add-salvaged:refusals", |p| {
+/// The scene of the `murk add --salvaged-from` refusals: [`scene_owed`] with a
+/// grant alice minted, a revision `old` holding `ADD_CONTROL` and
+/// `ADD_REFUSED`, a copy of alice's vault outside git, the grant's key file,
+/// and the arguments of an add of `ADD_REFUSED` from `old`.
+struct AddRefusals {
+    w: World,
+    commit: String,
+    outside: Machine,
+    grant_file: String,
+    args: Vec<String>,
+}
+
+impl AddRefusals {
+    fn new() -> Result<Self, String> {
         let w = scene_owed()?;
         let (alice, bob) = (w.key("alice"), w.key("bob"));
         driver::add(w.m("alice"), "GRANT_BASE", "grant-base", None).need("alice stores a value")?;
@@ -6141,13 +5759,62 @@ fn row_pq_t_add_salvaged_refusals() {
         ]
         .map(String::from)
         .to_vec();
+        Ok(Self {
+            w,
+            commit,
+            outside,
+            grant_file,
+            args,
+        })
+    }
 
+    /// The add of `ADD_REFUSED` on `machine` with `env`, checked to be
+    /// refused saying `why`, and to leave alice's vault, trust files and git
+    /// as they were.
+    fn refused(
+        &self,
+        p: &mut Probe,
+        what: &str,
+        machine: &Machine,
+        env: &[(&str, &str)],
+        why: &str,
+    ) -> Result<(), String> {
+        let before = freeze(&self.w, "alice")?;
+        let ran = run_plain(machine, &self.args, env, "refused");
+        p.note(format!("{what}: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says(why),
+            format!("murk add --salvaged-from {what} is refused, saying {why:?}"),
+        );
+        same(p, &format!("the add {what}"), &self.w, "alice", &before)
+    }
+}
+
+/// SPEC.md line 1476, "`murk add --salvaged-from` asks for no prefix, and
+/// refuses under `MURK_STRICT`, in agent context, outside git, with a grant
+/// key and in the loss state", and line 1418: "`murk add --salvaged-from`
+/// shows no value of the revision, so it asks for no typed commit prefix: the
+/// full commit id on its command line is the confirmation".
+///
+/// The control adds a value with only the value on a pipe (no terminal, no
+/// prefix) and succeeds. Then each of `MURK_STRICT=1`, `MURK_AGENT=1` and,
+/// last, the loss state is refused and writes nothing. The refusals outside
+/// git and with a grant key are the rows `PQ-T-add-salvaged:outside-git` and
+/// `PQ-T-add-salvaged:grant-key`.
+///
+/// Mutant: ask for a prefix, or drop the refusal under `MURK_STRICT` and in
+/// agent context.
+#[test]
+fn row_pq_t_add_salvaged_refusals() {
+    check("PQ-T-add-salvaged:refusals", |p| {
+        let s = AddRefusals::new()?;
+        let alice = s.w.m("alice");
         p.reached();
         let control = driver::add_salvaged(
-            w.m("alice"),
+            alice,
             "ADD_CONTROL",
             "control",
-            &commit,
+            &s.commit,
             Some("everyone"),
             &Evidence::Verified,
             Some(".murk"),
@@ -6157,38 +5824,67 @@ fn row_pq_t_add_salvaged_refusals() {
             control.ok,
             "murk add --salvaged-from runs with the value on a pipe and no prefix",
         );
-        let before = freeze(&w, "alice")?;
-        let runs = [
-            (
-                "under MURK_STRICT",
-                w.m("alice"),
-                vec![("MURK_STRICT", "1")],
-            ),
-            ("in agent context", w.m("alice"), vec![("MURK_AGENT", "1")]),
-            ("outside git", &outside, vec![]),
-            (
-                "with a grant key",
-                w.m("alice"),
-                vec![("MURK_KEY_FILE", grant_file.as_str())],
-            ),
-        ];
-        for (what, machine, env) in &runs {
-            let ran = run_plain(machine, &args, env, "refused");
-            p.note(format!("{what}: {}", ran.summary()));
-            p.target(
-                ran.refused(),
-                format!("murk add --salvaged-from {what} is refused"),
-            );
-        }
-        same(p, "the refused adds", &w, "alice", &before)?;
-        let pq = driver::pq_file(w.m("alice")).ok_or("alice has no trust file")?;
+        let strict = "refuses under MURK_STRICT and in agent context";
+        s.refused(
+            p,
+            "under MURK_STRICT",
+            alice,
+            &[("MURK_STRICT", "1")],
+            strict,
+        )?;
+        s.refused(p, "in agent context", alice, &[("MURK_AGENT", "1")], strict)?;
+        let pq = driver::pq_file(alice).ok_or("alice has no trust file")?;
         fs::remove_file(&pq).map_err(|e| e.to_string())?;
-        let lost = run_plain(w.m("alice"), &args, &[], "refused");
+        let lost = run_plain(alice, &s.args, &[], "refused");
         p.target(
             lost.refused() && lost.says(LOSS),
             "murk add --salvaged-from in the loss state is refused, with the loss message",
         );
         Ok(())
+    });
+}
+
+/// SPEC.md line 1476: `murk add --salvaged-from` "refuses … outside git".
+///
+/// A copy of alice's vault outside any git repository: the add of a value
+/// from a revision is refused, saying the vault is not inside a git
+/// repository, and writes nothing.
+///
+/// Mutant: drop the check that the vault is inside a git repository.
+#[test]
+fn row_pq_t_add_salvaged_outside_git() {
+    check("PQ-T-add-salvaged:outside-git", |p| {
+        let s = AddRefusals::new()?;
+        p.reached();
+        s.refused(
+            p,
+            "outside git",
+            &s.outside,
+            &[],
+            "is not inside a git repository",
+        )
+    });
+}
+
+/// SPEC.md line 1476: `murk add --salvaged-from` "refuses … with a grant
+/// key".
+///
+/// alice's vault with the key of a grant she minted as the run's key: the
+/// add is refused, saying it needs an operator key, and writes nothing.
+///
+/// Mutant: drop the refusal of an agent grant's key as the operator key.
+#[test]
+fn row_pq_t_add_salvaged_grant_key() {
+    check("PQ-T-add-salvaged:grant-key", |p| {
+        let s = AddRefusals::new()?;
+        p.reached();
+        s.refused(
+            p,
+            "with a grant key",
+            s.w.m("alice"),
+            &[("MURK_KEY_FILE", s.grant_file.as_str())],
+            "needs an operator key",
+        )
     });
 }
 
@@ -6374,39 +6070,26 @@ fn row_pq_t_owed_marks() {
             &Evidence::Verified,
             refusal(&["load-time validation", "stanzas"]),
         )?;
-        if let Some(miscount) = miscount {
-            shows_none(
-                p,
-                "the refused revision",
-                &miscount,
-                &["owed-hidden", "owed-shared"],
-            );
-        }
-        if let Some(ran) = ran {
-            for (key, value, owed, why) in &OWED_VALUES {
-                p.target(ran.says(value), format!("salvage shows {key}"));
-                p.target(
-                    marked(&ran, key) == *owed,
-                    format!(
-                        "{key} ({why}) is {}marked owed rotation",
-                        if *owed { "" } else { "not " }
-                    ),
-                );
-            }
-            p.target(
-                marked(&ran, OWED_SHARED) && ran.says(MARK),
-                "the mark reads \"Rotate it at its source; do not add it again as it is\"",
-            );
-        }
-        refused_without_terminal(
+        shows_none(
             p,
-            &w,
-            "alice",
-            w.m("alice"),
-            "old",
-            &Evidence::Verified,
-            &["owed-shared", "owed-bob-group"],
-        )?;
+            "the refused revision",
+            &miscount,
+            &["owed-hidden", "owed-shared"],
+        );
+        for (key, value, owed, why) in &OWED_VALUES {
+            p.target(ran.says(value), format!("salvage shows {key}"));
+            p.target(
+                marked(&ran, key) == *owed,
+                format!(
+                    "{key} ({why}) is {}marked owed rotation",
+                    if *owed { "" } else { "not " }
+                ),
+            );
+        }
+        p.target(
+            marked(&ran, OWED_SHARED) && ran.says(MARK),
+            "the mark reads \"Rotate it at its source; do not add it again as it is\"",
+        );
         Ok(())
     });
 }
@@ -6653,20 +6336,16 @@ fn row_pq_t_owed_never_recorded_signer() {
             "it records no pair: the trust file's pairs are as they were",
         );
         let salvage = try_salvage(
-            p,
             &w,
-            "salvage of zed's revision with his pair",
             "zed-old",
             &Evidence::Pair(zed.recipient_fp(), zed.signer_fp()),
         )?;
-        if let Some(salvage) = salvage {
-            p.target(
-                replay_line(&salvage, "ZED_VALUE").is_some_and(|l| {
-                    l.contains("--pair") && l.contains(&rfp(&zed)) && l.contains(&sfp(&zed))
-                }),
-                "salvage prints the replay command with the pair it used",
-            );
-        }
+        p.target(
+            replay_line(&salvage, "ZED_VALUE").is_some_and(|l| {
+                l.contains("--pair") && l.contains(&rfp(&zed)) && l.contains(&sfp(&zed))
+            }),
+            "salvage prints the replay command with the pair it used",
+        );
         Ok(())
     });
 }
@@ -6732,19 +6411,24 @@ const PULLED_SHARED: &str = "PULLED_SHARED";
 const PULLED_PROD: &str = "PULLED_PROD_GROUP";
 const PULLED_CLEAN: &str = "PULLED_CLEAN_GROUP";
 const PULLED_PRIVATE: &str = "PULLED_ALICE_PRIVATE";
+/// A shared value and a `prod` value that alice2 removes after the revoke:
+/// the current vault holds no schema entry, so no mark of its, for them.
+const PULLED_GONE: &str = "PULLED_GONE_SHARED";
+const PULLED_PROD_GONE: &str = "PULLED_GONE_PROD_GROUP";
 
 /// alice, bob and carol. alice compared bob's pair at a terminal (it is
-/// verified on her machine; unverified where there is no terminal, see
-/// [`compared`]). She made the group `prod` with bob and the group
+/// verified on her machine). She made the group `prod` with bob and the group
 /// `clean` with carol, and stored a shared value, a value in each group and a
-/// private value of hers. `last` (alice or bob) saved last, and alice's machine
-/// loaded it. A second machine of alice's, `alice2`, then revoked bob, and
-/// alice pulled that by a fast-forward without running murk since: her trust
+/// private value of hers, and one more shared and one more `prod` value.
+/// `last` (alice or bob) saved last, and alice's machine loaded it. A second
+/// machine of alice's, `alice2`, then revoked bob and removed those two
+/// values, and alice pulled that by a fast-forward without running murk
+/// since: her trust
 /// file records no removal of bob, the vault she holds does not list him, and
 /// `ORIG_HEAD` is the revision she accepted, which lists him.
 fn scene_pulled_revoke(last: &str) -> Result<World, String> {
     let mut w = founded(&["bob", "carol"])?;
-    w.join("alice", "bob", &compared())?;
+    w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", &Confirm::Yes)?;
     let alice = w.m("alice").clone();
     driver::group_create(&alice, "prod").need("alice creates prod")?;
@@ -6758,6 +6442,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
         .need("alice stores a clean value")?;
     driver::add(&alice, PULLED_PRIVATE, "pulled-private", Some("me"))
         .need("alice stores a private value")?;
+    driver::add(&alice, PULLED_GONE, "pulled-gone", None).need("alice stores a value")?;
+    driver::add(&alice, PULLED_PROD_GONE, "pulled-prod-gone", Some("prod"))
+        .need("alice stores a prod value")?;
     w.commit_push("alice", "groups and values")?;
     for who in ["bob", "carol"] {
         w.pull(who)?;
@@ -6773,6 +6460,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
     w.pull("alice2")?;
     driver::trust(w.m("alice2")).need("alice2 accepts the vault")?;
     driver::revoke(w.m("alice2"), "bob", &Revoke::default()).need("alice2 revokes bob")?;
+    for key in [PULLED_GONE, PULLED_PROD_GONE] {
+        driver::rm(w.m("alice2"), key).need(&format!("alice2 removes {key}"))?;
+    }
     w.commit_push("alice2", "revoke bob")?;
     w.pull("alice")?;
     Ok(w)
@@ -6792,7 +6482,11 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
 /// second scene, bob's own last save, whose pair she verified) is accepted, its
 /// banner names bob's recipient as removed, and it marks the shared value and
 /// the value of the group bob was in, and not the group value bob never read
-/// nor her private value. For bob's save the identity line says the REMOVED
+/// nor her private value. The shared and `prod` values alice2 removed after
+/// the revoke are marked too, although the current vault has no entry (so
+/// no mark) for them: only bob's computed removal marks them. bob's own
+/// save is signed by a removed member, so there every value is marked. For
+/// bob's save the identity line says the REMOVED
 /// member. `murk add --salvaged-from` of the shared value sets `revoked_at`.
 ///
 /// Mutant: count only the removals the trust file already records (or only the
@@ -6826,16 +6520,20 @@ fn row_pq_t_owed_pulled_revoke() {
                 &Evidence::Verified,
                 accepted(&["pulled-shared"]),
             )?;
-            let Some(ran) = ran else { continue };
             p.target(
                 ran.says(&rfp(&bob)) && ran.says("removed"),
                 format!("{last} saved last: the banner names bob's recipient as removed"),
             );
+            // bob's own save is signed by the removed member: every value
+            // of it owes a rotation.
+            let by_bob = last == "bob";
             for (key, owed) in [
                 (PULLED_SHARED, true),
                 (PULLED_PROD, true),
-                (PULLED_CLEAN, false),
-                (PULLED_PRIVATE, false),
+                (PULLED_GONE, true),
+                (PULLED_PROD_GONE, true),
+                (PULLED_CLEAN, by_bob),
+                (PULLED_PRIVATE, by_bob),
             ] {
                 p.target(
                     value_line(&ran, key).is_some() && marked(&ran, key) == owed,
@@ -6868,6 +6566,320 @@ fn row_pq_t_owed_pulled_revoke() {
             added.ok && own.vault("alice")?.revoked_at(PULLED_SHARED).is_some(),
             "murk add --salvaged-from of the shared value sets revoked_at",
         );
+        Ok(())
+    });
+}
+
+// ── Owed rotations: group removals, removed signers, hidden groups ──
+
+/// alice, bob and carol. alice made `prod` with bob and stored `PROD_A` in
+/// it; on `stale` she added `PROD_NEW` to `prod`. On `main` she removed bob
+/// from `prod` (which marked `PROD_A`) and rotated `PROD_A` (which cleared
+/// the mark). Her machine recorded bob's removal from `prod`, so it refuses
+/// to load `stale`, which gives bob `prod`'s key; bob is still a member of
+/// the vault.
+fn scene_group_removal() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, "prod").need("alice creates prod")?;
+    driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+    driver::add(alice, "PROD_A", "prod-a-old", Some("prod")).need("alice stores PROD_A")?;
+    w.commit_push("alice", "prod with bob")?;
+    w.branch("alice", "stale")?;
+    driver::add(alice, "PROD_NEW", "prod-new-on-stale", Some("prod"))
+        .need("alice stores PROD_NEW on stale")?;
+    w.commit("alice", "stale")?;
+    w.checkout("alice", "main")?;
+    driver::group_rm_member(alice, "prod", "bob").need("alice removes bob from prod")?;
+    driver::rotate(alice, "PROD_A", "prod-a-rotated").need("alice rotates PROD_A")?;
+    w.commit_push("alice", "bob out of prod, PROD_A rotated")?;
+    Ok(w)
+}
+
+/// SPEC.md, Output: salvage marks "a value of a group the removed member was
+/// in"; a member this machine recorded as removed from that group counts as
+/// removed for it (rule 10 refuses the revision for that removal and names
+/// salvage).
+///
+/// In [`scene_group_removal`], the load of `stale` is refused naming salvage
+/// (the control). Salvage of `stale` with alice's own key says the machine
+/// refuses to load it because it gives bob `prod`'s key, marks `PROD_A` and
+/// `PROD_NEW` owed rotation and prints the `murk add --salvaged-from` command
+/// for each. A plain `murk add` of a new name then warns that this machine
+/// recorded a removal.
+///
+/// Mutant: count only removals from the vault, not from a group, when
+/// marking a group's values.
+#[test]
+fn row_pq_t_owed_group_removal() {
+    check("PQ-T-owed:group-removal", |p| {
+        let w = scene_group_removal()?;
+        let alice = w.m("alice");
+        w.checkout("alice", "stale")?;
+        let refused = driver::load(alice);
+        w.checkout("alice", "main")?;
+        p.require(
+            refused.refused() && refused.says("murk salvage"),
+            format!(
+                "control: alice's machine refuses to load stale, naming salvage: {}",
+                refused.summary()
+            ),
+        )?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision that gives bob a group he was removed from",
+            "stale",
+            &Evidence::Verified,
+            accepted(&["prod-a-old", "prod-new-on-stale"]),
+        )?;
+        p.target(
+            ran.says("refuses to load") && ran.says("the key of group prod"),
+            "the banner says the machine refuses to load it because it gives bob prod's key",
+        );
+        for key in ["PROD_A", "PROD_NEW"] {
+            p.target(
+                marked(&ran, key) && replay_line(&ran, key).is_some(),
+                format!("{key} is marked owed rotation, with its murk add --salvaged-from command"),
+            );
+        }
+        let plain = driver::add(alice, "PLAIN_AFTER_GROUP", "plain", None);
+        p.target(
+            plain.ok && plain.says(PLAIN_ADD_WARNING),
+            format!(
+                "a plain murk add of a new name warns after a removal from a group: {}",
+                plain.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: a revision signed by a removed member has every value
+/// marked, "because the signer chose each ciphertext or could have, whatever
+/// the revision's meta says of the groups".
+///
+/// In the signed-by-removed scene, bob (removed) signs a revision in which
+/// group `ops` is wrapped to alice and bob while its meta lists alice and
+/// carol: the same stanza count, so the revision is valid, and the meta hides
+/// that bob holds `ops`' key. Salvage with bob's pair typed marks `OPS_K` and
+/// the shared value owed rotation.
+///
+/// Mutant: mark a removed signer's revision by its meta only.
+#[test]
+fn row_pq_t_owed_removed_signer() {
+    check("PQ-T-owed:removed-signer", |p| {
+        let w = scene_signed_by_removed()?;
+        let (alice, bob, carol) = (w.key("alice"), w.key("bob"), w.key("carol"));
+        let mut v = revision(
+            &w,
+            &[alice.clone(), bob.clone(), carol.clone()],
+            &bob,
+            |b| {
+                b.group("ops", &[alice.clone(), bob.clone()])
+                    .grouped("ops", "OPS_K", "bob-knows-ops")
+                    .shared("SH_K", "sh-value")
+            },
+        )?;
+        let mut listed = vec![rfp(&alice), rfp(&carol)];
+        listed.sort();
+        forge::edit_meta(&mut v, &bob, |m| {
+            m["groups"]["ops"] = serde_json::json!(listed);
+        })?;
+        commit_revision(&w, "forged", &v)?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of bob's revision whose meta hides him in ops",
+            "forged",
+            &pair_evidence(&bob),
+            accepted(&["bob-knows-ops"]),
+        )?;
+        p.target(
+            marked(&ran, "OPS_K") && replay_line(&ran, "OPS_K").is_some(),
+            "OPS_K, in a group whose meta hides the removed signer, is marked owed rotation",
+        );
+        p.target(marked(&ran, "SH_K"), "the shared value is marked too");
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: salvage marks a value "of a group whose membership the
+/// revision's meta does not show this key (counted as readable)".
+///
+/// alice, bob, carol and dave; alice revoked bob. A revision of alice's has
+/// `hidden` wrapped to alice and carol while its meta lists carol and dave,
+/// both current members and neither removed, and `seen` wrapped and listed
+/// as alice and carol. Salvage marks `HIDDEN_K` owed rotation, and not
+/// `SEEN_K`: only the meta not showing alice marks it.
+///
+/// Mutant: drop the rule for a group whose meta does not show this key.
+#[test]
+fn row_pq_t_owed_hidden_group() {
+    check("PQ-T-owed:hidden-group", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+        w.commit_push("alice", "revoke bob")?;
+        let (alice, carol, dave) = (w.key("alice"), w.key("carol"), w.key("dave"));
+        let mut v = revision(
+            &w,
+            &[alice.clone(), carol.clone(), dave.clone()],
+            &alice,
+            |b| {
+                b.group("hidden", &[alice.clone(), carol.clone()])
+                    .grouped("hidden", "HIDDEN_K", "hidden-value")
+                    .group("seen", &[alice.clone(), carol.clone()])
+                    .grouped("seen", "SEEN_K", "seen-value")
+            },
+        )?;
+        let mut listed = vec![rfp(&carol), rfp(&dave)];
+        listed.sort();
+        forge::edit_meta(&mut v, &alice, |m| {
+            m["groups"]["hidden"] = serde_json::json!(listed);
+        })?;
+        commit_revision(&w, "hidden", &v)?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision whose meta does not show alice in hidden",
+            "hidden",
+            &Evidence::Verified,
+            accepted(&["hidden-value", "seen-value"]),
+        )?;
+        p.target(
+            marked(&ran, "HIDDEN_K"),
+            "HIDDEN_K, in a group whose meta lists only current members but not alice, is marked",
+        );
+        p.target(
+            !marked(&ran, "SEEN_K"),
+            "SEEN_K, in a group whose meta shows alice and no removed member, is not marked",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Salvaging a revision from before a revoke: salvage reads only "a
+/// revision that is a 4.0 vault with this vault id".
+///
+/// A vault of another vault id, with alice as a member and signed by her, is
+/// committed at `.murk` on a branch. Salvage of that branch is refused,
+/// naming both vault ids, and shows no value.
+///
+/// Mutant: drop the vault id check of the revision.
+#[test]
+fn row_pq_t_salvage_other_vault_id() {
+    check("PQ-T-salvage:other-vault-id", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        let other = revision_with_id([7; 16], &[alice.clone(), bob.clone()], &alice, |b| {
+            b.shared("OTHER_K", "other-vault-value")
+        });
+        commit_revision(&w, "other", &other)?;
+        p.reached();
+        attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a vault with another vault id",
+            "other",
+            &Evidence::Verified,
+            refusal(&["not this vault"]),
+        )?;
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: "a bundle salvage read from stdin, `--bundle -`, is
+/// printed as `--bundle FILE` with a note to save the bundle to a file".
+///
+/// In the signed-by-removed scene, salvage of `stale` with bob's bundle on
+/// stdin, answered yes at the terminal, prints each marked value's `murk
+/// add --salvaged-from` command with `--bundle FILE` and never `--bundle -`,
+/// and a note saying to save the bundle to a file.
+///
+/// Mutant: replay the run's `--bundle -` as it is.
+#[test]
+fn row_pq_t_salvage_replay_bundle_stdin() {
+    check("PQ-T-salvage:replay-bundle-stdin", |p| {
+        let w = scene_signed_by_removed()?;
+        let bob = w.key("bob");
+        let commit = full_commit(&w, "alice", "stale")?;
+        let line = format!("{}\n", bob.bundle());
+        let salvage = args(&["salvage", "stale", "--bundle", "-"]);
+        p.reached();
+        let ran = Tty::answering(&["y", &commit[..12]])
+            .piped(&line)
+            .run(w.m("alice"), &salvage);
+        p.note(format!("salvage --bundle -: {}", ran.summary()));
+        let replays: Vec<String> = lines(&ran)
+            .into_iter()
+            .filter(|l| l.contains("--salvaged-from"))
+            .collect();
+        p.target(
+            ran.ok
+                && !replays.is_empty()
+                && replays
+                    .iter()
+                    .all(|l| l.contains("--bundle FILE") && !l.contains("--bundle '-'")),
+            format!("each replay names the bundle as --bundle FILE: {replays:?}"),
+        );
+        p.target(
+            ran.says("save the bundle to a file"),
+            "a note says to save the bundle to a file",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: `murk add` "reads the value from stdin and refuses
+/// `--bundle -`".
+///
+/// In the signed-by-removed scene, `murk add STALE_SHARED_VALUE
+/// --salvaged-from <stale> --bundle -` with the value on a pipe is refused,
+/// saying to save the bundle to a file, and writes nothing; the same add with
+/// the bundle in a file and `--unattributed` controls work.
+///
+/// Mutant: accept `--bundle -` for `murk add --salvaged-from`.
+#[test]
+fn row_pq_t_add_salvaged_bundle_stdin() {
+    check("PQ-T-add-salvaged:bundle-stdin", |p| {
+        let w = scene_signed_by_removed()?;
+        let commit = full_commit(&w, "alice", "stale")?;
+        let bob = w.key("bob");
+        let add = args(&[
+            "add",
+            STALE_SHARED,
+            "--salvaged-from",
+            &commit,
+            "--vault",
+            ".murk",
+            "--group",
+            "everyone",
+            "--bundle",
+            "-",
+        ]);
+        p.reached();
+        let before = freeze(&w, "alice")?;
+        let ran = run_plain(
+            w.m("alice"),
+            &add,
+            &[],
+            &format!("{}\nfrom-bob\n", bob.bundle()),
+        );
+        p.target(
+            ran.refused() && ran.says("save the bundle to a file"),
+            format!(
+                "murk add --salvaged-from --bundle - is refused, saying to save the bundle to a file: {}",
+                ran.summary()
+            ),
+        );
+        same(p, "the refused add", &w, "alice", &before)?;
         Ok(())
     });
 }
@@ -7141,23 +7153,17 @@ fn diff_labelled(p: &mut Probe, m: &Machine, rev: &str, label: Label) {
 /// Signer registry in a 4.0 vault, What a save writes): `ORIG_HEAD` can be
 /// signed by dave too, which the content re-signed by dave needs. dave's
 /// pair is held on bob's word at carol, unverified.
-///
-/// carol's comparison of alice's pair needs a terminal ([`has_pty`]): where
-/// there is none, her pair for alice stays unverified and the arms that need
-/// it are skipped ([`needs_verified_alice`]).
-fn scene_labels(p: &mut Probe) -> Result<World, String> {
+fn scene_labels() -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "dave"])?;
     w.join("alice", "bob", &Confirm::Yes)?;
     w.join("alice", "carol", &Confirm::Yes)?;
     // The vault carol pulled is signed by alice, so this is the comparison
     // of alice's pair.
-    if pty_step(p, "carol compares alice's pair at a terminal") {
-        Tty::answering(&YES)
-            .run(w.m("carol"), &args(&["trust"]))
-            .need("carol compares alice's pair at a terminal")?;
-        if !verified(w.m("carol"), &w.key("alice")) {
-            return Err("carol's comparison did not verify alice's pair".into());
-        }
+    Tty::answering(&YES)
+        .run(w.m("carol"), &args(&["trust"]))
+        .need("carol compares alice's pair at a terminal")?;
+    if !verified(w.m("carol"), &w.key("alice")) {
+        return Err("carol's comparison did not verify alice's pair".into());
     }
     w.join("bob", "dave", &Confirm::Yes)?;
     for who in ["alice", "bob", "carol", "dave"] {
@@ -7173,23 +7179,6 @@ fn scene_labels(p: &mut Probe) -> Result<World, String> {
     w.commit_push("alice", "revoke bob")?;
     w.pull("carol")?;
     Ok(w)
-}
-
-/// Whether the arm of `rev` labelled `label` can run: the verified and the
-/// contradicted labels need alice's pair verified at carol, which only her
-/// comparison at a terminal does. Where the harness has none the skip is
-/// recorded and the arm is left out.
-fn needs_verified_alice(p: &mut Probe, rev: &str, label: Label) -> bool {
-    let needs = matches!(label, Label::Verified | Label::Contradicted);
-    if needs && !has_pty() {
-        p.arm_not_applicable(
-            &format!(
-                "the {label:?} label of {rev}, which needs alice's pair verified at a terminal"
-            ),
-            "needs a pty",
-        );
-    }
-    needs && !has_pty()
 }
 
 /// The revisions carol's header diffs read, one branch of her clone each,
@@ -7286,7 +7275,7 @@ fn scene_wrong_carol() -> Result<World, String> {
 #[test]
 fn row_pq_t_attr_header_diff() {
     check("PQ-T-attr:header-diff", |p| {
-        let w = scene_labels(p)?;
+        let w = scene_labels()?;
         label_revisions(&w)?;
         let wrong = scene_wrong_carol()?;
         let rogue = SigningKey::rogue("wrong-pair-for-carol");
@@ -7305,9 +7294,6 @@ fn row_pq_t_attr_header_diff() {
             ("resigned-by-dave", Label::Accepted),
             ("by-dave", Label::Unattributed),
         ] {
-            if needs_verified_alice(p, rev, label) {
-                continue;
-            }
             diff_labelled(p, carol, rev, label);
         }
         let carol = wrong.m("carol");
@@ -7337,7 +7323,7 @@ fn row_pq_t_attr_header_diff() {
 #[test]
 fn row_pq_t_diff_signature_refused() {
     check("PQ-T-diff:signature-refused", |p| {
-        let w = scene_labels(p)?;
+        let w = scene_labels()?;
         label_revisions(&w)?;
         let carol = w.m("carol");
         let arms = [
@@ -7349,9 +7335,6 @@ fn row_pq_t_diff_signature_refused() {
         ];
         let mut copies = Vec::new();
         for (rev, label) in arms {
-            if needs_verified_alice(p, rev, label) {
-                continue;
-            }
             let genuine = driver::diff(carol, rev);
             p.require(
                 genuine.ok,
@@ -7431,7 +7414,7 @@ fn meta_set(meta: &mut serde_json::Value, field: &str, key: &str, value: serde_j
 #[test]
 fn row_pq_t_diff_header_only() {
     check("PQ-T-diff:header-only", |p| {
-        let w = scene_labels(p)?;
+        let w = scene_labels()?;
         let carol = w.m("carol");
         let (alice, bob) = (w.key("alice"), w.key("bob"));
         let members = all_four(&w);
@@ -7502,16 +7485,8 @@ fn row_pq_t_diff_header_only() {
             let moved = oracles::p9_unchanged(&files, &driver::trust_files(carol), rev);
             p.target(moved.is_empty(), format!("it writes nothing: {moved:?}"));
         }
-        // alice's pair is verified at carol only by her comparison at a
-        // terminal: where the harness has none, the two revisions are diffed
-        // as unattributed.
-        let label = if has_pty() {
-            Label::Verified
-        } else {
-            Label::Unattributed
-        };
         for rev in ["meta-ghost", "meta-history"] {
-            diff_labelled(p, carol, rev, label);
+            diff_labelled(p, carol, rev, Label::Verified);
         }
         attempt(
             p,
@@ -7889,7 +7864,6 @@ fn line_readers_take_words_whole_and_phrases_as_text() {
 /// [`Tty`] runs murk on a terminal as configured: with the variables set, the
 /// ones it removes gone, and a pipe on stdin when it has one. Skipped where no
 /// pseudo-terminal can be opened.
-#[cfg(unix)]
 #[test]
 fn tty_runs_murk_with_its_environment_and_its_pipe() {
     let root = tempfile::tempdir().unwrap();

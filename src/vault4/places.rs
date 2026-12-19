@@ -134,12 +134,30 @@ impl PlaceInfo {
     }
 }
 
+/// Whether the lineage check may cache a definitive failure in
+/// `pq-<vault id>.lineage`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cache {
+    /// Cache it: every command but the ones that write nothing.
+    Write,
+    /// Never write it: a command that writes nothing at all (`murk salvage`,
+    /// `murk diff`) still reads a cached failure, and walks again otherwise.
+    ReadOnly,
+}
+
 /// The lineage check of the vault `file` at `path`, whose bytes are
 /// `bytes`, against `records` (rule 7): the working file, or one of the
 /// first 1,000 revisions of its path from HEAD (64 MiB at most), has a fork
-/// fingerprint in `accepted_heads`. A definitive failure is cached; a cached
-/// one is not walked again.
-pub fn lineage(path: &Path, bytes: &[u8], file: &Vault4, records: &PqTrust, place: &Place) -> bool {
+/// fingerprint in `accepted_heads`. A definitive failure is cached unless
+/// `cache` is [`Cache::ReadOnly`]; a cached one is not walked again.
+pub fn lineage(
+    path: &Path,
+    bytes: &[u8],
+    file: &Vault4,
+    records: &PqTrust,
+    place: &Place,
+    cache: Cache,
+) -> bool {
     if records.accepted(&file.fork_fingerprint()) {
         return true;
     }
@@ -169,7 +187,7 @@ pub fn lineage(path: &Path, bytes: &[u8], file: &Vault4, records: &PqTrust, plac
     }) {
         crate::git::LineageWalk::Found => true,
         crate::git::LineageWalk::NotFound { definitive } => {
-            if definitive {
+            if definitive && cache == Cache::Write {
                 pqtrust::cache_lineage_failure(&path.to_string_lossy(), id, key);
             }
             false
@@ -189,8 +207,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Where the vault `file` at `path` (with `bytes`) stands for `records`,
-/// and the first-use notice at a new place, given once per process.
-pub fn assess(path: &Path, bytes: &[u8], file: &Vault4, records: Option<&PqTrust>) -> PlaceInfo {
+/// and the first-use notice at a new place, given once per process. `cache`
+/// says whether a definitive lineage failure is cached ([`lineage`]).
+pub fn assess(
+    path: &Path,
+    bytes: &[u8],
+    file: &Vault4,
+    records: Option<&PqTrust>,
+    cache: Cache,
+) -> PlaceInfo {
     static NOTICED: OnceLock<()> = OnceLock::new();
     let place = Place::of(&path.to_string_lossy());
     let Some(r) = records else {
@@ -205,7 +230,7 @@ pub fn assess(path: &Path, bytes: &[u8], file: &Vault4, records: Option<&PqTrust
             state: State::Listed,
         };
     }
-    let lineage = lineage(path, bytes, file, r, &place);
+    let lineage = lineage(path, bytes, file, r, &place, cache);
     if NOTICED.set(()).is_ok() {
         eprintln!("notice {}", notice(path, r, &place, !lineage));
     }
@@ -295,8 +320,9 @@ type Decider = Box<dyn Fn(&Question) -> Answer + Send + Sync>;
 
 static DECIDER: OnceLock<Decider> = OnceLock::new();
 
-/// Install the place decision's question (the command line's, at
-/// `/dev/tty`). Without one, the decision cannot be asked.
+/// Install the place decision's question (the command line's, at the
+/// terminal: `/dev/tty`, or the Windows console). Without one, the decision
+/// cannot be asked.
 pub fn set_decider(f: impl Fn(&Question) -> Answer + Send + Sync + 'static) {
     let _ = DECIDER.set(Box::new(f));
 }

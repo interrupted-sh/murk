@@ -1140,8 +1140,12 @@ fn add(
         super::pq_salvage::add_check(s, commit, &o, key, &audience, value, vault_path);
     } else if !o.file.body.secrets.contains_key(key)
         && !o.file.body.schema.contains_key(key)
-        && o.records()
-            .is_some_and(|r| !r.removed.is_empty() || !r.pending_removals.is_empty())
+        && o.records().is_some_and(|r| {
+            !r.removed.is_empty()
+                || !r.pending_removals.is_empty()
+                || !r.group_removals.is_empty()
+                || !r.pending_group_removals.is_empty()
+        })
     {
         eprintln!(
             "{} this machine recorded a removal from this vault. If this value comes from a revision from before it, add it with the command `murk salvage` prints, so it keeps its rotation debt",

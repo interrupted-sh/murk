@@ -7,8 +7,6 @@
 //! `tests/invariant_rows.tsv`: no invariant names the command's contract
 //! beyond the size refusal it serves (row `PQ-E9-cap`).
 
-#![cfg(unix)]
-
 use super::driver::{self, Ran};
 use super::terminal;
 use super::world::World;

@@ -180,6 +180,27 @@ pub fn read(commit: &str, bytes: &[u8], current: &Vault4, me: &Member) -> Result
     })
 }
 
+/// The keys this machine recorded as removed from each group, committed or
+/// pending (rule 10): for a value of group `g`, a key in `g`'s set counts as
+/// removed as much as one removed from the vault.
+pub fn group_removed(records: &PqTrust) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let pairs = records
+        .group_removals
+        .iter()
+        .map(|r| (&r.group, &r.key))
+        .chain(
+            records
+                .pending_group_removals
+                .iter()
+                .map(|r| (&r.group, &r.key)),
+        );
+    for (g, k) in pairs {
+        out.entry(g.clone()).or_default().insert(k.clone());
+    }
+    out
+}
+
 /// The keys salvage counts as removed for a revision whose members are
 /// `members`, read against the current vault `current`
 /// ([`super::salvage_removed`]).
@@ -194,7 +215,7 @@ pub fn removed(
         .iter()
         .map(|(_, f)| fp_text(f))
         .collect();
-    super::salvage_removed(records, &listed, current.file.body.generation, members)
+    super::salvage_removed(records, &listed, members)
 }
 
 /// How the run attributes the revision's signer.
@@ -524,6 +545,9 @@ pub enum Current {
     Same,
     Differs,
     Absent,
+    /// The key of this run cannot read the current vault: a legacy key that
+    /// handed over to no key of it (SPEC.md, M10).
+    NotCompared,
 }
 
 impl Current {
@@ -532,6 +556,7 @@ impl Current {
             Self::Same => "same",
             Self::Differs => "differs",
             Self::Absent => "absent",
+            Self::NotCompared => "not-compared",
         }
     }
 }
@@ -550,15 +575,19 @@ pub struct Shown {
 /// own private values), each compared with the current vault `current` and
 /// marked owed rotation when its schema entry in the revision or the
 /// current one carries `revoked_at`, or when a removed member could read it
-/// in the revision (a `shared` value; a value of a group a removed member
-/// was in, or of a group whose membership the revision's meta does not show
-/// this key). Under `--unattributed` (`all_owed`) every value is marked.
+/// in the revision (a `shared` value; a value of a group a member removed
+/// from the vault or from that group (`group_removed`) was in, or of a group
+/// whose membership the revision's meta does not show this key). Under
+/// `--unattributed` (`all_owed`), and when the revision's signer is a removed
+/// member, every value is marked; when the signer was removed from a group,
+/// every value of that group.
 /// The second list holds the names of private values another key wrote,
 /// which are not shown (V2).
 pub fn values(
     rev: &Revision,
     me: &Member,
     removed: &BTreeSet<String>,
+    group_removed: &BTreeMap<String, BTreeSet<String>>,
     current: &Opened,
     all_owed: bool,
 ) -> Result<(Vec<Shown>, Vec<String>), String> {
@@ -582,6 +611,13 @@ pub fn values(
         )
     };
     let shared_readable = rev.members().iter().any(|m| removed.contains(m));
+    // A revision signed by a removed member: they chose each ciphertext in
+    // it, or could have, whatever its meta says of the groups.
+    let signer = rev.signer_recipient();
+    let all_owed = all_owed || removed.contains(&signer);
+    let out_of = |g: &String, k: &String| {
+        removed.contains(k) || group_removed.get(g).is_some_and(|s| s.contains(k))
+    };
     let marked_entry = |v: &Vault4, name: &str| {
         v.body
             .schema
@@ -616,11 +652,12 @@ pub fn values(
             let plain = key
                 .open(&id, &slot, &b64d(blob))
                 .map_err(|e| tampered(name, e))?;
-            let readable = rev
-                .meta
-                .groups
-                .get(g)
-                .is_none_or(|m| !m.contains(&mine) || m.iter().any(|k| removed.contains(k)));
+            let readable = out_of(g, &signer)
+                || rev
+                    .meta
+                    .groups
+                    .get(g)
+                    .is_none_or(|m| !m.contains(&mine) || m.iter().any(|k| out_of(g, k)));
             push(Audience::Group(g.clone()), text(name, plain)?, readable);
         }
         if let Some(blob) = entry.private.get(&mine) {
@@ -726,20 +763,35 @@ pub fn replay(
     ]
     .map(String::from)
     .to_vec();
-    argv.extend(evidence.flags());
+    match evidence {
+        // `murk add` reads the value from stdin, so a bundle read there
+        // cannot come back the same way: the person saves it to a file.
+        Evidence::Bundle { file, .. } if file == "-" => {
+            argv.extend(["--bundle".to_string(), BUNDLE_FILE.to_string()]);
+        }
+        _ => argv.extend(evidence.flags()),
+    }
     if let Some(file) = retiring {
         argv.extend(["--retiring-key".to_string(), file.to_string()]);
     }
     argv
 }
 
+/// What [`replay`] names a bundle that salvage read from stdin: a place for
+/// the path of the file the person saves it to.
+pub const BUNDLE_FILE: &str = "FILE";
+
 /// [`replay`] as one shell line, every argument after `murk add` that is
-/// not a flag shell-quoted, so it replays to the same target.
+/// not a flag shell-quoted, so it replays to the same target. The
+/// [`BUNDLE_FILE`] placeholder after `--bundle` is left as it is, to be
+/// replaced.
 pub fn replay_line(argv: &[String]) -> String {
     let mut line = String::from("murk add");
-    for a in &argv[2..] {
+    for (i, a) in argv.iter().enumerate().skip(2) {
         line.push(' ');
-        if a.starts_with("--")
+        if a == BUNDLE_FILE && argv[i - 1] == "--bundle" {
+            line.push_str(a);
+        } else if a.starts_with("--")
             && a.len() > 2
             && a[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
         {
@@ -861,26 +913,12 @@ pub fn read_legacy(
     me: &Member,
     retiring: &crate::crypto::MurkIdentity,
 ) -> Result<LegacyRevision, String> {
-    use base64::Engine;
-    let short = &commit[..12];
-    let Some(migrated) = &current.body.migrated else {
-        return Err(format!(
-            "the vault at commit {short} is a 3.x vault, but this vault did not move from 3.x: a 3.x file is not one of its revisions"
-        ));
-    };
+    let handovers = handovers(commit, current)?;
     let id = &current.body.vault_id;
-    let mut map = BTreeMap::new();
-    let mut handovers = Vec::new();
-    for stored in &migrated.handovers {
-        let statement = base64::engine::general_purpose::STANDARD
-            .decode(&stored.statement)
-            .map_err(|_| "a statement in the vault's move record is not base64".to_string())
-            .and_then(|b| crate::handover::Statement::parse(&b))?;
-        let h = crate::handover::verify(stored, &statement.old_recipient, id)
-            .map_err(|e| format!("a statement in the vault's move record does not verify: {e}"))?;
-        map.insert(h.old().to_string(), h.new_fp.to_string());
-        handovers.push(h);
-    }
+    let map = handovers
+        .iter()
+        .map(|h| (h.old().to_string(), h.new_fp.to_string()))
+        .collect();
     let me_legacy = retiring
         .pubkey_string()
         .map_err(|e| format!("the retiring key: {e}"))?;
@@ -893,23 +931,9 @@ pub fn read_legacy(
                 .into(),
         );
     }
-    let invalid = |e: String| format!("the 3.x revision at commit {short} does not verify: {e}");
-    let contents = std::str::from_utf8(bytes).map_err(|_| invalid("it is not UTF-8".into()))?;
-    let vault = crate::vault::parse(contents).map_err(|e| invalid(e.to_string()))?;
-    if vault.vault_id != *id {
-        return Err(format!(
-            "the revision at commit {short} is vault {}, not this vault ({id})",
-            show(&vault.vault_id)
-        ));
-    }
-    let side = crate::load::verify_side(&vault, retiring).map_err(|e| invalid(e.to_string()))?;
-    let murk = crate::load::decrypt_vault(&vault, retiring).map_err(|e| invalid(e.to_string()))?;
-    let signer = match &side.signature {
-        crate::types::SignatureState::Signed { signer, .. } => Some(signer.clone()),
-        crate::types::SignatureState::Unsigned => None,
-    };
+    let (vault, murk, signer, signer_vk) = verify_legacy(commit, bytes, id, retiring)?;
     let signer_pair = signer.as_ref().and_then(|s| {
-        let vk = side.signer_vk.as_deref()?;
+        let vk = signer_vk.as_deref()?;
         handovers
             .iter()
             .find(|h| h.old() == s && h.old_vk_b64() == vk)
@@ -926,32 +950,122 @@ pub fn read_legacy(
     })
 }
 
-/// What salvage shows of the 3.x revision `rev`, as [`values`] does for a
-/// 4.0 one: its shared values, the values of the groups the retiring key
-/// reads, and the retiring key's own private values, marked as there, with
-/// a member's retired key counted as theirs through `migrated`.
-pub fn legacy_values(
-    rev: &LegacyRevision,
-    removed: &BTreeSet<String>,
-    current: &Opened,
-    all_owed: bool,
-) -> Vec<Shown> {
-    let marked = |v: &BTreeMap<String, crate::types::SchemaEntry>, name: &str| {
-        v.get(name).is_some_and(|e| e.revoked_at.is_some())
+/// The verified statements of `current`'s move record, refused when the
+/// vault did not move from 3.x (a 3.x file at `commit` is then not one of
+/// its revisions) or when one does not verify.
+fn handovers(commit: &str, current: &Vault4) -> Result<Vec<crate::handover::Handover>, String> {
+    use base64::Engine;
+    let Some(migrated) = &current.body.migrated else {
+        return Err(format!(
+            "the vault at commit {} is a 3.x vault, but this vault did not move from 3.x: a 3.x file is not one of its revisions",
+            &commit[..12]
+        ));
     };
-    let shared_readable = rev.members().iter().any(|m| removed.contains(m));
+    migrated
+        .handovers
+        .iter()
+        .map(|stored| {
+            let statement = base64::engine::general_purpose::STANDARD
+                .decode(&stored.statement)
+                .map_err(|_| "a statement in the vault's move record is not base64".to_string())
+                .and_then(|b| crate::handover::Statement::parse(&b))?;
+            crate::handover::verify(stored, &statement.old_recipient, &current.body.vault_id)
+                .map_err(|e| format!("a statement in the vault's move record does not verify: {e}"))
+        })
+        .collect()
+}
+
+/// The 3.x revision in `bytes` (at `commit`) of vault `id`, its MAC and
+/// signature checked under its own keys and its meta decrypted with `key`:
+/// the vault, its meta, its signer's legacy recipient (`None` when it is
+/// unsigned) and the signer's verifying key.
+#[allow(clippy::type_complexity)]
+fn verify_legacy(
+    commit: &str,
+    bytes: &[u8],
+    id: &str,
+    key: &crate::crypto::MurkIdentity,
+) -> Result<
+    (
+        crate::types::Vault,
+        crate::types::Murk,
+        Option<String>,
+        Option<String>,
+    ),
+    String,
+> {
+    let short = &commit[..12];
+    let invalid = |e: String| format!("the 3.x revision at commit {short} does not verify: {e}");
+    let contents = std::str::from_utf8(bytes).map_err(|_| invalid("it is not UTF-8".into()))?;
+    let vault = crate::vault::parse(contents).map_err(|e| invalid(e.to_string()))?;
+    if vault.vault_id != id {
+        return Err(format!(
+            "the revision at commit {short} is vault {}, not this vault ({id})",
+            show(&vault.vault_id)
+        ));
+    }
+    let side = crate::load::verify_side(&vault, key).map_err(|e| invalid(e.to_string()))?;
+    let murk = crate::load::decrypt_vault(&vault, key).map_err(|e| invalid(e.to_string()))?;
+    let signer = match &side.signature {
+        crate::types::SignatureState::Signed { signer, .. } => Some(signer.clone()),
+        crate::types::SignatureState::Unsigned => None,
+    };
+    Ok((vault, murk, signer, side.signer_vk))
+}
+
+/// Read the 3.x revision in `bytes` (at `commit`) of the vault `current`,
+/// which moved to post-quantum keys, with `key`, a legacy operator key that
+/// no statement in `migrated` hands over (SPEC.md, M10: a member who left
+/// before the move). It decrypts with `key` alone, so it opens only what
+/// that key's own 3.x wraps in the revision open, and it maps no legacy key
+/// through `migrated`: no signer is attributed through the move record. A
+/// key that a statement hands over is refused with the way to read the
+/// revision as the member it became.
+pub fn read_left(
+    commit: &str,
+    bytes: &[u8],
+    current: &Vault4,
+    key: &crate::crypto::MurkIdentity,
+) -> Result<LegacyRevision, String> {
+    let handovers = handovers(commit, current)?;
+    let me_legacy = key.pubkey_string().map_err(|e| format!("this key: {e}"))?;
+    if let Some(h) = handovers.iter().find(|h| h.old() == me_legacy) {
+        return Err(format!(
+            "your key ({}) handed over to recipient {} when vault {} moved to post-quantum keys. Point MURK_KEY_FILE at the file of that key and pass this key with --retiring-key: `murk salvage REV --retiring-key FILE`. Nothing was shown",
+            crate::recipients::truncate_pubkey(&me_legacy),
+            h.new_fp,
+            current.body.vault_id
+        ));
+    }
+    let (vault, murk, signer, _) = verify_legacy(commit, bytes, &current.body.vault_id, key)?;
+    Ok(LegacyRevision {
+        commit: commit.to_string(),
+        vault,
+        murk,
+        map: BTreeMap::new(),
+        signer_pair: None,
+        signer,
+        me_legacy,
+    })
+}
+
+/// What salvage shows of the 3.x revision `rev`: its shared values, the
+/// values of the groups its key reads, and that key's own private values.
+/// Every one is marked owed rotation: a 3.x revision is encrypted to legacy
+/// keys, which a future quantum computer can read (SPEC.md, M10 and M15).
+/// Each is compared with the current vault when this run reads it
+/// (`opened`).
+pub fn legacy_values(rev: &LegacyRevision, opened: Option<&Opened>) -> Vec<Shown> {
     let mut shown = Vec::new();
-    let mut push = |name: &str, audience: Audience, value: &Zeroizing<String>, readable: bool| {
-        let owed = all_owed
-            || readable
-            || marked(&rev.vault.schema, name)
-            || marked(&current.file.body.schema, name);
+    let mut push = |name: &str, audience: Audience, value: &Zeroizing<String>| {
         shown.push(Shown {
             name: name.to_string(),
-            current: compare_current(current, name, &audience, value),
+            current: opened.map_or(Current::NotCompared, |o| {
+                compare_current(o, name, &audience, value)
+            }),
             audience,
             value: value.clone(),
-            owed,
+            owed: true,
         });
     };
     let mut names: BTreeSet<&String> = rev.murk.values.keys().collect();
@@ -959,17 +1073,13 @@ pub fn legacy_values(
     names.extend(rev.murk.private.keys());
     for name in names {
         if let Some(v) = rev.murk.values.get(name) {
-            push(name, Audience::Everyone, v, shared_readable);
+            push(name, Audience::Everyone, v);
         }
         if let Some(groups) = rev.murk.grouped.get(name) {
             let mut sorted: Vec<_> = groups.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
             for (g, v) in sorted {
-                let readable = rev.murk.groups.get(g).is_none_or(|m| {
-                    !m.contains(&rev.me_legacy)
-                        || m.iter().any(|k| removed.contains(&rev.mapped(k)))
-                });
-                push(name, Audience::Group(g.clone()), v, readable);
+                push(name, Audience::Group(g.clone()), v);
             }
         }
         if let Some(v) = rev
@@ -978,7 +1088,7 @@ pub fn legacy_values(
             .get(name)
             .and_then(|m| m.get(&rev.me_legacy))
         {
-            push(name, Audience::Me, v, false);
+            push(name, Audience::Me, v);
         }
     }
     shown

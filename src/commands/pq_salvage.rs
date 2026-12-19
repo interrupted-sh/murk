@@ -7,9 +7,9 @@
 //! [`murk_cli::vault4::salvage`].
 //!
 //! Salvage writes nothing. It runs only for a person at a terminal: every
-//! answer (the bundle comparison, the commit prefix) is read from
-//! `/dev/tty`, never from stdin, and it refuses under `MURK_STRICT`, in agent
-//! context and with no terminal.
+//! answer (the bundle comparison, the commit prefix) is read from the
+//! terminal (`/dev/tty`, or the Windows console), never from stdin, and it
+//! refuses under `MURK_STRICT`, in agent context and with no terminal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
@@ -76,7 +76,7 @@ pub(crate) fn operator_key(vault_path: &str, what: &str) -> Member {
 fn current_vault(vault_path: &str, what: &str) -> (Opened, PqTrust) {
     let path = Path::new(vault_path);
     let me = operator_key(vault_path, what);
-    let o = vault4::preflight(path)
+    let o = vault4::preflight_unrecorded(path)
         .and_then(|pre| vault4::open_unrecorded(path, pre, &me))
         .unwrap_or_else(|e| {
             die(
@@ -173,6 +173,12 @@ struct Read {
     foreign: Vec<String>,
     /// The retiring key file a 3.x revision was read with.
     retiring: Option<String>,
+    /// The legacy key of a member who left before the move ran it (SPEC.md,
+    /// M10): it reads no current value and adds nothing again.
+    left: Option<String>,
+    /// Each member the revision's meta lists in a group this machine
+    /// recorded them as removed from, and that group (rule 10).
+    group_listed: Vec<(String, String)>,
 }
 
 /// Read the revision at `commit` against the current vault `o`, with every
@@ -201,13 +207,25 @@ fn read_revision(
     let attribution = try_or_die(salvage::attribute(
         &signed, records, &me, ev, &removed, &name,
     ));
+    let group_removed = salvage::group_removed(records);
     let (shown, foreign) = try_or_die(salvage::values(
         &rev,
         &me,
         &removed,
+        &group_removed,
         o,
         attribution.identity == Identity::Unknown,
     ));
+    let group_listed = rev
+        .meta
+        .groups
+        .iter()
+        .flat_map(|(g, ks)| ks.iter().map(move |k| (k, g)))
+        .filter(|(k, g)| {
+            !removed.contains(*k) && group_removed.get(*g).is_some_and(|s| s.contains(*k))
+        })
+        .map(|(k, g)| (k.clone(), g.clone()))
+        .collect();
     Read {
         signer_recipient: signed.recipient,
         declared_signer: signed.signer,
@@ -218,6 +236,8 @@ fn read_revision(
         shown,
         foreign,
         retiring: None,
+        left: None,
+        group_listed,
     }
 }
 
@@ -277,8 +297,7 @@ fn read_legacy_revision(
             1,
         ),
     };
-    let shown =
-        salvage::legacy_values(&rev, &removed, o, attribution.identity == Identity::Unknown);
+    let shown = salvage::legacy_values(&rev, Some(o));
     Read {
         signer_recipient,
         declared_signer,
@@ -289,6 +308,114 @@ fn read_legacy_revision(
         shown,
         foreign: Vec::new(),
         retiring: murk_cli::retiring_key_path(),
+        left: None,
+        group_listed: Vec::new(),
+    }
+}
+
+/// The legacy key this run uses when it is one (`MURK_KEY` or the key file
+/// hold a 3.x key, not a post-quantum one), refused when it is an agent
+/// grant's. `None` for any other key, which [`operator_key`] judges.
+fn legacy_operator(vault_path: &str, what: &str) -> Option<murk_cli::crypto::MurkIdentity> {
+    let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+    let text = key.expose_secret();
+    if vault4::seed_from_key_text(text).is_ok() {
+        return None;
+    }
+    if grant::is_grant_key_text(text) {
+        die(
+            &format_args!(
+                "{what} needs an operator key: an agent grant key is read-only and opens no revision. Nothing was shown or changed"
+            ),
+            1,
+        );
+    }
+    murk_cli::crypto::parse_identity(text).ok()
+}
+
+/// Read the revision at `commit` with `key`, the legacy key of a member who
+/// left before the move (SPEC.md, M10): no statement in `migrated` hands it
+/// over. The key opens nothing of the 4.0 vault, so the current vault at `P`
+/// is checked by its header (its signature verifies under the key its own
+/// bindings declare for its signer: the file is intact, whoever signed it)
+/// and, where this machine holds records for the id, by the identity gate
+/// and rule 10 as a load checks them, all of it writing nothing. Only
+/// `--unattributed` shows values: no signer is attributed through the move
+/// record, so no pair can attribute one.
+fn read_as_left(
+    a: &Salvaging<'_>,
+    vault_path: &str,
+    commit: &str,
+    key: &murk_cli::crypto::MurkIdentity,
+) -> Read {
+    let short = &commit[..12];
+    let me = key.pubkey_string().unwrap_or_else(|e| die(&e, 1));
+    let shown_key = murk_cli::truncate_pubkey(&me);
+    if a.pair.is_some() || a.bundle.is_some() {
+        die(
+            &format_args!(
+                "your key ({shown_key}) handed over to no key of this vault, so murk names no signer through its move record and no pair attributes a 3.x signer. Read the revision with --unattributed, which checks only its integrity. Nothing was shown"
+            ),
+            1,
+        );
+    }
+    if murk_cli::retiring_key_path().is_some() {
+        die(
+            &format_args!(
+                "--retiring-key reads a revision with the legacy key you handed over from, next to your post-quantum key. This run's key ({shown_key}) is itself a legacy key: run without --retiring-key. Nothing was shown"
+            ),
+            1,
+        );
+    }
+    let path = Path::new(vault_path);
+    let pre = vault4::preflight_unrecorded(path).unwrap_or_else(|e| {
+        die(
+            &format_args!(
+                "the current vault at {} does not pass its checks, so murk salvage does not run: {e}",
+                path.display()
+            ),
+            1,
+        )
+    });
+    let bytes = try_or_die(salvage::revision_bytes(commit, vault_path));
+    if salvage::is_pq_revision(&bytes) {
+        die(
+            &format_args!(
+                "{vault_path} at commit {short} is a post-quantum revision, and your legacy key ({shown_key}) opens nothing of it. Nothing was shown"
+            ),
+            1,
+        );
+    }
+    let rev = try_or_die(salvage::read_left(commit, &bytes, pre.file(), key));
+    let signer = rev.signer.clone();
+    if !a.unattributed {
+        die(
+            &format_args!(
+                "the 3.x revision at commit {short} is {}, and your key ({shown_key}) handed over to no key of this vault, so murk names no signer through its move record. Read it with --unattributed, which checks only its integrity. Nothing was shown",
+                signer.as_deref().map_or_else(
+                    || "unsigned".to_string(),
+                    |s| format!("signed by {}", murk_cli::terminal_text(s, false))
+                )
+            ),
+            1,
+        );
+    }
+    let shown = salvage::legacy_values(&rev, None);
+    Read {
+        signer_recipient: signer.unwrap_or_else(|| "nobody (unsigned)".into()),
+        declared_signer: "none".into(),
+        members: rev.members(),
+        removed: BTreeSet::new(),
+        names: rev.names(),
+        attribution: Attribution {
+            identity: Identity::Unknown,
+            notes: Vec::new(),
+        },
+        shown,
+        foreign: Vec::new(),
+        retiring: None,
+        left: Some(shown_key),
+        group_listed: Vec::new(),
     }
 }
 
@@ -305,16 +432,25 @@ fn show_name(names: &BTreeMap<String, String>, fp: &str) -> String {
 pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
     const WHAT: &str = "murk salvage";
     refuse_strict(WHAT);
-    let Some(mut tty) = super::pq_members::open_tty() else {
+    let Some(tty) = super::pq_members::open_tty() else {
         die(
-            &"murk salvage asks at a terminal (/dev/tty), and there is none here: it never shows values unattended. Nothing was shown",
+            &"murk salvage asks at a terminal, and there is none here: it never shows values unattended. Nothing was shown",
             1,
         );
     };
     let commit = try_or_die(salvage::commit_id(a.rev, vault_path));
-    let (o, records) = current_vault(vault_path, WHAT);
-    let ev = evidence(a.pair, a.bundle, a.unattributed);
-    let r = read_revision(vault_path, &commit, &o, &records, &ev, WHAT);
+    let (r, ev) = match legacy_operator(vault_path, WHAT) {
+        Some(key) => (
+            read_as_left(a, vault_path, &commit, &key),
+            Evidence::Unattributed,
+        ),
+        None => {
+            let (o, records) = current_vault(vault_path, WHAT);
+            let ev = evidence(a.pair, a.bundle, a.unattributed);
+            let r = read_revision(vault_path, &commit, &o, &records, &ev, WHAT);
+            (r, ev)
+        }
+    };
     let name = |fp: &str| show_name(&r.names, fp);
 
     for note in &r.attribution.notes {
@@ -327,11 +463,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
     );
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    if std::io::BufReader::new(&mut tty)
-        .read_line(&mut line)
-        .is_err()
-        || line.trim() != short
-    {
+    if std::io::BufReader::new(&tty).read_line(&mut line).is_err() || line.trim() != short {
         die(
             &format_args!("that is not the start of commit {short}…: nothing was shown"),
             1,
@@ -349,7 +481,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
                     "value": s.value.as_str(),
                     "current": s.current.json(),
                     "owed_rotation": s.owed,
-                    "replay": s.owed.then(|| salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref())),
+                    "replay": (s.owed && r.left.is_none()).then(|| salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref())),
                 })
             })
             .collect();
@@ -381,6 +513,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
             salvage::Current::Same => "same as the current vault",
             salvage::Current::Differs => "differs from the current vault",
             salvage::Current::Absent => "not in the current vault",
+            salvage::Current::NotCompared => "not compared: this key cannot read the current vault",
         };
         let mut out = format!(
             "{} ({}) = {} [{current}]",
@@ -396,7 +529,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
             ));
         }
         println!("{out}");
-        if s.owed {
+        if s.owed && r.left.is_none() {
             let argv = salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref());
             println!("    {}", salvage::replay_line(&argv));
         }
@@ -410,6 +543,20 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
     }
     if r.shown.is_empty() {
         eprintln!("{}", "this key reads no value in this revision".dimmed());
+    } else if r.left.is_none()
+        && r.shown.iter().any(|s| s.owed)
+        && matches!(&ev, Evidence::Bundle { file, .. } if file == "-")
+    {
+        eprintln!(
+            "  {} each command above names the bundle as {}: `murk add` reads the value from stdin, so save the bundle to a file and put its path there",
+            "note".dimmed(),
+            salvage::BUNDLE_FILE
+        );
+    } else if r.left.is_some() {
+        eprintln!(
+            "  {} this key is not a member of the post-quantum vault, so it cannot add these values again: rotate each at its source, and give the new value to a member to add",
+            "note".dimmed()
+        );
     }
 }
 
@@ -432,12 +579,30 @@ fn banner(
         .filter(|k| r.removed.contains(*k))
         .map(|k| format!("{} (recipient {k})", name(k)))
         .collect();
+    let in_groups: Vec<String> = r
+        .group_listed
+        .iter()
+        .map(|(k, g)| format!("{} (recipient {k}) the key of group {}", name(k), t(g)))
+        .collect();
+    let gives = |lead: &str| {
+        format!(
+            "{lead} gives {}, from which this machine removed them.\n",
+            in_groups.join(", and ")
+        )
+    };
     let mut text = String::new();
-    if listed.is_empty() {
+    if listed.is_empty() && in_groups.is_empty() {
         text.push_str(&format!(
             "SALVAGE. murk salvage reads {} at commit {short}… ({}) without loading it.\nIt lists no member removed from this vault on this machine.\n",
             t(vault_path),
             t(rev)
+        ));
+    } else if listed.is_empty() {
+        text.push_str(&format!(
+            "SALVAGE. murk salvage reads {} at commit {short}… ({}), which this machine refuses to load,\n{}",
+            t(vault_path),
+            t(rev),
+            gives("because it")
         ));
     } else {
         let signed = if r.removed.contains(&signer_r) {
@@ -450,6 +615,21 @@ fn banner(
             t(vault_path),
             t(rev),
             listed.join(", ")
+        ));
+        if !in_groups.is_empty() {
+            text.push_str(&gives("It also"));
+        }
+    }
+    if let Some(file) = &r.retiring {
+        text.push_str(&format!(
+            "It is a 3.x revision of this vault, read with the retiring key in {}. Every value of a 3.x revision owes a rotation: legacy keys are not post-quantum.\n",
+            t(file)
+        ));
+    }
+    if let Some(key) = &r.left {
+        text.push_str(&format!(
+            "Your key ({key}) is a legacy key that handed over to no key of this vault: it is not a member of the post-quantum vault. murk opens only what this key's own 3.x wraps in the revision open, and names no signer through the vault's move record.\nThe current vault at {} was checked for integrity only: its signature verifies under the key its own bindings name for its signer. That proves the file is intact, not who signed it.\n",
+            t(vault_path)
         ));
     }
     let signer_name = name(&signer_r);
@@ -503,6 +683,14 @@ fn banner(
 pub(crate) fn add_preconditions(s: &SalvagedFrom<'_>, vault_path: &str) -> String {
     const WHAT: &str = "murk add --salvaged-from";
     refuse_strict(WHAT);
+    if s.bundle.is_some_and(|b| b == "-") {
+        die(
+            &format_args!(
+                "{WHAT} reads the value from stdin, so it cannot read a bundle there too: save the bundle to a file and pass --bundle FILE. Nothing was changed"
+            ),
+            1,
+        );
+    }
     let commit = try_or_die(salvage::salvaged_from(s.commit, vault_path));
     operator_key(vault_path, WHAT);
     commit

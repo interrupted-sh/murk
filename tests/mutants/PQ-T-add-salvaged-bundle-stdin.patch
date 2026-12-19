@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -683,7 +683,7 @@
+ pub(crate) fn add_preconditions(s: &SalvagedFrom<'_>, vault_path: &str) -> String {
+     const WHAT: &str = "murk add --salvaged-from";
+     refuse_strict(WHAT);
+-    if s.bundle.is_some_and(|b| b == "-") {
++    if false && s.bundle.is_some_and(|b| b == "-") {
+         die(
+             &format_args!(
+                 "{WHAT} reads the value from stdin, so it cannot read a bundle there too: save the bundle to a file and pass --bundle FILE. Nothing was changed"

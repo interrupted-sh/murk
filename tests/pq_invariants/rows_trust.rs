@@ -1122,16 +1122,6 @@ fn row_pq_t_unpublished_authorize() {
 ///
 /// Mutant: let the vault that drops an entry re-pin the same pair when its
 /// own signer may vouch for the recipient.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_confirmation_dropped() {
-    not_applicable("PQ-T-confirmation:dropped", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_dropped() {
     check("PQ-T-confirmation:dropped", |p| {
@@ -1350,21 +1340,14 @@ fn row_pq_t_confirmation_yes() {
             pair_for(bob, &carol).is_none_or(|r| !r.independent),
             "--yes in group confirm does not upgrade carol's pair",
         );
-        // The positive control answers at a terminal: the harness has a
-        // pseudo-terminal only on Unix. The `--yes` arms above run everywhere.
-        #[cfg(not(unix))]
-        p.note("the check with her bundle at a terminal is skipped: needs a pty");
-        #[cfg(unix)]
-        {
-            let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
-            p.target(
-                checked.ok && is_independent(bob, &carol),
-                format!(
-                    "the interactive check with her bundle does upgrade it: {}",
-                    checked.summary()
-                ),
-            );
-        }
+        let checked = driver::group_confirm(bob, "prod", &Confirm::Bundle(carol.bundle()));
+        p.target(
+            checked.ok && is_independent(bob, &carol),
+            format!(
+                "the interactive check with her bundle does upgrade it: {}",
+                checked.summary()
+            ),
+        );
         Ok(())
     });
 }
@@ -1473,16 +1456,6 @@ fn row_pq_t_confirmation_authorize_yes() {
 ///
 /// Mutant: let `group confirm` take a verifying key from anywhere but the
 /// vault's `bindings`, the given bundle or a revision the member signed.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_confirmation_no_copy() {
-    not_applicable("PQ-T-confirmation:no-copy", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_confirmation_no_copy() {
     check("PQ-T-confirmation:no-copy", |p| {
@@ -1656,16 +1629,6 @@ fn row_pq_t_own_pair() {
 /// the pair is recorded as confirmed.
 ///
 /// Mutant: skip the prompt, or print only the short fingerprints.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_wrong_pair_authorize() {
-    not_applicable("PQ-T-wrong-pair:authorize", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_authorize() {
     check("PQ-T-wrong-pair:authorize", |p| {
@@ -1713,6 +1676,73 @@ fn row_pq_t_wrong_pair_authorize() {
             pair_for(alice, &erin)
                 .is_some_and(|r| r.independent && r.signer == erin.signer_fp().to_string()),
             "the pair she confirmed is recorded as independent",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Terminals: "Every question of the definition above ... reads its
+/// answer from the terminal (`/dev/tty`, or the Windows console), never from
+/// stdin". alice authorizes erin with stdin a pipe full of yes and the
+/// terminal answering no: the check is declined, and nothing is written or
+/// recorded. With stdin full of no and the terminal answering yes, erin is
+/// authorized and her pair is recorded as verified.
+///
+/// Mutant: read the answer from stdin, not from the terminal, with the
+/// question still shown on the terminal (on Unix the pair comparison reads
+/// stdin; on Windows the console reads stdin instead of `CONIN$`).
+#[test]
+fn row_pq_t_terminal_stdin() {
+    check("PQ-T-terminal:stdin", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        w.machine("erin", "erin")?;
+        let erin = w.key("erin");
+        let bundle = w.bundle_of("erin")?;
+        let alice = w.m("alice");
+        let before = snapshot(alice);
+        let authorize = |stdin: &str, answer: &str| {
+            let mut cmd =
+                super::terminal::std_command(alice, &[("NO_COLOR", "1"), ("TERM", "dumb")]);
+            cmd.args(["circle", "authorize", &bundle, "--name", "erin"]);
+            super::terminal::run_on_pty_with_stdin(cmd, stdin, &[answer.to_string()], None)
+        };
+
+        p.reached();
+        let declined = authorize(&"y\n".repeat(16), "n");
+        p.note(format!("stdin yes, terminal no: {}", declined.summary()));
+        p.target(
+            declined.refused() && declined.says("the pair was not confirmed"),
+            "the terminal's no declines the check, whatever stdin holds",
+        );
+        p.target(
+            alice.vault() == before.vault,
+            "the declined check writes no vault",
+        );
+        p.target(
+            oracles::p9_unchanged(
+                &before.files,
+                &driver::trust_files(alice),
+                "an authorize declined at the terminal",
+            )
+            .is_empty(),
+            "the declined check records nothing in the trust files",
+        );
+        p.target(
+            pair_for(alice, &erin).is_none(),
+            "the declined check records no pair for erin",
+        );
+        let accepted = authorize(&"n\n".repeat(16), "y");
+        p.note(format!("stdin no, terminal yes: {}", accepted.summary()));
+        p.target(
+            accepted.ok,
+            format!(
+                "the terminal's yes authorizes erin, whatever stdin holds: {}",
+                accepted.summary()
+            ),
+        );
+        p.target(
+            pair_for(alice, &erin).is_some_and(|r| r.independent && r.verified),
+            "the pair confirmed at the terminal is recorded as verified",
         );
         Ok(())
     });
@@ -1827,15 +1857,6 @@ fn wrong_pair_world() -> Result<(World, Member, String), String> {
 ///
 /// Mutant: let a pinned pair be replaced when the old recipient is revoked,
 /// or refuse the new key's first save.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_wrong_pair_new_key() {
-    not_applicable("PQ-T-wrong-pair:new-key", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_new_key() {
     check("PQ-T-wrong-pair:new-key", |p| {
@@ -1914,15 +1935,6 @@ fn row_pq_t_wrong_pair_new_key() {
 ///
 /// Mutant: let `--re-add`, or the acceptance of a vault, replace the pinned
 /// pair of the re-added recipient.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_wrong_pair_re_add() {
-    not_applicable("PQ-T-wrong-pair:re-add", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_wrong_pair_re_add() {
     check("PQ-T-wrong-pair:re-add", |p| {
@@ -2408,7 +2420,6 @@ fn made_by(w: &World, who: &str, standing: &str) -> String {
 }
 
 /// `murk trust` on alice's terminal, answering `answers`, with `env` set.
-#[cfg(unix)]
 fn trust_tty(w: &World, env: &[(&str, &str)], answers: &[&str]) -> Ran {
     let answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
     super::terminal::on_terminal(w.m("alice"), &["trust".to_string()], env, &answers, false)
@@ -2424,7 +2435,6 @@ fn trust_tty(w: &World, env: &[(&str, &str)], answers: &[&str]) -> Ran {
 /// judge their maker by. The decisive step is alice's terminal review.
 ///
 /// Mutant: the review does not list the new keys.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_review() {
     check("PQ-T-trust-new-keys:review", |p| {
@@ -2478,7 +2488,6 @@ fn row_pq_t_trust_new_keys_review() {
 /// `murk trust --yes`.
 ///
 /// Mutant: `murk trust` takes a key made outside its audience like any other.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_yes() {
     check("PQ-T-trust-new-keys:yes", |p| {
@@ -2538,7 +2547,6 @@ fn row_pq_t_trust_new_keys_yes() {
 /// load after the acceptance.
 ///
 /// Mutant: `murk trust` does not record the epochs it accepts.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_accepted() {
     check("PQ-T-trust-new-keys:accepted", |p| {
@@ -2650,7 +2658,6 @@ fn new_id_vault(w: &World, by: &Member) -> Vault4 {
 /// terminal review.
 ///
 /// Mutant: judge a vault id with no records here as on a fresh machine.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id() {
     check("PQ-T-trust-new-keys:new-id", |p| {
@@ -2750,7 +2757,6 @@ fn row_pq_t_trust_new_keys_new_id() {
 ///
 /// Mutants: the new-id judgement checks only the makers of new keys; the
 /// accepted new id takes no group from the old id's records.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id_recreate() {
     check("PQ-T-trust-new-keys:new-id-recreate", |p| {
@@ -2843,7 +2849,6 @@ fn row_pq_t_trust_new_keys_new_id_recreate() {
 /// acceptance wrote. The decisive step is that load.
 ///
 /// Mutant: the accepted new id takes no group from the old id's records.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id_seeded() {
     check("PQ-T-trust-new-keys:new-id-seeded", |p| {
@@ -2919,7 +2924,6 @@ fn known_new_id() -> Result<(World, Vault4, String), String> {
 ///
 /// Mutant: only a vault id with no records here is judged by the old id's
 /// records.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_known_id() {
     check("PQ-T-trust-new-keys:known-id", |p| {
@@ -2966,7 +2970,6 @@ fn row_pq_t_trust_new_keys_known_id() {
 /// load.
 ///
 /// Mutant: every write replaces a marker of another post-quantum id.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_marker_kept() {
     check("PQ-T-trust-new-keys:marker-kept", |p| {
@@ -3012,15 +3015,6 @@ fn row_pq_t_trust_new_keys_marker_kept() {
 /// is the trust's write under the lock.
 ///
 /// Mutant: under the lock, judge again only a vault id's own records.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_trust_new_keys_new_id_locked() {
-    not_applicable("PQ-T-trust-new-keys:new-id-locked", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_new_id_locked() {
     if !cfg!(feature = "test-hooks") {
@@ -3094,7 +3088,6 @@ fn row_pq_t_trust_new_keys_new_id_locked() {
 /// decisive step is the review.
 ///
 /// Mutant: the review does not say that accepting makes the maker a member.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_join() {
     check("PQ-T-trust-new-keys:join", |p| {
@@ -3143,7 +3136,6 @@ fn row_pq_t_trust_new_keys_join() {
 /// takes it. The decisive step is `murk trust --yes`.
 ///
 /// Mutant: the recovery judges every key as on a fresh machine.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_lost() {
     check("PQ-T-trust-new-keys:lost", |p| {
@@ -3637,7 +3629,6 @@ fn row_pq_t_group_mark_only_readd_paths() {
 /// `main` is refused.
 ///
 /// Mutant: G3 joins the recorded groups with the branch's mark.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_group_mark_only_groups_other_branch() {
     check("PQ-T-group-mark-only:groups-other-branch", |p| {
@@ -3714,7 +3705,6 @@ fn row_pq_t_group_mark_only_groups_other_branch() {
 /// `feature` raises only that mark; alice then goes back to `main`. Returns
 /// the world, bob's new vault id without `g2` (the same members) and bob's
 /// next revision of it, which makes `g2` again with himself in it.
-#[cfg(unix)]
 fn mark_only_new_id() -> Result<(World, Vault4, Vault4), String> {
     let w = World::team(&["alice", "bob", "carol", "dave"])?;
     let (a, b, c, d) = (w.key("alice"), w.key("bob"), w.key("carol"), w.key("dave"));
@@ -3756,7 +3746,6 @@ fn mark_only_new_id() -> Result<(World, Vault4, Vault4), String> {
 /// which bob, outside it, deletes. The decisive step is that review.
 ///
 /// Mutant: N1's deletion check skips a group only other branches' marks hold.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_mark_only() {
     check("PQ-T-trust-new-keys:mark-only", |p| {
@@ -3800,7 +3789,6 @@ fn row_pq_t_trust_new_keys_mark_only() {
 /// The decisive step is that load.
 ///
 /// Mutant: the seeding skips a group only other branches' marks hold.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_trust_new_keys_mark_only_seeded() {
     check("PQ-T-trust-new-keys:mark-only-seeded", |p| {
