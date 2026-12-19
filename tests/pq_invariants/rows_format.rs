@@ -1743,10 +1743,9 @@ fn keyless_control(w: &World, s: &Split) -> Result<(), String> {
     }
 }
 
-/// The targets of a keyless merge that must exit 1 (SPEC.md line 1242):
-/// "Any other case ... exits 1 and writes the conflicted file with ours'
-/// signature, which does not verify over it."
-fn keyless_exits_1(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
+/// The targets of every keyless merge that must exit 1 (SPEC.md, Without a
+/// key): "Any other case ... exits 1."
+fn keyless_refused(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
     p.note(format!(
         "the keyless merge of {what}: {}",
         merged.git.summary()
@@ -1759,6 +1758,13 @@ fn keyless_exits_1(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
         oracles::p7_keyless(&s.ours_bytes, &merged.file, merged.git.ok, true).is_empty(),
         format!("a keyless merge of {what} exits 0 only with ours' signed view and signature"),
     );
+}
+
+/// A keyless merge that must exit 1 and lets something of theirs through
+/// (SPEC.md, Without a key): "when its signed view differs from ours',
+/// ours' signature does not verify over it and it does not load."
+fn keyless_exits_1(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
+    keyless_refused(p, what, merged, s);
     let ours_sig = Vault4::parse(&s.ours_bytes)
         .ok()
         .and_then(|v| v.sig())
@@ -1769,13 +1775,14 @@ fn keyless_exits_1(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
     );
 }
 
-/// SPEC.md line 1305, **Keyless merges**: "A 4.0 merge without a key whose
-/// result differs from ours in `bindings`, `envelopes` or `agents` exits 1",
-/// and line 1242: "A 4.0 merge without a key exits 0 only when the result
-/// is ours exactly, with ours' signature, and theirs' signed view equals the
-/// ancestor's or ours'. Any other case, including a difference in
-/// `bindings`, `envelopes` or `agents`, exits 1 and writes the conflicted
-/// file with ours' signature, which does not verify over it." alice's
+/// SPEC.md, **Keyless merges**: "A 4.0 merge without a key whose result
+/// differs from ours in `bindings`, `envelopes` or `agents` exits 1", and
+/// Without a key: "A 4.0 merge without a key exits 0 only when the result's
+/// signed view is ours', and theirs' signed view equals the ancestor's or
+/// ours' ... Any other case, including a difference in `bindings`,
+/// `envelopes` or `agents`, exits 1. ... when nothing of theirs got
+/// through, it is ours' bytes and loads as ours." Nothing of these parts
+/// merges by ciphertext, so the file is ours byte for byte. alice's
 /// machine holds the ancestor, ours (a keyed save of alice's) and three
 /// theirs, each the ancestor with one covered part changed and signed by
 /// alice: bob's `bindings` entry replaced by a key nobody holds, the `shared`
@@ -1825,8 +1832,13 @@ fn row_pq_t_keyless_differs() {
 
         p.reached();
         for (field, name, _) in &theirs {
+            let what = format!("a side that differs in {field}");
             let merged = w.merge_keyless("alice", name);
-            keyless_exits_1(p, &format!("a side that differs in {field}"), &merged, &s);
+            keyless_refused(p, &what, &merged, &s);
+            p.target(
+                merged.file == s.ours_bytes,
+                format!("the file of a keyless merge of {what} is ours, byte for byte"),
+            );
             w.reset_to("alice", &s.ours)?;
         }
         Ok(())

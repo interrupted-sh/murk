@@ -6385,19 +6385,21 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     t.w.git("alice", &["push", "-q", "origin", "HEAD:old"])?;
     t.settle("carol")?;
     if branch_only {
-        // carol accepts branch r now, so that bob's replacement on r later
-        // moves only r's mark: a 3.x `murk trust` of a revision this
-        // machine already accepted records no branch. bob's save on r is a
-        // revision carol has not seen; then main moves on above it.
+        // carol gives branch r a mark now, so that bob's replacement on r
+        // later moves only r's mark. bob's save on r is a revision carol has
+        // not seen; then main moves on above both.
         t.w.pull("bob")?;
         t.w.git("bob", &["checkout", "-q", "-B", "r", "HEAD~1"])?;
         driver::add(t.m("bob"), "ON_R", "r", None).need("bob saves on r")?;
         t.w.commit("bob", "save on r")?;
         t.w.git("bob", &["push", "-q", "origin", "r"])?;
         t.checkout("carol", "r")?;
-        // A load of a branch never accepted here records nothing: `murk
-        // trust` gives r its first mark.
-        driver::murk(t.m("carol"), &["trust", "--yes"]).need("carol accepts r")?;
+        // Neither a load nor `murk trust` of a vault that loads gives a 3.x
+        // branch its first mark (history never does, and `murk trust`
+        // leaves such a vault as it is); carol's own save on r does.
+        driver::add(t.m("carol"), "ON_R_CAROL", "r", None).need("carol saves on r")?;
+        t.w.commit("carol", "carol saves on r")?;
+        t.w.git("carol", &["push", "-q", "origin", "r"])?;
         let marks = driver::pin_json(t.m("carol")).ok_or("carol has a 3.x pin")?;
         p.require(
             marks["branches"].get("r").is_some(),
@@ -6408,7 +6410,7 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
         )?;
         t.w.git("carol", &["checkout", "-q", "main"])?;
         t.w.pull("alice")?;
-        for k in ["MAIN_ONE", "MAIN_TWO"] {
+        for k in ["MAIN_ONE", "MAIN_TWO", "MAIN_THREE", "MAIN_FOUR"] {
             driver::add(t.m("alice"), k, "m", None).need("alice saves on main")?;
         }
         t.w.commit_push("alice", "main moves on")?;
@@ -6425,7 +6427,10 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     };
     std::fs::remove_file(&record).map_err(|e| e.to_string())?;
     std::fs::create_dir(&record).map_err(|e| e.to_string())?;
-    if !branch_only {
+    if branch_only {
+        t.w.fetch("bob")?;
+        t.w.git("bob", &["merge", "-q", "--ff-only", "origin/r"])?;
+    } else {
         t.w.pull("bob")?;
     }
     let second = t.w.root.path().join("keys").join("bob-second.key");
@@ -6530,11 +6535,61 @@ fn gap_sticky_arm(p: &mut Probe, branch_only: bool) -> Result<(), String> {
     t.moved.remove("carol");
     t.w.git("carol", &["checkout", "-q", "main"])?;
     t.settle("carol")?;
+    // M3, A gap stays: bob's fresh handover clears the gap for his key
+    // alone; it "stays for every other key", whose statements carol's
+    // machine could not see superseded while it recorded nothing.
+    let before = t.files("carol");
+    let bytes = t.m("carol").vault();
+    let partial = t.finish("carol", &[]);
+    let others = ["alice", "carol", "dave"];
+    p.target(
+        partial.refused()
+            && others
+                .iter()
+                .all(|n| partial.says(&format!("{n} (recipient")))
+            && !partial.says("bob (recipient")
+            && partial.says("--replace"),
+        format!(
+            "{arm}: after bob's fresh handover alone carol's switch is still refused, naming alice, carol and dave and not bob: {}",
+            partial.summary()
+        ),
+    );
+    p.target(
+        t.files("carol") == before && t.m("carol").vault() == bytes,
+        format!("{arm}: that refusal records nothing and leaves the vault as it was"),
+    );
+    // Each of the others hands over again with `--replace`. alice's machine
+    // recorded the move when she switched `old`, so it no longer loads the
+    // 3.x vault: she hands over from a second machine with her legacy key.
+    legacy_machine_as(&mut t.w, "alice2", "alice")?;
+    for name in others {
+        let (machine, file) = if name == "alice" {
+            ("alice2", t.pq_file("alice"))
+        } else {
+            t.w.git(name, &["checkout", "-q", "main"])?;
+            (name, t.pq_file(name))
+        };
+        t.settle(machine)?;
+        let file = file.display().to_string();
+        let again = driver::murk(
+            t.m(machine),
+            &["circle", "migrate", "--to-key", &file, "--replace", "--yes"],
+        );
+        p.target(
+            again.ok,
+            format!("{arm}: {name} hands over again: {}", again.summary()),
+        );
+        if !again.ok {
+            return Ok(());
+        }
+        t.w.commit_push(machine, &format!("{name} hands over again"))?;
+    }
+    t.settle("carol")?;
     let done = t.finish("carol", &[]);
     p.target(
         done.ok,
         format!(
-            "{arm}: after bob's fresh handover carol's switch runs: {}",
+            "{arm}: once every member whose statement the gap covered handed over again, carol's switch runs: {}",
             done.summary()
         ),
     );

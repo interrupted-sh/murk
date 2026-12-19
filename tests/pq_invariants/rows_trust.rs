@@ -349,8 +349,12 @@ fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool
             trust.says("bob"),
             format!("{who}'s `murk trust` shows the deleter"),
         );
+        // Without the revision at the mark nothing on this machine keeps a
+        // removed member's name (the trust file holds fingerprints, and the
+        // deleting vault drops the name), so the member is shown by its
+        // recipient fingerprint there.
         p.target(
-            trust.says("carol"),
+            trust.says("carol") || (!history && trust.says(&rfp(&w.key("carol")))),
             format!("{who}'s `murk trust` shows the revoked member"),
         );
         p.target(
