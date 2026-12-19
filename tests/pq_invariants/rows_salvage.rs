@@ -80,9 +80,11 @@ use super::forge::{self, Build};
 use super::json::Json;
 use super::keys::{self, Member, SigningKey};
 use super::oracles;
+#[cfg(unix)]
+use super::terminal::piped_into;
 use super::terminal::{
-    at_vault, broken, carry_env, group_bundle_yes, run_on_pty, run_plain, run_sh, salvage_tty,
-    sh_quote, std_command, trust_unverify_tty,
+    at_vault, broken, carry_env, group_bundle_yes, run_on_pty, run_on_pty_with_stdin, run_plain,
+    run_sh, salvage_tty, sh_quote, std_command, trust_unverify_tty,
 };
 use super::vault4::{Aud, Vault4, b64, unb64};
 use super::world::World;
@@ -156,7 +158,6 @@ fn says_word(ran: &Ran, word: &str) -> bool {
 /// The answers of a terminal that says yes to every question it is asked.
 const YES: [&str; 16] = ["y"; 16];
 /// … and no to every question.
-#[cfg(unix)]
 const NO: [&str; 16] = ["n"; 16];
 
 /// Whether the harness has a pseudo-terminal: on Unix it has, and only there.
@@ -195,34 +196,9 @@ fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(ToString::to_string).collect()
 }
 
-/// `cmd` run through a new `sh` that pipes `stdin` into it, with `cmd`'s
-/// directory and environment (the variables it removes included): `cmd` reads
-/// `stdin` from the pipe, and the pseudo-terminal that [`run_on_pty`] gives the
-/// `sh` stays its controlling terminal, the one `/dev/tty` opens (SPEC.md
-/// line 1378).
-fn piped_into(cmd: &Command, stdin: &str) -> Command {
-    let mut sh = Command::new("sh");
-    sh.arg("-c")
-        .arg(r#"printf '%s' "$MURK_TEST_PIPED" | "$@""#)
-        .arg("sh")
-        .arg(cmd.get_program())
-        .args(cmd.get_args());
-    if let Some(dir) = cmd.get_current_dir() {
-        sh.current_dir(dir);
-    }
-    for (key, value) in cmd.get_envs() {
-        match value {
-            Some(value) => sh.env(key, value),
-            None => sh.env_remove(key),
-        };
-    }
-    sh.env("MURK_TEST_PIPED", stdin);
-    sh
-}
-
 /// [`run_on_pty`] with `stdin` on a pipe instead of the terminal, when there
 /// is one: what a command reads from stdin is `stdin`, and what it reads from
-/// `/dev/tty` is what the terminal types.
+/// the terminal is what the terminal types.
 fn run_on_terminal(
     cmd: Command,
     stdin: Option<&str>,
@@ -230,7 +206,7 @@ fn run_on_terminal(
     stdout_to: Option<&Path>,
 ) -> Ran {
     match stdin {
-        Some(text) => run_on_pty(piped_into(&cmd, text), answers, stdout_to),
+        Some(text) => run_on_pty_with_stdin(cmd, text, answers, stdout_to),
         None => run_on_pty(cmd, answers, stdout_to),
     }
 }
@@ -323,7 +299,6 @@ fn with_pair(m: &Machine, mut command: Vec<String>, who: &Member, answers: &[&st
 
 /// As [`World::join`], with `by` authorizing `who` with a `--pair` answered
 /// yes at a terminal.
-#[cfg(unix)]
 fn join_with_pair(w: &World, by: &str, who: &str) -> Result<Ran, String> {
     let bundle = w.bundle_of(who)?;
     w.pull(by)?;
@@ -1980,16 +1955,6 @@ fn typed(who: &Member) -> Confirm {
 ///
 /// Mutant: leave `verified` unset after one of these ways, or set it for a
 /// pair nobody compared.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_set_by() {
-    not_applicable("PQ-T-verified:set-by", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_set_by() {
     check("PQ-T-verified:set-by", |p| {
@@ -2468,15 +2433,6 @@ fn shape(v: &Vault4) -> serde_json::Value {
 ///
 /// Mutant: let `verified` change which pairs a save publishes, a keyed
 /// merge result, or what `group confirm` writes, or publish the flag.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_no_effect_on_writes() {
-    not_applicable("PQ-T-verified:no-effect-on-writes", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_no_effect_on_writes() {
     check("PQ-T-verified:no-effect-on-writes", |p| {
@@ -2895,35 +2851,31 @@ fn row_pq_t_verified_trust_interactive() {
         }
 
         p.reached();
-        // The answers at a terminal need the harness's pseudo-terminal; the
-        // arms with `--yes` and with no terminal run everywhere.
-        if pty_step(p, "murk trust answered at a terminal") {
-            let declined = driver::trust_interactive(w.m("nina"), false);
-            p.note(format!("interactive trust, no: {}", declined.summary()));
-            p.target(
-                declined.ok,
-                "murk trust on a terminal, answered no to the comparison, still succeeds",
-            );
-            p.target(
-                declined.says(&format!("recipient {}", rfp(&bob)))
-                    && declined.says(&format!("signer {}", sfp(&bob))),
-                "it asks the verification question for the signer's full pair",
-            );
-            p.target(
-                pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
-                "answering no leaves the flag unset",
-            );
-            p.target(
-                driver::load(w.m("nina")).ok,
-                "answering no keeps the trust decision: the vault loads",
-            );
-            let accepted = driver::trust_interactive(w.m("olga"), true);
-            p.note(format!("interactive trust, yes: {}", accepted.summary()));
-            p.target(
-                accepted.ok && verified(w.m("olga"), &bob),
-                "answering yes to the comparison sets the flag",
-            );
-        }
+        let declined = driver::trust_interactive(w.m("nina"), false);
+        p.note(format!("interactive trust, no: {}", declined.summary()));
+        p.target(
+            declined.ok,
+            "murk trust on a terminal, answered no to the comparison, still succeeds",
+        );
+        p.target(
+            declined.says(&format!("recipient {}", rfp(&bob)))
+                && declined.says(&format!("signer {}", sfp(&bob))),
+            "it asks the verification question for the signer's full pair",
+        );
+        p.target(
+            pair_for(w.m("nina"), &bob).is_some_and(|r| !r.verified),
+            "answering no leaves the flag unset",
+        );
+        p.target(
+            driver::load(w.m("nina")).ok,
+            "answering no keeps the trust decision: the vault loads",
+        );
+        let accepted = driver::trust_interactive(w.m("olga"), true);
+        p.note(format!("interactive trust, yes: {}", accepted.summary()));
+        p.target(
+            accepted.ok && verified(w.m("olga"), &bob),
+            "answering yes to the comparison sets the flag",
+        );
         let yes = driver::trust(w.m("pat"));
         p.note(format!("trust --yes: {}", yes.summary()));
         p.target(
@@ -2968,16 +2920,6 @@ fn row_pq_t_verified_trust_interactive() {
 ///
 /// Mutant: skip the question where the vault already loads, record more than
 /// the flag, or let a no clear an existing flag.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_trust_already_loads() {
-    not_applicable("PQ-T-verified:trust-already-loads", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_trust_already_loads() {
     check("PQ-T-verified:trust-already-loads", |p| {
@@ -3051,7 +2993,6 @@ fn row_pq_t_verified_trust_already_loads() {
 
 /// Where the verification question is not asked, and a yes is ready for every
 /// question anyway (SPEC.md line 1372).
-#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Quiet {
     NoTerminal,
@@ -3059,7 +3000,6 @@ enum Quiet {
     Agent,
 }
 
-#[cfg(unix)]
 impl Quiet {
     fn name(self) -> &'static str {
         match self {
@@ -3102,16 +3042,6 @@ impl Quiet {
 /// Mutant: ask the question (or take an answer from stdin) with no terminal,
 /// under `MURK_STRICT` or in agent context, or stay silent about the pair
 /// being unverified.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_not_asked() {
-    not_applicable("PQ-T-verified:not-asked", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_not_asked() {
     check("PQ-T-verified:not-asked", |p| {
@@ -3341,15 +3271,6 @@ fn row_pq_t_verified_bundle_stdin() {
 ///
 /// Mutant: drop one of those refusals (an `--unverify` that runs where the
 /// question cannot be asked, or with another flag).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_unverify_refusals() {
-    not_applicable("PQ-T-verified:unverify-refusals", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
@@ -3405,12 +3326,15 @@ fn row_pq_t_verified_unverify_refusals() {
                 yes.run(alice, &with(&["--print-key"])),
             ),
         ];
-        {
+        // A read-only directory is made with Unix permissions.
+        if cfg!(unix) {
             let _guard = ReadOnly::on(&driver::pin_dir(alice))?;
             runs.push((
                 "a read-only pin directory, on a terminal",
                 yes.run(alice, &unverify),
             ));
+        } else {
+            p.arm_not_applicable("a read-only pin directory", "needs Unix permissions");
         }
         for (what, ran) in &runs {
             p.note(format!("--unverify, {what}: {}", ran.summary()));
@@ -3462,16 +3386,6 @@ fn row_pq_t_verified_unverify_refusals() {
 /// Mutant: store the own pair as verified (after init, after a first record
 /// or after a yes in `murk trust`), overwrite a stored true with false, or let
 /// `--unverify` run on the current own pair.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_own_pair() {
-    not_applicable("PQ-T-verified:own-pair", "needs a pty");
-}
-
-// Its decisive steps answer on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_own_pair() {
     check("PQ-T-verified:own-pair", |p| {
@@ -3692,15 +3606,6 @@ fn row_pq_t_verified_own_key_change() {
 ///
 /// Mutant: let a removed or pending-removed key count as own, so that its
 /// pair cannot be unverified or is attributed as own.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_t_verified_removed_key_not_own() {
-    not_applicable("PQ-T-verified:removed-key-not-own", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_t_verified_removed_key_not_own() {
     if !cfg!(feature = "test-hooks") {
@@ -7841,7 +7746,6 @@ fn line_readers_take_words_whole_and_phrases_as_text() {
 /// [`Tty`] runs murk on a terminal as configured: with the variables set, the
 /// ones it removes gone, and a pipe on stdin when it has one. Skipped where no
 /// pseudo-terminal can be opened.
-#[cfg(unix)]
 #[test]
 fn tty_runs_murk_with_its_environment_and_its_pipe() {
     let root = tempfile::tempdir().unwrap();
