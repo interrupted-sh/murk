@@ -673,34 +673,7 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
             .collect();
     let mut entries = murk_cli::diff_secrets(&old_values, &current_values);
     entries.sort_by(|a, b| a.key.cmp(&b.key));
-    // The agent policy holds this key's reads (a grant, or self-scope) as it
-    // does for `get` and `export`: a forbidden key still shows as changed, but
-    // never with its values, on either side. The current vault's policy and
-    // tags decide, so a key gone from it is withheld too.
-    let mut withheld = std::collections::HashSet::new();
-    if vault.policy.is_some() && murk_cli::agent_policy_applies(&murk, &pubkey) {
-        for entry in &mut entries {
-            if !murk_cli::is_agent_key_allowed(&vault, &entry.key) {
-                entry.old_value = None;
-                entry.new_value = None;
-                withheld.insert(entry.key.clone());
-            }
-        }
-    }
-    if show_values && !withheld.is_empty() {
-        // `entries` is sorted, so the names come out in key order.
-        let names: Vec<_> = entries
-            .iter()
-            .filter(|e| withheld.contains(&e.key))
-            .map(|e| murk_cli::terminal_text(&e.key, false))
-            .collect();
-        eprintln!(
-            "{} agent policy: withholding the values of {} key(s) not allowed by policy: {}",
-            "⚠".yellow(),
-            names.len(),
-            names.join(", ")
-        );
-    }
+    let withheld = withhold_by_policy(&mut entries, &vault, &murk, &pubkey, show_values);
     let values_for = |key: &str| show_values && !withheld.contains(key);
     let changes = old.as_ref().map_or_else(Vec::new, |(old_vault, old_murk)| {
         structural_changes((old_vault, old_murk), (&vault, &murk))
@@ -735,6 +708,46 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
     }
 
     print_secrets(&entries, &values_for);
+}
+
+/// Withhold the values of the keys the agent policy forbids this key to read
+/// (a grant, or an operator under self-scope), as `get` and `export` do: a
+/// forbidden key still shows as changed, but never with its values, on
+/// either side. The current vault's policy and tags decide, so a key gone
+/// from it is withheld too. Returns the withheld keys; with `show_values`
+/// it names them on stderr.
+pub(super) fn withhold_by_policy(
+    entries: &mut [DiffEntry],
+    vault: &murk_cli::types::Vault,
+    murk: &murk_cli::types::Murk,
+    pubkey: &str,
+    show_values: bool,
+) -> std::collections::HashSet<String> {
+    let mut withheld = std::collections::HashSet::new();
+    if vault.policy.is_some() && murk_cli::agent_policy_applies(murk, pubkey) {
+        for entry in entries.iter_mut() {
+            if !murk_cli::is_agent_key_allowed(vault, &entry.key) {
+                entry.old_value = None;
+                entry.new_value = None;
+                withheld.insert(entry.key.clone());
+            }
+        }
+    }
+    if show_values && !withheld.is_empty() {
+        // `entries` is sorted, so the names come out in key order.
+        let names: Vec<_> = entries
+            .iter()
+            .filter(|e| withheld.contains(&e.key))
+            .map(|e| murk_cli::terminal_text(&e.key, false))
+            .collect();
+        eprintln!(
+            "{} agent policy: withholding the values of {} key(s) not allowed by policy: {}",
+            "⚠".yellow(),
+            names.len(),
+            names.join(", ")
+        );
+    }
+    withheld
 }
 
 /// The `secrets` of `murk diff --json`: values only for the entries

@@ -795,3 +795,60 @@ fn verify_records_nothing_when_the_file_changes_after_its_read() {
         "control: verify of B records it"
     );
 }
+
+/// `murk diff` of a 4.0 vault holds values to the agent policy, as 3.x and
+/// 4.0 `get` and `export` do: under self-scope a key the policy does not
+/// allow shows as changed, never with its values, in text and in `--json`.
+#[test]
+fn diff_withholds_values_the_agent_policy_forbids() {
+    let (dir, alice) = alice_vault();
+    let d = dir.path();
+    let r = run_in(d, &alice, &["add", "HIDDEN"], "hidden-1\n");
+    assert!(r.ok, "{}", r.stderr);
+    let r = run(d, &alice, &["policy", "set", "--allow-tag", "db"]);
+    assert!(r.ok, "{}", r.stderr);
+    git(d, &["init", "-q"]);
+    git(d, &["add", VAULT]);
+    git(d, &["commit", "-q", "-m", "first"]);
+    for (key, value) in [("DB", "db-2\n"), ("HIDDEN", "hidden-2\n")] {
+        let r = run_in(d, &alice, &["add", key], value);
+        assert!(r.ok, "{key}: {}", r.stderr);
+    }
+    let diff = |extra: &[&str]| {
+        let mut cmd = murk(d, &alice);
+        cmd.args(["diff", "HEAD", "--show-values"])
+            .args(extra)
+            .args(["--vault", VAULT])
+            .env("MURK_SELF_SCOPE", "1");
+        ran(&cmd.output().unwrap())
+    };
+    let r = diff(&[]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("db-1") && r.stdout.contains("db-2"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.lines().any(|l| l.contains("HIDDEN")),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        !r.stdout.contains("hidden-1") && !r.stdout.contains("hidden-2"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stderr.contains("withholding"), "{}", r.stderr);
+    let r = diff(&["--json"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(r.stdout.contains("db-2"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("HIDDEN") && !r.stdout.contains("hidden-"),
+        "{}",
+        r.stdout
+    );
+    // Without self-scope the operator reads every value, as in 3.x.
+    let r = run(d, &alice, &["diff", "HEAD", "--show-values"]);
+    assert!(r.ok && r.stdout.contains("hidden-2"), "{}", r.stdout);
+}

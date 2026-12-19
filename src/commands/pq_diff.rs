@@ -90,7 +90,17 @@ pub(crate) fn diff(git_ref: &str, show_values: bool, json: bool, vault_path: &st
         .as_deref()
         .map_or_else(Vec::new, |o| diff::changes(o, new));
     let names = diff::names(old.as_deref(), new);
-    let values_for = |_: &str| show_values;
+    // The agent policy withholds values as for 3.x (a grant, or self-scope),
+    // judged by the working vault's policy and tags.
+    let (header, murk) = super::pq::projection(new, &me);
+    let withheld = super::git::withhold_by_policy(
+        &mut entries,
+        &header,
+        &murk,
+        &me.recipient.to_string(),
+        show_values,
+    );
+    let values_for = |key: &str| show_values && !withheld.contains(key);
 
     if json {
         let out = serde_json::json!({
