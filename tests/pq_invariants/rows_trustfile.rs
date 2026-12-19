@@ -2787,9 +2787,17 @@ fn row_pq_t_trust_file_corrupt_pin() {
 /// machine and the `MURK_TRUSTED_SIGNERS` entries of the members.
 fn loads_world() -> Result<(World, Inputs, Vec<String>), String> {
     let (mut w, _) = team3()?;
+    // The comparison answers a pseudo-terminal, which this platform's
+    // harness has only on Unix; elsewhere the pairs stay unverified and the
+    // row skips the `--unverify` arms.
+    let confirm = if cfg!(unix) {
+        Confirm::Interactive
+    } else {
+        Confirm::Yes
+    };
     for who in ["dave", "erin"] {
         w.machine(who, who)?;
-        w.join("alice", who, &Confirm::Interactive)?;
+        w.join("alice", who, &confirm)?;
     }
     let alice = w.m("alice");
     driver::add(alice, "DB", "db-1", None).need("alice stores DB")?;
@@ -2860,18 +2868,20 @@ fn row_pq_t_trust_file_loss_loads() {
             driver::pq_records(alice)
                 .and_then(|r| r.pair_of(&fp.to_string()).map(|pair| pair.verified))
         };
-        p.require(
-            verified(&dave) == Some(true) && verified(&erin) == Some(true),
-            "control: alice holds dave's and erin's pairs as verified",
-        )?;
-        let cleared = driver::trust_unverify(alice, &dave, true);
-        p.require(
-            cleared.ok && verified(&dave) == Some(false),
-            format!(
-                "control: `murk trust --unverify` of dave's pair goes through: {}",
-                cleared.summary()
-            ),
-        )?;
+        if cfg!(unix) {
+            p.require(
+                verified(&dave) == Some(true) && verified(&erin) == Some(true),
+                "control: alice holds dave's and erin's pairs as verified",
+            )?;
+            let cleared = driver::trust_unverify(alice, &dave, true);
+            p.require(
+                cleared.ok && verified(&dave) == Some(false),
+                format!(
+                    "control: `murk trust --unverify` of dave's pair goes through: {}",
+                    cleared.summary()
+                ),
+            )?;
+        }
         Fault::Corrupt.apply(&paths(alice)?)?;
         let before = Snap::of(alice);
 
@@ -2900,13 +2910,17 @@ fn row_pq_t_trust_file_loss_loads() {
             &before,
             alice,
         );
-        loss_refusal(
-            p,
-            "`murk trust --unverify` on a terminal",
-            &driver::trust_unverify(alice, &erin, true),
-            &before,
-            alice,
-        );
+        if cfg!(unix) {
+            loss_refusal(
+                p,
+                "`murk trust --unverify` on a terminal",
+                &driver::trust_unverify(alice, &erin, true),
+                &before,
+                alice,
+            );
+        } else {
+            p.arm_not_applicable("`murk trust --unverify` on a terminal", "needs a pty");
+        }
         let grant = driver::grant_load(alice, &key);
         p.note(format!("a grant load: {}", grant.summary()));
         p.target(
