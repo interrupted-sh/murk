@@ -547,9 +547,24 @@ jobs:
           dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 demo/hero.gif)
           ts=$(awk "BEGIN{print $dur*0.84}")
           ffmpeg -y -loglevel error -ss "$ts" -i demo/hero.gif -frames:v 1 demo/hero-still.png
+      # The demo branch holds only the latest render: each release replaces it
+      # with one fresh commit, so old GIFs never pile up in every clone. Nothing
+      # carries over from the previous render, so refuse to publish if a file the
+      # README or docs link to is missing.
+      - name: Check every linked demo file is present
+        run: |
+          set -o pipefail
+          links=$(grep -rhoE 'murk/demo/[A-Za-z0-9._-]+' README.md docs-site/src | sed 's#.*murk/demo/##' | sort -u) \
+            || { echo "::error::scanning the README and docs for demo links failed or found none; refusing to publish unchecked"; exit 1; }
+          [ -n "$links" ] || { echo "::error::found no demo links in the README and docs; refusing to publish unchecked"; exit 1; }
+          missing=0
+          while read -r f; do
+            [ -f "demo/$f" ] || { echo "::error::demo/$f is linked from the docs but was not rendered"; missing=1; }
+          done <<< "$links"
+          exit $missing
       - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./demo
           publish_branch: demo
-          keep_files: true
+          force_orphan: true
