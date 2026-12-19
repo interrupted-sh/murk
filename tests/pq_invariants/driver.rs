@@ -158,9 +158,7 @@ pub enum Confirm {
     /// The interactive check, answered yes at the terminal for every pair
     /// shown.
     Interactive,
-    /// The interactive check, answered no. Only rows that run on a
-    /// pseudo-terminal (Unix) use it.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The interactive check, answered no.
     Decline,
     /// `--yes`.
     Yes,

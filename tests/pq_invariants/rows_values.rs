@@ -1369,12 +1369,6 @@ fn row_pq_v3_outside_git() {
             forge::set_place(v, &grouped("S1"), &s.one)
         })?;
         std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
-        // The review below answers at a pseudo-terminal, which this
-        // platform's harness has only on Unix.
-        if !cfg!(unix) {
-            p.arm_not_applicable("carol's review outside git", "needs a pty");
-            return Ok(());
-        }
         // The place is new and this file matches no vault this machine
         // accepted, so `murk trust` needs the place decision at a terminal
         // (rule 7, First use at a place): the earlier load recorded nothing,
@@ -1707,16 +1701,6 @@ fn row_pq_v5_lineage_retired() {
 ///
 /// Mutant: un-retire in the fallback every digest the snapshot holds,
 /// another branch's retirements included.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_v5_switch_away() {
-    not_applicable("PQ-V5-switch-away", "needs a pty");
-}
-
-// `murk trust --forget-branch` answers on a pseudo-terminal, which this
-// platform's harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_v5_switch_away() {
     check("PQ-V5-switch-away", |p| {
@@ -1909,16 +1893,6 @@ fn row_pq_v5_switch_away() {
 ///
 /// Mutant: classify a first mark's recording as on a marked branch, so the
 /// fallback retires nothing for it.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_v5_first_mark() {
-    not_applicable("PQ-V5-first-mark", "needs a pty");
-}
-
-// `murk trust --forget-branch` answers on a pseudo-terminal, which this
-// platform's harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_v5_first_mark() {
     check("PQ-V5-first-mark", |p| {
@@ -2506,16 +2480,6 @@ fn row_pq_ga_bound_own_change() {
 ///
 /// Mutant: credit the fence revision by its fork fingerprint without
 /// judging its signer's standing in the group.
-/// On a platform without the harness's pseudo-terminal the row is skipped.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_ga_bound_resigned() {
-    not_applicable("PQ-GA-bound-resigned", "needs a pty");
-}
-
-// carol's `murk trust` answers on a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_ga_bound_resigned() {
     check("PQ-GA-bound-resigned", |p| {
@@ -2866,15 +2830,6 @@ fn gate_then_n1(p: &mut Probe, w: &World, b: &[u8], known: bool) -> Result<(), S
 /// Mutant: let a vault of another id at a pinned path load without the
 /// review, apply N1 only to ids with no records, or reset a known id's value
 /// record.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_e7_new_id() {
-    not_applicable("PQ-E7-new-id", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_e7_new_id() {
     check("PQ-E7-new-id", |p| {
@@ -2910,15 +2865,6 @@ fn row_pq_e7_new_id() {
 ///
 /// Mutant: apply N1 only when the new id is known here, or skip the gate for
 /// an id with no records.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_e7_fresh_id() {
-    not_applicable("PQ-E7-fresh-id", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_e7_fresh_id() {
     check("PQ-E7-fresh-id", |p| {
@@ -3089,15 +3035,6 @@ fn r6_reviewed(p: &mut Probe, w: &World, review: &Ran) {
 /// unmet today: carol loads bob's.
 ///
 /// Mutant: fall back to the new id's list when the two lists share no one.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r6_disjoint() {
-    not_applicable("PQ-R6-disjoint", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r6_disjoint() {
     check("PQ-R6-disjoint", |p| {
@@ -3121,15 +3058,6 @@ fn row_pq_r6_disjoint() {
 /// positive control, loads. Target unmet today: carol loads bob's.
 ///
 /// Mutant: judge only the record G2 selects.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r6_both() {
-    not_applicable("PQ-R6-both", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r6_both() {
     check("PQ-R6-both", |p| {
@@ -3154,15 +3082,6 @@ fn row_pq_r6_both() {
 /// Target unmet today: carol loads it.
 ///
 /// Mutant: let the live new-id record shadow the old standing through G2.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r6_live() {
-    not_applicable("PQ-R6-live", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r6_live() {
     check("PQ-R6-live", |p| {
@@ -3190,15 +3109,6 @@ fn row_pq_r6_live() {
 /// the group whose old record is orphaned leaves no trace there. (G5b drops
 /// the emptied deletion record, so no orphaned standing is left to
 /// constrain.)
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r6_orphaned() {
-    not_applicable("PQ-R6-orphaned", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r6_orphaned() {
     check("PQ-R6-orphaned", |p| {
@@ -3231,15 +3141,6 @@ fn row_pq_r6_orphaned() {
 ///
 /// Mutant: the review judges a new key's maker without the inherited
 /// standings, so `--yes` accepts bob's change.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r6_review() {
-    not_applicable("PQ-R6-review", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r6_review() {
     check("PQ-R6-review", |p| {
@@ -3335,15 +3236,6 @@ fn vault_with_prod(
 /// Mutant: carry only the old id's groups and deleted groups, store one
 /// intersection in place of separate standings, or intersect the inherited
 /// standings into one list (which reads as orphaned and lets dave through).
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r7_chain() {
-    not_applicable("PQ-R7-chain", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r7_chain() {
     check("PQ-R7-chain", |p| {
@@ -3506,15 +3398,6 @@ fn row_pq_r8_equal() {
 /// does not name the bound.
 ///
 /// Mutant: drop the oldest standing to make room.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_r7_cap() {
-    not_applicable("PQ-R7-cap", "needs a pty");
-}
-
-// Its decisive step answers at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_r7_cap() {
     check("PQ-R7-cap", |p| {
