@@ -1052,7 +1052,7 @@ fn scene_ancestor() -> Result<World, String> {
 fn scene_group_deletion() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
-    driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Interactive)
+    driver::group_add(w.m("alice"), "prod", "carol", &compared())
         .need("alice adds carol to prod")?;
     driver::add(w.m("alice"), "PROD_OLD_VALUE", "sk-old", Some("prod"))
         .need("alice stores a prod value")?;
