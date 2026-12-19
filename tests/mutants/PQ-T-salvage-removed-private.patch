@@ -1,0 +1,15 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1680,12 +1677,6 @@ fn merge(
+         for k in ks {
+             let (x, y, z) = (pb.get(k), po.get(k), pt.get(k));
+             if !keep_private(k) {
+-                if y != x && y.is_some() || z != x && z.is_some() {
+-                    conflicts.push(format!(
+-                        "secrets.{} (private {k}): changed on a side for a key the merged vault no longer holds; {RECOVER}",
+-                        show(name)
+-                    ));
+-                }
+                 continue;
+             }
+             // The merging key's own private value is judged as its owner

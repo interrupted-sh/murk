@@ -39,7 +39,7 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Every file of `m`'s pin directory.
-fn pins(m: &Machine) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn pins(m: &Machine) -> BTreeMap<String, Vec<u8>> {
     tree(&driver::pin_dir(m))
 }
 
@@ -171,7 +171,7 @@ fn team3() -> Result<(World, String), String> {
 /// A vault with `of`'s vault id and members and no shared history,
 /// `ahead` generations past `of`'s working vault, signed by `signer`, with
 /// one more member `extra` when given.
-fn separate_vault(
+pub(super) fn separate_vault(
     w: &World,
     of: &str,
     ahead: u64,
@@ -198,7 +198,12 @@ fn separate_vault(
 
 /// A place at `dir` (a new git repository holding `bytes` as `.murk`,
 /// committed on `main`) on `of`'s machine, registered as `name`.
-fn repo_with(w: &mut World, of: &str, name: &str, bytes: &[u8]) -> Result<Machine, String> {
+pub(super) fn repo_with(
+    w: &mut World,
+    of: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Machine, String> {
     let dir = w.root.path().join(name);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let m = w.adopt(

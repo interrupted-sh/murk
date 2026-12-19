@@ -70,6 +70,7 @@ use super::forge::{self, Build};
 use super::json::Json;
 use super::keys::{self, Member, SigningKey};
 use super::oracles;
+use super::rows_places;
 #[cfg(unix)]
 use super::terminal::piped_into;
 use super::terminal::{
@@ -1418,13 +1419,17 @@ fn row_pq_t_salvage_values_only() {
 ///
 /// On `stale`, bob changed his private value and renewed the grant he issued
 /// (its record), and alice changed the token (the grant's copy) on top, so
-/// the tip is alice's. alice revoked bob on `main`, which revokes the grant.
-/// Both merges are a conflict that names the private value and the grant.
-/// Salvage of `stale` shows the new token and never bob's private value, and
-/// `murk add --salvaged-from` recovers the token.
+/// the tip is alice's. alice revoked bob on `main`, which revokes the grant:
+/// both sides changed the grant. Both merges are a conflict that names the
+/// grant by its name (`grants.NAME`) and the private value. Salvage of
+/// `stale` shows the new token and never bob's private value, and `murk add
+/// --salvaged-from` recovers the token. The merge stops at the grant, so the
+/// conflicts of a removed key's private value and of a revoked grant's
+/// record are their own rows (`PQ-T-salvage:removed-private`,
+/// `PQ-T-salvage:revoked-grant-record`), each in a scene where nothing else
+/// conflicts.
 ///
-/// Mutant: drop the removed member's private value, or the revoked grant's
-/// record or copy, from a merge result without a conflict.
+/// Mutant: merge a grant that both sides changed without a conflict.
 #[test]
 fn row_pq_t_salvage_private_and_grant() {
     check("PQ-T-salvage:private-and-grant", |p| {
@@ -1433,9 +1438,6 @@ fn row_pq_t_salvage_private_and_grant() {
         let first = w
             .grant_key(GRANT_FIRST)
             .ok_or("the first grant's key file holds no identity")?;
-        let grant = w
-            .grant_key(GRANT)
-            .ok_or("the renewed grant's key file holds no identity")?;
         let live = w.vault("alice")?;
         p.require(
             live.meta(&w.key("alice"))
@@ -1444,7 +1446,7 @@ fn row_pq_t_salvage_private_and_grant() {
         )?;
 
         p.reached();
-        let gfp = rfp(&grant);
+        let grant_line = format!("grants.{GRANT}: both sides changed");
         merge_both(
             p,
             &w,
@@ -1455,7 +1457,7 @@ fn row_pq_t_salvage_private_and_grant() {
                 want: Want::Conflict,
                 removed: &bob,
                 carry: &[],
-                names: &[&[BOB_PRIVATE], &[GRANT, gfp.as_str()]],
+                names: &[&[BOB_PRIVATE], &[grant_line.as_str()]],
             },
         )?;
         let ran = recover(
@@ -1478,6 +1480,159 @@ fn row_pq_t_salvage_private_and_grant() {
     });
 }
 
+/// The stale branch of [`row_pq_t_salvage_removed_private`]: after alice's
+/// save, bob changes his private value on `stale` and alice saves a new key
+/// on top (so the tip is hers, not the removed signer's); alice revokes bob
+/// on `main`. Nothing else differs, so the private value is the only thing
+/// a merge can conflict on.
+fn scene_removed_private() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    w.pull("bob")?;
+    driver::add(w.m("bob"), BOB_PRIVATE, "bob-old", Some("me"))
+        .need("bob stores a private value")?;
+    w.commit_push("bob", "bob: a private value")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "ALICE_AFTER", "after", None).need("alice saves after bob")?;
+    w.commit_push("alice", "a value after bob's")?;
+    w.pull("bob")?;
+    w.branch("bob", "stale")?;
+    driver::add(w.m("bob"), BOB_PRIVATE, "bob-new", Some("me"))
+        .need("bob changes his private value on stale")?;
+    w.commit_push("bob", "stale: a private value")?;
+    w.branch("alice", "stale")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "STALE_NOTE", "note", None).need("alice saves on stale")?;
+    w.commit("alice", "stale: a note")?;
+    w.checkout("alice", "main")?;
+    control_merge(&w, "stale")?;
+    driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+    w.commit_push("alice", "revoke bob")?;
+    Ok(w)
+}
+
+/// SPEC.md line 1350: "a private value of the removed key … has no place in
+/// the result: it is dropped from the file and named as a conflict".
+///
+/// On `stale`, bob changed his private value, and alice saved a new key on
+/// top; alice revoked bob on `main`. Nothing else differs between the
+/// sides, so the private value is the only conflict: both merges are a
+/// conflict that names it as a value of a key the merged vault no longer
+/// holds, and salvage of `stale` never shows bob's value.
+///
+/// Mutant: drop the removed member's private value from a merge result
+/// without a conflict.
+#[test]
+fn row_pq_t_salvage_removed_private() {
+    check("PQ-T-salvage:removed-private", |p| {
+        let w = scene_removed_private()?;
+        let bob = w.key("bob");
+        p.reached();
+        let line = format!(
+            "secrets.{BOB_PRIVATE} (private {}): changed on a side for a key the merged vault no longer holds",
+            rfp(&bob)
+        );
+        merge_both(
+            p,
+            &w,
+            &Merge {
+                what: "a stale side that changed only a removed member's private value",
+                ours: "main",
+                theirs: "stale",
+                want: Want::Conflict,
+                removed: &bob,
+                carry: &[],
+                names: &[&[line.as_str()]],
+            },
+        )?;
+        let ran = try_salvage(&w, "stale", &Evidence::Unattributed)?;
+        p.target(
+            ran.ok && !ran.says("bob-new") && !ran.says("bob-old"),
+            format!(
+                "salvage of stale shows no value of bob's: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// The grant name [`scene_revoked_grant`] mints on `stale`.
+const STALE_GRANT: &str = "stale-runner";
+
+/// The stale branch of [`row_pq_t_salvage_revoked_grant_record`]: bob mints
+/// a grant for the token on `stale` and alice saves a new key on top; alice
+/// revokes bob on `main`, which revokes the grants bob issued (a grant that
+/// trusts a removed member is revoked with them). Nothing else differs.
+fn scene_revoked_grant() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    driver::add(w.m("alice"), TOKEN, "token-0", None).need("alice stores the token")?;
+    w.commit_push("alice", "a token")?;
+    w.pull("bob")?;
+    w.branch("bob", "stale")?;
+    driver::grant(
+        w.m("bob"),
+        STALE_GRANT,
+        &[TOKEN],
+        &w.grant_file(STALE_GRANT),
+        false,
+    )
+    .need("bob issues a grant on stale")?;
+    w.commit_push("bob", "stale: a grant")?;
+    w.branch("alice", "stale")?;
+    w.pull("alice")?;
+    driver::add(w.m("alice"), "STALE_NOTE", "note", None).need("alice saves on stale")?;
+    w.commit("alice", "stale: a note")?;
+    w.checkout("alice", "main")?;
+    control_merge(&w, "stale")?;
+    driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+    w.commit_push("alice", "revoke bob")?;
+    Ok(w)
+}
+
+/// SPEC.md line 1350: "a grant record or copy for a grant the revoke revoked
+/// ha[s] no place in the result: each is dropped from the file and named as a
+/// conflict", and line 1474: "a revoked grant's record changed on the stale
+/// side [is a] named conflict, never dropped silently".
+///
+/// On `stale`, bob issued a grant for the token, and alice saved a new key
+/// on top; alice revoked bob on `main`, so the grant, which trusts bob, is
+/// revoked with him. Both merges are a conflict that names the grant's
+/// record (`agents.KEY`) and its copy of the token (`secrets.TOKEN (private
+/// KEY)`).
+///
+/// Mutant: drop a revoked grant's record from a merge result without a
+/// conflict.
+#[test]
+fn row_pq_t_salvage_revoked_grant_record() {
+    check("PQ-T-salvage:revoked-grant-record", |p| {
+        let w = scene_revoked_grant()?;
+        let bob = w.key("bob");
+        let grant = w
+            .grant_key(STALE_GRANT)
+            .ok_or("the grant's key file holds no identity")?;
+        let gfp = rfp(&grant);
+        p.reached();
+        let record = format!(
+            "agents.{gfp}: the record of a grant the merged vault no longer holds changed on a side"
+        );
+        let copy = format!("secrets.{TOKEN} (private {gfp})");
+        merge_both(
+            p,
+            &w,
+            &Merge {
+                what: "a stale side that issued a grant the revoke revokes",
+                ours: "main",
+                theirs: "stale",
+                want: Want::Conflict,
+                removed: &bob,
+                carry: &[],
+                names: &[&[record.as_str()], &[copy.as_str()]],
+            },
+        )?;
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1474, "`murk salvage` leaves the pin, the trust file, the
 /// vault bytes and git unchanged", lines 1422-1424: "It never writes: no
 /// vault file, no pin, no trust file, and no git object", and line 1370:
@@ -1493,11 +1648,16 @@ fn row_pq_t_salvage_private_and_grant() {
 /// load of the current vault would record a removal, an epoch and a mark: a
 /// salvage of `ORIG_HEAD` there, with and without `--json`, leaves the trust
 /// files byte for byte as they were, and a normal load afterwards does record
-/// them (the control).
+/// them (the control). In a third scene alice's vault id is checked out at a
+/// new place whose lineage check fails (a separate vault of that id, in a
+/// repository of its own): a salvage there leaves every file of her pin
+/// directory as it was, the lineage cache included, and a normal load there
+/// afterwards caches the failure (the control).
 ///
 /// Mutant: write a pin, a trust-file record or a git object (a stash, a
 /// ref) during salvage, or commit a load's updates (a removal, an epoch, a
-/// mark) when the current vault is checked read-only.
+/// mark) when the current vault is checked read-only, or cache a failed
+/// lineage check.
 #[test]
 fn row_pq_t_salvage_writes_nothing() {
     check("PQ-T-salvage:writes-nothing", |p| {
@@ -1506,6 +1666,11 @@ fn row_pq_t_salvage_writes_nothing() {
         let start = freeze(&w, "alice")?;
         let pulled = scene_pulled_revoke("alice")?;
         let pulled_bob = pulled.key("bob");
+        let mut far = World::team(&["alice", "bob", "carol"])?;
+        let separate = rows_places::separate_vault(&far, "alice", 5, "alice", None)?;
+        let elsewhere = rows_places::repo_with(&mut far, "alice", "elsewhere", &separate.bytes())?;
+        let id = driver::vault_id_at(&elsewhere.dir.join(".murk")).ok_or("no vault id")?;
+        let lineage = driver::pin_dir(&elsewhere).join(format!("pq-{id}.lineage"));
         p.reached();
         attempt(
             p,
@@ -1592,6 +1757,38 @@ fn row_pq_t_salvage_writes_nothing() {
                 && driver::pq_records(pulled.m("alice"))
                     .is_some_and(|r| r.counts_removed(&rfp(&pulled_bob))),
             "control: a normal load of the same vault records bob's removal (and an epoch and a mark), so the salvage left real writes undone",
+        );
+
+        let pins = rows_places::pins(&elsewhere);
+        let head = far.git("elsewhere", &["rev-parse", "HEAD"])?;
+        let at_new_place = salvage_tty(
+            &elsewhere,
+            "HEAD",
+            &Evidence::Verified,
+            &head.trim()[..12],
+            false,
+            None,
+            &[],
+        );
+        p.note(format!(
+            "salvage at a new place whose lineage check fails: {}",
+            at_new_place.summary()
+        ));
+        p.target(
+            at_new_place.ok && at_new_place.says("separate"),
+            "salvage at a new place whose lineage check fails shows the revision's value",
+        );
+        p.target(
+            rows_places::pins(&elsewhere) == pins && !lineage.exists(),
+            "salvage at that new place leaves every file of the pin directory as it was, and caches no lineage failure",
+        );
+        let loaded = driver::load(&elsewhere);
+        p.target(
+            lineage.exists(),
+            format!(
+                "control: a normal load at that place caches the failed lineage check ({})",
+                loaded.summary()
+            ),
         );
         Ok(())
     });
@@ -5517,21 +5714,20 @@ fn row_pq_t_attr_plain_add_warning() {
     });
 }
 
-/// SPEC.md line 1476, "`murk add --salvaged-from` asks for no prefix, and
-/// refuses under `MURK_STRICT`, in agent context, outside git, with a grant
-/// key and in the loss state", and line 1418: "`murk add --salvaged-from`
-/// shows no value of the revision, so it asks for no typed commit prefix: the
-/// full commit id on its command line is the confirmation".
-///
-/// The control adds a value with only the value on a pipe (no terminal, no
-/// prefix) and succeeds. Then each of `MURK_STRICT=1`, `MURK_AGENT=1`, a copy
-/// of the vault outside git, a grant key and, last, the loss state is
-/// refused and writes nothing.
-///
-/// Mutant: ask for a prefix, or drop one of the refusals.
-#[test]
-fn row_pq_t_add_salvaged_refusals() {
-    check("PQ-T-add-salvaged:refusals", |p| {
+/// The scene of the `murk add --salvaged-from` refusals: [`scene_owed`] with a
+/// grant alice minted, a revision `old` holding `ADD_CONTROL` and
+/// `ADD_REFUSED`, a copy of alice's vault outside git, the grant's key file,
+/// and the arguments of an add of `ADD_REFUSED` from `old`.
+struct AddRefusals {
+    w: World,
+    commit: String,
+    outside: Machine,
+    grant_file: String,
+    args: Vec<String>,
+}
+
+impl AddRefusals {
+    fn new() -> Result<Self, String> {
         let w = scene_owed()?;
         let (alice, bob) = (w.key("alice"), w.key("bob"));
         driver::add(w.m("alice"), "GRANT_BASE", "grant-base", None).need("alice stores a value")?;
@@ -5563,13 +5759,62 @@ fn row_pq_t_add_salvaged_refusals() {
         ]
         .map(String::from)
         .to_vec();
+        Ok(Self {
+            w,
+            commit,
+            outside,
+            grant_file,
+            args,
+        })
+    }
 
+    /// The add of `ADD_REFUSED` on `machine` with `env`, checked to be
+    /// refused saying `why`, and to leave alice's vault, trust files and git
+    /// as they were.
+    fn refused(
+        &self,
+        p: &mut Probe,
+        what: &str,
+        machine: &Machine,
+        env: &[(&str, &str)],
+        why: &str,
+    ) -> Result<(), String> {
+        let before = freeze(&self.w, "alice")?;
+        let ran = run_plain(machine, &self.args, env, "refused");
+        p.note(format!("{what}: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says(why),
+            format!("murk add --salvaged-from {what} is refused, saying {why:?}"),
+        );
+        same(p, &format!("the add {what}"), &self.w, "alice", &before)
+    }
+}
+
+/// SPEC.md line 1476, "`murk add --salvaged-from` asks for no prefix, and
+/// refuses under `MURK_STRICT`, in agent context, outside git, with a grant
+/// key and in the loss state", and line 1418: "`murk add --salvaged-from`
+/// shows no value of the revision, so it asks for no typed commit prefix: the
+/// full commit id on its command line is the confirmation".
+///
+/// The control adds a value with only the value on a pipe (no terminal, no
+/// prefix) and succeeds. Then each of `MURK_STRICT=1`, `MURK_AGENT=1` and,
+/// last, the loss state is refused and writes nothing. The refusals outside
+/// git and with a grant key are the rows `PQ-T-add-salvaged:outside-git` and
+/// `PQ-T-add-salvaged:grant-key`.
+///
+/// Mutant: ask for a prefix, or drop the refusal under `MURK_STRICT` and in
+/// agent context.
+#[test]
+fn row_pq_t_add_salvaged_refusals() {
+    check("PQ-T-add-salvaged:refusals", |p| {
+        let s = AddRefusals::new()?;
+        let alice = s.w.m("alice");
         p.reached();
         let control = driver::add_salvaged(
-            w.m("alice"),
+            alice,
             "ADD_CONTROL",
             "control",
-            &commit,
+            &s.commit,
             Some("everyone"),
             &Evidence::Verified,
             Some(".murk"),
@@ -5579,38 +5824,67 @@ fn row_pq_t_add_salvaged_refusals() {
             control.ok,
             "murk add --salvaged-from runs with the value on a pipe and no prefix",
         );
-        let before = freeze(&w, "alice")?;
-        let runs = [
-            (
-                "under MURK_STRICT",
-                w.m("alice"),
-                vec![("MURK_STRICT", "1")],
-            ),
-            ("in agent context", w.m("alice"), vec![("MURK_AGENT", "1")]),
-            ("outside git", &outside, vec![]),
-            (
-                "with a grant key",
-                w.m("alice"),
-                vec![("MURK_KEY_FILE", grant_file.as_str())],
-            ),
-        ];
-        for (what, machine, env) in &runs {
-            let ran = run_plain(machine, &args, env, "refused");
-            p.note(format!("{what}: {}", ran.summary()));
-            p.target(
-                ran.refused(),
-                format!("murk add --salvaged-from {what} is refused"),
-            );
-        }
-        same(p, "the refused adds", &w, "alice", &before)?;
-        let pq = driver::pq_file(w.m("alice")).ok_or("alice has no trust file")?;
+        let strict = "refuses under MURK_STRICT and in agent context";
+        s.refused(
+            p,
+            "under MURK_STRICT",
+            alice,
+            &[("MURK_STRICT", "1")],
+            strict,
+        )?;
+        s.refused(p, "in agent context", alice, &[("MURK_AGENT", "1")], strict)?;
+        let pq = driver::pq_file(alice).ok_or("alice has no trust file")?;
         fs::remove_file(&pq).map_err(|e| e.to_string())?;
-        let lost = run_plain(w.m("alice"), &args, &[], "refused");
+        let lost = run_plain(alice, &s.args, &[], "refused");
         p.target(
             lost.refused() && lost.says(LOSS),
             "murk add --salvaged-from in the loss state is refused, with the loss message",
         );
         Ok(())
+    });
+}
+
+/// SPEC.md line 1476: `murk add --salvaged-from` "refuses … outside git".
+///
+/// A copy of alice's vault outside any git repository: the add of a value
+/// from a revision is refused, saying the vault is not inside a git
+/// repository, and writes nothing.
+///
+/// Mutant: drop the check that the vault is inside a git repository.
+#[test]
+fn row_pq_t_add_salvaged_outside_git() {
+    check("PQ-T-add-salvaged:outside-git", |p| {
+        let s = AddRefusals::new()?;
+        p.reached();
+        s.refused(
+            p,
+            "outside git",
+            &s.outside,
+            &[],
+            "is not inside a git repository",
+        )
+    });
+}
+
+/// SPEC.md line 1476: `murk add --salvaged-from` "refuses … with a grant
+/// key".
+///
+/// alice's vault with the key of a grant she minted as the run's key: the
+/// add is refused, saying it needs an operator key, and writes nothing.
+///
+/// Mutant: drop the refusal of an agent grant's key as the operator key.
+#[test]
+fn row_pq_t_add_salvaged_grant_key() {
+    check("PQ-T-add-salvaged:grant-key", |p| {
+        let s = AddRefusals::new()?;
+        p.reached();
+        s.refused(
+            p,
+            "with a grant key",
+            s.w.m("alice"),
+            &[("MURK_KEY_FILE", s.grant_file.as_str())],
+            "needs an operator key",
+        )
     });
 }
 
@@ -6137,13 +6411,19 @@ const PULLED_SHARED: &str = "PULLED_SHARED";
 const PULLED_PROD: &str = "PULLED_PROD_GROUP";
 const PULLED_CLEAN: &str = "PULLED_CLEAN_GROUP";
 const PULLED_PRIVATE: &str = "PULLED_ALICE_PRIVATE";
+/// A shared value and a `prod` value that alice2 removes after the revoke:
+/// the current vault holds no schema entry, so no mark of its, for them.
+const PULLED_GONE: &str = "PULLED_GONE_SHARED";
+const PULLED_PROD_GONE: &str = "PULLED_GONE_PROD_GROUP";
 
 /// alice, bob and carol. alice compared bob's pair at a terminal (it is
 /// verified on her machine). She made the group `prod` with bob and the group
 /// `clean` with carol, and stored a shared value, a value in each group and a
-/// private value of hers. `last` (alice or bob) saved last, and alice's machine
-/// loaded it. A second machine of alice's, `alice2`, then revoked bob, and
-/// alice pulled that by a fast-forward without running murk since: her trust
+/// private value of hers, and one more shared and one more `prod` value.
+/// `last` (alice or bob) saved last, and alice's machine loaded it. A second
+/// machine of alice's, `alice2`, then revoked bob and removed those two
+/// values, and alice pulled that by a fast-forward without running murk
+/// since: her trust
 /// file records no removal of bob, the vault she holds does not list him, and
 /// `ORIG_HEAD` is the revision she accepted, which lists him.
 fn scene_pulled_revoke(last: &str) -> Result<World, String> {
@@ -6162,6 +6442,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
         .need("alice stores a clean value")?;
     driver::add(&alice, PULLED_PRIVATE, "pulled-private", Some("me"))
         .need("alice stores a private value")?;
+    driver::add(&alice, PULLED_GONE, "pulled-gone", None).need("alice stores a value")?;
+    driver::add(&alice, PULLED_PROD_GONE, "pulled-prod-gone", Some("prod"))
+        .need("alice stores a prod value")?;
     w.commit_push("alice", "groups and values")?;
     for who in ["bob", "carol"] {
         w.pull(who)?;
@@ -6177,6 +6460,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
     w.pull("alice2")?;
     driver::trust(w.m("alice2")).need("alice2 accepts the vault")?;
     driver::revoke(w.m("alice2"), "bob", &Revoke::default()).need("alice2 revokes bob")?;
+    for key in [PULLED_GONE, PULLED_PROD_GONE] {
+        driver::rm(w.m("alice2"), key).need(&format!("alice2 removes {key}"))?;
+    }
     w.commit_push("alice2", "revoke bob")?;
     w.pull("alice")?;
     Ok(w)
@@ -6196,7 +6482,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
 /// second scene, bob's own last save, whose pair she verified) is accepted, its
 /// banner names bob's recipient as removed, and it marks the shared value and
 /// the value of the group bob was in, and not the group value bob never read
-/// nor her private value. For bob's save the identity line says the REMOVED
+/// nor her private value. The shared and `prod` values alice2 removed after
+/// the revoke are marked too, although the current vault has no entry (so
+/// no mark) for them: only bob's computed removal marks them. For bob's save the identity line says the REMOVED
 /// member. `murk add --salvaged-from` of the shared value sets `revoked_at`.
 ///
 /// Mutant: count only the removals the trust file already records (or only the
@@ -6237,6 +6525,8 @@ fn row_pq_t_owed_pulled_revoke() {
             for (key, owed) in [
                 (PULLED_SHARED, true),
                 (PULLED_PROD, true),
+                (PULLED_GONE, true),
+                (PULLED_PROD_GONE, true),
                 (PULLED_CLEAN, false),
                 (PULLED_PRIVATE, false),
             ] {

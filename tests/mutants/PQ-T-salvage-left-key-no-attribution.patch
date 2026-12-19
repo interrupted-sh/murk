@@ -1,0 +1,26 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -340,14 +340,6 @@
+     let short = &commit[..12];
+     let me = key.pubkey_string().unwrap_or_else(|e| die(&e, 1));
+     let shown_key = murk_cli::truncate_pubkey(&me);
+-    if a.pair.is_some() || a.bundle.is_some() {
+-        die(
+-            &format_args!(
+-                "your key ({shown_key}) handed over to no key of this vault, so murk names no signer through its move record and no pair attributes a 3.x signer. Read the revision with --unattributed, which checks only its integrity. Nothing was shown"
+-            ),
+-            1,
+-        );
+-    }
+     if murk_cli::retiring_key_path().is_some() {
+         die(
+             &format_args!(
+@@ -377,7 +369,7 @@
+     }
+     let rev = try_or_die(salvage::read_left(commit, &bytes, pre.file(), key));
+     let signer = rev.signer.clone();
+-    if !a.unattributed {
++    if !(a.unattributed || a.pair.is_some() || a.bundle.is_some()) {
+         die(
+             &format_args!(
+                 "the 3.x revision at commit {short} is {}, and your key ({shown_key}) handed over to no key of this vault, so murk names no signer through its move record. Read it with --unattributed, which checks only its integrity. Nothing was shown",

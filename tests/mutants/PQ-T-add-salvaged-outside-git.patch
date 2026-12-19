@@ -1,0 +1,12 @@
+--- a/src/git.rs
++++ b/src/git.rs
+@@ -1060,9 +1060,6 @@
+             .output()
+             .map_err(|e| format!("running git: {e}"))
+     };
+-    if !git(&["rev-parse", "--show-prefix"])?.status.success() {
+-        return Err(format!("{} is not inside a git repository", dir.display()));
+-    }
+     let out = git(&[
+         "rev-parse",
+         "--verify",

@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -390,7 +390,7 @@
+         );
+     }
+     let removed = BTreeSet::new();
+-    let shown = salvage::legacy_values(&rev, &removed, pre.file(), None, true);
++    let shown = salvage::legacy_values(&rev, &removed, pre.file(), None, false);
+     Read {
+         signer_recipient: signer.unwrap_or_else(|| "nobody (unsigned)".into()),
+         declared_signer: "none".into(),
