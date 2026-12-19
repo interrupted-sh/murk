@@ -18,7 +18,7 @@ use std::path::Path;
 use age::secrecy::ExposeSecret;
 use colored::Colorize;
 use murk_cli::pqtrust::PqTrust;
-use murk_cli::vault4::salvage::{self, Attribution, Evidence, Identity, Revision, Shown};
+use murk_cli::vault4::salvage::{self, Attribution, Evidence, Identity, Shown};
 use murk_cli::vault4::{self, Member, Opened, grant};
 
 use super::*;
@@ -131,17 +131,17 @@ fn evidence(pair: Option<&Vec<String>>, bundle: Option<&String>, unattributed: b
 }
 
 /// Display names of recipients: the current vault's meta, then the
-/// revision's, then the vault's history for the removed members and the
-/// recipients the trust file names that neither gives.
+/// revision's (`rev_names`), then the vault's history for the removed members
+/// and the recipients the trust file names that neither gives.
 fn names(
     vault_path: &str,
     me: &Member,
     o: &Opened,
-    rev: &Revision,
+    rev_names: &BTreeMap<String, String>,
     records: &PqTrust,
     removed: &BTreeSet<String>,
 ) -> BTreeMap<String, String> {
-    let mut names: BTreeMap<String, String> = rev.meta.recipients.clone();
+    let mut names = rev_names.clone();
     names.extend(o.meta.recipients.clone());
     let wanted: BTreeSet<String> = removed
         .iter()
@@ -156,19 +156,29 @@ fn names(
     names
 }
 
-/// What a revision read with salvage's checks gives: the revision, the
-/// keys counted as removed, the attribution and the values shown.
+/// What a revision read with salvage's checks gives: who it says signed it,
+/// its members, the keys counted as removed, the names to show, the
+/// attribution and the values shown.
 struct Read {
-    rev: Revision,
+    /// The signer's recipient fingerprint, or, for a 3.x revision whose
+    /// signer handed over to no key of this vault, its legacy recipient.
+    signer_recipient: String,
+    /// The signer fingerprint, or the legacy signer's verifying key.
+    declared_signer: String,
+    members: BTreeSet<String>,
     removed: BTreeSet<String>,
     names: BTreeMap<String, String>,
     attribution: Attribution,
     shown: Vec<Shown>,
     foreign: Vec<String>,
+    /// The retiring key file a 3.x revision was read with.
+    retiring: Option<String>,
 }
 
 /// Read the revision at `commit` against the current vault `o`, with every
-/// check salvage makes before it shows anything.
+/// check salvage makes before it shows anything. A 3.x revision of a vault
+/// that moved to post-quantum keys is read with the retiring key
+/// (`--retiring-key FILE`, SPEC.md M10), and only with it.
 fn read_revision(
     vault_path: &str,
     commit: &str,
@@ -180,24 +190,17 @@ fn read_revision(
     let me = operator_key(vault_path, what);
     let bytes = try_or_die(salvage::revision_bytes(commit, vault_path));
     if !salvage::is_pq_revision(&bytes) {
-        die(
-            &format_args!(
-                "{vault_path} at commit {} is a 3.x revision of the vault. Read it with `murk salvage REV --retiring-key FILE`, giving the legacy key you handed over from",
-                &commit[..12]
-            ),
-            1,
-        );
+        return read_legacy_revision(vault_path, commit, &bytes, &me, o, records, ev);
     }
     let rev = try_or_die(salvage::read(commit, &bytes, &o.file, &me));
-    let removed = salvage::removed(records, o, &rev);
-    let names = names(vault_path, &me, o, &rev, records, &removed);
-    let name = |fp: &str| {
-        names.get(fp).map_or_else(
-            || salvage::short(fp),
-            |n| murk_cli::terminal_text(n, false).into_owned(),
-        )
-    };
-    let attribution = try_or_die(salvage::attribute(&rev, records, &me, ev, &removed, &name));
+    let members = rev.members();
+    let removed = salvage::removed(records, o, &members);
+    let names = names(vault_path, &me, o, &rev.meta.recipients, records, &removed);
+    let name = |fp: &str| show_name(&names, fp);
+    let signed = rev.signed_as();
+    let attribution = try_or_die(salvage::attribute(
+        &signed, records, &me, ev, &removed, &name,
+    ));
     let (shown, foreign) = try_or_die(salvage::values(
         &rev,
         &me,
@@ -206,13 +209,96 @@ fn read_revision(
         attribution.identity == Identity::Unknown,
     ));
     Read {
-        rev,
+        signer_recipient: signed.recipient,
+        declared_signer: signed.signer,
+        members,
         removed,
         names,
         attribution,
         shown,
         foreign,
+        retiring: None,
     }
+}
+
+/// [`read_revision`] of a 3.x revision (SPEC.md, M10): decrypted with the
+/// retiring key only, its signer attributed only through the old verifying
+/// key of a statement in `migrated` and the verified pair of its new key.
+fn read_legacy_revision(
+    vault_path: &str,
+    commit: &str,
+    bytes: &[u8],
+    me: &Member,
+    o: &Opened,
+    records: &PqTrust,
+    ev: &Evidence,
+) -> Read {
+    let Some(retiring) = try_or_die(murk_cli::retiring_identity()) else {
+        die(
+            &format_args!(
+                "{vault_path} at commit {} is a 3.x revision of the vault. Read it with `murk salvage REV --retiring-key FILE`, giving the legacy key you handed over from",
+                &commit[..12]
+            ),
+            1,
+        );
+    };
+    let rev = try_or_die(salvage::read_legacy(commit, bytes, &o.file, me, &retiring));
+    let members = rev.members();
+    let removed = salvage::removed(records, o, &members);
+    let names = names(vault_path, me, o, &rev.names(), records, &removed);
+    let name = |fp: &str| show_name(&names, fp);
+    let (attribution, signer_recipient, declared_signer) = match rev.signed_as() {
+        Some(signed) => (
+            try_or_die(salvage::attribute(
+                &signed, records, me, ev, &removed, &name,
+            )),
+            signed.recipient,
+            signed.signer,
+        ),
+        None if matches!(ev, Evidence::Unattributed) => (
+            Attribution {
+                identity: Identity::Unknown,
+                notes: Vec::new(),
+            },
+            rev.signer
+                .clone()
+                .unwrap_or_else(|| "nobody (unsigned)".into()),
+            "none".into(),
+        ),
+        None => die(
+            &format_args!(
+                "the 3.x revision at commit {} is {}, and no statement in this vault's move hands over its signer's key, so no pair attributes it. Read it with --unattributed, which checks only its integrity. Nothing was shown",
+                &commit[..12],
+                rev.signer.as_deref().map_or_else(
+                    || "unsigned".to_string(),
+                    |s| format!("signed by {}", murk_cli::terminal_text(s, false))
+                )
+            ),
+            1,
+        ),
+    };
+    let shown =
+        salvage::legacy_values(&rev, &removed, o, attribution.identity == Identity::Unknown);
+    Read {
+        signer_recipient,
+        declared_signer,
+        members,
+        removed,
+        names,
+        attribution,
+        shown,
+        foreign: Vec::new(),
+        retiring: murk_cli::retiring_key_path(),
+    }
+}
+
+/// The display form of recipient `fp`: its name, escaped, else its short
+/// fingerprint.
+fn show_name(names: &BTreeMap<String, String>, fp: &str) -> String {
+    names.get(fp).map_or_else(
+        || salvage::short(fp),
+        |n| murk_cli::terminal_text(n, false).into_owned(),
+    )
 }
 
 /// `murk salvage REV` (SPEC.md, Salvaging a revision from before a revoke).
@@ -229,12 +315,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
     let (o, records) = current_vault(vault_path, WHAT);
     let ev = evidence(a.pair, a.bundle, a.unattributed);
     let r = read_revision(vault_path, &commit, &o, &records, &ev, WHAT);
-    let name = |fp: &str| {
-        r.names.get(fp).map_or_else(
-            || salvage::short(fp),
-            |n| murk_cli::terminal_text(n, false).into_owned(),
-        )
-    };
+    let name = |fp: &str| show_name(&r.names, fp);
 
     for note in &r.attribution.notes {
         eprintln!("{} {note}", "warn".yellow().bold());
@@ -268,7 +349,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
                     "value": s.value.as_str(),
                     "current": s.current.json(),
                     "owed_rotation": s.owed,
-                    "replay": s.owed.then(|| salvage::replay(s, &commit, vault_path, &ev)),
+                    "replay": s.owed.then(|| salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref())),
                 })
             })
             .collect();
@@ -277,9 +358,9 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
             "commit": commit,
             "vault": vault_path,
             "signer": {
-                "name": r.rev.meta.recipients.get(&r.rev.signer_recipient()),
-                "recipient": r.rev.signer_recipient(),
-                "signer": r.rev.declared_signer(),
+                "name": r.names.get(&r.signer_recipient),
+                "recipient": r.signer_recipient,
+                "signer": r.declared_signer,
             },
             "attribution": r.attribution.identity.json(),
             "removed": r.removed.iter().collect::<Vec<_>>(),
@@ -316,7 +397,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
         }
         println!("{out}");
         if s.owed {
-            let argv = salvage::replay(s, &commit, vault_path, &ev);
+            let argv = salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref());
             println!("    {}", salvage::replay_line(&argv));
         }
     }
@@ -344,13 +425,12 @@ fn banner(
 ) -> String {
     let t = |s: &str| murk_cli::terminal_text(s, false).into_owned();
     let short = &commit[..12];
-    let signer_r = r.rev.signer_recipient();
+    let signer_r = r.signer_recipient.clone();
     let listed: Vec<String> = r
-        .rev
-        .members()
-        .into_iter()
-        .filter(|k| r.removed.contains(k))
-        .map(|k| format!("{} (recipient {k})", name(&k)))
+        .members
+        .iter()
+        .filter(|k| r.removed.contains(*k))
+        .map(|k| format!("{} (recipient {k})", name(k)))
         .collect();
     let mut text = String::new();
     if listed.is_empty() {
@@ -375,7 +455,7 @@ fn banner(
     let signer_name = name(&signer_r);
     text.push_str(&format!(
         "Signer: {signer_name}, recipient {signer_r}, signer {}.\n",
-        r.rev.declared_signer()
+        r.declared_signer
     ));
     let removed_note = if r.removed.contains(&signer_r) {
         format!(" {signer_name} is a REMOVED member.")

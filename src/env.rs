@@ -90,18 +90,23 @@ pub fn set_retiring_key_file(path: &str) {
     let _ = RETIRING_KEY_FILE.set(path.to_string());
 }
 
+/// The path of the retiring key file: `--retiring-key`, else
+/// `MURK_RETIRING_KEY_FILE`.
+pub fn retiring_key_path() -> Option<String> {
+    RETIRING_KEY_FILE.get().cloned().or_else(|| {
+        env::var(ENV_MURK_RETIRING_KEY_FILE)
+            .ok()
+            .filter(|v| !v.is_empty())
+    })
+}
+
 /// The legacy key that decrypts the 3.x base of a move (SPEC.md, M7): the file
 /// `--retiring-key` names, else `MURK_RETIRING_KEY_FILE`. `Ok(None)` when
 /// neither is set. A key that cannot be read is an error, never taken for no
 /// key: a retiring key is used only to decrypt, and compared with what the
 /// 4.0 vault holds.
 pub fn retiring_identity() -> Result<Option<crate::crypto::MurkIdentity>, String> {
-    let path = RETIRING_KEY_FILE.get().cloned().or_else(|| {
-        env::var(ENV_MURK_RETIRING_KEY_FILE)
-            .ok()
-            .filter(|v| !v.is_empty())
-    });
-    let Some(path) = path else {
+    let Some(path) = retiring_key_path() else {
         return Ok(None);
     };
     let label = "the retiring key file";

@@ -1,0 +1,17 @@
+diff --git a/src/vault4/salvage.rs b/src/vault4/salvage.rs
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -834,9 +834,10 @@
+     let me_legacy = retiring
+         .pubkey_string()
+         .map_err(|e| format!("the retiring key: {e}"))?;
+-    if !handovers
+-        .iter()
+-        .any(|h| h.old() == me_legacy && *h.new_fp.as_bytes() == me.fp)
++    if false
++        && !handovers
++            .iter()
++            .any(|h| h.old() == me_legacy && *h.new_fp.as_bytes() == me.fp)
+     {
+         return Err(
+             "the --retiring-key file is not the key you handed over from: the move record holds no statement that hands it over to your post-quantum key"

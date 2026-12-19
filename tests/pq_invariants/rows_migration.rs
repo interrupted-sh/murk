@@ -2736,6 +2736,170 @@ fn row_pq_m10_branches() {
     });
 }
 
+/// M10, `murk salvage REV --retiring-key FILE` of a 3.x revision of a moved
+/// vault: "it decrypts only with the retiring key in FILE, and only when
+/// `migrated` holds a statement that hands that key over to the operator key
+/// of this run; it attributes a 3.x signer only through the old verifying key
+/// of a statement in `migrated` and the verified pair of its new key; it
+/// writes nothing. A FILE whose key `migrated` does not hand over to the
+/// operator key is refused".
+///
+/// bob saved `SIDE` on a 3.x branch `side` that diverged before alice
+/// switched `main`; alice's machine recorded the switch. Salvage of `side` on
+/// alice's machine, at a terminal: with no retiring key it is refused naming
+/// `--retiring-key`; with carol's legacy key it is refused (carol's key hands
+/// over to carol's new key, not alice's); with alice's legacy key and no
+/// evidence it is refused (bob's new pair is not verified here); with bob's
+/// new pair as `--pair` it shows `SIDE`; with `--unattributed` it shows it
+/// marked owed rotation, and prints the replay command with
+/// `--retiring-key`. None of them writes anything. `murk add --salvaged-from`
+/// with alice's retiring key and `--unattributed` then adds the value with
+/// `revoked_at`.
+///
+/// Mutant: decrypt a 3.x revision with a retiring key that `migrated` does
+/// not hand over to the operator key.
+#[test]
+fn row_pq_t_salvage_retiring_key() {
+    check("PQ-T-salvage:retiring-key", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.prepare_setup(&["alice", "bob", "carol"])?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["push", "-q", "origin", "HEAD:side"])?;
+        t.w.git("bob", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::add(t.m("bob"), "SIDE", "side-value", None).need("bob saves on side")?;
+        t.w.commit("bob", "side")?;
+        t.w.git("bob", &["push", "-q", "origin", "side"])?;
+        t.switch_setup("alice")?;
+        t.w.push("alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        t.w.fetch("alice")?;
+        let commit = t.w.git("alice", &["rev-parse", "origin/side^{commit}"])?;
+        let prefix = commit[..12].to_string();
+        let mine = legacy_path(&t.w, "alice").display().to_string();
+        let carols = legacy_path(&t.w, "carol").display().to_string();
+        let bob = t.pq("bob");
+        let bob_pair = driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp());
+        let alice = t.m("alice").clone();
+
+        p.reached();
+        let before = (alice.vault(), t.files("alice"));
+        if cfg!(unix) {
+            let salvage = |ev: &driver::Evidence, key: Option<&str>| {
+                let env: Vec<(&str, &str)> =
+                    key.map(|k| vec![(RETIRING_VAR, k)]).unwrap_or_default();
+                terminal::salvage_tty(&alice, "origin/side", ev, &prefix, false, None, &env)
+            };
+            let none = salvage(&bob_pair, None);
+            p.target(
+                none.refused() && none.says("--retiring-key") && !none.says("side-value"),
+                format!(
+                    "with no retiring key salvage is refused naming --retiring-key: {}",
+                    none.summary()
+                ),
+            );
+            let other = salvage(&bob_pair, Some(&carols));
+            p.target(
+                other.refused()
+                    && other.says("not the key you handed over from")
+                    && !other.says("side-value"),
+                format!(
+                    "with carol's legacy key salvage is refused: {}",
+                    other.summary()
+                ),
+            );
+            let unattributed_pair = salvage(&driver::Evidence::Verified, Some(&mine));
+            p.target(
+                unattributed_pair.refused() && !unattributed_pair.says("side-value"),
+                format!(
+                    "with alice's legacy key and no evidence, bob's unverified new pair attributes nothing: {}",
+                    unattributed_pair.summary()
+                ),
+            );
+            let typed = salvage(&bob_pair, Some(&mine));
+            p.target(
+                typed.ok && typed.says("side-value") && typed.says("--pair (typed)"),
+                format!(
+                    "with bob's new pair as --pair it shows SIDE: {}",
+                    typed.summary()
+                ),
+            );
+            let unknown = salvage(&driver::Evidence::Unattributed, Some(&mine));
+            p.target(
+                unknown.ok
+                    && unknown.says("UNKNOWN")
+                    && unknown
+                        .stdout
+                        .lines()
+                        .any(|l| l.contains("SIDE") && l.contains("Rotate it at its source"))
+                    && unknown
+                        .stdout
+                        .lines()
+                        .any(|l| l.contains("--salvaged-from") && l.contains("--retiring-key")),
+                format!(
+                    "with --unattributed it shows SIDE marked and replays with --retiring-key: {}",
+                    unknown.summary()
+                ),
+            );
+        } else {
+            p.arm_not_applicable("salvage of the 3.x branch at a terminal", "needs a pty");
+        }
+        p.target(
+            (alice.vault(), t.files("alice")) == before,
+            "salvage writes nothing: the vault and the trust files are as they were",
+        );
+        let added = driver::murk_in(
+            &alice,
+            &[
+                "add",
+                "SIDE",
+                "--salvaged-from",
+                &commit,
+                "--vault",
+                ".murk",
+                "--group",
+                "everyone",
+                "--unattributed",
+                "--retiring-key",
+                &mine,
+            ],
+            "side-value",
+        );
+        p.target(
+            added.ok && t.vault("alice")?.revoked_at("SIDE").is_some(),
+            format!(
+                "murk add --salvaged-from --retiring-key --unattributed adds SIDE with revoked_at: {}",
+                added.summary()
+            ),
+        );
+        let refused = driver::murk_in(
+            &alice,
+            &[
+                "add",
+                "SIDE2",
+                "--salvaged-from",
+                &commit,
+                "--vault",
+                ".murk",
+                "--group",
+                "everyone",
+                "--unattributed",
+                "--retiring-key",
+                &carols,
+            ],
+            "side-value",
+        );
+        p.target(
+            refused.refused() && refused.says("not the key you handed over from"),
+            format!(
+                "murk add --salvaged-from with carol's legacy key is refused: {}",
+                refused.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// H4 (M10): carol's machine recorded the switch of `other`, which the team
 /// dropped, and dave's removal under it. The switch of main is refused as a
 /// second move, `murk trust --yes` refuses it, and `murk trust` at a
