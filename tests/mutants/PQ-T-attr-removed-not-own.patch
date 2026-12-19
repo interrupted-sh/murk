@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -318,7 +318,7 @@
+     // The own pair, unless this machine records the key as removed or
+     // pending removal; and a stored verified pair for the own recipient
+     // with another signer, which leaves neither pair attributing.
+-    let own = !records.is_removed(&me_r);
++    let own = true;
+     let stored_own = records
+         .pair_of(&me_r)
+         .filter(|p| p.verified)
