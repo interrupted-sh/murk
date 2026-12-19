@@ -28,12 +28,6 @@ use super::*;
 fn passes_yes(command: &Command) -> bool {
     match command {
         Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
-        // Salvage writes nothing, so it never lists a new place.
-        Command::Salvage { .. } => true,
-        Command::Add {
-            salvaged_from: Some(_),
-            ..
-        } => true,
         Command::Circle {
             sub: Some(CircleCommand::Authorize { yes, .. } | CircleCommand::Revoke { yes, .. }),
             ..
@@ -41,6 +35,12 @@ fn passes_yes(command: &Command) -> bool {
         Command::Group {
             sub: GroupCommand::Add { yes, .. } | GroupCommand::Confirm { yes, .. },
         } => *yes,
+        // Salvage writes nothing, so it never lists a new place.
+        Command::Salvage { .. } => true,
+        Command::Add {
+            salvaged_from: Some(_),
+            ..
+        } => true,
         _ => false,
     }
 }
@@ -1113,6 +1113,16 @@ fn add(
         &[]
     };
     let (me, o) = open_repairing_deferred(vault_path, repair);
+    let (mut header, mut murk) = projection(&o, &me);
+    if rotated {
+        refuse_unrotated(
+            key,
+            value,
+            tier.as_ref(),
+            (&header, &murk, &me.recipient.to_string()),
+            exposed_holders(&o, &me, key),
+        );
+    }
     if let Some((s, commit)) = salvaged {
         let audience = match &tier {
             Some(murk_cli::SecretTier::Me) => salvage::Audience::Me,
@@ -1128,16 +1138,6 @@ fn add(
         eprintln!(
             "{} this machine recorded a removal from this vault. If this value comes from a revision from before it, add it with the command `murk salvage` prints, so it keeps its rotation debt",
             "warn".yellow().bold()
-        );
-    }
-    let (mut header, mut murk) = projection(&o, &me);
-    if rotated {
-        refuse_unrotated(
-            key,
-            value,
-            tier.as_ref(),
-            (&header, &murk, &me.recipient.to_string()),
-            exposed_holders(&o, &me, key),
         );
     }
     let write = try_or_die(murk_cli::set_secret(
