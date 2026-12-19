@@ -7135,21 +7135,34 @@ fn diff_labelled(p: &mut Probe, m: &Machine, rev: &str, label: Label) {
 /// bob saved last and carol loaded his save (its fork fingerprint is one her
 /// trust file holds), then carol went dormant. alice revoked bob and carol
 /// pulled it by a fast-forward without loading it: `ORIG_HEAD` is bob's save,
-/// which lists bob. dave's pair is held on alice's word, unverified.
-fn scene_labels() -> Result<World, String> {
+/// which lists bob. bob authorized dave from his bundle, so bob's save
+/// publishes dave's entry (a save publishes the entries its machine
+/// confirmed itself, never one held on another signer's word, SPEC.md,
+/// Signer registry in a 4.0 vault, What a save writes): `ORIG_HEAD` can be
+/// signed by dave too, which the content re-signed by dave needs. dave's
+/// pair is held on bob's word at carol, unverified.
+///
+/// carol's comparison of alice's pair needs a terminal ([`has_pty`]): where
+/// there is none, her pair for alice stays unverified and the arms that need
+/// it are skipped ([`needs_verified_alice`]).
+fn scene_labels(p: &mut Probe) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "dave"])?;
-    for who in ["bob", "carol", "dave"] {
-        w.join("alice", who, &Confirm::Yes)?;
+    w.join("alice", "bob", &Confirm::Yes)?;
+    w.join("alice", "carol", &Confirm::Yes)?;
+    // The vault carol pulled is signed by alice, so this is the comparison
+    // of alice's pair.
+    if pty_step(p, "carol compares alice's pair at a terminal") {
+        Tty::answering(&YES)
+            .run(w.m("carol"), &args(&["trust"]))
+            .need("carol compares alice's pair at a terminal")?;
+        if !verified(w.m("carol"), &w.key("alice")) {
+            return Err("carol's comparison did not verify alice's pair".into());
+        }
     }
+    w.join("bob", "dave", &Confirm::Yes)?;
     for who in ["alice", "bob", "carol", "dave"] {
         w.pull(who)?;
         driver::load(w.m(who)).need(&format!("{who} loads the team vault"))?;
-    }
-    Tty::answering(&YES)
-        .run(w.m("carol"), &args(&["trust"]))
-        .need("carol compares alice's pair at a terminal")?;
-    if !verified(w.m("carol"), &w.key("alice")) {
-        return Err("carol's comparison did not verify alice's pair".into());
     }
     driver::add(w.m("bob"), "BOB_LAST", "bob-last", None).need("bob saves last")?;
     w.commit_push("bob", "bob saves last")?;
@@ -7160,6 +7173,23 @@ fn scene_labels() -> Result<World, String> {
     w.commit_push("alice", "revoke bob")?;
     w.pull("carol")?;
     Ok(w)
+}
+
+/// Whether the arm of `rev` labelled `label` can run: the verified and the
+/// contradicted labels need alice's pair verified at carol, which only her
+/// comparison at a terminal does. Where the harness has none the skip is
+/// recorded and the arm is left out.
+fn needs_verified_alice(p: &mut Probe, rev: &str, label: Label) -> bool {
+    let needs = matches!(label, Label::Verified | Label::Contradicted);
+    if needs && !has_pty() {
+        p.arm_not_applicable(
+            &format!(
+                "the {label:?} label of {rev}, which needs alice's pair verified at a terminal"
+            ),
+            "needs a pty",
+        );
+    }
+    needs && !has_pty()
 }
 
 /// The revisions carol's header diffs read, one branch of her clone each,
@@ -7256,7 +7286,7 @@ fn scene_wrong_carol() -> Result<World, String> {
 #[test]
 fn row_pq_t_attr_header_diff() {
     check("PQ-T-attr:header-diff", |p| {
-        let w = scene_labels()?;
+        let w = scene_labels(p)?;
         label_revisions(&w)?;
         let wrong = scene_wrong_carol()?;
         let rogue = SigningKey::rogue("wrong-pair-for-carol");
@@ -7275,6 +7305,9 @@ fn row_pq_t_attr_header_diff() {
             ("resigned-by-dave", Label::Accepted),
             ("by-dave", Label::Unattributed),
         ] {
+            if needs_verified_alice(p, rev, label) {
+                continue;
+            }
             diff_labelled(p, carol, rev, label);
         }
         let carol = wrong.m("carol");
@@ -7304,7 +7337,7 @@ fn row_pq_t_attr_header_diff() {
 #[test]
 fn row_pq_t_diff_signature_refused() {
     check("PQ-T-diff:signature-refused", |p| {
-        let w = scene_labels()?;
+        let w = scene_labels(p)?;
         label_revisions(&w)?;
         let carol = w.m("carol");
         let arms = [
@@ -7316,9 +7349,16 @@ fn row_pq_t_diff_signature_refused() {
         ];
         let mut copies = Vec::new();
         for (rev, label) in arms {
+            if needs_verified_alice(p, rev, label) {
+                continue;
+            }
+            let genuine = driver::diff(carol, rev);
             p.require(
-                driver::diff(carol, rev).ok,
-                format!("control: the genuine {rev} is diffed"),
+                genuine.ok,
+                format!(
+                    "control: the genuine {rev} is diffed: {}",
+                    genuine.summary()
+                ),
             )?;
             let mut v = Vault4::parse(&carol.vault_at(rev))?;
             corrupt_sig(&mut v);
@@ -7391,7 +7431,7 @@ fn meta_set(meta: &mut serde_json::Value, field: &str, key: &str, value: serde_j
 #[test]
 fn row_pq_t_diff_header_only() {
     check("PQ-T-diff:header-only", |p| {
-        let w = scene_labels()?;
+        let w = scene_labels(p)?;
         let carol = w.m("carol");
         let (alice, bob) = (w.key("alice"), w.key("bob"));
         let members = all_four(&w);
@@ -7462,8 +7502,16 @@ fn row_pq_t_diff_header_only() {
             let moved = oracles::p9_unchanged(&files, &driver::trust_files(carol), rev);
             p.target(moved.is_empty(), format!("it writes nothing: {moved:?}"));
         }
+        // alice's pair is verified at carol only by her comparison at a
+        // terminal: where the harness has none, the two revisions are diffed
+        // as unattributed.
+        let label = if has_pty() {
+            Label::Verified
+        } else {
+            Label::Unattributed
+        };
         for rev in ["meta-ghost", "meta-history"] {
-            diff_labelled(p, carol, rev, Label::Verified);
+            diff_labelled(p, carol, rev, label);
         }
         attempt(
             p,
