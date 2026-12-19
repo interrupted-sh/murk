@@ -673,12 +673,19 @@ pub(crate) fn revision_preflight(
 /// The 4.0 vault `bytes`, read from `path`, for review ([`Reading::Review`]):
 /// the strict reader, this machine's records for its vault id (so rule 7's
 /// loss rule refuses here, whatever a review would otherwise show) and the
-/// header checks with the signature. Nothing else of the records judges it.
+/// header checks with the signature. Nothing else of the records judges it,
+/// and a failed lineage check is not cached: the diff writes nothing.
 pub(crate) fn review_preflight(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
     let file = format::parse(bytes)?;
     let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
     let header = check::header(&file)?;
-    let place = places::assess(path, bytes, &file, records.as_ref(), places::Cache::Write);
+    let place = places::assess(
+        path,
+        bytes,
+        &file,
+        records.as_ref(),
+        places::Cache::ReadOnly,
+    );
     Ok(Preflight {
         file,
         header,
@@ -723,7 +730,13 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
 /// cache the failure in `pq-<vault id>.lineage`.
 pub fn preflight_unrecorded(path: &Path) -> Result<Preflight, String> {
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    preflight_at(path, &bytes, None, false, places::Cache::ReadOnly)
+    preflight_bytes_unrecorded(path, &bytes)
+}
+
+/// [`preflight_unrecorded`] of `bytes`, read from `path` by [`read_file`]
+/// (`murk diff`).
+pub fn preflight_bytes_unrecorded(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+    preflight_at(path, bytes, None, false, places::Cache::ReadOnly)
 }
 
 /// [`preflight`] for `murk trust` of a switch (SPEC.md, M6 and M14), judged

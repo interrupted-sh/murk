@@ -57,11 +57,12 @@ pub struct Working {
 /// not accepted it). Every refusal that needs no record stands: the strict
 /// reader, the header checks and the signature, `me` a member, and rule 7's
 /// loss of this machine's records. Any other refusal of a load is returned
-/// as `untrusted`, and the vault is read without it. Records nothing.
+/// as `untrusted`, and the vault is read without it. Records nothing, a
+/// failed lineage check included.
 pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
     let bytes = super::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let review = super::review_preflight(path, &bytes)?;
-    match super::preflight_bytes(path, &bytes)
+    match super::preflight_bytes_unrecorded(path, &bytes)
         .and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current))
     {
         Ok(opened) => Ok(Working {
