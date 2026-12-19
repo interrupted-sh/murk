@@ -6657,6 +6657,113 @@ fn row_pq_t_owed_group_removal() {
     });
 }
 
+/// SPEC.md, Output: "a member this machine recorded as removed from that
+/// group counts as removed too", a pending removal from a group as much as
+/// a committed one (rule 12: every read counts a pending removal as
+/// committed).
+///
+/// alice, bob and carol. alice made `prod` with bob, stored `OLD_GROUP` in
+/// it and committed that (`stale`); then she removed `OLD_GROUP` and ran
+/// `murk group rm prod --member bob`, stopped right after its rename, so her
+/// trust file holds the removal as pending. Salvage of `stale` marks
+/// `OLD_GROUP` owed rotation, though the current vault has no entry for it,
+/// and leaves the pending removal as it was.
+///
+/// Mutant: count committed removals from a group, not pending ones.
+#[test]
+fn row_pq_t_owed_pending_group_removal() {
+    check("PQ-T-owed:pending-group-removal", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+        driver::add(alice, "OLD_GROUP", "old-group-value", Some("prod"))
+            .need("alice stores OLD_GROUP")?;
+        w.commit_push("alice", "prod with bob")?;
+        w.branch("alice", "stale")?;
+        w.checkout("alice", "main")?;
+        driver::rm(alice, "OLD_GROUP").need("alice removes OLD_GROUP")?;
+        let stopped = driver::murk_stopped(
+            alice,
+            &["group", "rm", "prod", "--member", "bob"],
+            StopAt::Rename,
+        );
+        p.require(
+            stopped.code == Some(86),
+            format!(
+                "alice's removal of bob from prod stops after its rename: {}",
+                stopped.summary()
+            ),
+        )?;
+        w.commit("alice", "bob out of prod, pending")?;
+        p.require(
+            driver::pq_records(alice).is_some_and(|r| !r.pending_group_removals.is_empty()),
+            "alice's trust file holds bob's removal from prod as pending",
+        )?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision from before a pending removal from a group",
+            "stale",
+            &Evidence::Verified,
+            accepted(&["old-group-value"]),
+        )?;
+        p.target(
+            marked(&ran, "OLD_GROUP") && replay_line(&ran, "OLD_GROUP").is_some(),
+            "OLD_GROUP, which only the pending removal from prod makes owed, is marked owed rotation",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: "Every argument … is shell-quoted in POSIX single
+/// quotes, so a path with spaces or shell characters replays to the same
+/// target". A control character is printed raw inside the quotes (a newline
+/// splits the command over two lines), so salvage prints no command that
+/// holds one and says why.
+///
+/// In the signed-by-removed scene, salvage of `stale` with bob's bundle in a
+/// file whose name holds a newline, answered yes at the terminal, prints no
+/// `murk add --salvaged-from` command, and says that an argument holds a
+/// control character. (A file name with a newline is Unix only.)
+///
+/// Mutant: print the replay command whatever its arguments hold.
+#[test]
+fn row_pq_t_salvage_replay_control_char() {
+    check("PQ-T-salvage:replay-control-char", |p| {
+        let w = scene_signed_by_removed()?;
+        let bob = w.key("bob");
+        let commit = full_commit(&w, "alice", "stale")?;
+        let file = w.m("alice").home.join("bob\nbundle.txt");
+        p.reached();
+        if !cfg!(unix) {
+            p.arm_not_applicable(
+                "a bundle file whose name holds a newline",
+                "the file system refuses such a name",
+            );
+            return Ok(());
+        }
+        fs::write(&file, format!("{}\n", bob.bundle())).map_err(|e| e.to_string())?;
+        let salvage = args(&["salvage", "stale", "--bundle", &file.display().to_string()]);
+        let ran = Tty::answering(&["y", &commit[..12]]).run(w.m("alice"), &salvage);
+        p.note(format!(
+            "salvage with the odd bundle path: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.ok && ran.says(STALE_SHARED) && !ran.stdout.contains("--salvaged-from"),
+            "salvage shows the values and prints no murk add --salvaged-from command",
+        );
+        p.target(
+            ran.says("holds a control character"),
+            "it says that an argument of the command holds a control character",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md, Output: a revision signed by a removed member has every value
 /// marked, "because the signer chose each ciphertext or could have, whatever
 /// the revision's meta says of the groups".
