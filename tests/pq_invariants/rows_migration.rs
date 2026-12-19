@@ -7826,3 +7826,65 @@ fn row_pq_t_salvage_retiring_key_owed() {
         Ok(())
     });
 }
+
+/// SPEC.md, M10, the checks that replace the load for a legacy key with no
+/// statement in `migrated`: "Where this machine holds 4.0 records for the
+/// vault id, the identity gate and rule 10 apply as in a load, and any
+/// mismatch refuses."
+///
+/// In the [`Left`] scene, dave's machine is given alice's 4.0 trust file for
+/// the vault id: dave's salvage of `REV` with `--unattributed` still shows
+/// his values (the control). Then the file records bob, whom the current
+/// vault lists, as removed: the same salvage is refused, naming bob as a key
+/// this machine recorded as removed, shows no value and writes nothing.
+///
+/// Mutant: drop rule 10's check of the recipients the current vault lists
+/// for a legacy key.
+#[test]
+fn row_pq_t_salvage_left_key_rule10() {
+    check("PQ-T-salvage:left-key-rule10", |p| {
+        let s = Left::new()?;
+        let dave = s.t.m("dave");
+        let alices = driver::pq_file(s.t.m("alice")).ok_or("alice has no trust file")?;
+        let name = alices.file_name().ok_or("no file name")?.to_owned();
+        let daves = driver::pin_dir(dave).join(&name);
+        std::fs::copy(&alices, &daves).map_err(|e| e.to_string())?;
+        let control = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        p.require(
+            control.ok && control.says("dave-mine"),
+            format!(
+                "control: with 4.0 records for the vault id dave's salvage still shows his values: {}",
+                control.summary()
+            ),
+        )?;
+        let bob = s.t.pq("bob").recipient_fp().to_string();
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&daves).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let at = v["generation"].as_u64().unwrap_or(1);
+        if let Some(trusted) = v["trusted"].as_array_mut() {
+            trusted.retain(|k| k.as_str() != Some(bob.as_str()));
+        }
+        if let Some(removed) = v["removed"].as_array_mut() {
+            removed.push(serde_json::json!({ "key": bob, "at": at }));
+            removed.sort_by_key(|e| e["key"].to_string());
+        }
+        let mut out = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        std::fs::write(&daves, out).map_err(|e| e.to_string())?;
+        let before = s.frozen()?;
+        p.reached();
+        let ran = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        p.target(
+            ran.refused()
+                && ran.says(&format!("lists {bob}, which this machine recorded as removed"))
+                && !ran.says("dave-mine"),
+            format!(
+                "with bob recorded as removed, the salvage is refused by rule 10 and shows nothing: {}",
+                ran.summary()
+            ),
+        );
+        p.target(s.frozen()? == before, "the refused salvage wrote nothing");
+        Ok(())
+    });
+}
