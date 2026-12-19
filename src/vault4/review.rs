@@ -361,14 +361,16 @@ fn deletion_lines(
         return Vec::new();
     }
     // The revision accepted at each mark a deletion is decided by, searched
-    // once per fork fingerprint.
+    // once per fork fingerprint. A mark recorded with no revision (a branch
+    // a move seeded, whose head is the empty fingerprint) has none.
     let mut searched: Vec<(String, Earlier)> = Vec::new();
     let mut earlier_of = |at_mark: bool| -> usize {
         let fork = if at_mark {
             branch.and_then(|b| r.branch_heads.get(b))
         } else {
-            Some(&r.head).filter(|h| h.as_str() != pqtrust::NO_HEAD)
-        };
+            Some(&r.head)
+        }
+        .filter(|h| h.as_str() != pqtrust::NO_HEAD);
         let key = fork.cloned().unwrap_or_default();
         if let Some(i) = searched.iter().position(|(k, _)| *k == key) {
             return i;
@@ -381,12 +383,19 @@ fn deletion_lines(
         searched.len() - 1
     };
     let picks: Vec<usize> = deleted.iter().map(|(_, _, m)| earlier_of(*m)).collect();
+    // The marks outside the deleted groups are judged against the revision
+    // accepted at the branch's mark, else the overall one.
+    let wide = earlier_of(branch.is_some_and(|b| r.groups_at_mark.contains_key(b)));
+    let found = |i: usize| match &searched[i].1 {
+        Earlier::Found(at) => Some(&**at),
+        _ => None,
+    };
+    // Every entry a verified earlier list gives a deleted group: its marks
+    // are shown under that group, not again among the others.
+    let mut owned: BTreeSet<&String> = BTreeSet::new();
     let mut lines = Vec::new();
-    for ((g, members, _), i) in deleted.into_iter().zip(picks) {
-        let earlier = match &searched[i].1 {
-            Earlier::Found(at) => Some(&**at),
-            _ => None,
-        };
+    for ((g, members, _), &i) in deleted.iter().zip(&picks) {
+        let earlier = found(i);
         let label = |k: &str| {
             let name = meta.recipients.get(k).or_else(|| {
                 earlier
@@ -413,43 +422,100 @@ fn deletion_lines(
         } else {
             format!("  revoked from it: {}", revoked.join(", "))
         });
-        lines.push(marked_line(v, earlier));
+        lines.push(group_marks_line(v, g, earlier, &mut owned));
         lines.push(values_line(g, &searched[i].1));
     }
+    lines.push(wide_marks_line(v, found(wide), &owned));
     lines
 }
 
-/// The entries a deletion marked `revoked_at`: marked in `v` and not, or
-/// not with the same mark, in the revision at the mark. Without that
-/// revision every mark the vault carries is shown, and said to be so.
-fn marked_line(v: &format::Vault4, earlier: Option<&AtMark>) -> String {
-    let marked: Vec<String> = v
+/// The entries the revision `at` holds a value of group `g` for.
+fn group_values<'a>(at: &'a AtMark, g: &str) -> Vec<&'a String> {
+    at.vault
+        .body
+        .secrets
+        .iter()
+        .filter(|(_, e)| e.grouped.contains_key(g))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// Whether `v` marks entry `k` `revoked_at`, and the revision at the mark
+/// (when found) does not, or not with the same mark.
+fn newly_marked(v: &format::Vault4, earlier: Option<&AtMark>, k: &str) -> bool {
+    let mark = v.body.schema.get(k).and_then(|e| e.revoked_at.as_ref());
+    mark.is_some()
+        && earlier.is_none_or(|at| {
+            at.vault
+                .body
+                .schema
+                .get(k)
+                .and_then(|e| e.revoked_at.as_ref())
+                != mark
+        })
+}
+
+/// The line for group `g`'s own entries the deletion marked `revoked_at`:
+/// those the verified earlier list `earlier` gives it, which are added to
+/// `owned`. Without that list the group's entries are not known.
+fn group_marks_line<'a>(
+    v: &format::Vault4,
+    g: &str,
+    earlier: Option<&'a AtMark>,
+    owned: &mut BTreeSet<&'a String>,
+) -> String {
+    match earlier {
+        Some(at) => {
+            let own = group_values(at, g);
+            owned.extend(own.iter().copied());
+            let marked: Vec<String> = own
+                .into_iter()
+                .filter(|k| newly_marked(v, Some(at), k))
+                .map(|k| show(k))
+                .collect();
+            if marked.is_empty() {
+                format!(
+                    "  the deletion marks no entry of group {} revoked_at",
+                    show(g)
+                )
+            } else {
+                format!(
+                    "  entries of group {} the deletion marked revoked_at: {}",
+                    show(g),
+                    marked.join(", ")
+                )
+            }
+        }
+        None => format!(
+            "  which entries were group {}'s is not known without the revision at the mark",
+            show(g)
+        ),
+    }
+}
+
+/// The line, once for the vault, for the marks outside the deleted groups'
+/// own entries (`owned`): those new since `wide`, the revision accepted at
+/// the branch's mark (else the overall one), or every mark without it.
+fn wide_marks_line(v: &format::Vault4, wide: Option<&AtMark>, owned: &BTreeSet<&String>) -> String {
+    let others: Vec<String> = v
         .body
         .schema
-        .iter()
-        .filter(|(k, e)| {
-            e.revoked_at.is_some()
-                && earlier.is_none_or(|at| {
-                    at.vault
-                        .body
-                        .schema
-                        .get(*k)
-                        .and_then(|x| x.revoked_at.as_ref())
-                        != e.revoked_at.as_ref()
-                })
-        })
-        .map(|(k, _)| show(k))
+        .keys()
+        .filter(|k| !owned.contains(k) && newly_marked(v, wide, k))
+        .map(|k| show(k))
         .collect();
-    match (earlier, marked.is_empty()) {
-        (Some(_), true) => "  the deletion marks no entry revoked_at".to_string(),
+    match (wide, others.is_empty()) {
+        (Some(_), true) => {
+            "no entry outside the deleted groups is newly marked revoked_at".to_string()
+        }
         (Some(_), false) => format!(
-            "  entries the deletion marked revoked_at: {}",
-            marked.join(", ")
+            "entries outside the deleted groups newly marked revoked_at (shared values and other groups' values): {}",
+            others.join(", ")
         ),
-        (None, true) => "  no entry in this vault is marked revoked_at".to_string(),
+        (None, true) => "no entry in this vault is marked revoked_at".to_string(),
         (None, false) => format!(
-            "  entries marked revoked_at in this vault (marks from earlier saves included): {}",
-            marked.join(", ")
+            "entries marked revoked_at in this vault (marks from earlier saves included, as no revision at the mark shows which are new): {}",
+            others.join(", ")
         ),
     }
 }
@@ -459,14 +525,7 @@ fn marked_line(v: &format::Vault4, earlier: Option<&AtMark>) -> String {
 fn values_line(g: &str, earlier: &Earlier) -> String {
     match earlier {
         Earlier::Found(at) => {
-            let values: Vec<String> = at
-                .vault
-                .body
-                .secrets
-                .iter()
-                .filter(|(_, e)| e.grouped.contains_key(g))
-                .map(|(k, _)| show(k))
-                .collect();
+            let values: Vec<String> = group_values(at, g).into_iter().map(|k| show(k)).collect();
             if values.is_empty() {
                 format!(
                     "  it held no values in the revision accepted at the mark (commit {})",
