@@ -979,17 +979,18 @@ pub fn open(path: &Path, me: &Member) -> Result<Opened, String> {
 
 /// The keys `murk salvage` counts as removed when it reads a revision whose
 /// recipients are `rev` against the vault at the path, whose recipients are
-/// `current` (SPEC.md, Salvaging a revision from before a revoke, Removed
-/// members): the removals this machine recorded, committed or pending, and
+/// `current` at generation `current_generation` (SPEC.md, Salvaging a
+/// revision from before a revoke, Removed members): the removals this
+/// machine recorded, committed or pending; the removals the read-only load
+/// of the current vault computes and does not commit (a trusted member that
+/// a vault newer than every one this machine accepted no longer lists); and
 /// every recipient of the revision that the current vault no longer lists.
-/// The last holds every removal the read-only load of the current vault
-/// computes and does not commit (a trusted member that the current vault no
-/// longer lists) that matters to the revision: a key it does not list is no
-/// member of it. So a salvage straight after pulling a revoke counts the
-/// revoked member before any load has recorded the removal.
+/// So a salvage straight after pulling a revoke counts the revoked member
+/// before any load has recorded the removal.
 pub fn salvage_removed(
     records: &PqTrust,
     current: &BTreeSet<String>,
+    current_generation: u64,
     rev: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = records
@@ -998,6 +999,9 @@ pub fn salvage_removed(
         .map(|r| r.key.clone())
         .chain(records.pending_removals.iter().map(|r| r.key.clone()))
         .collect();
+    if current_generation > records.generation {
+        out.extend(records.trusted.difference(current).cloned());
+    }
     out.extend(rev.difference(current).cloned());
     out
 }
@@ -5045,10 +5049,11 @@ mod tests {
         check_publish(&next, &meta).unwrap();
     }
 
-    /// Salvage counts as removed a revision's recipient the current vault no
-    /// longer lists (a removal the read-only load of a just pulled revoke
-    /// computes among them), besides the recorded and pending removals; a
-    /// member still listed is not counted.
+    /// Salvage counts as removed a removal the read-only load of a just
+    /// pulled revoke computes, and a revision's recipient the current vault
+    /// no longer lists, besides the recorded and pending removals; a member
+    /// still listed, or one dropped only by a vault this machine already
+    /// accepted past, is not counted.
     #[test]
     fn salvage_counts_just_pulled_removals() {
         let k = |c: char| format!("SHA256:{}", c.to_string().repeat(43));
@@ -5063,12 +5068,12 @@ mod tests {
         });
         let current: BTreeSet<String> = [k('A'), k('B')].into();
         let rev: BTreeSet<String> = [k('A'), k('B'), k('C'), k('D')].into();
-        let pulled = salvage_removed(&r, &current, &rev);
+        let pulled = salvage_removed(&r, &current, 6, &rev);
         assert_eq!(pulled, [k('C'), k('D'), k('E'), k('F')].into());
-        // A trusted member the current vault dropped but the revision does
-        // not list is no member of it.
+        // Not newer than what this machine accepted: only the revision's
+        // recipients the current vault lacks, and the recorded removals.
         let rev: BTreeSet<String> = [k('A'), k('B')].into();
-        let seen = salvage_removed(&r, &current, &rev);
+        let seen = salvage_removed(&r, &current, 5, &rev);
         assert_eq!(seen, [k('E'), k('F')].into());
     }
 }
