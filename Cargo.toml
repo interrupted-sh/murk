@@ -126,7 +126,7 @@ schemars = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The Windows console as murk's terminal (src/console.rs).
+# The Windows console as murk's terminal (src/console/windows.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
 
