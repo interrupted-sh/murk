@@ -600,6 +600,11 @@ pub struct Preflight {
 }
 
 impl Preflight {
+    /// The vault file it read and checked.
+    pub fn file(&self) -> &Vault4 {
+        &self.file
+    }
+
     /// The vault `file` (checked: `header`) judged against `records`, the
     /// records a move seeded, at a place with no 4.0 records yet: what the
     /// migration judgement opens the switch with.
@@ -664,7 +669,15 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
 /// command that works from the one snapshot it read itself, so that
 /// everything it reports and records is about that file.
 pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
-    preflight_at(path, bytes, None, false)
+    preflight_at(path, bytes, None, false, places::Cache::Write)
+}
+
+/// [`preflight`] for a command that writes nothing at all (`murk salvage`):
+/// the same checks, and at a new place whose lineage check fails it does not
+/// cache the failure in `pq-<vault id>.lineage`.
+pub fn preflight_unrecorded(path: &Path) -> Result<Preflight, String> {
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    preflight_at(path, &bytes, None, false, places::Cache::ReadOnly)
 }
 
 /// [`preflight`] for `murk trust` of a switch (SPEC.md, M6 and M14), judged
@@ -675,7 +688,7 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
 /// command that judges a move on a machine whose CI runs under the variable.
 pub fn preflight_trust(path: &Path, anchor: Option<&str>) -> Result<Preflight, String> {
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(preflight_at(path, &bytes, anchor, true)?.for_trust())
+    Ok(preflight_at(path, &bytes, anchor, true, places::Cache::Write)?.for_trust())
 }
 
 fn preflight_at(
@@ -683,6 +696,7 @@ fn preflight_at(
     bytes: &[u8],
     chosen: Option<&str>,
     for_trust: bool,
+    cache: places::Cache,
 ) -> Result<Preflight, String> {
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
@@ -735,7 +749,7 @@ fn preflight_at(
         return Err(signed_by_removed(path, &sig.signer));
     }
     let header = check::header(&file)?;
-    let place = places::assess(path, bytes, &file, records.as_ref());
+    let place = places::assess(path, bytes, &file, records.as_ref(), cache);
     Ok(Preflight {
         file,
         header,

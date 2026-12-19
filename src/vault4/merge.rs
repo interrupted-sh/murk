@@ -992,7 +992,13 @@ fn keyed(
     // A merge writes at the vault's place as a save does (rule 7): at a new
     // place that failed the lineage check, the place decision first.
     let records = pqtrust::read(vault_path, &id)?;
-    let info = super::places::assess(path, ours_bytes, &sides[1].0, records.as_ref());
+    let info = super::places::assess(
+        path,
+        ours_bytes,
+        &sides[1].0,
+        records.as_ref(),
+        super::places::Cache::Write,
+    );
     let cleared = place_for_write_at(
         path,
         &info,

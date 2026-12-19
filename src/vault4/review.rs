@@ -792,7 +792,7 @@ pub fn trust(
     let h = check::header(&v)?;
     // A new place: the lineage check, and the place decision before the
     // review when it fails (rule 7).
-    let info = places::assess(path, &bytes, &v, records.as_ref());
+    let info = places::assess(path, &bytes, &v, records.as_ref(), places::Cache::Write);
     // The proof that this `murk trust` may list its place: at a new place
     // only the place decision gives it (rule 7: every `murk trust` there
     // that would change the records needs it).
