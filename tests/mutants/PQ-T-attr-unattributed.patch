@@ -7,7 +7,7 @@
 -        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], requires = "salvaged_from", conflicts_with_all = ["bundle", "unattributed"])]
 +        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], requires = "salvaged_from", conflicts_with_all = ["bundle"])]
          pair: Option<Vec<String>>,
-         /// With --salvaged-from: the signer's key bundle from a file (`-` for stdin), compared at the terminal
+         /// With --salvaged-from: the signer's key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)
 -        #[arg(
 -            long,
 -            value_name = "FILE",
