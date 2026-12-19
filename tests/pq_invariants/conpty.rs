@@ -335,14 +335,14 @@ pub fn run(
     run_with(cmd, stdin, answers, stdout_to, None)
 }
 
-/// [`run`], with the console's input closed once the screen shows
-/// `close_after`: from then on no one can type into it.
+/// [`run`], with the console's input closed once `close_when` holds for
+/// what the screen shows: from then on no one can type into it.
 fn run_with(
     cmd: &Command,
     stdin: Option<&str>,
     answers: &[String],
     stdout_to: Option<&Path>,
-    close_after: Option<&str>,
+    close_when: Option<&dyn Fn(&str) -> bool>,
 ) -> Ran {
     let spec = Spec {
         program: cmd.get_program().to_owned(),
@@ -391,7 +391,7 @@ fn run_with(
             }
             continue;
         }
-        if close_after.is_some_and(|shows| plain(&shown).contains(shows)) {
+        if session.input.is_some() && close_when.is_some_and(|holds| holds(&plain(&shown))) {
             session.input = None;
         }
         let quiet = last.elapsed() >= Duration::from_millis(250);
@@ -417,21 +417,26 @@ fn run_with(
             last = Instant::now();
         }
     }
+    // The console's output can end before the process is reported ended.
+    // SAFETY: a live process handle.
+    let ended =
+        unsafe { WaitForSingleObject(session.process.as_raw_handle(), 30_000) } == WAIT_OBJECT_0;
     let mut code = 1u32;
     // SAFETY: a live process handle and a live out-pointer.
-    unsafe { GetExitCodeProcess(session.process.as_raw_handle(), &raw mut code) };
-    let code = code as i32;
+    let read = unsafe { GetExitCodeProcess(session.process.as_raw_handle(), &raw mut code) } != 0;
+    let code = (ended && read).then_some(code as i32);
+    let ok = code == Some(0);
     let screen = plain(&shown);
     match stdout_to {
         Some(file) => Ran {
-            ok: code == 0,
-            code: Some(code),
+            ok,
+            code,
             stdout: fs::read_to_string(file).unwrap_or_default(),
             stderr: screen,
         },
         None => Ran {
-            ok: code == 0,
-            code: Some(code),
+            ok,
+            code,
             stdout: screen,
             stderr: String::new(),
         },
@@ -667,7 +672,8 @@ fn probe_command(out: &Path) -> Result<Command, String> {
 const CONSOLE_CLOSED: i32 = 0xC000_013A_u32 as i32;
 
 /// A question waiting at a console whose input then closes does not wait
-/// on. The probe is asked, and only then the input closes: the console host
+/// on. The probe is asked and says it is about to read, and only then the
+/// input closes: the console host
 /// goes away and Windows ends the processes on it, so the probe ends at once
 /// with no answer read. A probe that never asked, that read an answer, or
 /// that ended any other way fails this.
@@ -676,13 +682,12 @@ fn closed_console_input_ends_the_question() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("probe.txt");
     let start = Instant::now();
-    let ran = run_with(
-        &probe_command(&out).unwrap(),
-        None,
-        &[],
-        None,
-        Some("answer?"),
-    );
+    // Close once the prompt is on the screen and the probe has said it is
+    // about to read.
+    let asked = |screen: &str| {
+        screen.contains("answer?") && fs::read_to_string(&out).is_ok_and(|t| t == "asked\n")
+    };
+    let ran = run_with(&probe_command(&out).unwrap(), None, &[], None, Some(&asked));
     assert!(
         start.elapsed() < Duration::from_secs(60),
         "the question waited on a console with no input: {ran:?}"

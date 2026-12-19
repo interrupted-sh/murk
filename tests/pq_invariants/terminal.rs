@@ -171,6 +171,7 @@ pub fn run_on_pty(mut cmd: Command, answers: &[String], stdout_to: Option<&Path>
         let ready = unsafe { libc::poll(&raw mut poll, 1, 100) };
         if ready > 0 {
             let mut buf = [0u8; 4096];
+            // SAFETY: a read into a live buffer of the length given.
             let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
                 break;

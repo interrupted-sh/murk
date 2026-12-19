@@ -1,17 +1,18 @@
 --- a/src/commands/pq_members.rs
 +++ b/src/commands/pq_members.rs
-@@ -47,7 +47,7 @@
-         std::fs::OpenOptions::new()
-             .read(true)
-             .write(true)
--            .open("/dev/tty")
-+            .open("/dev/stdin")
-             .ok()
-     }
-     #[cfg(windows)]
---- a/src/console.rs
-+++ b/src/console.rs
-@@ -225,6 +225,7 @@
+@@ -126,6 +126,9 @@
+     .ok()?;
+     tty.flush().ok()?;
+     let mut line = String::new();
++    #[cfg(not(windows))]
++    std::io::stdin().read_line(&mut line).ok()?;
++    #[cfg(windows)]
+     std::io::BufReader::new(&tty).read_line(&mut line).ok()?;
+     Some(matches!(
+         line.trim().to_ascii_lowercase().as_str(),
+--- a/src/console/windows.rs
++++ b/src/console/windows.rs
+@@ -196,6 +196,7 @@
  
  impl Read for &Console {
      fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

@@ -1688,8 +1688,9 @@ fn row_pq_t_wrong_pair_authorize() {
 /// recorded. With stdin full of no and the terminal answering yes, erin is
 /// authorized and her pair is recorded as verified.
 ///
-/// Mutant: read the answer from stdin, not from the terminal (`/dev/stdin`
-/// for `/dev/tty` on Unix, stdin for `CONIN$` on Windows).
+/// Mutant: read the answer from stdin, not from the terminal, with the
+/// question still shown on the terminal (on Unix the pair comparison reads
+/// stdin; on Windows the console reads stdin instead of `CONIN$`).
 #[test]
 fn row_pq_t_terminal_stdin() {
     check("PQ-T-terminal:stdin", |p| {
