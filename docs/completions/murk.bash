@@ -100,6 +100,9 @@ _murk() {
             murk,rotate)
                 cmd="murk__subcmd__rotate"
                 ;;
+            murk,salvage)
+                cmd="murk__subcmd__salvage"
+                ;;
             murk,scan)
                 cmd="murk__subcmd__scan"
                 ;;
@@ -331,6 +334,9 @@ _murk() {
             murk__subcmd__help,rotate)
                 cmd="murk__subcmd__help__subcmd__rotate"
                 ;;
+            murk__subcmd__help,salvage)
+                cmd="murk__subcmd__help__subcmd__salvage"
+                ;;
             murk__subcmd__help,scan)
                 cmd="murk__subcmd__help__subcmd__scan"
                 ;;
@@ -440,7 +446,7 @@ _murk() {
 
     case "${cmd}" in
         murk)
-            opts="-h --retiring-key --help init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group verify trust doctor scan diff setup-merge-driver merge-driver completion help"
+            opts="-h --retiring-key --help init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group salvage verify trust doctor scan diff setup-merge-driver merge-driver completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -458,7 +464,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__add)
-            opts="-h --desc --example --group --scoped --tag --rotated --vault --retiring-key --help"
+            opts="-h --desc --example --group --scoped --tag --rotated --salvaged-from --pair --bundle --unattributed --vault --retiring-key --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -477,6 +483,18 @@ _murk() {
                     return 0
                     ;;
                 --tag)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --salvaged-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --pair)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --bundle)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1740,7 +1758,7 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help)
-            opts="init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group verify trust doctor scan diff setup-merge-driver merge-driver completion help"
+            opts="init env restore recover add generate rotate rm get edit ls export import describe info skeleton exec agent mcp policy circle authorize revoke group salvage verify trust doctor scan diff setup-merge-driver merge-driver completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2439,6 +2457,20 @@ _murk() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        murk__subcmd__help__subcmd__salvage)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         murk__subcmd__help__subcmd__scan)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -2919,6 +2951,36 @@ _murk() {
                     return 0
                     ;;
                 --values-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retiring-key)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__salvage)
+            opts="-h --json --pair --bundle --unattributed --vault --retiring-key --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --pair)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --bundle)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

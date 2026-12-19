@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH murk-salvage 1  "salvage " 
+.SH NAME
+murk\-salvage \- Post\-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load
+.SH SYNOPSIS
+\fBmurk salvage\fR [\fB\-\-json\fR] [\fB\-\-pair\fR] [\fB\-\-bundle\fR] [\fB\-\-unattributed\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIREV\fR> 
+.SH DESCRIPTION
+Post\-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load
+.PP
+Reads the vault at REV with your own key only, after a review at the terminal, and writes nothing. Attributes the revision\*(Aqs signer only through a pair verified on this machine, \-\-pair or \-\-bundle, or shows it as UNKNOWN with \-\-unattributed. Prints the `murk add \-\-salvaged\-from` command for each value that owes a rotation
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Output JSON on stdout; the review stays on the terminal
+.TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+The signer\*(Aqs pair you checked out of band
+.TP
+\fB\-\-bundle\fR \fI<FILE>\fR
+The signer\*(Aqs key bundle from a file (`\-` for stdin), compared at the terminal
+.TP
+\fB\-\-unattributed\fR
+Check only the revision\*(Aqs integrity, not who signed it: every value is marked owed rotation
+.TP
+\fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
+Vault filename
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIREV\fR>
+The git revision that holds the vault to read

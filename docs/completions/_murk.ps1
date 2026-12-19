@@ -48,6 +48,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('authorize', 'authorize', [CompletionResultType]::ParameterValue, 'Add a recipient to the vault')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Remove a recipient from the vault')
             [CompletionResult]::new('group', 'group', [CompletionResultType]::ParameterValue, 'Manage recipient groups (experimental)')
+            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load')
             [CompletionResult]::new('verify', 'verify', [CompletionResultType]::ParameterValue, 'Verify vault integrity without exporting secrets')
             [CompletionResult]::new('trust', 'trust', [CompletionResultType]::ParameterValue, 'Review who signed the vault and what changed, then trust it on this machine')
             [CompletionResult]::new('doctor', 'doctor', [CompletionResultType]::ParameterValue, 'Check the surrounding repo for hygiene issues')
@@ -97,10 +98,14 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--example', '--example', [CompletionResultType]::ParameterName, 'Example value')
             [CompletionResult]::new('--group', '--group', [CompletionResultType]::ParameterName, 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone')
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Tag for grouping (repeatable)')
+            [CompletionResult]::new('--salvaged-from', '--salvaged-from', [CompletionResultType]::ParameterName, 'Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value''s audience in that commit')
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'With --salvaged-from: the signer''s pair you checked out of band')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'With --salvaged-from: the signer''s key bundle from a file (`-` for stdin), compared at the terminal')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--scoped', '--scoped', [CompletionResultType]::ParameterName, 'Deprecated alias for `--group me`')
             [CompletionResult]::new('--rotated', '--rotated', [CompletionResultType]::ParameterName, 'Post-quantum vaults: state that this value was rotated at its source, which clears the key''s `revoked_at` mark (a plain write keeps it)')
+            [CompletionResult]::new('--unattributed', '--unattributed', [CompletionResultType]::ParameterName, 'With --salvaged-from: check only the revision''s integrity, not its signer')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -602,6 +607,17 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         'murk;group;help;help' {
             break
         }
+        'murk;salvage' {
+            [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'The signer''s pair you checked out of band')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'The signer''s key bundle from a file (`-` for stdin), compared at the terminal')
+            [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
+            [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Output JSON on stdout; the review stays on the terminal')
+            [CompletionResult]::new('--unattributed', '--unattributed', [CompletionResultType]::ParameterName, 'Check only the revision''s integrity, not who signed it: every value is marked owed rotation')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            break
+        }
         'murk;verify' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
@@ -719,6 +735,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('authorize', 'authorize', [CompletionResultType]::ParameterValue, 'Add a recipient to the vault')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Remove a recipient from the vault')
             [CompletionResult]::new('group', 'group', [CompletionResultType]::ParameterValue, 'Manage recipient groups (experimental)')
+            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load')
             [CompletionResult]::new('verify', 'verify', [CompletionResultType]::ParameterValue, 'Verify vault integrity without exporting secrets')
             [CompletionResult]::new('trust', 'trust', [CompletionResultType]::ParameterValue, 'Review who signed the vault and what changed, then trust it on this machine')
             [CompletionResult]::new('doctor', 'doctor', [CompletionResultType]::ParameterValue, 'Check the surrounding repo for hygiene issues')
@@ -876,6 +893,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;help;group;confirm' {
+            break
+        }
+        'murk;help;salvage' {
             break
         }
         'murk;help;verify' {

@@ -4,7 +4,7 @@
 .SH NAME
 murk\-add \- Add or update a secret
 .SH SYNOPSIS
-\fBmurk add\fR [\fB\-\-desc\fR] [\fB\-\-example\fR] [\fB\-\-group\fR] [\fB\-\-tag\fR] [\fB\-\-rotated\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIKEY\fR> 
+\fBmurk add\fR [\fB\-\-desc\fR] [\fB\-\-example\fR] [\fB\-\-group\fR] [\fB\-\-tag\fR] [\fB\-\-rotated\fR] [\fB\-\-salvaged\-from\fR] [\fB\-\-pair\fR] [\fB\-\-bundle\fR] [\fB\-\-unattributed\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIKEY\fR> 
 .SH DESCRIPTION
 Add or update a secret
 .PP
@@ -25,6 +25,18 @@ Tag for grouping (repeatable)
 .TP
 \fB\-\-rotated\fR
 Post\-quantum vaults: state that this value was rotated at its source, which clears the key\*(Aqs `revoked_at` mark (a plain write keeps it)
+.TP
+\fB\-\-salvaged\-from\fR \fI<COMMIT>\fR
+Post\-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs \-\-group with the value\*(Aqs audience in that commit
+.TP
+\fB\-\-pair\fR \fI<RECIPIENT_FP>\fR\fI \fR\fI<SIGNER_FP>\fR
+With \-\-salvaged\-from: the signer\*(Aqs pair you checked out of band
+.TP
+\fB\-\-bundle\fR \fI<FILE>\fR
+With \-\-salvaged\-from: the signer\*(Aqs key bundle from a file (`\-` for stdin), compared at the terminal
+.TP
+\fB\-\-unattributed\fR
+With \-\-salvaged\-from: check only the revision\*(Aqs integrity, not its signer
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]
 Vault filename

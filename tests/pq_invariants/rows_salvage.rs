@@ -772,66 +772,87 @@ struct Merge<'a> {
 
 /// `m.theirs` merged into `m.ours`, and `m.ours` into `m.theirs`, on alice's
 /// machine as git does it through the murk driver (ours and theirs swapped,
-/// SPEC.md line 1474). Each merge is undone afterwards and the machine is
-/// back on `m.ours`.
+/// SPEC.md line 1474). Each merge is undone afterwards, and so are the
+/// records of the load that checks its result, and the machine is back on
+/// `m.ours`.
 fn merge_both(p: &mut Probe, w: &World, m: &Merge) -> Result<(), String> {
+    merge_one(p, w, m)?;
+    merge_one(
+        p,
+        w,
+        &Merge {
+            ours: m.theirs,
+            theirs: m.ours,
+            ..*m
+        },
+    )?;
+    w.checkout("alice", m.ours)
+}
+
+/// `m.theirs` merged into `m.ours` alone, as [`merge_both`] does each
+/// direction. The merge is undone and the machine is back on `m.ours`.
+fn merge_one(p: &mut Probe, w: &World, m: &Merge) -> Result<(), String> {
     let machine = w.m("alice");
-    for (a, b) in [(m.ours, m.theirs), (m.theirs, m.ours)] {
-        w.checkout("alice", a)?;
-        let head = w.head("alice")?;
-        let vault = machine.vault();
-        let files = driver::trust_files(machine);
-        let merged = w.merge("alice", b);
-        let label = format!("{}, {b} merged into {a}", m.what);
-        p.note(format!("{label}: {}", merged.git.summary()));
-        match m.want {
-            Want::Clean => {
-                p.target(merged.clean(), format!("{label} is clean"));
-                let v = Vault4::parse(&merged.file);
+    let (a, b) = (m.ours, m.theirs);
+    w.checkout("alice", a)?;
+    let head = w.head("alice")?;
+    let vault = machine.vault();
+    let files = driver::trust_files(machine);
+    let merged = w.merge("alice", b);
+    // Before the load of a clean result below: a load records the merged
+    // vault, which the merge itself does not (Merges in a 4.0 vault, Removed
+    // members: a merge "records nothing else, no mark, epoch, group or
+    // pair").
+    let after = driver::trust_files(machine);
+    let label = format!("{}, {b} merged into {a}", m.what);
+    p.note(format!("{label}: {}", merged.git.summary()));
+    match m.want {
+        Want::Clean => {
+            p.target(merged.clean(), format!("{label} is clean"));
+            let v = Vault4::parse(&merged.file);
+            p.target(
+                v.as_ref()
+                    .is_ok_and(|v| !v.recipient_fps().contains(&rfp(m.removed))),
+                format!("{label}: the result does not list the removed key"),
+            );
+            for key in m.carry {
                 p.target(
-                    v.as_ref()
-                        .is_ok_and(|v| !v.recipient_fps().contains(&rfp(m.removed))),
-                    format!("{label}: the result does not list the removed key"),
-                );
-                for key in m.carry {
-                    p.target(
-                        v.as_ref().is_ok_and(|v| v.revoked_at(key).is_some()),
-                        format!("{label}: {key} is re-sealed with revoked_at"),
-                    );
-                }
-                p.target(
-                    driver::load(machine).ok,
-                    format!("{label}: the merged vault loads"),
-                );
-            }
-            Want::Refused => {
-                p.target(!merged.clean(), format!("{label} is refused"));
-                p.target(
-                    merged.file == vault,
-                    format!("{label} leaves the working vault as ours, byte for byte"),
+                    v.as_ref().is_ok_and(|v| v.revoked_at(key).is_some()),
+                    format!("{label}: {key} is re-sealed with revoked_at"),
                 );
             }
-            Want::Conflict => {
+            p.target(
+                driver::load(machine).ok,
+                format!("{label}: the merged vault loads"),
+            );
+        }
+        Want::Refused => {
+            p.target(!merged.clean(), format!("{label} is refused"));
+            p.target(
+                merged.file == vault,
+                format!("{label} leaves the working vault as ours, byte for byte"),
+            );
+        }
+        Want::Conflict => {
+            p.target(
+                !merged.git.ok && merged.conflicted,
+                format!("{label} is a conflict (exit 1)"),
+            );
+            for any in m.names {
                 p.target(
-                    !merged.git.ok && merged.conflicted,
-                    format!("{label} is a conflict (exit 1)"),
+                    any.iter().any(|n| merged.git.says(n)),
+                    format!("{label}: the conflict names one of {any:?}"),
                 );
-                for any in m.names {
-                    p.target(
-                        any.iter().any(|n| merged.git.says(n)),
-                        format!("{label}: the conflict names one of {any:?}"),
-                    );
-                }
             }
         }
-        let moved = oracles::p9_unchanged(&files, &driver::trust_files(machine), &label);
-        p.target(
-            moved.is_empty(),
-            format!("{label} writes no pin: {moved:?}"),
-        );
-        w.reset_to("alice", &head)?;
     }
-    w.checkout("alice", m.ours)
+    let moved = oracles::p9_unchanged(&files, &after, &label);
+    p.target(
+        moved.is_empty(),
+        format!("{label} writes no pin: {moved:?}"),
+    );
+    w.reset_to("alice", &head)?;
+    restore_trust_files(machine, &files)
 }
 
 // ── Salvage (SPEC.md line 1474) ──
@@ -843,20 +864,27 @@ const SIDE_VALUE: &str = "SIDE_CAROL_VALUE";
 const ANCESTOR_VALUE: &str = "ANCESTOR_BOB_VALUE";
 const DIV_SHARED: &str = "DIV_SHARED_VALUE";
 const DIV_PROD: &str = "DIV_PROD_VALUE";
+const DIVS_SHARED: &str = "DIVS_SHARED_VALUE";
 const VALUES_NEW: &str = "VALUES_NEW_VALUE";
 const GRANT: &str = "ci-runner";
+/// The key file the grant is first issued to: the renewal on `stale` writes a
+/// new key to [`GRANT`]'s, and `main`'s revoke is of the first key.
+const GRANT_FIRST: &str = "ci-runner-first";
 const TOKEN: &str = "TOKEN_VALUE";
 const BOB_PRIVATE: &str = "BOB_PRIVATE_VALUE";
 
 /// The control of every scene: alice saves on `main`, so that `main` and the
 /// stale branch `theirs` have diverged, and merging `theirs` into `main` is
 /// clean before alice revokes bob, so the refusal after the revoke is the
-/// revoke's doing. The merge is undone; the save stays.
+/// revoke's doing. The merge is undone, and so are the records it wrote (a
+/// keyed merge records the revoked grant ids it writes, which would leave
+/// `main`'s own grant refused on this machine); the save stays.
 fn control_merge(w: &World, theirs: &str) -> Result<(), String> {
     driver::add(w.m("alice"), MAIN_VALUE, "main-value", None)
         .need("alice saves on main, so the branches diverge")?;
     w.commit_push("alice", "main diverges")?;
     let head = w.head("alice")?;
+    let before = driver::trust_files(w.m("alice"));
     let merged = w.merge("alice", theirs);
     if !merged.clean() {
         return Err(format!(
@@ -864,7 +892,27 @@ fn control_merge(w: &World, theirs: &str) -> Result<(), String> {
             merged.git.summary()
         ));
     }
-    w.reset_to("alice", &head)
+    w.reset_to("alice", &head)?;
+    restore_trust_files(w.m("alice"), &before)
+}
+
+/// Put `m`'s trust files back to `before` (see [`driver::trust_files`]): the
+/// files a command wrote are written over, the ones it made are removed.
+fn restore_trust_files(
+    m: &Machine,
+    before: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let dir = driver::pin_dir(m);
+    for name in driver::trust_files(m)
+        .keys()
+        .filter(|n| !before.contains_key(*n))
+    {
+        fs::remove_file(dir.join(name)).map_err(|e| e.to_string())?;
+    }
+    for (name, bytes) in before {
+        fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// alice, bob and carol. bob saved `STALE_SHARED_VALUE` and a private value
@@ -910,10 +958,11 @@ fn scene_ancestor() -> Result<World, String> {
     Ok(w)
 }
 
-/// alice made `prod` with carol. A branch `div` of alice's (new shared and
-/// prod values) diverged before bob, who is outside `prod`, ran
-/// `circle revoke carol --delete-groups prod` on `main`. alice pulled that
-/// revoke and accepted it with `murk trust`.
+/// alice made `prod` with carol. Two branches of alice's diverged before
+/// bob, who is outside `prod`, ran `circle revoke carol --delete-groups
+/// prod` on `main`: `div` (new shared and prod values) and `divs` (a new
+/// shared value only, which leaves `prod` alone). alice pulled that revoke
+/// and accepted it with `murk trust`.
 fn scene_group_deletion() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
@@ -926,6 +975,11 @@ fn scene_group_deletion() -> Result<World, String> {
         w.pull(who)?;
         driver::load(w.m(who)).need(&format!("{who} loads prod"))?;
     }
+    w.branch("alice", "divs")?;
+    driver::add(w.m("alice"), DIVS_SHARED, "divs-shared", None)
+        .need("alice saves a shared value on divs")?;
+    w.commit("alice", "divs: a shared value")?;
+    w.checkout("alice", "main")?;
     w.branch("alice", "div")?;
     driver::add(w.m("alice"), DIV_SHARED, "div-shared", None).need("alice saves a shared value")?;
     driver::add(w.m("alice"), DIV_PROD, "div-prod", Some("prod"))
@@ -933,6 +987,7 @@ fn scene_group_deletion() -> Result<World, String> {
     w.commit("alice", "div: new values")?;
     w.checkout("alice", "main")?;
     control_merge(&w, "div")?;
+    control_merge(&w, "divs")?;
     w.pull("bob")?;
     let delete_prod = Revoke {
         delete_groups: vec!["prod".to_string()],
@@ -983,17 +1038,24 @@ fn scene_values_only() -> Result<World, String> {
 }
 
 /// bob issued the grant `ci-runner` for `TOKEN_VALUE` and holds a private
-/// value. On a branch `stale` bob changed his private value and renewed the
-/// grant (the record), and alice, on top of that, changed the token (the
-/// grant's copy), so the tip is signed by alice. alice revoked bob on
-/// `main`, which revokes the grant bob issued.
+/// value; alice saved after that, so the common ancestor is hers. On a branch
+/// `stale` bob changed his private value and renewed the grant (the record),
+/// and alice, on top of that, changed the token (the grant's copy), so the
+/// tip is signed by alice. alice revoked bob on `main`, which revokes the
+/// grant bob issued.
 fn scene_private_and_grant() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     driver::add(w.m("alice"), TOKEN, "token-0", None).need("alice stores the token")?;
     w.commit_push("alice", "a token")?;
     w.pull("bob")?;
-    driver::grant(w.m("bob"), GRANT, &[TOKEN], &w.grant_file(GRANT), false)
-        .need("bob issues a grant for the token")?;
+    driver::grant(
+        w.m("bob"),
+        GRANT,
+        &[TOKEN],
+        &w.grant_file(GRANT_FIRST),
+        false,
+    )
+    .need("bob issues a grant for the token")?;
     driver::add(w.m("bob"), BOB_PRIVATE, "bob-old", Some("me"))
         .need("bob stores a private value")?;
     w.commit_push("bob", "bob: a grant and a private value")?;
@@ -1001,6 +1063,12 @@ fn scene_private_and_grant() -> Result<World, String> {
         w.pull(who)?;
         driver::load(w.m(who)).need(&format!("{who} loads the grant"))?;
     }
+    // alice saves next, so that the common ancestor of the two branches is
+    // hers: one bob signed is no authority, and the merge would stop there.
+    driver::add(w.m("alice"), "ALICE_AFTER_GRANT", "after-grant", None)
+        .need("alice saves after the grant")?;
+    w.commit_push("alice", "a value after the grant")?;
+    w.pull("bob")?;
     w.branch("bob", "stale")?;
     driver::add(w.m("bob"), BOB_PRIVATE, "bob-new", Some("me"))
         .need("bob changes his private value on stale")?;
@@ -1159,11 +1227,20 @@ fn row_pq_t_salvage_ancestor_signed_by_removed() {
 ///
 /// bob, outside `prod`, revoked carol with `--delete-groups prod`; alice
 /// accepted it with `murk trust`. Her branch `div` (a shared and a `prod`
-/// value) diverged before. The merges, in both directions, are refused. Salvage
-/// of `div` (her own key) shows both values marked (carol was in `prod`);
-/// `murk add --salvaged-from` of the shared value works; of the `prod` value
-/// it is refused, "group prod no longer exists here", until alice creates
-/// `prod` again, and then it works.
+/// value) diverged before. The merges of `div`, in both directions, are named
+/// conflicts that name the `prod` value, not refusals: the stale branch
+/// changed a group the removal touched (Merges in a 4.0 vault, Removed
+/// members: "The merge is a conflict too when the stale branch also … changed
+/// a group the removal touched"; Testing, Salvage: "a named conflict
+/// otherwise"), and a conflicted file is ours with the changes the conflict
+/// lets through (Conflicted files), so it is not asserted byte for byte. Her
+/// branch `divs` (a shared value only) leaves `prod` alone, so the merge is
+/// rule 9's own judgement: `main` merged into `divs` is refused with `divs`
+/// kept byte for byte, though alice accepted the deletion with `murk trust`
+/// on `main`. Salvage of `div` (her own key) shows both values marked (carol
+/// was in `prod`); `murk add --salvaged-from` of the shared value works; of
+/// the `prod` value it is refused, "group prod no longer exists here", until
+/// alice creates `prod` again, and then it works.
 ///
 /// Mutant: let a local `murk trust` of the deletion change a keyed merge's
 /// judgement of the deletion against the ancestor, or skip the group check in
@@ -1196,12 +1273,26 @@ fn row_pq_t_salvage_group_deletion() {
                 what: "a diverged branch whose emergency deletion cannot be redone",
                 ours: "main",
                 theirs: "div",
+                want: Want::Conflict,
+                removed: &carol,
+                carry: &[],
+                names: &[&[DIV_PROD]],
+            },
+        )?;
+        merge_one(
+            p,
+            &w,
+            &Merge {
+                what: "a diverged branch that left the group alone, the deletion made by a non-member",
+                ours: "divs",
+                theirs: "main",
                 want: Want::Refused,
                 removed: &carol,
                 carry: &[],
                 names: &[],
             },
         )?;
+        w.checkout("alice", "main")?;
         let ran = recover(
             p,
             &w,
@@ -1364,13 +1455,16 @@ fn row_pq_t_salvage_private_and_grant() {
     check("PQ-T-salvage:private-and-grant", |p| {
         let w = scene_private_and_grant()?;
         let bob = w.key("bob");
+        let first = w
+            .grant_key(GRANT_FIRST)
+            .ok_or("the first grant's key file holds no identity")?;
         let grant = w
             .grant_key(GRANT)
-            .ok_or("the grant's key file holds no identity")?;
+            .ok_or("the renewed grant's key file holds no identity")?;
         let live = w.vault("alice")?;
         p.require(
             live.meta(&w.key("alice"))
-                .is_some_and(|m| m.revoked_grants.contains(&rfp(&grant))),
+                .is_some_and(|m| m.revoked_grants.contains(&rfp(&first))),
             "the revoke of bob revoked the grant he issued",
         )?;
 
@@ -1957,22 +2051,21 @@ fn row_pq_t_verified_unset_by() {
 /// `--yes`. erin saved a value on a branch `erin-stale` before alice revoked
 /// bob on `main`, so alice's machine will not load that branch and salvage
 /// reads it.
+///
+/// erin saved once on `main` before that, so a revision she signed is in
+/// `main`'s history, which is where `group confirm` and `group add --member`
+/// find her verifying key when no bundle is given (SPEC.md, Key bytes for a
+/// confirmation); alice's own saves publish only pairs she confirmed, so her
+/// vault does not carry it.
+///
+/// erin runs `murk trust` once alice's `prod` vault is out, before she saves
+/// again: that vault has made her pair for alice count no longer (erin held
+/// it on carol's word, and carol is not in `prod`, which holds alice; SPEC.md,
+/// Signer registry: a pair on another member's word counts only while that
+/// member is in every group that holds the recipient). A machine in that
+/// state refuses every later save until its member has checked alice's pair
+/// again.
 fn scene_erin() -> Result<World, String> {
-    scene_erin_with(false)
-}
-
-/// [`scene_erin`], where erin runs `murk trust` once alice's `prod` vault
-/// has made her pair for alice count no longer: erin held it on carol's word,
-/// and carol is not in `prod`, which holds alice (SPEC.md, Signer registry:
-/// a pair on another member's word counts only while that member is in every
-/// group that holds the recipient). A machine in that state refuses every
-/// later save until its member has checked alice's pair again, so a row that
-/// has erin save needs this step.
-fn scene_erin_trusted() -> Result<World, String> {
-    scene_erin_with(true)
-}
-
-fn scene_erin_with(erin_trusts: bool) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "erin", "frank"])?;
     w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", &Confirm::Yes)?;
@@ -1980,15 +2073,18 @@ fn scene_erin_with(erin_trusts: bool) -> Result<World, String> {
     w.join("carol", "frank", &Confirm::Yes)?;
     w.pull("alice")?;
     driver::load(w.m("alice")).need("alice loads carol's authorizations")?;
+    w.pull("erin")?;
+    driver::add(w.m("erin"), "ERIN_EARLIER", "earlier", None).need("erin saves on main")?;
+    w.commit_push("erin", "erin saves on main")?;
+    w.pull("alice")?;
+    driver::load(w.m("alice")).need("alice loads erin's save")?;
     driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
     driver::group_add(w.m("alice"), "prod", "erin", &Confirm::Yes)
         .need("alice adds erin to prod")?;
     w.commit_push("alice", "prod with erin")?;
     w.pull("erin")?;
     driver::load(w.m("erin")).need("erin loads prod")?;
-    if erin_trusts {
-        driver::trust(w.m("erin")).need("erin checks alice's pair with murk trust")?;
-    }
+    driver::trust(w.m("erin")).need("erin checks alice's pair with murk trust")?;
     w.branch("erin", "erin-stale")?;
     driver::add(w.m("erin"), "ERIN_VALUE", "from-erin", None).need("erin saves on erin-stale")?;
     w.commit_push("erin", "erin-stale: a value")?;
@@ -2463,11 +2559,18 @@ fn row_pq_t_verified_unverify() {
 /// The attribution world: alice (the machine under test), bob (authorized by
 /// the interactive comparison, so his pair is verified; later removed),
 /// carol (authorized with `carol`), and dave, who joined through carol, so
-/// alice holds his pair on carol's word.
+/// alice holds his pair on carol's word. bob and carol follow every
+/// authorization, so each of them loads what the next signs.
 fn attr_world(carol: &Confirm) -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "dave"])?;
     w.join("alice", "bob", &Confirm::Interactive)?;
     w.join("alice", "carol", carol)?;
+    // bob loads the vault in which alice vouched for carol before carol
+    // signs one herself: a machine that never saw that authorization does
+    // not believe carol's entry and refuses her signature until `murk
+    // trust` (SPEC.md, Signer registry in a 4.0 vault).
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads the vault that authorizes carol")?;
     w.join("carol", "dave", &Confirm::Yes)?;
     for who in ["alice", "bob", "carol"] {
         w.pull(who)?;
@@ -3027,7 +3130,7 @@ fn row_pq_t_verified_unverify_refusals() {
 #[test]
 fn row_pq_t_verified_unverify_refusals() {
     check("PQ-T-verified:unverify-refusals", |p| {
-        let w = scene_erin_trusted()?;
+        let w = scene_erin()?;
         let alice = w.m("alice");
         let erin = w.key("erin");
         let fp = rfp(&erin);
@@ -4058,6 +4161,9 @@ fn row_pq_t_attr_unverified_contradiction_warns() {
         claim(&mut as_dave, &dave, &other);
         commit_revision(&w, "as-dave", &as_dave)?;
         let mut as_carol = revision(&w, &members, &carol, |b| b.shared("WARN_TWO", "warn-two"))?;
+        // dave's own entry goes: one verifying key in two entries fails
+        // load-time validation, which comes before any attribution.
+        as_carol.drop_binding(&dave.recipient_fp());
         claim(&mut as_carol, &carol, &dave.signing_key());
         commit_revision(&w, "as-carol", &as_carol)?;
         p.require(
@@ -4208,6 +4314,10 @@ fn row_pq_t_attr_rule3_verified_other_recipient() {
         ];
         for (rev, key_of, value) in &arms {
             let mut v = revision(&w, &members, &dave, |b| b.shared("RULE3_VALUE", value))?;
+            // The key's owner has no entry of its own here: one verifying key
+            // in two entries fails load-time validation, before the verified
+            // pairs are checked.
+            v.drop_binding(&key_of.recipient_fp());
             claim(&mut v, &dave, &key_of.signing_key());
             commit_revision(&w, rev, &v)?;
         }
@@ -5638,8 +5748,11 @@ fn scene_owed() -> Result<World, String> {
 /// - `OWED_SHARED`, shared: marked;
 /// - `OWED_BOB_GROUP`, in `bobgrp` with bob: marked;
 /// - `OWED_CLEAN_GROUP`, in `cgrp` (alice, carol), never bob's: not marked;
-/// - `OWED_HIDDEN_GROUP`, in `hidden`, whose meta does not list alice though
-///   its wrap opens for her: marked, counted as readable;
+/// - `OWED_HIDDEN_GROUP`, in `hidden`, whose wrap opens for alice and carol
+///   while its meta lists carol and dave: load-time validation counts a
+///   wrap's stanzas, not whose they are, so the revision is valid and alice
+///   reads a group whose membership the meta does not show her: marked,
+///   counted as readable;
 /// - `OWED_PLAIN_PRIVATE`, alice's private value: not marked;
 /// - `OWED_REVOKED_PRIVATE`, alice's private value whose entry in the
 ///   revision carries `revoked_at`: marked;
@@ -5648,8 +5761,16 @@ fn scene_owed() -> Result<World, String> {
 ///
 /// Returns the commit id.
 fn owed_revision(w: &World) -> Result<String, String> {
+    owed_revision_on(w, "old", true)
+}
+
+/// [`owed_revision`] on `branch`. With `same_count` false the meta of
+/// `hidden` drops alice and lists carol alone, so the wrap holds more stanzas
+/// than the meta lists members: a revision load-time validation refuses.
+fn owed_revision_on(w: &World, branch: &str, same_count: bool) -> Result<String, String> {
     let (alice, bob, carol) = (w.key("alice"), w.key("bob"), w.key("carol"));
-    let members = [alice.clone(), bob.clone(), carol.clone()];
+    let dave = Member::new("dave");
+    let members = [alice.clone(), bob.clone(), carol.clone(), dave.clone()];
     let mut v = revision(w, &members, &alice, |b| {
         b.shared(OWED_SHARED, "owed-shared")
             .group("bobgrp", &[alice.clone(), bob.clone()])
@@ -5663,12 +5784,17 @@ fn owed_revision(w: &World) -> Result<String, String> {
             .private(&alice, OWED_GONE, "owed-gone")
     })?;
     let me = rfp(&alice);
+    let stand_in = rfp(&dave);
     forge::edit_meta(&mut v, &alice, |meta| {
         if let Some(list) = meta
             .pointer_mut("/groups/hidden")
             .and_then(|l| l.as_array_mut())
         {
             list.retain(|x| x.as_str() != Some(me.as_str()));
+            if same_count {
+                list.push(serde_json::Value::String(stand_in.clone()));
+                list.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            }
         }
     })?;
     let mut entry = Json::obj();
@@ -5682,7 +5808,7 @@ fn owed_revision(w: &World) -> Result<String, String> {
     if !v.signature_verifies() {
         return Err("the revision does not verify".into());
     }
-    commit_revision(w, "old", &v)
+    commit_revision(w, branch, &v)
 }
 
 /// The values of `owed_revision`: key, text, marked, and why.
@@ -5746,6 +5872,7 @@ fn row_pq_t_owed_marks() {
     check("PQ-T-owed:marks", |p| {
         let w = scene_owed()?;
         owed_revision(&w)?;
+        owed_revision_on(&w, "old-miscount", false)?;
         p.reached();
         let ran = attempt(
             p,
@@ -5756,6 +5883,21 @@ fn row_pq_t_owed_marks() {
             &Evidence::Verified,
             accepted(&[]),
         )?;
+        let miscount = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision whose group wrap holds more stanzas than its meta lists members",
+            "old-miscount",
+            &Evidence::Verified,
+            refusal(&["load-time validation", "stanzas"]),
+        )?;
+        shows_none(
+            p,
+            "the refused revision",
+            &miscount,
+            &["owed-hidden", "owed-shared"],
+        );
         for (key, value, owed, why) in &OWED_VALUES {
             p.target(ran.says(value), format!("salvage shows {key}"));
             p.target(
@@ -5998,7 +6140,7 @@ fn row_pq_t_owed_never_recorded_signer() {
             "the add with a pair that does not match is refused",
         );
         same(p, "the two refused adds", &w, "alice", &before)?;
-        let files = driver::trust_files(w.m("alice"));
+        let pairs = driver::pq_records(w.m("alice")).map(|r| r.pairs);
         let matching = add(&Evidence::Pair(zed.recipient_fp(), zed.signer_fp()));
         p.note(format!(
             "add with the matching pair: {}",
@@ -6009,12 +6151,12 @@ fn row_pq_t_owed_never_recorded_signer() {
             w.vault("alice")?.revoked_at("ZED_VALUE").is_some(),
             "it sets revoked_at",
         );
-        let moved = oracles::p9_unchanged(
-            &files,
-            &driver::trust_files(w.m("alice")),
-            "the add with --pair",
+        // The add is a save, which records itself as any save does; what it
+        // must not record is the pair it was given.
+        p.target(
+            driver::pq_records(w.m("alice")).map(|r| r.pairs) == pairs,
+            "it records no pair: the trust file's pairs are as they were",
         );
-        p.target(moved.is_empty(), format!("it records no pair: {moved:?}"));
         let salvage = try_salvage(
             &w,
             "zed-old",

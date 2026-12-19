@@ -22,6 +22,7 @@ pub(crate) mod pq_commands;
 pub(crate) mod pq_grants;
 pub(crate) mod pq_members;
 pub(crate) mod pq_recover;
+pub(crate) mod pq_salvage;
 pub(crate) mod recipients;
 pub(crate) mod recover;
 pub(crate) mod scan;

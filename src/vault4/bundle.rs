@@ -109,16 +109,15 @@ pub fn parse(text: &str) -> Result<Bundle, String> {
 }
 
 /// Read a bundle from `--bundle FILE`, or from stdin for `-`. The input is
-/// bounded: a bundle line is under 8 KiB.
+/// bounded: a bundle line is under 8 KiB. From stdin only the first line is
+/// read: whatever follows it on the pipe is never taken as an answer, and is
+/// not part of the bundle.
 pub fn read(source: &str) -> Result<Bundle, String> {
-    use std::io::Read;
+    use std::io::{BufRead, Read};
     const LIMIT: u64 = 16 * 1024;
     let mut text = String::new();
     let read = if source == "-" {
-        std::io::stdin()
-            .lock()
-            .take(LIMIT)
-            .read_to_string(&mut text)
+        std::io::stdin().lock().take(LIMIT).read_line(&mut text)
     } else {
         std::fs::File::open(source).and_then(|f| f.take(LIMIT).read_to_string(&mut text))
     };

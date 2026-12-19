@@ -15,7 +15,7 @@ use std::path::Path;
 use age::secrecy::ExposeSecret;
 use colored::Colorize;
 use murk_cli::cli::{AgentCommand, CircleCommand, Command, GroupCommand, PolicyCommand};
-use murk_cli::vault4::{self, Changes, Member, Opened};
+use murk_cli::vault4::{self, Changes, Member, Opened, salvage};
 use murk_cli::{is_valid_key_name, types};
 use zeroize::Zeroizing;
 
@@ -28,6 +28,12 @@ use super::*;
 fn passes_yes(command: &Command) -> bool {
     match command {
         Command::Init { yes, .. } | Command::Trust { yes, .. } => *yes,
+        // Salvage writes nothing, so it never lists a new place.
+        Command::Salvage { .. } => true,
+        Command::Add {
+            salvaged_from: Some(_),
+            ..
+        } => true,
         Command::Circle {
             sub: Some(CircleCommand::Authorize { yes, .. } | CircleCommand::Revoke { yes, .. }),
             ..
@@ -103,8 +109,23 @@ pub(crate) fn route(command: &Command) -> bool {
             scoped,
             tag,
             rotated,
+            salvaged_from,
+            pair,
+            bundle,
+            unattributed,
             vault,
         } if pq_vault(vault) => {
+            let vault = murk_cli::resolve_vault_path(vault);
+            let salvaged = salvaged_from.as_deref().map(|commit| {
+                let s = super::pq_salvage::SalvagedFrom {
+                    commit,
+                    pair: pair.as_ref(),
+                    bundle: bundle.as_ref(),
+                    unattributed: *unattributed,
+                };
+                let commit = super::pq_salvage::add_preconditions(&s, &vault);
+                (s, commit)
+            });
             let value = resolve_value(key);
             add(
                 key,
@@ -115,6 +136,32 @@ pub(crate) fn route(command: &Command) -> bool {
                 *scoped,
                 tag,
                 *rotated,
+                salvaged.as_ref(),
+                &vault,
+            );
+        }
+        Command::Salvage {
+            rev,
+            json,
+            pair,
+            bundle,
+            unattributed,
+            vault,
+        } => {
+            if !pq_vault(vault) {
+                die(
+                    &"`murk salvage` is for post-quantum vaults (made with `murk init --pq`). In a 3.x vault, read an old revision with `murk diff REF --show-values`",
+                    1,
+                );
+            }
+            super::pq_salvage::salvage(
+                &super::pq_salvage::Salvaging {
+                    rev,
+                    json: *json,
+                    pair: pair.as_ref(),
+                    bundle: bundle.as_ref(),
+                    unattributed: *unattributed,
+                },
                 &murk_cli::resolve_vault_path(vault),
             );
         }
@@ -1043,6 +1090,7 @@ fn add(
     scoped: bool,
     tags: &[String],
     rotated: bool,
+    salvaged: Option<&(super::pq_salvage::SalvagedFrom<'_>, String)>,
     vault_path: &str,
 ) {
     if !is_valid_key_name(key) {
@@ -1065,6 +1113,23 @@ fn add(
         &[]
     };
     let (me, o) = open_repairing_deferred(vault_path, repair);
+    if let Some((s, commit)) = salvaged {
+        let audience = match &tier {
+            Some(murk_cli::SecretTier::Me) => salvage::Audience::Me,
+            Some(murk_cli::SecretTier::Group(g)) => salvage::Audience::Group(g.clone()),
+            _ => salvage::Audience::Everyone,
+        };
+        super::pq_salvage::add_check(s, commit, &o, key, &audience, value, vault_path);
+    } else if !o.file.body.secrets.contains_key(key)
+        && !o.file.body.schema.contains_key(key)
+        && o.records()
+            .is_some_and(|r| !r.removed.is_empty() || !r.pending_removals.is_empty())
+    {
+        eprintln!(
+            "{} this machine recorded a removal from this vault. If this value comes from a revision from before it, add it with the command `murk salvage` prints, so it keeps its rotation debt",
+            "warn".yellow().bold()
+        );
+    }
     let (mut header, mut murk) = projection(&o, &me);
     if rotated {
         refuse_unrotated(
@@ -1092,6 +1157,15 @@ fn add(
     // for a write that rotates it (see `refuse_unrotated`).
     if rotated && let Some(entry) = header.schema.get_mut(key) {
         entry.revoked_at = None;
+    }
+    // A value salvage marked keeps its debt: the add sets `revoked_at`, and
+    // only `murk rotate` or `--rotated` clears it (SPEC.md, Adding values
+    // again).
+    if salvaged.is_some()
+        && let Some(entry) = header.schema.get_mut(key)
+        && entry.revoked_at.is_none()
+    {
+        entry.revoked_at = Some(murk_cli::time::UtcTime::now().format());
     }
     let mut changes = changes_of(&o, &me, &header, &murk);
     if rotated {

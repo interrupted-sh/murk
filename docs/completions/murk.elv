@@ -45,6 +45,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
             cand group 'Manage recipient groups (experimental)'
+            cand salvage 'Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load'
             cand verify 'Verify vault integrity without exporting secrets'
             cand trust 'Review who signed the vault and what changed, then trust it on this machine'
             cand doctor 'Check the surrounding repo for hygiene issues'
@@ -89,10 +90,14 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --example 'Example value'
             cand --group 'Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret''s tier. A new secret is shared with everyone'
             cand --tag 'Tag for grouping (repeatable)'
+            cand --salvaged-from 'Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value''s audience in that commit'
+            cand --pair 'With --salvaged-from: the signer''s pair you checked out of band'
+            cand --bundle 'With --salvaged-from: the signer''s key bundle from a file (`-` for stdin), compared at the terminal'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --scoped 'Deprecated alias for `--group me`'
             cand --rotated 'Post-quantum vaults: state that this value was rotated at its source, which clears the key''s `revoked_at` mark (a plain write keeps it)'
+            cand --unattributed 'With --salvaged-from: check only the revision''s integrity, not its signer'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
@@ -528,6 +533,16 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;group;help;help'= {
         }
+        &'murk;salvage'= {
+            cand --pair 'The signer''s pair you checked out of band'
+            cand --bundle 'The signer''s key bundle from a file (`-` for stdin), compared at the terminal'
+            cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
+            cand --json 'Output JSON on stdout; the review stays on the terminal'
+            cand --unattributed 'Check only the revision''s integrity, not who signed it: every value is marked owed rotation'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
+        }
         &'murk;verify'= {
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
@@ -631,6 +646,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand authorize 'Add a recipient to the vault'
             cand revoke 'Remove a recipient from the vault'
             cand group 'Manage recipient groups (experimental)'
+            cand salvage 'Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load'
             cand verify 'Verify vault integrity without exporting secrets'
             cand trust 'Review who signed the vault and what changed, then trust it on this machine'
             cand doctor 'Check the surrounding repo for hygiene issues'
@@ -745,6 +761,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;group;rm'= {
         }
         &'murk;help;group;confirm'= {
+        }
+        &'murk;help;salvage'= {
         }
         &'murk;help;verify'= {
         }
