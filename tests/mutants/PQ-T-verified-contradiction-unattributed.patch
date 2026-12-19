@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -336,7 +336,7 @@ pub fn attribute(
+     }
+ 
+     let mut notes = unverified_notes(records, &recipient, &signer, name);
+-    if matches!(evidence, Evidence::Unattributed) {
++    if matches!(evidence, Evidence::Unattributed) && problem.is_none() {
+         notes.extend(problem);
+         return Ok(Attribution {
+             identity: Identity::Unknown,

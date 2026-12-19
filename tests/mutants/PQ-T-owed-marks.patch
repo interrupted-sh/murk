@@ -1,0 +1,14 @@
+diff --git a/src/vault4/salvage.rs b/src/vault4/salvage.rs
+index 6480bf6..c529f74 100644
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -542,8 +542,7 @@ pub fn values(
+     let mut foreign = Vec::new();
+     for (name, entry) in &rev.file.body.secrets {
+         let slot = Slot::Secret(name);
+-        let entry_owed =
+-            all_owed || marked_entry(&rev.file, name) || marked_entry(&current.file, name);
++        let entry_owed = all_owed;
+         let mut push = |audience: Audience, value: Zeroizing<String>, readable: bool| {
+             shown.push(Shown {
+                 name: name.clone(),

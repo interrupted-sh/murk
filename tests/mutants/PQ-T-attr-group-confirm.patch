@@ -1,0 +1,14 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -663,7 +663,10 @@ pub(crate) fn group_confirm(name: &str, how: &Confirming<'_>, vault_path: &str)
+             unverified.push((label, r.clone(), checked.confirmation.is_some()));
+         }
+         if let Some(c) = checked.confirmation {
+-            changes.confirm.push(c);
++            changes.confirm.push(Confirmation {
++                verified: false,
++                ..c
++            });
+         }
+         if let Some(vk) = checked.key {
+             changes.keys.insert(r.clone(), vk);

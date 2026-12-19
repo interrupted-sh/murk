@@ -1,0 +1,33 @@
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -159,15 +159,10 @@ pub enum Command {
+         #[arg(long, value_name = "COMMIT", requires = "group")]
+         salvaged_from: Option<String>,
+         /// With --salvaged-from: the signer's pair you checked out of band
+-        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], requires = "salvaged_from", conflicts_with_all = ["bundle", "unattributed"])]
++        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], requires = "salvaged_from", conflicts_with_all = ["bundle"])]
+         pair: Option<Vec<String>>,
+         /// With --salvaged-from: the signer's key bundle from a file (`-` for stdin), compared at the terminal
+-        #[arg(
+-            long,
+-            value_name = "FILE",
+-            requires = "salvaged_from",
+-            conflicts_with = "unattributed"
+-        )]
++        #[arg(long, value_name = "FILE", requires = "salvaged_from")]
+         bundle: Option<String>,
+         /// With --salvaged-from: check only the revision's integrity, not its signer
+         #[arg(long, requires = "salvaged_from")]
+@@ -518,10 +513,10 @@ pub enum Command {
+         #[arg(long)]
+         json: bool,
+         /// The signer's pair you checked out of band
+-        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], conflicts_with_all = ["bundle", "unattributed"])]
++        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], conflicts_with_all = ["bundle"])]
+         pair: Option<Vec<String>>,
+         /// The signer's key bundle from a file (`-` for stdin), compared at the terminal
+-        #[arg(long, value_name = "FILE", conflicts_with = "unattributed")]
++        #[arg(long, value_name = "FILE")]
+         bundle: Option<String>,
+         /// Check only the revision's integrity, not who signed it: every value is marked owed rotation
+         #[arg(long)]

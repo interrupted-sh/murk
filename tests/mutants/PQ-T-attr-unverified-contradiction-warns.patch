@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -393,7 +393,7 @@ fn unverified_notes(
+     records
+         .pairs
+         .iter()
+-        .filter(|p| !p.verified && ((p.recipient == recipient) != (p.signer == signer)))
++        .filter(|p| p.verified && ((p.recipient == recipient) != (p.signer == signer)))
+         .map(|p| {
+             let how = match &p.added_by {
+                 Some(adder) => format!("on {}'s word", name(adder)),

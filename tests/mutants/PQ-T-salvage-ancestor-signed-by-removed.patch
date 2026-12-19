@@ -1,0 +1,21 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -723,11 +723,13 @@ fn judge_inputs(
+             .map_err(|e| format!("{} is refused: {e}", names[i]))?;
+     }
+     let (bv, bh) = &sides[0];
+-    judge_signer(bv, bh, me, records, env, Path::new("base"), &registry::GroupMap::new()).map_err(|e| {
+-        format!(
+-            "the common ancestor is not an authority on what changed ({e}). Keep the branch that holds the revoke, `murk salvage` the other revision, and add its values again with the `murk add` command it prints"
+-        )
+-    })?;
++    if !records.is_some_and(|r| r.is_removed(&fp_text(&bh.signer))) {
++        judge_signer(bv, bh, me, records, env, Path::new("base"), &registry::GroupMap::new()).map_err(|e| {
++            format!(
++                "the common ancestor is not an authority on what changed ({e}). Keep the branch that holds the revoke, `murk salvage` the other revision, and add its values again with the `murk add` command it prints"
++            )
++        })?;
++    }
+     if let Some(r) = records {
+         for i in [1, 2] {
+             let h = &sides[i].1;

@@ -1,0 +1,18 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -113,7 +113,14 @@ fn evidence(pair: Option<&Vec<String>>, bundle: Option<&String>, unattributed: b
+     };
+     let b = try_or_die(vault4::bundle::read(source));
+     let (recipient, signer) = (b.recipient_fp().to_string(), b.signer_fp().to_string());
+-    match super::pq_members::compare("the signer of the revision", &recipient, &signer) {
++    let answer = if source == "-" {
++        let mut line = String::new();
++        std::io::stdin().lock().read_line(&mut line).ok();
++        Some(matches!(line.trim(), "y" | "yes"))
++    } else {
++        super::pq_members::compare("the signer of the revision", &recipient, &signer)
++    };
++    match answer {
+         Some(true) => Evidence::Bundle {
+             recipient,
+             signer,

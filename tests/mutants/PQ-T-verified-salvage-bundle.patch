@@ -1,0 +1,19 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -114,15 +114,11 @@ fn evidence(pair: Option<&Vec<String>>, bundle: Option<&String>, unattributed: b
+     let b = try_or_die(vault4::bundle::read(source));
+     let (recipient, signer) = (b.recipient_fp().to_string(), b.signer_fp().to_string());
+     match super::pq_members::compare("the signer of the revision", &recipient, &signer) {
+-        Some(true) => Evidence::Bundle {
++        Some(_) => Evidence::Bundle {
+             recipient,
+             signer,
+             file: source.clone(),
+         },
+-        Some(false) => die(
+-            &"the bundle's pair was not confirmed at the terminal: it is no evidence. Nothing was shown or changed",
+-            1,
+-        ),
+         None => die(
+             &"a --bundle is evidence only after its pair is compared at a terminal, and there is none here. Nothing was shown or changed",
+             1,
