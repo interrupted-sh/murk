@@ -176,6 +176,9 @@ struct Read {
     /// The legacy key of a member who left before the move ran it (SPEC.md,
     /// M10): it reads no current value and adds nothing again.
     left: Option<String>,
+    /// Each member the revision's meta lists in a group this machine
+    /// recorded them as removed from, and that group (rule 10).
+    group_listed: Vec<(String, String)>,
 }
 
 /// Read the revision at `commit` against the current vault `o`, with every
@@ -204,13 +207,25 @@ fn read_revision(
     let attribution = try_or_die(salvage::attribute(
         &signed, records, &me, ev, &removed, &name,
     ));
+    let group_removed = salvage::group_removed(records);
     let (shown, foreign) = try_or_die(salvage::values(
         &rev,
         &me,
         &removed,
+        &group_removed,
         o,
         attribution.identity == Identity::Unknown,
     ));
+    let group_listed = rev
+        .meta
+        .groups
+        .iter()
+        .flat_map(|(g, ks)| ks.iter().map(move |k| (k, g)))
+        .filter(|(k, g)| {
+            !removed.contains(*k) && group_removed.get(*g).is_some_and(|s| s.contains(*k))
+        })
+        .map(|(k, g)| (k.clone(), g.clone()))
+        .collect();
     Read {
         signer_recipient: signed.recipient,
         declared_signer: signed.signer,
@@ -222,6 +237,7 @@ fn read_revision(
         foreign,
         retiring: None,
         left: None,
+        group_listed,
     }
 }
 
@@ -281,13 +297,7 @@ fn read_legacy_revision(
             1,
         ),
     };
-    let shown = salvage::legacy_values(
-        &rev,
-        &removed,
-        &o.file,
-        Some(o),
-        attribution.identity == Identity::Unknown,
-    );
+    let shown = salvage::legacy_values(&rev, Some(o));
     Read {
         signer_recipient,
         declared_signer,
@@ -299,6 +309,7 @@ fn read_legacy_revision(
         foreign: Vec::new(),
         retiring: murk_cli::retiring_key_path(),
         left: None,
+        group_listed: Vec::new(),
     }
 }
 
@@ -389,13 +400,12 @@ fn read_as_left(
             1,
         );
     }
-    let removed = BTreeSet::new();
-    let shown = salvage::legacy_values(&rev, &removed, pre.file(), None, true);
+    let shown = salvage::legacy_values(&rev, None);
     Read {
         signer_recipient: signer.unwrap_or_else(|| "nobody (unsigned)".into()),
         declared_signer: "none".into(),
         members: rev.members(),
-        removed,
+        removed: BTreeSet::new(),
         names: rev.names(),
         attribution: Attribution {
             identity: Identity::Unknown,
@@ -405,6 +415,7 @@ fn read_as_left(
         foreign: Vec::new(),
         retiring: None,
         left: Some(shown_key),
+        group_listed: Vec::new(),
     }
 }
 
@@ -532,6 +543,15 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
     }
     if r.shown.is_empty() {
         eprintln!("{}", "this key reads no value in this revision".dimmed());
+    } else if r.left.is_none()
+        && r.shown.iter().any(|s| s.owed)
+        && matches!(&ev, Evidence::Bundle { file, .. } if file == "-")
+    {
+        eprintln!(
+            "  {} each command above names the bundle as {}: `murk add` reads the value from stdin, so save the bundle to a file and put its path there",
+            "note".dimmed(),
+            salvage::BUNDLE_FILE
+        );
     } else if r.left.is_some() {
         eprintln!(
             "  {} this key is not a member of the post-quantum vault, so it cannot add these values again: rotate each at its source, and give the new value to a member to add",
@@ -559,12 +579,30 @@ fn banner(
         .filter(|k| r.removed.contains(*k))
         .map(|k| format!("{} (recipient {k})", name(k)))
         .collect();
+    let in_groups: Vec<String> = r
+        .group_listed
+        .iter()
+        .map(|(k, g)| format!("{} (recipient {k}) the key of group {}", name(k), t(g)))
+        .collect();
+    let gives = |lead: &str| {
+        format!(
+            "{lead} gives {}, from which this machine removed them.\n",
+            in_groups.join(", and ")
+        )
+    };
     let mut text = String::new();
-    if listed.is_empty() {
+    if listed.is_empty() && in_groups.is_empty() {
         text.push_str(&format!(
             "SALVAGE. murk salvage reads {} at commit {short}… ({}) without loading it.\nIt lists no member removed from this vault on this machine.\n",
             t(vault_path),
             t(rev)
+        ));
+    } else if listed.is_empty() {
+        text.push_str(&format!(
+            "SALVAGE. murk salvage reads {} at commit {short}… ({}), which this machine refuses to load,\n{}",
+            t(vault_path),
+            t(rev),
+            gives("because it")
         ));
     } else {
         let signed = if r.removed.contains(&signer_r) {
@@ -577,6 +615,15 @@ fn banner(
             t(vault_path),
             t(rev),
             listed.join(", ")
+        ));
+        if !in_groups.is_empty() {
+            text.push_str(&gives("It also"));
+        }
+    }
+    if let Some(file) = &r.retiring {
+        text.push_str(&format!(
+            "It is a 3.x revision of this vault, read with the retiring key in {}. Every value of a 3.x revision owes a rotation: legacy keys are not post-quantum.\n",
+            t(file)
         ));
     }
     if let Some(key) = &r.left {
@@ -636,6 +683,14 @@ fn banner(
 pub(crate) fn add_preconditions(s: &SalvagedFrom<'_>, vault_path: &str) -> String {
     const WHAT: &str = "murk add --salvaged-from";
     refuse_strict(WHAT);
+    if s.bundle.is_some_and(|b| b == "-") {
+        die(
+            &format_args!(
+                "{WHAT} reads the value from stdin, so it cannot read a bundle there too: save the bundle to a file and pass --bundle FILE. Nothing was changed"
+            ),
+            1,
+        );
+    }
     let commit = try_or_die(salvage::salvaged_from(s.commit, vault_path));
     operator_key(vault_path, WHAT);
     commit

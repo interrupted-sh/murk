@@ -180,6 +180,27 @@ pub fn read(commit: &str, bytes: &[u8], current: &Vault4, me: &Member) -> Result
     })
 }
 
+/// The keys this machine recorded as removed from each group, committed or
+/// pending (rule 10): for a value of group `g`, a key in `g`'s set counts as
+/// removed as much as one removed from the vault.
+pub fn group_removed(records: &PqTrust) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let pairs = records
+        .group_removals
+        .iter()
+        .map(|r| (&r.group, &r.key))
+        .chain(
+            records
+                .pending_group_removals
+                .iter()
+                .map(|r| (&r.group, &r.key)),
+        );
+    for (g, k) in pairs {
+        out.entry(g.clone()).or_default().insert(k.clone());
+    }
+    out
+}
+
 /// The keys salvage counts as removed for a revision whose members are
 /// `members`, read against the current vault `current`
 /// ([`super::salvage_removed`]).
@@ -194,7 +215,7 @@ pub fn removed(
         .iter()
         .map(|(_, f)| fp_text(f))
         .collect();
-    super::salvage_removed(records, &listed, current.file.body.generation, members)
+    super::salvage_removed(records, &listed, members)
 }
 
 /// How the run attributes the revision's signer.
@@ -504,15 +525,19 @@ pub struct Shown {
 /// own private values), each compared with the current vault `current` and
 /// marked owed rotation when its schema entry in the revision or the
 /// current one carries `revoked_at`, or when a removed member could read it
-/// in the revision (a `shared` value; a value of a group a removed member
-/// was in, or of a group whose membership the revision's meta does not show
-/// this key). Under `--unattributed` (`all_owed`) every value is marked.
+/// in the revision (a `shared` value; a value of a group a member removed
+/// from the vault or from that group (`group_removed`) was in, or of a group
+/// whose membership the revision's meta does not show this key). Under
+/// `--unattributed` (`all_owed`), and when the revision's signer is a removed
+/// member, every value is marked; when the signer was removed from a group,
+/// every value of that group.
 /// The second list holds the names of private values another key wrote,
 /// which are not shown (V2).
 pub fn values(
     rev: &Revision,
     me: &Member,
     removed: &BTreeSet<String>,
+    group_removed: &BTreeMap<String, BTreeSet<String>>,
     current: &Opened,
     all_owed: bool,
 ) -> Result<(Vec<Shown>, Vec<String>), String> {
@@ -536,6 +561,13 @@ pub fn values(
         )
     };
     let shared_readable = rev.members().iter().any(|m| removed.contains(m));
+    // A revision signed by a removed member: they chose each ciphertext in
+    // it, or could have, whatever its meta says of the groups.
+    let signer = rev.signer_recipient();
+    let all_owed = all_owed || removed.contains(&signer);
+    let out_of = |g: &String, k: &String| {
+        removed.contains(k) || group_removed.get(g).is_some_and(|s| s.contains(k))
+    };
     let marked_entry = |v: &Vault4, name: &str| {
         v.body
             .schema
@@ -570,11 +602,12 @@ pub fn values(
             let plain = key
                 .open(&id, &slot, &b64d(blob))
                 .map_err(|e| tampered(name, e))?;
-            let readable = rev
-                .meta
-                .groups
-                .get(g)
-                .is_none_or(|m| !m.contains(&mine) || m.iter().any(|k| removed.contains(k)));
+            let readable = out_of(g, &signer)
+                || rev
+                    .meta
+                    .groups
+                    .get(g)
+                    .is_none_or(|m| !m.contains(&mine) || m.iter().any(|k| out_of(g, k)));
             push(Audience::Group(g.clone()), text(name, plain)?, readable);
         }
         if let Some(blob) = entry.private.get(&mine) {
@@ -680,20 +713,35 @@ pub fn replay(
     ]
     .map(String::from)
     .to_vec();
-    argv.extend(evidence.flags());
+    match evidence {
+        // `murk add` reads the value from stdin, so a bundle read there
+        // cannot come back the same way: the person saves it to a file.
+        Evidence::Bundle { file, .. } if file == "-" => {
+            argv.extend(["--bundle".to_string(), BUNDLE_FILE.to_string()]);
+        }
+        _ => argv.extend(evidence.flags()),
+    }
     if let Some(file) = retiring {
         argv.extend(["--retiring-key".to_string(), file.to_string()]);
     }
     argv
 }
 
+/// What [`replay`] names a bundle that salvage read from stdin: a place for
+/// the path of the file the person saves it to.
+pub const BUNDLE_FILE: &str = "FILE";
+
 /// [`replay`] as one shell line, every argument after `murk add` that is
-/// not a flag shell-quoted, so it replays to the same target.
+/// not a flag shell-quoted, so it replays to the same target. The
+/// [`BUNDLE_FILE`] placeholder after `--bundle` is left as it is, to be
+/// replaced.
 pub fn replay_line(argv: &[String]) -> String {
     let mut line = String::from("murk add");
-    for a in &argv[2..] {
+    for (i, a) in argv.iter().enumerate().skip(2) {
         line.push(' ');
-        if a.starts_with("--")
+        if a == BUNDLE_FILE && argv[i - 1] == "--bundle" {
+            line.push_str(a);
+        } else if a.starts_with("--")
             && a.len() > 2
             && a[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
         {
@@ -951,29 +999,15 @@ pub fn read_left(
     })
 }
 
-/// What salvage shows of the 3.x revision `rev`, as [`values`] does for a
-/// 4.0 one: its shared values, the values of the groups the retiring key
-/// reads, and the retiring key's own private values, marked as there, with
-/// a member's retired key counted as theirs through `migrated`. Each is
-/// compared with the current vault when this run reads it (`opened`), and
-/// marked by the current file's schema (`current`).
-pub fn legacy_values(
-    rev: &LegacyRevision,
-    removed: &BTreeSet<String>,
-    current: &Vault4,
-    opened: Option<&Opened>,
-    all_owed: bool,
-) -> Vec<Shown> {
-    let marked = |v: &BTreeMap<String, crate::types::SchemaEntry>, name: &str| {
-        v.get(name).is_some_and(|e| e.revoked_at.is_some())
-    };
-    let shared_readable = rev.members().iter().any(|m| removed.contains(m));
+/// What salvage shows of the 3.x revision `rev`: its shared values, the
+/// values of the groups its key reads, and that key's own private values.
+/// Every one is marked owed rotation: a 3.x revision is encrypted to legacy
+/// keys, which a future quantum computer can read (SPEC.md, M10 and M15).
+/// Each is compared with the current vault when this run reads it
+/// (`opened`).
+pub fn legacy_values(rev: &LegacyRevision, opened: Option<&Opened>) -> Vec<Shown> {
     let mut shown = Vec::new();
-    let mut push = |name: &str, audience: Audience, value: &Zeroizing<String>, readable: bool| {
-        let owed = all_owed
-            || readable
-            || marked(&rev.vault.schema, name)
-            || marked(&current.body.schema, name);
+    let mut push = |name: &str, audience: Audience, value: &Zeroizing<String>| {
         shown.push(Shown {
             name: name.to_string(),
             current: opened.map_or(Current::NotCompared, |o| {
@@ -981,7 +1015,7 @@ pub fn legacy_values(
             }),
             audience,
             value: value.clone(),
-            owed,
+            owed: true,
         });
     };
     let mut names: BTreeSet<&String> = rev.murk.values.keys().collect();
@@ -989,17 +1023,13 @@ pub fn legacy_values(
     names.extend(rev.murk.private.keys());
     for name in names {
         if let Some(v) = rev.murk.values.get(name) {
-            push(name, Audience::Everyone, v, shared_readable);
+            push(name, Audience::Everyone, v);
         }
         if let Some(groups) = rev.murk.grouped.get(name) {
             let mut sorted: Vec<_> = groups.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
             for (g, v) in sorted {
-                let readable = rev.murk.groups.get(g).is_none_or(|m| {
-                    !m.contains(&rev.me_legacy)
-                        || m.iter().any(|k| removed.contains(&rev.mapped(k)))
-                });
-                push(name, Audience::Group(g.clone()), v, readable);
+                push(name, Audience::Group(g.clone()), v);
             }
         }
         if let Some(v) = rev
@@ -1008,7 +1038,7 @@ pub fn legacy_values(
             .get(name)
             .and_then(|m| m.get(&rev.me_legacy))
         {
-            push(name, Audience::Me, v, false);
+            push(name, Audience::Me, v);
         }
     }
     shown
