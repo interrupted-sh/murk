@@ -73,9 +73,6 @@ fn a_keyed_merge_judges_the_move_and_records_it() -> Result<(), String> {
 /// M10, Recovery: after `murk trust` at a terminal took the kept switch, the
 /// trust file records it as the move, keeps dave's removal and the cut by
 /// his legacy key, and loads the vault; a new `--finish` is still refused.
-// It answers a pseudo-terminal, which this platform's harness has only on
-// Unix.
-#[cfg(unix)]
 #[test]
 fn a_recovered_move_is_the_recorded_move_and_keeps_its_cuts() -> Result<(), String> {
     let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;

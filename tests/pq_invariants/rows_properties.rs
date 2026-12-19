@@ -40,8 +40,6 @@ use super::rows_branches::rule10_missing;
 use super::vault4::{self, Aud, Place, Slot, Vault4};
 use super::world::{Merged, World};
 use crate::common::machines::Machine;
-#[cfg(not(unix))]
-use crate::common::rows::not_applicable;
 use crate::common::rows::{Probe, check};
 
 // ── What the rows share ──
@@ -1844,15 +1842,6 @@ fn row_pq_p4_pairs() {
 /// Mutant: the registry written by a save or a keyed merge carries every
 /// entry the loaded vault held (as 3.0 does) instead of the entries this
 /// machine confirmed independently plus its own.
-#[cfg(not(unix))]
-#[test]
-fn row_pq_p5_vouching() {
-    not_applicable("PQ-P5-vouching", "needs a pty");
-}
-
-// Its setup confirms a pair at a pseudo-terminal, which this platform's
-// harness has only on Unix.
-#[cfg(unix)]
 #[test]
 fn row_pq_p5_vouching() {
     check("PQ-P5-vouching", |p| {
@@ -2524,13 +2513,8 @@ fn row_pq_p7_merge() {
         }
 
         // (c) both sides rotate the same audience; bob's side confirms dave's
-        // pair at a pseudo-terminal, which this platform's harness has only
-        // on Unix.
-        if cfg!(unix) {
-            both_rotated(p, &w, &base)?;
-        } else {
-            p.arm_not_applicable("case f", "needs a pty");
-        }
+        // pair at a terminal.
+        both_rotated(p, &w, &base)?;
 
         // (b'') the rotation removes a member, the other side adds a value under the old epoch
         fork(&w, &base, "d")?;
@@ -2700,21 +2684,12 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
     // rule 10, The group bound). bob writes `i-r` first, before his saves on
     // the other forks number his machine further, and alice saves once
     // before she revokes, so the revoke is numbered after bob's change.
-    // bob's group add confirms dave's pair at a pseudo-terminal, which this
-    // platform's harness has only on Unix: elsewhere case (i) does not run.
-    let stale_group_change = cfg!(unix);
-    let bob_changed = if stale_group_change {
-        w.git("bob", &["checkout", "-q", "i-r"])?;
-        driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
-            .need("bob adds dave to prod")?;
-        let changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
-        driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
-        w.commit_push("bob", "i right")?;
-        changed
-    } else {
-        p.arm_not_applicable("case i", "needs a pty");
-        0
-    };
+    w.git("bob", &["checkout", "-q", "i-r"])?;
+    driver::group_add(w.m("bob"), "prod", "dave", &Confirm::Interactive)
+        .need("bob adds dave to prod")?;
+    let bob_changed = Vault4::parse(&w.m("bob").vault()).map_or(0, |v| v.generation());
+    driver::add(w.m("bob"), "Q2", "q-2", Some("prod")).need("bob adds a prod value")?;
+    w.commit_push("bob", "i right")?;
     driver::add(w.m("alice"), "A0", "a-0", None).need("alice adds a shared value")?;
     driver::revoke(w.m("alice"), "carol", &Revoke::default()).need("alice revokes carol")?;
     w.commit_push("alice", "revoke carol")?;
@@ -2776,10 +2751,7 @@ fn revoke_against_stale_forks(p: &mut Probe) -> Result<(), String> {
             "i-r",
             "the stale branch changed a group the revoke touched",
         ),
-    ]
-    .into_iter()
-    .filter(|(tag, ..)| *tag != "i" || stale_group_change)
-    {
+    ] {
         let outcomes = merges_of(p, &w, tag, "g-l", right, &["DB", "STRIPE"], Some("alice"))?;
         for o in outcomes.iter().filter(|o| !o.keyless) {
             p.target(

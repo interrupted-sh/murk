@@ -3,9 +3,11 @@
 
 //! murk on a terminal and in a shell. Every verification question and
 //! salvage's commit-prefix question read their answer from the terminal
-//! (`/dev/tty`), never from stdin (SPEC.md, Salvaging a revision from before
-//! a revoke, Terminals), so a command that must be answered runs here as the
-//! session leader of a new pseudo-terminal.
+//! (`/dev/tty`, or the Windows console), never from stdin (SPEC.md,
+//! Salvaging a revision from before a revoke, Terminals), so a command that
+//! must be answered runs here on a new terminal: on Unix as the session
+//! leader of a new pseudo-terminal, on Windows on a new pseudoconsole
+//! ([`super::conpty`]).
 
 use std::fs;
 use std::io::Write;
@@ -169,6 +171,7 @@ pub fn run_on_pty(mut cmd: Command, answers: &[String], stdout_to: Option<&Path>
         let ready = unsafe { libc::poll(&raw mut poll, 1, 100) };
         if ready > 0 {
             let mut buf = [0u8; 4096];
+            // SAFETY: a read into a live buffer of the length given.
             let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
                 break;
@@ -240,9 +243,64 @@ pub fn spawn_on_pty(
     cmd.spawn()
 }
 
-#[cfg(not(unix))]
-pub fn run_on_pty(_cmd: Command, _answers: &[String], _stdout_to: Option<&Path>) -> Ran {
-    broken("this platform has no pseudo-terminal")
+/// Run `cmd` on a new pseudoconsole that is its stdin and stderr (and its
+/// stdout, unless `stdout_to` names a file), as the Unix [`run_on_pty`]
+/// does on a pseudo-terminal.
+#[cfg(windows)]
+pub fn run_on_pty(cmd: Command, answers: &[String], stdout_to: Option<&Path>) -> Ran {
+    super::conpty::run(&cmd, None, answers, stdout_to)
+}
+
+/// [`run_on_pty`] with `stdin` on a pipe instead of the terminal: what the
+/// command reads from stdin is `stdin`, and what it reads from the terminal
+/// is what the terminal types.
+#[cfg(unix)]
+pub fn run_on_pty_with_stdin(
+    cmd: Command,
+    stdin: &str,
+    answers: &[String],
+    stdout_to: Option<&Path>,
+) -> Ran {
+    run_on_pty(piped_into(&cmd, stdin), answers, stdout_to)
+}
+
+/// [`run_on_pty`] with `stdin` on a pipe instead of the console: what the
+/// command reads from stdin is `stdin`, and what it reads from the console
+/// is what the console types.
+#[cfg(windows)]
+pub fn run_on_pty_with_stdin(
+    cmd: Command,
+    stdin: &str,
+    answers: &[String],
+    stdout_to: Option<&Path>,
+) -> Ran {
+    super::conpty::run(&cmd, Some(stdin), answers, stdout_to)
+}
+
+/// `cmd` run through a new `sh` that pipes `stdin` into it, with `cmd`'s
+/// directory and environment (the variables it removes included): `cmd` reads
+/// `stdin` from the pipe, and the pseudo-terminal that [`run_on_pty`] gives the
+/// `sh` stays its controlling terminal, the one `/dev/tty` opens (SPEC.md
+/// line 1378).
+#[cfg(unix)]
+pub fn piped_into(cmd: &Command, stdin: &str) -> Command {
+    let mut sh = Command::new("sh");
+    sh.arg("-c")
+        .arg(r#"printf '%s' "$MURK_TEST_PIPED" | "$@""#)
+        .arg("sh")
+        .arg(cmd.get_program())
+        .args(cmd.get_args());
+    if let Some(dir) = cmd.get_current_dir() {
+        sh.current_dir(dir);
+    }
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => sh.env(key, value),
+            None => sh.env_remove(key),
+        };
+    }
+    sh.env("MURK_TEST_PIPED", stdin);
+    sh
 }
 
 /// murk with `args` and `env` on `m` on a terminal, typing `answers`.
