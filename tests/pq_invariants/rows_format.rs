@@ -1750,9 +1750,14 @@ fn keyless_refused(p: &mut Probe, what: &str, merged: &Merged, s: &Split) {
         "the keyless merge of {what}: {}",
         merged.git.summary()
     ));
+    // The driver's exit 1 is git's exit 1 with the conflict; a merge git
+    // could not run at all has no exit code, and its working file is ours
+    // only because nothing ran. The driver's own message says it ran.
     p.target(
-        merged.conflicted,
-        format!("a keyless merge of {what} exits 1"),
+        merged.conflicted
+            && merged.git.code == Some(1)
+            && merged.git.says("only a merge with a key can combine"),
+        format!("a keyless merge of {what} exits 1 with the driver's refusal"),
     );
     p.target(
         oracles::p7_keyless(&s.ours_bytes, &merged.file, merged.git.ok, true).is_empty(),
