@@ -23,6 +23,7 @@ use std::path::Path;
 use super::format::{self, Vault4};
 use super::salvage::{self, Identity};
 use super::{Member, Opened, Reading, b64d, check, fp_text};
+use crate::pqtrust::PqTrust;
 use crate::validate::show;
 
 /// How a recipient, a schema entry, a value slot or a grant changed from the
@@ -475,8 +476,8 @@ pub enum Change {
         key: String,
     },
     Signer {
-        from: String,
-        to: String,
+        from: SignerSide,
+        to: SignerSide,
     },
     SigningKey {
         key: String,
@@ -495,18 +496,56 @@ pub enum Change {
     },
 }
 
+/// The signer of one side of a [`Change::Signer`]: its recipient
+/// fingerprint, the signer fingerprint of the key that side declares for it,
+/// and whether this machine verified that pair (SPEC.md, Verified pairs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignerSide {
+    pub key: String,
+    pub signer: String,
+    pub verified: bool,
+}
+
+/// Whether the pair (`recipient`, `signer`) is verified on this machine:
+/// `me`'s own pair, or a pair `records` hold verified.
+fn verified_pair(records: Option<&PqTrust>, me: &Member, recipient: &str, signer: &str) -> bool {
+    (me.recipient_fp().to_string() == recipient && me.signer_fp().to_string() == signer)
+        || records
+            .and_then(|r| r.pair_of(recipient))
+            .is_some_and(|p| p.verified && p.signer == signer)
+}
+
 /// The display names `old` and `new` give each recipient, by recipient
 /// fingerprint: the current ones, and for a key gone since the revision (a
-/// removed member, a former signer) the name it had there.
-pub fn names(old: Option<&Opened>, new: &Opened) -> BTreeMap<String, String> {
-    let mut names = old.map(|o| o.meta.recipients.clone()).unwrap_or_default();
-    names.extend(new.meta.recipients.clone());
-    names
+/// removed member, a former signer) the name it had there. A side this
+/// machine does not accept (`accepted` false) never overrides a name the
+/// accepted side gives.
+pub fn names(
+    old: Option<(&Opened, bool)>,
+    new: &Opened,
+    new_accepted: bool,
+) -> BTreeMap<String, String> {
+    match old {
+        Some((o, old_accepted)) if old_accepted && !new_accepted => {
+            let mut names = new.meta.recipients.clone();
+            names.extend(o.meta.recipients.clone());
+            names
+        }
+        _ => {
+            let mut names = old
+                .map(|(o, _)| o.meta.recipients.clone())
+                .unwrap_or_default();
+            names.extend(new.meta.recipients.clone());
+            names
+        }
+    }
 }
 
 /// The changes from `old` to `new`: recipients (members, not grants),
-/// the signer and signing keys, the policy, grants and group members.
-pub fn changes(old: &Opened, new: &Opened) -> Vec<Change> {
+/// the signer and signing keys, the policy, grants and group members. A
+/// signer is marked verified only by `me`'s own pair or a pair this
+/// machine's records (those `new` was read with) hold verified.
+pub fn changes(old: &Opened, new: &Opened, me: &Member) -> Vec<Change> {
     let members =
         |o: &Opened| -> BTreeSet<String> { o.header.shared.iter().map(fp_text).collect() };
     let (before, after) = (members(old), members(new));
@@ -529,9 +568,18 @@ pub fn changes(old: &Opened, new: &Opened) -> Vec<Change> {
     }
     let signer = |o: &Opened| fp_text(&o.header.signer);
     if signer(old) != signer(new) {
+        let side = |o: &Opened| {
+            let key = signer(o);
+            let signer = o.header.signer_key.fingerprint().to_string();
+            SignerSide {
+                verified: verified_pair(new.records(), me, &key, &signer),
+                key,
+                signer,
+            }
+        };
         out.push(Change::Signer {
-            from: signer(old),
-            to: signer(new),
+            from: side(old),
+            to: side(new),
         });
     }
     if old.file.body.policy != new.file.body.policy {

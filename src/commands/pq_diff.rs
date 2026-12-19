@@ -16,7 +16,9 @@ use std::path::Path;
 use colored::Colorize;
 use murk_cli::pq::Fingerprint;
 use murk_cli::vault4::Opened;
-use murk_cli::vault4::diff::{self, Change, HeaderView, Label, Op, Revision, SlotAudience};
+use murk_cli::vault4::diff::{
+    self, Change, HeaderView, Label, Op, Revision, SignerSide, SlotAudience,
+};
 
 use super::*;
 
@@ -65,13 +67,14 @@ pub(crate) fn diff(git_ref: &str, show_values: bool, json: bool, vault_path: &st
                     return;
                 }
                 Revision::Full { opened, untrusted } => {
+                    let accepted = untrusted.is_none();
                     if let Some(why) = untrusted {
                         not_trusted(&format!("vault at {git_ref} is"), &why);
                     }
                     for w in &opened.warnings {
                         eprintln!("{} {w}", "warn".yellow().bold());
                     }
-                    Some(opened)
+                    Some((opened, accepted))
                 }
             }
         }
@@ -81,15 +84,14 @@ pub(crate) fn diff(git_ref: &str, show_values: bool, json: bool, vault_path: &st
     let values = |o: &Opened| -> HashMap<String, zeroize::Zeroizing<String>> {
         o.resolved().into_iter().collect()
     };
+    let old_side = old.as_ref().map(|(o, accepted)| (&**o, *accepted));
     let mut entries = murk_cli::diff_secrets(
-        &old.as_deref().map(values).unwrap_or_default(),
+        &old_side.map(|(o, _)| values(o)).unwrap_or_default(),
         &values(new),
     );
     entries.sort_by(|a, b| a.key.cmp(&b.key));
-    let changes = old
-        .as_deref()
-        .map_or_else(Vec::new, |o| diff::changes(o, new));
-    let names = diff::names(old.as_deref(), new);
+    let changes = old_side.map_or_else(Vec::new, |(o, _)| diff::changes(o, new, &me));
+    let names = diff::names(old_side, new, working.untrusted.is_none());
     // The agent policy withholds values as for 3.x (a grant, or self-scope),
     // judged by the working vault's policy and tags.
     let (header, murk) = super::pq::projection(new, &me);
@@ -155,6 +157,17 @@ fn label(names: &BTreeMap<String, String>, fp: &str) -> String {
     }
 }
 
+/// A signer as the output names it: by name only when this machine verified
+/// its pair (SPEC.md, Verified pairs); otherwise its short fingerprint,
+/// labelled unverified.
+fn signer_label(names: &BTreeMap<String, String>, s: &SignerSide) -> String {
+    if s.verified {
+        label(names, &s.key)
+    } else {
+        format!("{} (unverified)", short(&s.key))
+    }
+}
+
 fn sign(op: Op) -> colored::ColoredString {
     match op {
         Op::Added => "+".magenta().bold(),
@@ -170,9 +183,9 @@ fn change_line(change: &Change, names: &BTreeMap<String, String>) -> String {
         Change::Signer { from, to } => format!(
             "{} signer {} {} {}",
             sign(Op::Changed),
-            label(names, from),
+            signer_label(names, from),
             "→".dimmed(),
-            label(names, to)
+            signer_label(names, to)
         ),
         Change::SigningKey { key, fingerprint } => format!(
             "{} signing key of {} {} {fingerprint}",
@@ -214,7 +227,11 @@ fn change_json(change: &Change, names: &BTreeMap<String, String>) -> serde_json:
             "kind": "recipient", "op": op.json(), "key": key, "name": name(key),
         }),
         Change::Signer { from, to } => serde_json::json!({
-            "kind": "signer", "op": "changed", "from": from, "to": to,
+            "kind": "signer", "op": "changed",
+            "from": from.key, "from_signer": from.signer, "from_verified": from.verified,
+            "from_name": if from.verified { name(&from.key) } else { None },
+            "to": to.key, "to_signer": to.signer, "to_verified": to.verified,
+            "to_name": if to.verified { name(&to.key) } else { None },
         }),
         Change::SigningKey { key, fingerprint } => serde_json::json!({
             "kind": "signing_key", "op": "changed", "key": key, "name": name(key),

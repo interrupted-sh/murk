@@ -1,0 +1,23 @@
+--- a/src/commands/pq_diff.rs
++++ b/src/commands/pq_diff.rs
+@@ -161,7 +161,7 @@
+ /// its pair (SPEC.md, Verified pairs); otherwise its short fingerprint,
+ /// labelled unverified.
+ fn signer_label(names: &BTreeMap<String, String>, s: &SignerSide) -> String {
+-    if s.verified {
++    if s.verified || !s.key.is_empty() {
+         label(names, &s.key)
+     } else {
+         format!("{} (unverified)", short(&s.key))
+@@ -229,9 +229,9 @@
+         Change::Signer { from, to } => serde_json::json!({
+             "kind": "signer", "op": "changed",
+             "from": from.key, "from_signer": from.signer, "from_verified": from.verified,
+-            "from_name": if from.verified { name(&from.key) } else { None },
++            "from_name": if from.verified || true { name(&from.key) } else { None },
+             "to": to.key, "to_signer": to.signer, "to_verified": to.verified,
+-            "to_name": if to.verified { name(&to.key) } else { None },
++            "to_name": if to.verified || true { name(&to.key) } else { None },
+         }),
+         Change::SigningKey { key, fingerprint } => serde_json::json!({
+             "kind": "signing_key", "op": "changed", "key": key, "name": name(key),

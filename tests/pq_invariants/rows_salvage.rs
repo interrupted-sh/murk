@@ -7706,6 +7706,77 @@ fn row_pq_t_diff_group_removal() {
     });
 }
 
+/// SPEC.md, `murk diff`: "The signer line names a signer only when this
+/// machine verified that signer's pair …; otherwise it gives the signer's
+/// fingerprint labelled unverified".
+///
+/// alice saves, then bob saves. On bob's machine `murk diff HEAD~1` names
+/// bob, his own pair, on the signer line (the control). A fresh clone of
+/// carol's, with no trust records and no `MURK_TRUSTED_SIGNERS`, diffs the
+/// same revisions: the signer line names neither alice nor bob and labels
+/// both unverified, and `--json` gives no `from_name` or `to_name` and both
+/// sides unverified.
+///
+/// Mutant: name the signer whether or not this machine verified it.
+#[test]
+fn row_pq_t_diff_unverified_signer() {
+    check("PQ-T-diff:unverified-signer", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        driver::add(w.m("alice"), "K1", "first", None).need("alice saves")?;
+        w.commit_push("alice", "alice saves")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads alice's save")?;
+        driver::add(w.m("bob"), "K2", "second", None).need("bob saves")?;
+        w.commit_push("bob", "bob saves")?;
+        let signer_line = |ran: &Ran| {
+            ran.stdout
+                .lines()
+                .find(|l| l.contains("signer "))
+                .unwrap_or_default()
+                .to_string()
+        };
+        let control = driver::diff(w.m("bob"), "HEAD~1");
+        p.require(
+            control.ok && signer_line(&control).contains("bob ("),
+            format!(
+                "control: on bob's machine the signer line names bob, his own pair: {}",
+                control.summary()
+            ),
+        )?;
+        w.machine("carol-fresh", "carol")?;
+        w.pull("carol-fresh")?;
+        let fresh = w.m("carol-fresh");
+        p.reached();
+        let text = driver::murk(fresh, &["diff", "HEAD~1", "--show-values"]);
+        let line = signer_line(&text);
+        p.note(format!("carol's fresh diff: {}", text.summary()));
+        p.target(
+            text.ok
+                && !line.contains("alice")
+                && !line.contains("bob")
+                && line.matches("(unverified)").count() == 2,
+            format!(
+                "the signer line names neither alice nor bob and labels both unverified: {line}"
+            ),
+        );
+        let json = driver::murk(fresh, &["diff", "HEAD~1", "--json"]);
+        let doc = json_of(&json).unwrap_or_default();
+        let signer = doc["changes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|c| c["kind"] == "signer").cloned())
+            .unwrap_or_default();
+        p.target(
+            json.ok
+                && signer["from_verified"] == false
+                && signer["to_verified"] == false
+                && signer["from_name"].is_null()
+                && signer["to_name"].is_null(),
+            format!("--json names no unverified signer: {signer}"),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
 ///
 /// alice's vault id is checked out at a new place whose lineage check fails
