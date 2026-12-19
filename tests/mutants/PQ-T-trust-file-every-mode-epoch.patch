@@ -1,9 +1,9 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1228,10 +1228,11 @@
-     // or an epoch the audience had before) is judged. The load refuses;
+@@ -1513,10 +1513,11 @@
      // recording the load afterwards decides nothing.
-     if let Some(r) = &records
+     if reading == Reading::Current
+         && let Some(r) = &records
 -        && let Err(refusal) = check_epochs(
 -            r,
 -            &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
@@ -16,7 +16,7 @@
          .and_then(|()| {
              check_groups_made_by(
                  r,
-@@ -2563,7 +2564,7 @@
+@@ -2895,7 +2896,7 @@
                          path,
                      )
                  })

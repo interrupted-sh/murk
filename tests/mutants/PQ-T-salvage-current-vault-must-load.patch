@@ -1,6 +1,6 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -76,8 +76,10 @@ fn operator_key(vault_path: &str, what: &str) -> Member {
+@@ -76,8 +76,10 @@
  fn current_vault(vault_path: &str, what: &str) -> (Opened, PqTrust) {
      let path = Path::new(vault_path);
      let me = operator_key(vault_path, what);
@@ -15,7 +15,7 @@
                  &format_args!(
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -579,6 +579,9 @@ pub fn verify_signature_only(path: &Path) -> Result<String, String> {
+@@ -580,6 +580,9 @@
      }
  }
  
@@ -25,7 +25,7 @@
  /// A 4.0 vault read, checked and judged against this machine's trust
  /// records, before any key is used.
  pub struct Preflight {
-@@ -731,6 +734,7 @@ fn preflight_at(
+@@ -777,6 +780,7 @@
      // a vault no longer listing it fails them too, as tampering).
      if let (Some(r), Some(sig)) = (&records, &file.sig)
          && r.is_removed(&sig.signer)
@@ -33,7 +33,7 @@
      {
          return Err(signed_by_removed(path, &sig.signer));
      }
-@@ -1268,13 +1272,18 @@ pub fn open_repairing(
+@@ -1391,13 +1395,18 @@
      let Preflight {
          file: v,
          header: h,
@@ -50,21 +50,21 @@
 +    } else {
 +        None
 +    };
-     if pending_move {
+     if pending_move && reading == Reading::Current {
          // The migration judgement seeds this machine's records from its 3.x
          // ones and opens the switch under them (SPEC.md, M6).
-@@ -1299,7 +1308,9 @@ pub fn open_repairing(
-     // reads this machine's records at a new place needs the place decision
-     // (rule 7, First use at a place).
+@@ -1427,7 +1436,9 @@
      judge_record_free(&v, &h, me, path)?;
--    if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-+    if !SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
-+        && let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path)
-+    {
-         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
-     }
- 
-@@ -1502,7 +1513,7 @@ pub fn open_repairing(
+     match reading {
+         Reading::Current => {
+-            if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
++            if !SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
++                && let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path)
++            {
+                 return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+             }
+         }
+@@ -1651,7 +1662,7 @@
          repair: repair.iter().map(|k| (*k).to_string()).collect(),
          warnings,
          commits,

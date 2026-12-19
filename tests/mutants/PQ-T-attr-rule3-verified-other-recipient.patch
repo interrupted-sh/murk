@@ -1,13 +1,25 @@
 --- a/src/vault4/salvage.rs
 +++ b/src/vault4/salvage.rs
-@@ -299,7 +299,9 @@ pub fn attribute(
-     let mut problem = None;
-     if let Some((other, _, _)) = verified
-         .iter()
--        .find(|(r, s, _)| *s == signer && *r != recipient)
-+        .find(|(r, s, _)| {
-+            *s == signer && *r != recipient && !matches!(evidence, Evidence::Pair { .. })
-+        })
-     {
-         problem = Some(format!(
-             "signer {signer} is verified on this machine for another recipient ({}). One signing key never speaks for two recipients",
+@@ -401,6 +401,10 @@
+         removed,
+         name,
+     );
++    let problem = problem.filter(|p| {
++        !(matches!(evidence, Evidence::Pair { .. })
++            && p.contains("is verified on this machine for another recipient"))
++    });
+ 
+     let mut notes = unverified_notes(records, &recipient, &signer, name);
+     if matches!(evidence, Evidence::Unattributed) {
+@@ -453,7 +457,10 @@
+     signed: &SignedAs,
+     name: &dyn Fn(&str) -> String,
+ ) -> Result<(), String> {
+-    if let Some((other, _, _)) = verified.iter().find(|(vr, vs, _)| vs == s && vr != r) {
++    if let Some((other, _, _)) = verified
++        .iter()
++        .find(|(vr, vs, _)| vs == s && vr != r && false)
++    {
+         return Err(format!(
+             "signer {s} is verified on this machine for another recipient ({}). One signing key never speaks for two recipients. Nothing was shown",
+             name(other)
