@@ -13,8 +13,8 @@ use std::path::Path;
 
 use super::seal::{self, Aud, AudienceKey, Slot};
 use super::{
-    Member, Place, accept, b64d, check, check_epochs, check_groups, epoch_records, format, fp_text,
-    json, judge_in, place_of, places, read_file, record_vault, registry,
+    GroupRecords, Member, Place, accept, b64d, check, check_epochs, check_groups, epoch_records,
+    format, fp_text, json, judge_in, place_of, places, read_file, record_vault, registry,
 };
 use crate::pqtrust;
 use crate::validate::show;
@@ -261,12 +261,28 @@ struct AtMark {
     meta: Option<format::Meta4>,
 }
 
+/// What the search for the revision accepted at a mark found.
+enum Earlier {
+    /// A revision with the fork fingerprint whose signature verifies.
+    Found(Box<AtMark>),
+    /// Revisions with the fork fingerprint, none of whose signatures
+    /// verifies: the newest one's commit.
+    Unverified(String),
+    /// None within the search: HEAD's history of the path, within the
+    /// lineage walk's bounds.
+    NotFound,
+    /// This machine records no fork fingerprint for that mark.
+    NoMark,
+}
+
 /// The revision of the vault at `path` with vault id `id` and fork
 /// fingerprint `fork` among the first revisions of its path in git history
-/// from HEAD (the lineage walk's), when its signature verifies.
-fn revision_at_mark(path: &Path, id: &str, fork: &str, me: &Member) -> Option<AtMark> {
-    let abs = std::path::absolute(path).ok()?;
-    let mut found = None;
+/// from HEAD (the lineage walk's bounds), whose signature verifies.
+fn revision_at_mark(path: &Path, id: &str, fork: &str, me: &Member) -> Earlier {
+    let Ok(abs) = std::path::absolute(path) else {
+        return Earlier::NotFound;
+    };
+    let mut found = Earlier::NotFound;
     crate::git::lineage_walk_commits(
         &abs,
         places::LINEAGE_REVISIONS,
@@ -279,14 +295,17 @@ fn revision_at_mark(path: &Path, id: &str, fork: &str, me: &Member) -> Option<At
                 return false;
             }
             let Ok(h) = check::header(&v) else {
+                if matches!(found, Earlier::NotFound) {
+                    found = Earlier::Unverified(commit.to_string());
+                }
                 return false;
             };
             let meta = open_meta(&v, &h, me);
-            found = Some(AtMark {
+            found = Earlier::Found(Box::new(AtMark {
                 commit: commit.to_string(),
                 vault: v,
                 meta,
-            });
+            }));
             true
         },
     );
@@ -309,11 +328,17 @@ fn open_meta(v: &format::Vault4, h: &check::Header, me: &Member) -> Option<forma
     format::parse_meta(&plain).ok()
 }
 
-/// The review's lines for each group that `r` records on `branch` (at its
-/// mark, else overall) with a member who is still a recipient, and that the
-/// vault `v` (meta `meta`, signed by `signer`, listing `listed`) deletes
-/// though its signer is not a member of it here (rule 9, A group deleted by
-/// a non-member). A group already accepted as deleted is not shown again.
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
+}
+
+/// The review's lines for each group the vault `v` (meta `meta`, signed by
+/// `signer`, listing `listed`) deletes that a load on `branch` refuses by
+/// `r` (rule 9, A group deleted by a non-member): the deletions
+/// [`GroupRecords::judged_deletions`] gives, whose signer may not change
+/// the group as the refusal judges it. Each is described from the record
+/// that decides it, and from the revision accepted at that record's mark
+/// (the branch's mark, or the overall one for the recorded groups).
 #[allow(clippy::too_many_arguments)] // the vault as reviewed, and the records judging it
 fn deletion_lines(
     r: &pqtrust::PqTrust,
@@ -325,46 +350,54 @@ fn deletion_lines(
     path: &Path,
     me: &Member,
 ) -> Vec<String> {
-    let recorded = branch
-        .and_then(|b| r.groups_at_mark.get(b))
-        .unwrap_or(&r.groups);
-    let deleted: Vec<(&String, &BTreeSet<String>)> = recorded
-        .iter()
-        .filter(|(g, members)| {
-            !meta.groups.contains_key(*g)
-                && !r.deleted_groups.contains_key(*g)
-                && !members.contains(signer)
-                && members.iter().any(|k| listed.contains(k))
-        })
+    let records = GroupRecords::of(r, branch);
+    // The vault holds no key of a group it deletes, so its signer made the
+    // deletion, and its own groups give no standing in it.
+    let deleted: Vec<(&String, &BTreeSet<String>, bool)> = records
+        .judged_deletions(&meta.groups, listed)
+        .filter(|(g, _, _)| !records.may_change(Some(r), g, signer, listed, || false))
         .collect();
     if deleted.is_empty() {
         return Vec::new();
     }
-    let fork = branch
-        .and_then(|b| r.branch_heads.get(b))
-        .unwrap_or(&r.head);
-    let earlier = revision_at_mark(path, &r.vault_id, fork, me);
-    let label = |k: &str| {
-        let name = meta.recipients.get(k).or_else(|| {
-            earlier
-                .as_ref()
-                .and_then(|at| at.meta.as_ref())
-                .and_then(|m| m.recipients.get(k))
-        });
-        match name {
-            Some(n) => format!("{} ({k})", show(n)),
-            None => k.to_string(),
+    // The revision accepted at each mark a deletion is decided by, searched
+    // once per fork fingerprint.
+    let mut searched: Vec<(String, Earlier)> = Vec::new();
+    let mut earlier_of = |at_mark: bool| -> usize {
+        let fork = if at_mark {
+            branch.and_then(|b| r.branch_heads.get(b))
+        } else {
+            Some(&r.head).filter(|h| h.as_str() != pqtrust::NO_HEAD)
+        };
+        let key = fork.cloned().unwrap_or_default();
+        if let Some(i) = searched.iter().position(|(k, _)| *k == key) {
+            return i;
         }
+        let found = match fork {
+            Some(f) => revision_at_mark(path, &r.vault_id, f, me),
+            None => Earlier::NoMark,
+        };
+        searched.push((key, found));
+        searched.len() - 1
     };
-    let marked: Vec<String> = v
-        .body
-        .schema
-        .iter()
-        .filter(|(_, e)| e.revoked_at.is_some())
-        .map(|(k, _)| show(k))
-        .collect();
+    let picks: Vec<usize> = deleted.iter().map(|(_, _, m)| earlier_of(*m)).collect();
     let mut lines = Vec::new();
-    for (g, members) in deleted {
+    for ((g, members, _), i) in deleted.into_iter().zip(picks) {
+        let earlier = match &searched[i].1 {
+            Earlier::Found(at) => Some(&**at),
+            _ => None,
+        };
+        let label = |k: &str| {
+            let name = meta.recipients.get(k).or_else(|| {
+                earlier
+                    .and_then(|at| at.meta.as_ref())
+                    .and_then(|m| m.recipients.get(k))
+            });
+            match name {
+                Some(n) => format!("{} ({k})", show(n)),
+                None => k.to_string(),
+            }
+        };
         lines.push(format!(
             "group {} is deleted by {}, who is not a member of it on this machine",
             show(g),
@@ -380,35 +413,80 @@ fn deletion_lines(
         } else {
             format!("  revoked from it: {}", revoked.join(", "))
         });
-        lines.push(if marked.is_empty() {
-            "  no entry is marked revoked_at".to_string()
-        } else {
-            format!("  entries marked revoked_at: {}", marked.join(", "))
-        });
-        lines.push(match &earlier {
-            Some(at) => {
-                let values: Vec<String> = at
-                    .vault
-                    .body
-                    .secrets
-                    .iter()
-                    .filter(|(_, e)| e.grouped.contains_key(g))
-                    .map(|(k, _)| show(k))
-                    .collect();
-                let short = &at.commit[..at.commit.len().min(12)];
-                if values.is_empty() {
-                    format!("  it held no values in the revision accepted at the mark (commit {short})")
-                } else {
-                    format!(
-                        "  its values in the revision accepted at the mark (commit {short}): {}",
-                        values.join(", ")
-                    )
-                }
-            }
-            None => "  no earlier list of the group's values is available: git holds no verified revision this machine accepted at the mark".to_string(),
-        });
+        lines.push(marked_line(v, earlier));
+        lines.push(values_line(g, &searched[i].1));
     }
     lines
+}
+
+/// The entries a deletion marked `revoked_at`: marked in `v` and not, or
+/// not with the same mark, in the revision at the mark. Without that
+/// revision every mark the vault carries is shown, and said to be so.
+fn marked_line(v: &format::Vault4, earlier: Option<&AtMark>) -> String {
+    let marked: Vec<String> = v
+        .body
+        .schema
+        .iter()
+        .filter(|(k, e)| {
+            e.revoked_at.is_some()
+                && earlier.is_none_or(|at| {
+                    at.vault
+                        .body
+                        .schema
+                        .get(*k)
+                        .and_then(|x| x.revoked_at.as_ref())
+                        != e.revoked_at.as_ref()
+                })
+        })
+        .map(|(k, _)| show(k))
+        .collect();
+    match (earlier, marked.is_empty()) {
+        (Some(_), true) => "  the deletion marks no entry revoked_at".to_string(),
+        (Some(_), false) => format!(
+            "  entries the deletion marked revoked_at: {}",
+            marked.join(", ")
+        ),
+        (None, true) => "  no entry in this vault is marked revoked_at".to_string(),
+        (None, false) => format!(
+            "  entries marked revoked_at in this vault (marks from earlier saves included): {}",
+            marked.join(", ")
+        ),
+    }
+}
+
+/// Group `g`'s values in the revision accepted at the mark, or why there is
+/// no earlier list of them.
+fn values_line(g: &str, earlier: &Earlier) -> String {
+    match earlier {
+        Earlier::Found(at) => {
+            let values: Vec<String> = at
+                .vault
+                .body
+                .secrets
+                .iter()
+                .filter(|(_, e)| e.grouped.contains_key(g))
+                .map(|(k, _)| show(k))
+                .collect();
+            if values.is_empty() {
+                format!(
+                    "  it held no values in the revision accepted at the mark (commit {})",
+                    short(&at.commit)
+                )
+            } else {
+                format!(
+                    "  its values in the revision accepted at the mark (commit {}): {}",
+                    short(&at.commit),
+                    values.join(", ")
+                )
+            }
+        }
+        Earlier::Unverified(commit) => format!(
+            "  no earlier list of the group's values is available: the revision this machine accepted at the mark is in git history (commit {}), but its signature does not verify",
+            short(commit)
+        ),
+        Earlier::NotFound => "  no earlier list of the group's values is available: this checkout's git history (from HEAD, within murk's search bounds) holds no revision this machine accepted at the mark".to_string(),
+        Earlier::NoMark => "  no earlier list of the group's values is available: this machine records no revision at the mark".to_string(),
+    }
 }
 
 /// How `murk trust` ended.
