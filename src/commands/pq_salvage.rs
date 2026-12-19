@@ -481,7 +481,9 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
                     "value": s.value.as_str(),
                     "current": s.current.json(),
                     "owed_rotation": s.owed,
-                    "replay": (s.owed && r.left.is_none()).then(|| salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref())),
+                    "replay": (s.owed && r.left.is_none())
+                        .then(|| salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref()))
+                        .filter(|argv| salvage::unprintable(argv).is_none()),
                 })
             })
             .collect();
@@ -531,7 +533,13 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
         println!("{out}");
         if s.owed && r.left.is_none() {
             let argv = salvage::replay(s, &commit, vault_path, &ev, r.retiring.as_deref());
-            println!("    {}", salvage::replay_line(&argv));
+            match salvage::unprintable(&argv) {
+                None => println!("    {}", salvage::replay_line(&argv)),
+                Some(arg) => println!(
+                    "    (no murk add command: its argument {} holds a control character, so it would not replay as printed; use a path without one and run murk salvage again)",
+                    murk_cli::terminal_text(arg, false)
+                ),
+            }
         }
     }
     for k in &r.foreign {

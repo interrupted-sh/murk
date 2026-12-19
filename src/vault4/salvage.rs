@@ -727,6 +727,14 @@ pub fn replay(
     argv
 }
 
+/// The argument of the replay `argv` that holds a control character, if
+/// one does: single quotes keep it one argument, but printed it is raw (a
+/// newline splits the command over two lines), so the command is not
+/// printed at all.
+pub fn unprintable(argv: &[String]) -> Option<&String> {
+    argv.iter().find(|a| a.chars().any(char::is_control))
+}
+
 /// What [`replay`] names a bundle that salvage read from stdin: a place for
 /// the path of the file the person saves it to.
 pub const BUNDLE_FILE: &str = "FILE";
@@ -739,12 +747,11 @@ pub fn replay_line(argv: &[String]) -> String {
     let mut line = String::from("murk add");
     for (i, a) in argv.iter().enumerate().skip(2) {
         line.push(' ');
-        if a == BUNDLE_FILE && argv[i - 1] == "--bundle" {
-            line.push_str(a);
-        } else if a.starts_with("--")
+        let placeholder = a == BUNDLE_FILE && argv[i - 1] == "--bundle";
+        let flag = a.starts_with("--")
             && a.len() > 2
-            && a[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-        {
+            && a[2..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+        if placeholder || flag {
             line.push_str(a);
         } else {
             line.push_str(&sh_quote(a));
