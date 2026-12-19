@@ -606,6 +606,28 @@ impl Preflight {
         &self.file
     }
 
+    /// Rule 10 on the header alone, as a load applies it where this machine
+    /// holds records for the vault id: a vault that lists a key this machine
+    /// recorded as removed (committed or pending) is refused. For a run whose
+    /// key opens nothing of the vault (`murk salvage` with a legacy key that
+    /// handed over to nothing), with [`preflight`]'s refusal of a removed
+    /// signer.
+    pub fn refuse_listed_removed(&self, path: &Path) -> Result<(), String> {
+        let Some(r) = &self.records else {
+            return Ok(());
+        };
+        match self
+            .header
+            .recipients
+            .iter()
+            .map(|(_, f)| fp_text(f))
+            .find(|k| r.is_removed(k))
+        {
+            Some(removed) => Err(removed_listed(path, &removed, r)),
+            None => Ok(()),
+        }
+    }
+
     /// The vault `file` (checked: `header`) judged against `records`, the
     /// records a move seeded, at a place with no 4.0 records yet: what the
     /// migration judgement opens the switch with.
