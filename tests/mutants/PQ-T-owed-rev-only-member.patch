@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1002,7 +1002,7 @@
+     if current_generation > records.generation {
+         out.extend(records.trusted.difference(current).cloned());
+     }
+-    out.extend(rev.difference(current).cloned());
++    let _ = rev;
+     out
+ }
+ 

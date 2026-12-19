@@ -6596,6 +6596,96 @@ fn scene_group_removal() -> Result<World, String> {
     Ok(w)
 }
 
+/// SPEC.md, Removed members: a removed member is also "a recipient of REV
+/// that the current vault no longer lists", the only way to count a key
+/// this machine never trusted.
+///
+/// alice, bob and carol. A revision of alice's, committed on a branch,
+/// lists erin, whom alice's machine never accepted (as when alice
+/// fast-forwards over bob's authorizing erin, saving and revoking her), with
+/// a shared value and a value of group `eg` (alice and erin). The current
+/// vault does not list erin, and no removal of hers is recorded. Salvage
+/// with alice's own key says the machine refuses to load the revision
+/// because it lists erin, and marks both values owed rotation with their
+/// replay commands, in text and in `--json`; it writes nothing.
+///
+/// Mutant: count only recorded removals and trusted members the current
+/// vault dropped, not the revision's recipients the current vault no longer
+/// lists.
+#[test]
+fn row_pq_t_owed_rev_only_member() {
+    check("PQ-T-owed:rev-only-member", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        w.machine("erin", "erin")?;
+        let (alice, bob, carol, erin) =
+            (w.key("alice"), w.key("bob"), w.key("carol"), w.key("erin"));
+        p.require(
+            driver::pq_records(w.m("alice")).is_some_and(|r| {
+                !r.ever_trusted.contains(&rfp(&erin)) && !r.removed.contains(&rfp(&erin))
+            }),
+            "alice's machine never trusted erin and records no removal of hers",
+        )?;
+        let v = revision(
+            &w,
+            &[alice.clone(), bob.clone(), carol.clone(), erin.clone()],
+            &alice,
+            |b| {
+                b.shared("SH_E", "erin-could-read")
+                    .group("eg", &[alice.clone(), erin.clone()])
+                    .grouped("eg", "G_E", "erin-group")
+            },
+        )?;
+        commit_revision(&w, "outsider", &v)?;
+        let commit = full_commit(&w, "alice", "outsider")?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision listing a member this machine never trusted",
+            "outsider",
+            &Evidence::Verified,
+            accepted(&["erin-could-read", "erin-group"]),
+        )?;
+        p.target(
+            ran.says("refuses to load") && ran.says(&rfp(&erin)),
+            "the banner says the machine refuses to load it because it lists erin",
+        );
+        for key in ["SH_E", "G_E"] {
+            p.target(
+                marked(&ran, key) && replay_line(&ran, key).is_some(),
+                format!("{key} is marked owed rotation, with its murk add --salvaged-from command"),
+            );
+        }
+        let before = freeze(&w, "alice")?;
+        let json = salvage_tty(
+            w.m("alice"),
+            "outsider",
+            &Evidence::Verified,
+            &commit[..12],
+            true,
+            None,
+            &[],
+        );
+        let values = json_of(&json)
+            .and_then(|v| v["values"].as_array().cloned())
+            .unwrap_or_default();
+        for key in ["SH_E", "G_E"] {
+            p.target(
+                values.iter().any(|e| {
+                    e["name"] == key && e["owed_rotation"] == true && e["replay"].is_array()
+                }),
+                format!(
+                    "with --json {key} is owed rotation, with its replay: {}",
+                    json.stdout
+                ),
+            );
+        }
+        same(p, "the --json salvage", &w, "alice", &before)?;
+        Ok(())
+    });
+}
+
 /// SPEC.md, Output: salvage marks "a value of a group the removed member was
 /// in"; a member this machine recorded as removed from that group counts as
 /// removed for it (rule 10 refuses the revision for that removal and names
