@@ -7596,6 +7596,51 @@ fn row_pq_t_diff_own_tombstone() {
     });
 }
 
+/// SPEC.md, The header diff: "It needs a working vault this machine
+/// accepts … when this machine does not accept the vault at the path, the
+/// header diff is refused and refers to `murk salvage REF`".
+///
+/// alice revokes bob; carol pulls and loads, so her machine records bob's
+/// removal. With the vault at the path as pulled, `murk diff HEAD~1` (a
+/// revision listing bob) gives the header view (the control). With the
+/// pre-revoke file put back at the path, a vault her machine refuses, the
+/// same diff is refused, names `murk salvage HEAD~1`, and prints no header
+/// view.
+///
+/// Mutant: show the header view against a working vault this machine does
+/// not accept.
+#[test]
+fn row_pq_t_diff_header_needs_accepted() {
+    check("PQ-T-diff:header-needs-accepted", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+        w.commit_push("alice", "revoke bob")?;
+        w.pull("carol")?;
+        let carol = w.m("carol");
+        driver::load(carol).need("carol loads the revoke")?;
+        let control = driver::diff(carol, "HEAD~1");
+        p.require(
+            control.ok && control.says(&rfp(&w.key("bob"))),
+            format!(
+                "control: carol's diff of the revision listing bob gives the header view: {}",
+                control.summary()
+            ),
+        )?;
+        w.git("carol", &["checkout", "HEAD~1", "--", ".murk"])?;
+        p.reached();
+        let ran = driver::diff(carol, "HEAD~1");
+        p.note(format!(
+            "diff against a refused working vault: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.refused() && ran.says("murk salvage HEAD~1") && ran.stdout.trim().is_empty(),
+            "the header diff against a working vault carol's machine refuses is refused, names murk salvage and prints nothing",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
 ///
 /// alice's vault id is checked out at a new place whose lineage check fails

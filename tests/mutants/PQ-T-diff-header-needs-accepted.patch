@@ -1,0 +1,11 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -153,7 +153,7 @@
+         return history(path, here, me, git_ref, file, header);
+     };
+ 
+-    if let Some(why) = &current.untrusted {
++    if let Some(why) = current.untrusted.as_ref().filter(|_| false) {
+         return Err(format!(
+             "{git_ref} lists a key this machine counts as removed from this vault, so murk diff opens nothing of it, and the vault at {} is not one this machine accepts ({}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
+             path.display(),
