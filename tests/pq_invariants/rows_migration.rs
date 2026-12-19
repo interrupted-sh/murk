@@ -7880,3 +7880,94 @@ fn row_pq_t_salvage_left_key_rule10() {
         Ok(())
     });
 }
+
+/// SPEC.md, `murk diff`: "The vault at the path is read by the 4.0 keyed
+/// load of this key", which judges a switch this machine has not recorded
+/// by the migration judgement (M6); and the diff "writes nothing".
+///
+/// alice, bob and carol move to post-quantum keys: alice switches and
+/// pushes, loads the switch, adds `AFTER` and pushes. bob pulls both and,
+/// with his post-quantum key and his retiring key, runs `murk diff HEAD~1
+/// --show-values` before any load: the diff shows `AFTER`; every file of
+/// bob's home and of his checkout, `.git` included, hashes as before (git's
+/// own background maintenance is off in his clone, so nothing else writes
+/// there); his 3.x pin is still in place, and he holds no post-quantum
+/// records.
+///
+/// Mutant: read the working vault for review before the keyed load, so the
+/// 3.x pin refuses the switch.
+#[test]
+fn row_pq_t_diff_pending_switch() {
+    check("PQ-T-diff:pending-switch", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.move_setup(&["alice", "bob", "carol"], "alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        driver::add(t.m("alice"), "AFTER", "after-the-move", None).need("alice adds AFTER")?;
+        t.w.commit_push("alice", "after the move")?;
+        t.w.pull("bob")?;
+        t.use_pq("bob");
+        let bob = t.m("bob").clone();
+        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
+            t.w.git("bob", &["config", key, value])?;
+        }
+        let pin = driver::pin_file(&bob).ok_or("bob has no 3.x pin for the vault")?;
+        let before = hashed(&[&bob.home, &bob.dir]);
+        p.require(
+            !t.has_pq_records("bob"),
+            "bob's machine holds only its 3.x records for the vault",
+        )?;
+        p.reached();
+        let ran = t.murk("bob", &["diff", "HEAD~1", "--show-values"]);
+        p.note(format!("bob's diff: {}", ran.summary()));
+        p.target(
+            ran.ok && ran.says("AFTER") && ran.says("after-the-move"),
+            "bob's murk diff of the pulled, not yet loaded move shows AFTER",
+        );
+        let after = hashed(&[&bob.home, &bob.dir]);
+        let moved: Vec<&String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        p.target(
+            moved.is_empty(),
+            format!("the diff writes nothing in bob's home or checkout, .git included: {moved:?}"),
+        );
+        p.target(
+            pin.exists() && !t.has_pq_records("bob"),
+            "bob's 3.x pin is still in place, and he holds no post-quantum records",
+        );
+        Ok(())
+    });
+}
+
+/// The SHA-256 of every file under `roots`, and every directory, by path.
+fn hashed(roots: &[&std::path::Path]) -> BTreeMap<String, Option<String>> {
+    fn walk(p: &std::path::Path, out: &mut BTreeMap<String, Option<String>>) {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            return;
+        };
+        let key = p.display().to_string();
+        if meta.is_dir() {
+            out.insert(key, None);
+            if let Ok(entries) = std::fs::read_dir(p) {
+                for e in entries.flatten() {
+                    walk(&e.path(), out);
+                }
+            }
+        } else {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(std::fs::read(p).unwrap_or_default());
+            out.insert(
+                key,
+                Some(digest.iter().map(|b| format!("{b:02x}")).collect()),
+            );
+        }
+    }
+    let mut out = BTreeMap::new();
+    for root in roots {
+        walk(root, &mut out);
+    }
+    out
+}

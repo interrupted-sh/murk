@@ -63,7 +63,9 @@ pub struct Working {
 /// failed lineage check included.
 pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
     let bytes = super::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let review = super::review_preflight(path, &bytes)?;
+    // The keyed load first, as SPEC says: it judges a pulled switch by the
+    // migration judgement, where the review read would refuse a vault id
+    // this machine holds as 3.x.
     match super::preflight_bytes_unrecorded(path, &bytes)
         .and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current))
     {
@@ -71,10 +73,13 @@ pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
             opened,
             untrusted: None,
         }),
-        Err(why) => Ok(Working {
-            opened: super::open_reading(path, review, me, &[], Reading::Review)?,
-            untrusted: Some(why),
-        }),
+        Err(why) => {
+            let review = super::review_preflight(path, &bytes)?;
+            Ok(Working {
+                opened: super::open_reading(path, review, me, &[], Reading::Review)?,
+                untrusted: Some(why),
+            })
+        }
     }
 }
 

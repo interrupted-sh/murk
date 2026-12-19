@@ -1,12 +1,12 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1539,9 +1539,6 @@
-             Err(refusal) if reading == Reading::HistoryReview => {
-                 Some(refusal.lines().next().unwrap_or_default().to_string())
-             }
--            Err(refusal) if records.is_some() => {
--                return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
--            }
-             Err(refusal) => return Err(refusal),
+@@ -1470,9 +1470,6 @@
+         Ok(w) => w,
+         Err(refusal) if reading == Reading::Review => {
+             Some(refusal.lines().next().unwrap_or_default().to_string())
+-        }
+-        Err(refusal) if records.is_some() => {
+-            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
          }
+         Err(refusal) => return Err(refusal),
      };

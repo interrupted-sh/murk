@@ -1,0 +1,10 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -66,6 +66,7 @@
+     // The keyed load first, as SPEC says: it judges a pulled switch by the
+     // migration judgement, where the review read would refuse a vault id
+     // this machine holds as 3.x.
++    let _ = super::review_preflight(path, &bytes)?;
+     match super::preflight_bytes_unrecorded(path, &bytes)
+         .and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current))
+     {
