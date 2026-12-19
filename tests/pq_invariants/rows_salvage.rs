@@ -6727,24 +6727,25 @@ fn row_pq_t_owed_pending_group_removal() {
 /// In the signed-by-removed scene, salvage of `stale` with bob's bundle in a
 /// file whose name holds a newline, answered yes at the terminal, prints no
 /// `murk add --salvaged-from` command, and says that an argument holds a
-/// control character. (A file name with a newline is Unix only.)
+/// control character. A file name with a newline is Unix only, so the row
+/// does not apply elsewhere.
 ///
 /// Mutant: print the replay command whatever its arguments hold.
 #[test]
 fn row_pq_t_salvage_replay_control_char() {
+    if !cfg!(unix) {
+        not_applicable(
+            "PQ-T-salvage:replay-control-char",
+            "needs a file name with a newline, which this file system refuses",
+        );
+        return;
+    }
     check("PQ-T-salvage:replay-control-char", |p| {
         let w = scene_signed_by_removed()?;
         let bob = w.key("bob");
         let commit = full_commit(&w, "alice", "stale")?;
         let file = w.m("alice").home.join("bob\nbundle.txt");
         p.reached();
-        if !cfg!(unix) {
-            p.arm_not_applicable(
-                "a bundle file whose name holds a newline",
-                "the file system refuses such a name",
-            );
-            return Ok(());
-        }
         fs::write(&file, format!("{}\n", bob.bundle())).map_err(|e| e.to_string())?;
         let salvage = args(&["salvage", "stale", "--bundle", &file.display().to_string()]);
         let ran = Tty::answering(&["y", &commit[..12]]).run(w.m("alice"), &salvage);
