@@ -4935,9 +4935,12 @@ fn row_pq_t_attr_unattributed() {
         fs::write(&bundle, zed.bundle()).map_err(|e| e.to_string())?;
         let bundle = bundle.display().to_string();
         let before = freeze(&w, "alice")?;
-        for (what, extra) in [
-            ("--pair", args(&["--pair", &r, &s])),
-            ("--bundle", args(&["--bundle", &bundle])),
+        // What the terminal answers: the prefix alone for `--pair`, which
+        // asks no comparison, so a run that took both flags would show the
+        // revision; a yes and then the prefix for `--bundle`.
+        for (what, extra, answers) in [
+            ("--pair", args(&["--pair", &r, &s]), vec![prefix]),
+            ("--bundle", args(&["--bundle", &bundle]), vec!["y", prefix]),
         ] {
             if pty_step(
                 p,
@@ -4945,7 +4948,7 @@ fn row_pq_t_attr_unattributed() {
             ) {
                 let mut salvage = args(&["salvage", "zed-valid", "--unattributed"]);
                 salvage.extend(extra.iter().cloned());
-                let ran = Tty::answering(&["y", prefix]).run(w.m("alice"), &salvage);
+                let ran = Tty::answering(&answers).run(w.m("alice"), &salvage);
                 p.note(format!(
                     "salvage, --unattributed and {what}: {}",
                     ran.summary()
