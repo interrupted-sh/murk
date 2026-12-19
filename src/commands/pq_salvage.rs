@@ -377,6 +377,15 @@ fn read_as_left(
             1,
         )
     });
+    if let Err(e) = pre.refuse_listed_removed(path) {
+        die(
+            &format_args!(
+                "the current vault at {} does not pass its checks, so murk salvage does not run: {e}",
+                path.display()
+            ),
+            1,
+        );
+    }
     let bytes = try_or_die(salvage::revision_bytes(commit, vault_path));
     if salvage::is_pq_revision(&bytes) {
         die(
