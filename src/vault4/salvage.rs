@@ -1100,3 +1100,61 @@ pub fn legacy_values(rev: &LegacyRevision, opened: Option<&Opened>) -> Vec<Shown
     }
     shown
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pq::MemberSeed;
+    use crate::pqtrust::{PendingRemoval, Removal};
+
+    /// Row PQ-T-attr:removed-not-own (SPEC.md, Salvaging a revision from
+    /// before a revoke, line 1372): "A removed or pending-removed key is
+    /// never own, for any use of the word in this section, even on a stale
+    /// revision it can still open." A revision signed by this run's own key
+    /// is attributed as own while the key is a member (the control); once
+    /// this machine records the key as removed, or as pending removal, the
+    /// same revision is not attributed at all without evidence.
+    ///
+    /// Mutant: count the run's key as own whatever this machine recorded.
+    #[test]
+    fn row_pq_t_attr_removed_not_own() {
+        let me = Member::new(MemberSeed::from_bytes([9; 32]));
+        let (me_r, me_s) = (me.recipient_fp().to_string(), me.signer_fp().to_string());
+        let signed = SignedAs {
+            commit: "a".repeat(40),
+            recipient: me_r.clone(),
+            signer: me_s,
+        };
+        let name = |fp: &str| fp.to_string();
+        let attribute_with = |records: &PqTrust, removed: &BTreeSet<String>| {
+            attribute(&signed, records, &me, &Evidence::None, removed, &name)
+        };
+        let member = PqTrust::fresh("0123456789abcdef0123456789abcdef");
+        let control = attribute_with(&member, &BTreeSet::new());
+        assert!(
+            control.as_ref().is_ok_and(|a| a.identity == Identity::Own),
+            "control: the run's own key attributes its own revision: {control:?}"
+        );
+
+        let mut gone = member.clone();
+        gone.removed.push(Removal {
+            key: me_r.clone(),
+            at: 2,
+        });
+        let mut pending = member;
+        pending.pending_removals.push(PendingRemoval {
+            key: me_r.clone(),
+            generation: 2,
+            path: "/v/.murk".into(),
+        });
+        let removed = BTreeSet::from([me_r]);
+        eprintln!("ROW PQ-T-attr:removed-not-own DECISIVE");
+        for (what, records) in [("removed", &gone), ("pending removal", &pending)] {
+            let ran = attribute_with(records, &removed);
+            assert!(
+                ran.is_err(),
+                "a key recorded as {what} is never own: the revision needs evidence: {ran:?}"
+            );
+        }
+    }
+}
