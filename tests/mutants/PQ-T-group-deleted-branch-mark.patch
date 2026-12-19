@@ -1,0 +1,22 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -353,10 +353,16 @@
+     let records = GroupRecords::of(r, branch);
+     // The vault holds no key of a group it deletes, so its signer made the
+     // deletion, and its own groups give no standing in it.
+-    let deleted: Vec<(&String, &BTreeSet<String>, bool)> = records
+-        .judged_deletions(&meta.groups, listed)
+-        .filter(|(g, _, _)| !records.may_change(Some(r), g, signer, listed, || false))
++    let own = branch.and_then(|b| r.groups_at_mark.get(b));
++    let deleted: Vec<(&String, &BTreeSet<String>, bool)> = own
++        .unwrap_or(&r.groups)
++        .iter()
++        .filter(|(g, m)| {
++            !meta.groups.contains_key(*g) && !m.contains(signer) && m.iter().any(|k| listed.contains(k))
++        })
++        .map(|(g, m)| (g, m, own.is_some()))
+         .collect();
++    let _ = &records;
+     if deleted.is_empty() {
+         return Vec::new();
+     }

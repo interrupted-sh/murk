@@ -500,6 +500,72 @@ fn row_pq_t_group_deleted_no_history() {
     });
 }
 
+/// SPEC.md rule 9 (line 1389): "`murk trust` accepts such a vault after
+/// showing the deleted group, who deleted it, the revoked member, and the
+/// schema entries the deletion marked". The review must show every deletion
+/// a load refuses, judged by the same record (G2): here `prod` is in the
+/// recorded groups and not in branch `b`'s mark. alice gives `b` a mark with
+/// her own save, then makes `prod` with carol on `main`; bob, outside `prod`,
+/// saves on `b`, which never held it. alice's load of `b` is refused as a
+/// deletion of `prod` (the control: what G2 gives today, whatever the
+/// decision on that); the decisive step is her `murk trust`, which must
+/// show the deletion of `prod` by bob before it accepts.
+///
+/// Mutant: the review takes the branch's whole mark (else the recorded
+/// groups) as its baseline, as a load does not.
+#[test]
+fn row_pq_t_group_deleted_branch_mark() {
+    check("PQ-T-group-deleted:branch-mark", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        driver::add(w.m("bob"), "PLAIN0", "p", None).need("bob saves")?;
+        w.commit_push("bob", "p0")?;
+        for who in ["alice", "carol"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads bob's vault"))?;
+        }
+        w.branch("bob", "b")?;
+        driver::add(w.m("bob"), "ON_B", "b1", None).need("bob saves on b")?;
+        w.commit_push("bob", "on b")?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "b", "origin/b"])?;
+        driver::load(w.m("alice")).need("alice loads b")?;
+        driver::add(w.m("alice"), "ALICE_B", "ab", None).need("alice saves on b")?;
+        w.commit_push("alice", "alice on b")?;
+        w.git("alice", &["checkout", "-q", "main"])?;
+        driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+        driver::group_add(w.m("alice"), "prod", "carol", &Confirm::Yes)
+            .need("alice adds carol to prod")?;
+        driver::add(w.m("alice"), "STRIPE", "sk", Some("prod"))
+            .need("alice stores a prod value")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("bob")?;
+        driver::add(w.m("bob"), "ON_B2", "b2", None).need("bob saves on b again")?;
+        w.commit_push("bob", "on b 2")?;
+        w.git("alice", &["checkout", "-q", "b"])?;
+        w.pull("alice")?;
+        let refused = driver::load(w.m("alice"));
+        p.note(format!("alice's load of b: {}", refused.summary()));
+        p.require(
+            refused.refused() && refused.says("group prod"),
+            "control: alice's load of bob's save on b is refused for group prod",
+        )?;
+
+        p.reached();
+        let trust = driver::trust(w.m("alice"));
+        p.note(format!("alice: murk trust: {}", trust.summary()));
+        p.target(
+            trust.says("group prod is deleted by bob"),
+            "alice's `murk trust` shows the deletion of prod and its deleter, bob",
+        );
+        p.target(trust.ok, "alice's `murk trust` accepts it");
+        p.target(
+            driver::load(w.m("alice")).ok,
+            "alice loads b after `murk trust`",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1294, "… and in a keyed merge (ours and theirs swapped), with
 /// … the `revoked_at` markers present and missing", and rule 9 (line 1181):
 /// "and so is a keyed merge whose result deletes it, unless a member of the
