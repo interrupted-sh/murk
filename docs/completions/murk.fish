@@ -83,7 +83,7 @@ complete -c murk -n "__fish_murk_using_subcommand add" -l group -d 'Who can read
 complete -c murk -n "__fish_murk_using_subcommand add" -l tag -d 'Tag for grouping (repeatable)' -r
 complete -c murk -n "__fish_murk_using_subcommand add" -l salvaged-from -d 'Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value\'s audience in that commit' -r
 complete -c murk -n "__fish_murk_using_subcommand add" -l pair -d 'With --salvaged-from: the signer\'s pair you checked out of band' -r
-complete -c murk -n "__fish_murk_using_subcommand add" -l bundle -d 'With --salvaged-from: the signer\'s key bundle from a file (`-` for stdin), compared at the terminal' -r
+complete -c murk -n "__fish_murk_using_subcommand add" -l bundle -d 'With --salvaged-from: the signer\'s key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)' -r
 complete -c murk -n "__fish_murk_using_subcommand add" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand add" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand add" -l scoped -d 'Deprecated alias for `--group me`'

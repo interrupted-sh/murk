@@ -92,7 +92,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --tag 'Tag for grouping (repeatable)'
             cand --salvaged-from 'Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value''s audience in that commit'
             cand --pair 'With --salvaged-from: the signer''s pair you checked out of band'
-            cand --bundle 'With --salvaged-from: the signer''s key bundle from a file (`-` for stdin), compared at the terminal'
+            cand --bundle 'With --salvaged-from: the signer''s key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand --scoped 'Deprecated alias for `--group me`'

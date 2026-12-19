@@ -100,7 +100,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--tag', '--tag', [CompletionResultType]::ParameterName, 'Tag for grouping (repeatable)')
             [CompletionResult]::new('--salvaged-from', '--salvaged-from', [CompletionResultType]::ParameterName, 'Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value''s audience in that commit')
             [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'With --salvaged-from: the signer''s pair you checked out of band')
-            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'With --salvaged-from: the signer''s key bundle from a file (`-` for stdin), compared at the terminal')
+            [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'With --salvaged-from: the signer''s key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('--scoped', '--scoped', [CompletionResultType]::ParameterName, 'Deprecated alias for `--group me`')

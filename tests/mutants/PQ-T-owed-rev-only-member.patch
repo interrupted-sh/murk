@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1053,7 +1053,7 @@
+     rev: &BTreeSet<String>,
+ ) -> BTreeSet<String> {
+     let mut out = removed_keys(records, current, current_generation);
+-    out.extend(rev.difference(current).cloned());
++    let _ = rev;
+     out
+ }
+ 
