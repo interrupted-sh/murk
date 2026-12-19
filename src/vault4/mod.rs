@@ -1498,26 +1498,7 @@ pub(crate) fn open_reading(
 
     let id = v.vault_id();
     let ident = me.seed.identity();
-    let shared_key = AudienceKey::unwrap(
-        &ident,
-        &id,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
-        format!(
-            "the shared envelope has no stanza for your key: {}",
-            check::TAMPERED
-        )
-    })?;
-    let meta_plain = shared_key
-        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
-        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
-    let meta = format::parse_meta(&meta_plain)?;
-    let groups = check::meta(&v, &h, &meta)?;
+    let (shared_key, meta, groups) = open_shared_meta(&v, &h, me)?;
     // Rule 10, Revoked agent grants: with no records the vault's own
     // tombstones count; with records, this machine's too, less what it
     // re-admitted, through the place decision at a new place.
@@ -1821,6 +1802,55 @@ pub(crate) fn judge_record_free(
         ));
     }
     Ok(())
+}
+
+/// The first reads of a keyed open, before any value: the `shared` key for
+/// `me`, the meta it opens, read by the strict reader, and the group lists
+/// the meta checks give.
+fn open_shared_meta(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+) -> Result<(AudienceKey, Meta4, check::Groups), String> {
+    let id = v.vault_id();
+    let shared_key = AudienceKey::unwrap(
+        &me.seed.identity(),
+        &id,
+        Aud::Shared,
+        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    )
+    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
+    .ok_or_else(|| {
+        format!(
+            "the shared envelope has no stanza for your key: {}",
+            check::TAMPERED
+        )
+    })?;
+    let meta_plain = shared_key
+        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
+        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
+    let meta = format::parse_meta(&meta_plain)?;
+    let groups = check::meta(v, h, &meta)?;
+    Ok((shared_key, meta, groups))
+}
+
+/// The group lists of the revision `v` (header `h`) as a read as history
+/// ([`Reading::History`]) finds them first, before it opens any value: its
+/// record-free refusals, then this machine's (`records`), then the
+/// `shared` key and the meta. `murk diff` reads them to find a removal from
+/// a group (SPEC.md, The header diff); it opens nothing else of `v`.
+pub(crate) fn history_groups(
+    path: &Path,
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+    records: &PqTrust,
+) -> Result<check::Groups, String> {
+    judge_record_free(v, h, me, path)?;
+    judge_history(v, h, me, Some(records), path)?;
+    open_shared_meta(v, h, me).map(|(_, _, groups)| groups)
 }
 
 /// The refusals of a load that read no record of this machine but the

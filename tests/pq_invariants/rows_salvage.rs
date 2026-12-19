@@ -7641,6 +7641,71 @@ fn row_pq_t_diff_header_needs_accepted() {
     });
 }
 
+/// SPEC.md, The header diff: it runs when REF "gives a key the key of a
+/// group from which this machine recorded it removed, committed or
+/// pending"; murk reads REF's meta for its group lists, and no value of REF
+/// is opened.
+///
+/// In [`scene_group_removal`], alice's machine refuses to load `stale`,
+/// which gives bob `prod`'s key (the control). `murk diff stale
+/// --show-values` gives the header view: it names the removal from `prod`
+/// and `murk salvage stale`, and prints neither `prod-a-old` nor
+/// `prod-new-on-stale`; `--json --show-values` carries the removal under
+/// `group_removed` and no value either. Neither writes anything.
+///
+/// Mutant: skip the check of REF's group lists against this machine's
+/// removals from groups, so REF is read in full.
+#[test]
+fn row_pq_t_diff_group_removal() {
+    check("PQ-T-diff:group-removal", |p| {
+        let w = scene_group_removal()?;
+        let alice = w.m("alice");
+        let bob = rfp(&w.key("bob"));
+        w.checkout("alice", "stale")?;
+        let refused = driver::load(alice);
+        w.checkout("alice", "main")?;
+        p.require(
+            refused.refused() && refused.says("the key of group prod"),
+            format!(
+                "control: alice's machine refuses to load stale under rule 10: {}",
+                refused.summary()
+            ),
+        )?;
+        let before = freeze(&w, "alice")?;
+        p.reached();
+        let text = driver::murk(alice, &["diff", "stale", "--show-values"]);
+        p.note(format!("diff stale: {}", text.summary()));
+        p.target(
+            text.ok
+                && text.stdout.contains("REMOVED FROM A GROUP")
+                && text.stdout.contains("murk salvage stale"),
+            "the diff gives the header view, naming the removal from prod and murk salvage",
+        );
+        let json = driver::murk(alice, &["diff", "stale", "--json", "--show-values"]);
+        let doc = json_of(&json).unwrap_or_default();
+        p.target(
+            json.ok
+                && doc["header_only"] == true
+                && doc["group_removed"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|e| e["group"] == "prod" && e["key"] == bob.as_str())
+                }),
+            format!(
+                "--json is the header view with bob's removal from prod: {}",
+                json.stdout
+            ),
+        );
+        for (what, ran) in [("text", &text), ("--json", &json)] {
+            p.target(
+                !ran.stdout.contains("prod-a-old") && !ran.stdout.contains("prod-new-on-stale"),
+                format!("{what} prints no value of stale"),
+            );
+        }
+        same(p, "the two diffs", &w, "alice", &before)?;
+        Ok(())
+    });
+}
+
 /// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
 ///
 /// alice's vault id is checked out at a new place whose lineage check fails

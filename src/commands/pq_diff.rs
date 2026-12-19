@@ -268,10 +268,14 @@ fn attribution_line(v: &HeaderView, git_ref: &str) -> String {
 /// that differ. It opens nothing of the revision.
 fn header_view(v: &HeaderView, show_values: bool, json: bool) {
     let git_ref = murk_cli::terminal_text(&v.git_ref, false).into_owned();
-    let headline = format!("{git_ref} lists a removed member");
+    let headline = if v.listed_removed.is_empty() {
+        format!("{git_ref} gives a member removed from a group that group's key")
+    } else {
+        format!("{git_ref} lists a removed member")
+    };
     if show_values {
         eprintln!(
-            "{} no value is shown: murk opens none of {git_ref}",
+            "{} no value is shown: murk opens no value of {git_ref}",
             "warn".yellow().bold()
         );
     }
@@ -284,6 +288,9 @@ fn header_view(v: &HeaderView, show_values: bool, json: bool) {
             "ref": v.git_ref,
             "signer": { "recipient": v.signer, "signer": v.signer_key },
             "removed": v.listed_removed,
+            "group_removed": v.group_listed.iter().map(|(g, k)| serde_json::json!({
+                "group": g, "key": k,
+            })).collect::<Vec<_>>(),
             "contradiction": match &v.label {
                 Label::Contradicted(why) => Some(why),
                 _ => None,
@@ -313,9 +320,28 @@ fn header_view(v: &HeaderView, show_values: bool, json: bool) {
     }
 
     println!("{}", headline.bold());
-    println!(
-        "  header view only: murk opens nothing of {git_ref}, neither its meta nor any value, so its groups, grants and names are not shown"
-    );
+    if v.group_listed.is_empty() {
+        println!(
+            "  header view only: murk opens nothing of {git_ref}, neither its meta nor any value, so its groups, grants and names are not shown"
+        );
+    } else {
+        println!(
+            "  header view only: murk opens no value of {git_ref}; it read its meta only to find the removal from a group, so its groups, grants and names are not shown"
+        );
+        for (g, k) in &v.group_listed {
+            println!(
+                "  {}",
+                format!(
+                    "REMOVED FROM A GROUP: {git_ref} gives {} the key of group {}, from which this machine removed it",
+                    label(&v.names, k),
+                    murk_cli::terminal_text(g, false)
+                )
+                .red()
+                .bold()
+            );
+        }
+        println!("  To read its values, use `murk salvage {git_ref}`");
+    }
     println!("Signer: recipient {}, signer {}", v.signer, v.signer_key);
     println!("  {}", attribution_line(v, &git_ref));
     println!("Recipients in {git_ref}:");

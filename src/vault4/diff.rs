@@ -8,8 +8,9 @@
 //! The vault at the path is read even when this machine has not accepted it
 //! ([`working`]); the revision is read as history ([`revision`]), and
 //! shown only as this machine's records allow. A revision that lists or was
-//! signed by a removed key is not opened at all: the header view
-//! ([`HeaderView`]) decrypts nothing of it, and labels its signer only
+//! signed by a removed key, or that gives a key the key of a group this
+//! machine removed it from, has no value opened: the header view
+//! ([`HeaderView`]) decrypts no value of it, and labels its signer only
 //! through verified pairs, as salvage does ([`salvage::standing`]).
 //!
 //! Nothing here writes: no trust record, no pin, no git object. A read for
@@ -102,7 +103,10 @@ pub enum Revision {
 /// own `bindings` declare for its signer; then this machine's records judge
 /// it. A revision that lists or was signed by a key this machine counts as
 /// removed ([`super::removed_keys`]) is opened by nothing but its header, and
-/// only against a vault this machine accepts.
+/// only against a vault this machine accepts. So is one that gives a key the
+/// key of a group this machine recorded it removed from (committed or
+/// pending); to find that, its meta is read as the history read reads it
+/// first ([`super::history_groups`]), and no value of it is opened.
 pub fn revision(
     path: &Path,
     current: &Working,
@@ -149,13 +153,21 @@ pub fn revision(
         .map(|(_, f)| fp_text(f))
         .filter(|k| removed.contains(k))
         .collect();
-    let (Some(records), false) = (records, listed_removed.is_empty()) else {
+    let Some(records) = records else {
         return history(path, here, me, git_ref, file, header);
     };
+    let group_listed = if listed_removed.is_empty() {
+        group_removals(path, &file, &header, me, records, git_ref)?
+    } else {
+        Vec::new()
+    };
+    if listed_removed.is_empty() && group_listed.is_empty() {
+        return history(path, here, me, git_ref, file, header);
+    }
 
     if let Some(why) = &current.untrusted {
         return Err(format!(
-            "{git_ref} lists a key this machine counts as removed from this vault, so murk diff opens nothing of it, and the vault at {} is not one this machine accepts ({}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
+            "{git_ref} lists a key this machine counts as removed from this vault or from a group, so murk diff opens no value of it, and the vault at {} is not one this machine accepts ({}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
             path.display(),
             why.lines().next().unwrap_or_default()
         ));
@@ -171,20 +183,7 @@ pub fn revision(
     let signer = fp_text(&header.signer);
     let signer_key = header.signer_key.fingerprint().to_string();
     let standing = salvage::standing(git_ref, &signer, &signer_key, records, me, &removed, &name);
-    // (2) a contradiction of a verified or own pair, before everything else;
-    // (3) the signer's verified or own pair; (4) content this machine
-    // accepted; (5) nothing.
-    let label = if let Some(problem) = standing.problem {
-        Label::Contradicted(problem)
-    } else {
-        match standing.attributed {
-            Some(Identity::Own) => Label::Own,
-            Some(Identity::Removed) => Label::RemovedMember,
-            Some(_) => Label::Verified,
-            None if records.accepted(&file.fork_fingerprint()) => Label::Accepted,
-            None => Label::Unattributed,
-        }
-    };
+    let label = Label::of(standing, records.accepted(&file.fork_fingerprint()));
 
     let recipients = header
         .recipients
@@ -210,11 +209,34 @@ pub fn revision(
         signer_key,
         label,
         listed_removed,
+        group_listed,
         recipients,
         schema: schema_changes(&file, &here.file),
         slots: slot_changes(&file, &here.file),
         names,
     })))
+}
+
+/// Each group whose key the revision `file` gives a key `records` hold as
+/// removed from it (committed or pending), with that key. The group lists
+/// are in the meta: read as the history read reads it first
+/// ([`super::history_groups`]), before any value is opened, and refused as
+/// that read refuses.
+fn group_removals(
+    path: &Path,
+    file: &Vault4,
+    header: &check::Header,
+    me: &Member,
+    records: &crate::pqtrust::PqTrust,
+    git_ref: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let groups = super::history_groups(path, file, header, me, records)
+        .map_err(|why| format!("vault at {git_ref} is not shown: {why}"))?;
+    Ok(groups
+        .iter()
+        .flat_map(|(g, ks)| ks.iter().map(move |k| (g.clone(), fp_text(k))))
+        .filter(|(g, k)| records.is_group_removed(g, k))
+        .collect())
 }
 
 /// A revision that lists and is signed by no removed key, read as history
@@ -250,6 +272,26 @@ fn history(
             })
         }
         Err(why) => Err(format!("vault at {git_ref} is not shown: {why}")),
+    }
+}
+
+impl Label {
+    /// The label of a revision whose signer stands as `standing` on this
+    /// machine, whose fork fingerprint this machine holds when `accepted`:
+    /// (2) a contradiction of a verified or own pair, before everything
+    /// else; (3) the signer's verified or own pair; (4) content this machine
+    /// accepted; (5) nothing.
+    fn of(standing: salvage::Standing, accepted: bool) -> Self {
+        if let Some(problem) = standing.problem {
+            return Self::Contradicted(problem);
+        }
+        match standing.attributed {
+            Some(Identity::Own) => Self::Own,
+            Some(Identity::Removed) => Self::RemovedMember,
+            Some(_) => Self::Verified,
+            None if accepted => Self::Accepted,
+            None => Self::Unattributed,
+        }
     }
 }
 
@@ -334,6 +376,11 @@ pub struct HeaderView {
     /// The keys the revision lists that this machine counts as removed (its
     /// signer too, when it is signed by one).
     pub listed_removed: BTreeSet<String>,
+    /// Each group whose key the revision gives a key this machine recorded
+    /// as removed from that group (committed or pending), and that key. Not
+    /// empty only when `listed_removed` is: the revision's meta was read to
+    /// find them, and nothing else of it.
+    pub group_listed: Vec<(String, String)>,
     pub recipients: Vec<RecipientRow>,
     /// The schema entries that differ from the revision to the vault at the
     /// path.
