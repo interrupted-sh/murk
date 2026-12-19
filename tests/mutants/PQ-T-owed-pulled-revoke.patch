@@ -1,12 +1,9 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -963,10 +963,6 @@ pub fn salvage_removed(
+@@ -976,7 +976,6 @@
          .map(|r| r.key.clone())
          .chain(records.pending_removals.iter().map(|r| r.key.clone()))
          .collect();
--    if current_generation > records.generation {
--        out.extend(records.trusted.difference(current).cloned());
--    }
 -    out.extend(rev.difference(current).cloned());
      out
  }

@@ -6484,7 +6484,9 @@ fn scene_pulled_revoke(last: &str) -> Result<World, String> {
 /// the value of the group bob was in, and not the group value bob never read
 /// nor her private value. The shared and `prod` values alice2 removed after
 /// the revoke are marked too, although the current vault has no entry (so
-/// no mark) for them: only bob's computed removal marks them. For bob's save the identity line says the REMOVED
+/// no mark) for them: only bob's computed removal marks them. bob's own
+/// save is signed by a removed member, so there every value is marked. For
+/// bob's save the identity line says the REMOVED
 /// member. `murk add --salvaged-from` of the shared value sets `revoked_at`.
 ///
 /// Mutant: count only the removals the trust file already records (or only the
@@ -6522,13 +6524,16 @@ fn row_pq_t_owed_pulled_revoke() {
                 ran.says(&rfp(&bob)) && ran.says("removed"),
                 format!("{last} saved last: the banner names bob's recipient as removed"),
             );
+            // bob's own save is signed by the removed member: every value
+            // of it owes a rotation.
+            let by_bob = last == "bob";
             for (key, owed) in [
                 (PULLED_SHARED, true),
                 (PULLED_PROD, true),
                 (PULLED_GONE, true),
                 (PULLED_PROD_GONE, true),
-                (PULLED_CLEAN, false),
-                (PULLED_PRIVATE, false),
+                (PULLED_CLEAN, by_bob),
+                (PULLED_PRIVATE, by_bob),
             ] {
                 p.target(
                     value_line(&ran, key).is_some() && marked(&ran, key) == owed,
@@ -6561,6 +6566,320 @@ fn row_pq_t_owed_pulled_revoke() {
             added.ok && own.vault("alice")?.revoked_at(PULLED_SHARED).is_some(),
             "murk add --salvaged-from of the shared value sets revoked_at",
         );
+        Ok(())
+    });
+}
+
+// ── Owed rotations: group removals, removed signers, hidden groups ──
+
+/// alice, bob and carol. alice made `prod` with bob and stored `PROD_A` in
+/// it; on `stale` she added `PROD_NEW` to `prod`. On `main` she removed bob
+/// from `prod` (which marked `PROD_A`) and rotated `PROD_A` (which cleared
+/// the mark). Her machine recorded bob's removal from `prod`, so it refuses
+/// to load `stale`, which gives bob `prod`'s key; bob is still a member of
+/// the vault.
+fn scene_group_removal() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    let alice = w.m("alice");
+    driver::group_create(alice, "prod").need("alice creates prod")?;
+    driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob to prod")?;
+    driver::add(alice, "PROD_A", "prod-a-old", Some("prod")).need("alice stores PROD_A")?;
+    w.commit_push("alice", "prod with bob")?;
+    w.branch("alice", "stale")?;
+    driver::add(alice, "PROD_NEW", "prod-new-on-stale", Some("prod"))
+        .need("alice stores PROD_NEW on stale")?;
+    w.commit("alice", "stale")?;
+    w.checkout("alice", "main")?;
+    driver::group_rm_member(alice, "prod", "bob").need("alice removes bob from prod")?;
+    driver::rotate(alice, "PROD_A", "prod-a-rotated").need("alice rotates PROD_A")?;
+    w.commit_push("alice", "bob out of prod, PROD_A rotated")?;
+    Ok(w)
+}
+
+/// SPEC.md, Output: salvage marks "a value of a group the removed member was
+/// in"; a member this machine recorded as removed from that group counts as
+/// removed for it (rule 10 refuses the revision for that removal and names
+/// salvage).
+///
+/// In [`scene_group_removal`], the load of `stale` is refused naming salvage
+/// (the control). Salvage of `stale` with alice's own key says the machine
+/// refuses to load it because it gives bob `prod`'s key, marks `PROD_A` and
+/// `PROD_NEW` owed rotation and prints the `murk add --salvaged-from` command
+/// for each. A plain `murk add` of a new name then warns that this machine
+/// recorded a removal.
+///
+/// Mutant: count only removals from the vault, not from a group, when
+/// marking a group's values.
+#[test]
+fn row_pq_t_owed_group_removal() {
+    check("PQ-T-owed:group-removal", |p| {
+        let w = scene_group_removal()?;
+        let alice = w.m("alice");
+        w.checkout("alice", "stale")?;
+        let refused = driver::load(alice);
+        w.checkout("alice", "main")?;
+        p.require(
+            refused.refused() && refused.says("murk salvage"),
+            format!(
+                "control: alice's machine refuses to load stale, naming salvage: {}",
+                refused.summary()
+            ),
+        )?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision that gives bob a group he was removed from",
+            "stale",
+            &Evidence::Verified,
+            accepted(&["prod-a-old", "prod-new-on-stale"]),
+        )?;
+        p.target(
+            ran.says("refuses to load") && ran.says("the key of group prod"),
+            "the banner says the machine refuses to load it because it gives bob prod's key",
+        );
+        for key in ["PROD_A", "PROD_NEW"] {
+            p.target(
+                marked(&ran, key) && replay_line(&ran, key).is_some(),
+                format!("{key} is marked owed rotation, with its murk add --salvaged-from command"),
+            );
+        }
+        let plain = driver::add(alice, "PLAIN_AFTER_GROUP", "plain", None);
+        p.target(
+            plain.ok && plain.says(PLAIN_ADD_WARNING),
+            format!(
+                "a plain murk add of a new name warns after a removal from a group: {}",
+                plain.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: a revision signed by a removed member has every value
+/// marked, "because the signer chose each ciphertext or could have, whatever
+/// the revision's meta says of the groups".
+///
+/// In the signed-by-removed scene, bob (removed) signs a revision in which
+/// group `ops` is wrapped to alice and bob while its meta lists alice and
+/// carol: the same stanza count, so the revision is valid, and the meta hides
+/// that bob holds `ops`' key. Salvage with bob's pair typed marks `OPS_K` and
+/// the shared value owed rotation.
+///
+/// Mutant: mark a removed signer's revision by its meta only.
+#[test]
+fn row_pq_t_owed_removed_signer() {
+    check("PQ-T-owed:removed-signer", |p| {
+        let w = scene_signed_by_removed()?;
+        let (alice, bob, carol) = (w.key("alice"), w.key("bob"), w.key("carol"));
+        let mut v = revision(
+            &w,
+            &[alice.clone(), bob.clone(), carol.clone()],
+            &bob,
+            |b| {
+                b.group("ops", &[alice.clone(), bob.clone()])
+                    .grouped("ops", "OPS_K", "bob-knows-ops")
+                    .shared("SH_K", "sh-value")
+            },
+        )?;
+        let mut listed = vec![rfp(&alice), rfp(&carol)];
+        listed.sort();
+        forge::edit_meta(&mut v, &bob, |m| {
+            m["groups"]["ops"] = serde_json::json!(listed);
+        })?;
+        commit_revision(&w, "forged", &v)?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of bob's revision whose meta hides him in ops",
+            "forged",
+            &pair_evidence(&bob),
+            accepted(&["bob-knows-ops"]),
+        )?;
+        p.target(
+            marked(&ran, "OPS_K") && replay_line(&ran, "OPS_K").is_some(),
+            "OPS_K, in a group whose meta hides the removed signer, is marked owed rotation",
+        );
+        p.target(marked(&ran, "SH_K"), "the shared value is marked too");
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: salvage marks a value "of a group whose membership the
+/// revision's meta does not show this key (counted as readable)".
+///
+/// alice, bob, carol and dave; alice revoked bob. A revision of alice's has
+/// `hidden` wrapped to alice and carol while its meta lists carol and dave,
+/// both current members and neither removed, and `seen` wrapped and listed
+/// as alice and carol. Salvage marks `HIDDEN_K` owed rotation, and not
+/// `SEEN_K`: only the meta not showing alice marks it.
+///
+/// Mutant: drop the rule for a group whose meta does not show this key.
+#[test]
+fn row_pq_t_owed_hidden_group() {
+    check("PQ-T-owed:hidden-group", |p| {
+        let w = World::team(&["alice", "bob", "carol", "dave"])?;
+        driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+        w.commit_push("alice", "revoke bob")?;
+        let (alice, carol, dave) = (w.key("alice"), w.key("carol"), w.key("dave"));
+        let mut v = revision(
+            &w,
+            &[alice.clone(), carol.clone(), dave.clone()],
+            &alice,
+            |b| {
+                b.group("hidden", &[alice.clone(), carol.clone()])
+                    .grouped("hidden", "HIDDEN_K", "hidden-value")
+                    .group("seen", &[alice.clone(), carol.clone()])
+                    .grouped("seen", "SEEN_K", "seen-value")
+            },
+        )?;
+        let mut listed = vec![rfp(&carol), rfp(&dave)];
+        listed.sort();
+        forge::edit_meta(&mut v, &alice, |m| {
+            m["groups"]["hidden"] = serde_json::json!(listed);
+        })?;
+        commit_revision(&w, "hidden", &v)?;
+        p.reached();
+        let ran = attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a revision whose meta does not show alice in hidden",
+            "hidden",
+            &Evidence::Verified,
+            accepted(&["hidden-value", "seen-value"]),
+        )?;
+        p.target(
+            marked(&ran, "HIDDEN_K"),
+            "HIDDEN_K, in a group whose meta lists only current members but not alice, is marked",
+        );
+        p.target(
+            !marked(&ran, "SEEN_K"),
+            "SEEN_K, in a group whose meta shows alice and no removed member, is not marked",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Salvaging a revision from before a revoke: salvage reads only "a
+/// revision that is a 4.0 vault with this vault id".
+///
+/// A vault of another vault id, with alice as a member and signed by her, is
+/// committed at `.murk` on a branch. Salvage of that branch is refused,
+/// naming both vault ids, and shows no value.
+///
+/// Mutant: drop the vault id check of the revision.
+#[test]
+fn row_pq_t_salvage_other_vault_id() {
+    check("PQ-T-salvage:other-vault-id", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        let other = revision_with_id([7; 16], &[alice.clone(), bob.clone()], &alice, |b| {
+            b.shared("OTHER_K", "other-vault-value")
+        });
+        commit_revision(&w, "other", &other)?;
+        p.reached();
+        attempt(
+            p,
+            &w,
+            "alice",
+            "salvage of a vault with another vault id",
+            "other",
+            &Evidence::Verified,
+            refusal(&["not this vault"]),
+        )?;
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: "a bundle salvage read from stdin, `--bundle -`, is
+/// printed as `--bundle FILE` with a note to save the bundle to a file".
+///
+/// In the signed-by-removed scene, salvage of `stale` with bob's bundle on
+/// stdin, answered yes at the terminal, prints each marked value's `murk
+/// add --salvaged-from` command with `--bundle FILE` and never `--bundle -`,
+/// and a note saying to save the bundle to a file.
+///
+/// Mutant: replay the run's `--bundle -` as it is.
+#[test]
+fn row_pq_t_salvage_replay_bundle_stdin() {
+    check("PQ-T-salvage:replay-bundle-stdin", |p| {
+        let w = scene_signed_by_removed()?;
+        let bob = w.key("bob");
+        let commit = full_commit(&w, "alice", "stale")?;
+        let line = format!("{}\n", bob.bundle());
+        let salvage = args(&["salvage", "stale", "--bundle", "-"]);
+        p.reached();
+        let ran = Tty::answering(&["y", &commit[..12]])
+            .piped(&line)
+            .run(w.m("alice"), &salvage);
+        p.note(format!("salvage --bundle -: {}", ran.summary()));
+        let replays: Vec<String> = lines(&ran)
+            .into_iter()
+            .filter(|l| l.contains("--salvaged-from"))
+            .collect();
+        p.target(
+            ran.ok
+                && !replays.is_empty()
+                && replays
+                    .iter()
+                    .all(|l| l.contains("--bundle FILE") && !l.contains("--bundle '-'")),
+            format!("each replay names the bundle as --bundle FILE: {replays:?}"),
+        );
+        p.target(
+            ran.says("save the bundle to a file"),
+            "a note says to save the bundle to a file",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Output: `murk add` "reads the value from stdin and refuses
+/// `--bundle -`".
+///
+/// In the signed-by-removed scene, `murk add STALE_SHARED_VALUE
+/// --salvaged-from <stale> --bundle -` with the value on a pipe is refused,
+/// saying to save the bundle to a file, and writes nothing; the same add with
+/// the bundle in a file and `--unattributed` controls work.
+///
+/// Mutant: accept `--bundle -` for `murk add --salvaged-from`.
+#[test]
+fn row_pq_t_add_salvaged_bundle_stdin() {
+    check("PQ-T-add-salvaged:bundle-stdin", |p| {
+        let w = scene_signed_by_removed()?;
+        let commit = full_commit(&w, "alice", "stale")?;
+        let bob = w.key("bob");
+        let add = args(&[
+            "add",
+            STALE_SHARED,
+            "--salvaged-from",
+            &commit,
+            "--vault",
+            ".murk",
+            "--group",
+            "everyone",
+            "--bundle",
+            "-",
+        ]);
+        p.reached();
+        let before = freeze(&w, "alice")?;
+        let ran = run_plain(
+            w.m("alice"),
+            &add,
+            &[],
+            &format!("{}\nfrom-bob\n", bob.bundle()),
+        );
+        p.target(
+            ran.refused() && ran.says("save the bundle to a file"),
+            format!(
+                "murk add --salvaged-from --bundle - is refused, saying to save the bundle to a file: {}",
+                ran.summary()
+            ),
+        );
+        same(p, "the refused add", &w, "alice", &before)?;
         Ok(())
     });
 }

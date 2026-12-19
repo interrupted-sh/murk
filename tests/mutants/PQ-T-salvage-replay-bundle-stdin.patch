@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -716,7 +716,7 @@
+     match evidence {
+         // `murk add` reads the value from stdin, so a bundle read there
+         // cannot come back the same way: the person saves it to a file.
+-        Evidence::Bundle { file, .. } if file == "-" => {
++        Evidence::Bundle { file, .. } if file == "-" && false => {
+             argv.extend(["--bundle".to_string(), BUNDLE_FILE.to_string()]);
+         }
+         _ => argv.extend(evidence.flags()),

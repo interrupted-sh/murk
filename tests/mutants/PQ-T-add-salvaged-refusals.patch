@@ -1,10 +1,10 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
-@@ -422,7 +422,6 @@ fn banner(
+@@ -682,7 +682,6 @@
  /// commit id.
  pub(crate) fn add_preconditions(s: &SalvagedFrom<'_>, vault_path: &str) -> String {
      const WHAT: &str = "murk add --salvaged-from";
 -    refuse_strict(WHAT);
-     let commit = try_or_die(salvage::salvaged_from(s.commit, vault_path));
-     operator_key(vault_path, WHAT);
-     commit
+     if s.bundle.is_some_and(|b| b == "-") {
+         die(
+             &format_args!(

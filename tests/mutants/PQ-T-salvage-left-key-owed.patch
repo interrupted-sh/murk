@@ -1,11 +1,11 @@
---- a/src/commands/pq_salvage.rs
-+++ b/src/commands/pq_salvage.rs
-@@ -390,7 +390,7 @@
-         );
-     }
-     let removed = BTreeSet::new();
--    let shown = salvage::legacy_values(&rev, &removed, pre.file(), None, true);
-+    let shown = salvage::legacy_values(&rev, &removed, pre.file(), None, false);
-     Read {
-         signer_recipient: signer.unwrap_or_else(|| "nobody (unsigned)".into()),
-         declared_signer: "none".into(),
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -1015,7 +1015,7 @@
+             }),
+             audience,
+             value: value.clone(),
+-            owed: true,
++            owed: false,
+         });
+     };
+     let mut names: BTreeSet<&String> = rev.murk.values.keys().collect();

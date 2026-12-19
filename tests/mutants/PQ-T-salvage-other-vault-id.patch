@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -116,7 +116,7 @@
+     let invalid =
+         |e: String| format!("the revision at commit {short} fails load-time validation: {e}");
+     let file = format::parse(bytes).map_err(invalid)?;
+-    if file.body.vault_id != current.body.vault_id {
++    if false && file.body.vault_id != current.body.vault_id {
+         return Err(format!(
+             "the revision at commit {short} is vault {}, not this vault ({}): murk salvage reads only revisions of the vault at this path",
+             show(&file.body.vault_id),

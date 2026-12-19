@@ -1,0 +1,21 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -564,7 +564,7 @@
+     // A revision signed by a removed member: they chose each ciphertext in
+     // it, or could have, whatever its meta says of the groups.
+     let signer = rev.signer_recipient();
+-    let all_owed = all_owed || removed.contains(&signer);
++    let all_owed = all_owed;
+     let out_of = |g: &String, k: &String| {
+         removed.contains(k) || group_removed.get(g).is_some_and(|s| s.contains(k))
+     };
+@@ -602,8 +602,7 @@
+             let plain = key
+                 .open(&id, &slot, &b64d(blob))
+                 .map_err(|e| tampered(name, e))?;
+-            let readable = out_of(g, &signer)
+-                || rev
++            let readable = rev
+                     .meta
+                     .groups
+                     .get(g)

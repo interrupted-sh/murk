@@ -7501,6 +7501,9 @@ struct Left {
     rev: String,
 }
 
+/// The vault bytes, every file of the pin directory and git's state.
+type Frozen = (Vec<u8>, BTreeMap<String, Vec<u8>>, String);
+
 impl Left {
     fn new() -> Result<Self, String> {
         let t = Team::new(&["alice", "bob", "dave"])?;
@@ -7556,7 +7559,7 @@ impl Left {
 
     /// What dave's machine holds that salvage must leave alone: the vault
     /// bytes, every file of the pin directory and git's state.
-    fn frozen(&self) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>, String), String> {
+    fn frozen(&self) -> Result<Frozen, String> {
         let m = self.t.m("dave");
         let mut git = String::new();
         for args in [
@@ -7753,6 +7756,72 @@ fn row_pq_t_salvage_left_key_owed() {
         p.target(
             s.frozen()? == before,
             "no run wrote anything on dave's machine",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, M10: `murk salvage REV --retiring-key FILE` "marks every value
+/// it shows owed rotation, because a 3.x revision is encrypted to legacy keys
+/// (M15), and its review says that it reads a 3.x revision with the retiring
+/// key".
+///
+/// bob saved `SIDE` on a 3.x branch `side` that diverged before alice
+/// switched `main`. Salvage of `side` on alice's machine, with her retiring
+/// key and bob's new pair typed (attributed, so nothing else marks it),
+/// marks `SIDE` owed rotation and prints its `murk add --salvaged-from`
+/// command; the review says it reads a 3.x revision with the retiring key.
+///
+/// Mutant: mark a 3.x revision's values by their schema entries only.
+#[test]
+fn row_pq_t_salvage_retiring_key_owed() {
+    check("PQ-T-salvage:retiring-key-owed", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.prepare_setup(&["alice", "bob", "carol"])?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["push", "-q", "origin", "HEAD:side"])?;
+        t.w.git("bob", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::add(t.m("bob"), "SIDE", "side-value", None).need("bob saves on side")?;
+        t.w.commit("bob", "side")?;
+        t.w.git("bob", &["push", "-q", "origin", "side"])?;
+        t.switch_setup("alice")?;
+        t.w.push("alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        t.w.fetch("alice")?;
+        let commit = t.w.git("alice", &["rev-parse", "origin/side^{commit}"])?;
+        let mine = legacy_path(&t.w, "alice").display().to_string();
+        let bob = t.pq("bob");
+        let bob_pair = driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp());
+        p.reached();
+        let ran = terminal::salvage_tty(
+            t.m("alice"),
+            "origin/side",
+            &bob_pair,
+            &commit[..12],
+            false,
+            None,
+            &[(RETIRING_VAR, mine.as_str())],
+        );
+        p.note(format!("salvage of the 3.x branch: {}", ran.summary()));
+        let side = ran
+            .stdout
+            .lines()
+            .find(|l| l.contains("SIDE") && l.contains(" = "))
+            .unwrap_or_default();
+        p.target(
+            ran.ok && side.contains("side-value") && side.contains("Rotate it at its source"),
+            format!("SIDE, a value only the 3.x branch holds, is marked owed rotation: {side}"),
+        );
+        p.target(
+            ran.stdout
+                .lines()
+                .any(|l| l.contains("--salvaged-from") && l.contains("SIDE")),
+            "its murk add --salvaged-from command is printed",
+        );
+        p.target(
+            ran.says("3.x revision of this vault, read with the retiring key"),
+            "the review says it reads a 3.x revision with the retiring key",
         );
         Ok(())
     });
