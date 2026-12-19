@@ -474,6 +474,9 @@ pub enum Current {
     Same,
     Differs,
     Absent,
+    /// The key of this run cannot read the current vault: a legacy key that
+    /// handed over to no key of it (SPEC.md, M10).
+    NotCompared,
 }
 
 impl Current {
@@ -482,6 +485,7 @@ impl Current {
             Self::Same => "same",
             Self::Differs => "differs",
             Self::Absent => "absent",
+            Self::NotCompared => "not-compared",
         }
     }
 }
@@ -811,26 +815,12 @@ pub fn read_legacy(
     me: &Member,
     retiring: &crate::crypto::MurkIdentity,
 ) -> Result<LegacyRevision, String> {
-    use base64::Engine;
-    let short = &commit[..12];
-    let Some(migrated) = &current.body.migrated else {
-        return Err(format!(
-            "the vault at commit {short} is a 3.x vault, but this vault did not move from 3.x: a 3.x file is not one of its revisions"
-        ));
-    };
+    let handovers = handovers(commit, current)?;
     let id = &current.body.vault_id;
-    let mut map = BTreeMap::new();
-    let mut handovers = Vec::new();
-    for stored in &migrated.handovers {
-        let statement = base64::engine::general_purpose::STANDARD
-            .decode(&stored.statement)
-            .map_err(|_| "a statement in the vault's move record is not base64".to_string())
-            .and_then(|b| crate::handover::Statement::parse(&b))?;
-        let h = crate::handover::verify(stored, &statement.old_recipient, id)
-            .map_err(|e| format!("a statement in the vault's move record does not verify: {e}"))?;
-        map.insert(h.old().to_string(), h.new_fp.to_string());
-        handovers.push(h);
-    }
+    let map = handovers
+        .iter()
+        .map(|h| (h.old().to_string(), h.new_fp.to_string()))
+        .collect();
     let me_legacy = retiring
         .pubkey_string()
         .map_err(|e| format!("the retiring key: {e}"))?;
@@ -843,23 +833,9 @@ pub fn read_legacy(
                 .into(),
         );
     }
-    let invalid = |e: String| format!("the 3.x revision at commit {short} does not verify: {e}");
-    let contents = std::str::from_utf8(bytes).map_err(|_| invalid("it is not UTF-8".into()))?;
-    let vault = crate::vault::parse(contents).map_err(|e| invalid(e.to_string()))?;
-    if vault.vault_id != *id {
-        return Err(format!(
-            "the revision at commit {short} is vault {}, not this vault ({id})",
-            show(&vault.vault_id)
-        ));
-    }
-    let side = crate::load::verify_side(&vault, retiring).map_err(|e| invalid(e.to_string()))?;
-    let murk = crate::load::decrypt_vault(&vault, retiring).map_err(|e| invalid(e.to_string()))?;
-    let signer = match &side.signature {
-        crate::types::SignatureState::Signed { signer, .. } => Some(signer.clone()),
-        crate::types::SignatureState::Unsigned => None,
-    };
+    let (vault, murk, signer, signer_vk) = verify_legacy(commit, bytes, id, retiring)?;
     let signer_pair = signer.as_ref().and_then(|s| {
-        let vk = side.signer_vk.as_deref()?;
+        let vk = signer_vk.as_deref()?;
         handovers
             .iter()
             .find(|h| h.old() == s && h.old_vk_b64() == vk)
@@ -876,14 +852,116 @@ pub fn read_legacy(
     })
 }
 
+/// The verified statements of `current`'s move record, refused when the
+/// vault did not move from 3.x (a 3.x file at `commit` is then not one of
+/// its revisions) or when one does not verify.
+fn handovers(commit: &str, current: &Vault4) -> Result<Vec<crate::handover::Handover>, String> {
+    use base64::Engine;
+    let Some(migrated) = &current.body.migrated else {
+        return Err(format!(
+            "the vault at commit {} is a 3.x vault, but this vault did not move from 3.x: a 3.x file is not one of its revisions",
+            &commit[..12]
+        ));
+    };
+    migrated
+        .handovers
+        .iter()
+        .map(|stored| {
+            let statement = base64::engine::general_purpose::STANDARD
+                .decode(&stored.statement)
+                .map_err(|_| "a statement in the vault's move record is not base64".to_string())
+                .and_then(|b| crate::handover::Statement::parse(&b))?;
+            crate::handover::verify(stored, &statement.old_recipient, &current.body.vault_id)
+                .map_err(|e| format!("a statement in the vault's move record does not verify: {e}"))
+        })
+        .collect()
+}
+
+/// The 3.x revision in `bytes` (at `commit`) of vault `id`, its MAC and
+/// signature checked under its own keys and its meta decrypted with `key`:
+/// the vault, its meta, its signer's legacy recipient (`None` when it is
+/// unsigned) and the signer's verifying key.
+#[allow(clippy::type_complexity)]
+fn verify_legacy(
+    commit: &str,
+    bytes: &[u8],
+    id: &str,
+    key: &crate::crypto::MurkIdentity,
+) -> Result<
+    (
+        crate::types::Vault,
+        crate::types::Murk,
+        Option<String>,
+        Option<String>,
+    ),
+    String,
+> {
+    let short = &commit[..12];
+    let invalid = |e: String| format!("the 3.x revision at commit {short} does not verify: {e}");
+    let contents = std::str::from_utf8(bytes).map_err(|_| invalid("it is not UTF-8".into()))?;
+    let vault = crate::vault::parse(contents).map_err(|e| invalid(e.to_string()))?;
+    if vault.vault_id != id {
+        return Err(format!(
+            "the revision at commit {short} is vault {}, not this vault ({id})",
+            show(&vault.vault_id)
+        ));
+    }
+    let side = crate::load::verify_side(&vault, key).map_err(|e| invalid(e.to_string()))?;
+    let murk = crate::load::decrypt_vault(&vault, key).map_err(|e| invalid(e.to_string()))?;
+    let signer = match &side.signature {
+        crate::types::SignatureState::Signed { signer, .. } => Some(signer.clone()),
+        crate::types::SignatureState::Unsigned => None,
+    };
+    Ok((vault, murk, signer, side.signer_vk))
+}
+
+/// Read the 3.x revision in `bytes` (at `commit`) of the vault `current`,
+/// which moved to post-quantum keys, with `key`, a legacy operator key that
+/// no statement in `migrated` hands over (SPEC.md, M10: a member who left
+/// before the move). It decrypts with `key` alone, so it opens only what
+/// that key's own 3.x wraps in the revision open, and it maps no legacy key
+/// through `migrated`: no signer is attributed through the move record. A
+/// key that a statement hands over is refused with the way to read the
+/// revision as the member it became.
+pub fn read_left(
+    commit: &str,
+    bytes: &[u8],
+    current: &Vault4,
+    key: &crate::crypto::MurkIdentity,
+) -> Result<LegacyRevision, String> {
+    let handovers = handovers(commit, current)?;
+    let me_legacy = key.pubkey_string().map_err(|e| format!("this key: {e}"))?;
+    if let Some(h) = handovers.iter().find(|h| h.old() == me_legacy) {
+        return Err(format!(
+            "your key ({}) handed over to recipient {} when vault {} moved to post-quantum keys. Point MURK_KEY_FILE at the file of that key and pass this key with --retiring-key: `murk salvage REV --retiring-key FILE`. Nothing was shown",
+            crate::recipients::truncate_pubkey(&me_legacy),
+            h.new_fp,
+            current.body.vault_id
+        ));
+    }
+    let (vault, murk, signer, _) = verify_legacy(commit, bytes, &current.body.vault_id, key)?;
+    Ok(LegacyRevision {
+        commit: commit.to_string(),
+        vault,
+        murk,
+        map: BTreeMap::new(),
+        signer_pair: None,
+        signer,
+        me_legacy,
+    })
+}
+
 /// What salvage shows of the 3.x revision `rev`, as [`values`] does for a
 /// 4.0 one: its shared values, the values of the groups the retiring key
 /// reads, and the retiring key's own private values, marked as there, with
-/// a member's retired key counted as theirs through `migrated`.
+/// a member's retired key counted as theirs through `migrated`. Each is
+/// compared with the current vault when this run reads it (`opened`), and
+/// marked by the current file's schema (`current`).
 pub fn legacy_values(
     rev: &LegacyRevision,
     removed: &BTreeSet<String>,
-    current: &Opened,
+    current: &Vault4,
+    opened: Option<&Opened>,
     all_owed: bool,
 ) -> Vec<Shown> {
     let marked = |v: &BTreeMap<String, crate::types::SchemaEntry>, name: &str| {
@@ -895,10 +973,12 @@ pub fn legacy_values(
         let owed = all_owed
             || readable
             || marked(&rev.vault.schema, name)
-            || marked(&current.file.body.schema, name);
+            || marked(&current.body.schema, name);
         shown.push(Shown {
             name: name.to_string(),
-            current: compare_current(current, name, &audience, value),
+            current: opened.map_or(Current::NotCompared, |o| {
+                compare_current(o, name, &audience, value)
+            }),
             audience,
             value: value.clone(),
             owed,
