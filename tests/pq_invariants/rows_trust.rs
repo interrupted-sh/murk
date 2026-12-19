@@ -307,8 +307,9 @@ fn forge_group(v: &mut Vault4, by: &Member, g: &str) -> Result<(), String> {
 /// the vault in their working tree and have loaded `prod` before. `earlier`
 /// is the revision both accepted at their mark, when git still holds it:
 /// `murk diff` compares against it, and `murk trust` lists the group's values
-/// from it. `history` says whether git holds that revision.
-fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool) {
+/// from it. `history` says whether git holds that revision, `marked`
+/// whether the deleting vault carries its `revoked_at` markers.
+fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool, marked: bool) {
     let before: Vec<(&str, Snapshot)> = ["alice", "dave"]
         .into_iter()
         .map(|who| (who, snapshot(w.m(who))))
@@ -341,34 +342,61 @@ fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool
             trust.ok,
             format!("{who} accepts the deletion with `murk trust`"),
         );
+        // Each part of the review is read from its own line, so that the
+        // signer heading or another line cannot stand in for it.
         p.target(
-            trust.says("prod"),
-            format!("{who}'s `murk trust` shows the deleted group"),
-        );
-        p.target(
-            trust.says("bob"),
-            format!("{who}'s `murk trust` shows the deleter"),
+            review_line(&trust, "group prod is deleted by bob (").is_some(),
+            format!("{who}'s `murk trust` shows the deleted group and its deleter, bob"),
         );
         // Without the revision at the mark nothing on this machine keeps a
         // removed member's name (the trust file holds fingerprints, and the
         // deleting vault drops the name), so the member is shown by its
         // recipient fingerprint there.
+        let carol_fp = rfp(&w.key("carol"));
         p.target(
-            trust.says("carol") || (!history && trust.says(&rfp(&w.key("carol")))),
-            format!("{who}'s `murk trust` shows the revoked member"),
+            review_line(&trust, "revoked from it:").is_some_and(|l| {
+                l.contains(&format!("carol ({carol_fp})")) || (!history && l.contains(&carol_fp))
+            }),
+            format!("{who}'s `murk trust` shows the revoked member, carol"),
+        );
+        let marks = match (history, marked) {
+            // PLAIN is a shared value the revoke of carol marked: it is
+            // shown once, outside the group, never as prod's.
+            (true, true) => {
+                review_line(
+                    &trust,
+                    "entries of group prod the deletion marked revoked_at:",
+                )
+                .is_some_and(|l| l.contains("STRIPE") && !l.contains("PLAIN"))
+                    && review_line(&trust, "entries outside the deleted groups newly marked")
+                        .is_some_and(|l| l.contains("PLAIN") && !l.contains("STRIPE"))
+            }
+            (true, false) => review_line(
+                &trust,
+                "the deletion marks no entry of group prod revoked_at",
+            )
+            .is_some(),
+            (false, _) => {
+                review_line(&trust, "which entries were group prod's is not known").is_some()
+                    && review_line(&trust, "entries marked revoked_at in this vault")
+                        .is_some_and(|l| l.contains("STRIPE") == marked)
+            }
+        };
+        p.target(
+            marks,
+            format!("{who}'s `murk trust` shows the entries the deletion marked revoked_at, as far as it can tell"),
         );
         p.target(
-            trust.says("STRIPE"),
-            format!("{who}'s `murk trust` shows the marked entry and the group's earlier values"),
+            if history {
+                review_line(&trust, "its values in the revision accepted at the mark")
+                    .is_some_and(|l| l.contains("STRIPE"))
+            } else {
+                review_line(&trust, "no earlier list of the group's values is available").is_some()
+            },
+            format!(
+                "{who}'s `murk trust` lists the group's earlier values, or says no earlier list is available"
+            ),
         );
-        if !history {
-            p.target(
-                trust.says("no earlier list"),
-                format!(
-                    "{who}'s `murk trust` says no earlier list of the group's values is available"
-                ),
-            );
-        }
         p.target(
             driver::load(m).ok,
             format!("{who} loads the deletion after `murk trust`"),
@@ -378,6 +406,15 @@ fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool
             format!("{who}'s trust records hold prod in deleted_groups"),
         );
     }
+}
+
+/// The line of `ran`'s output that contains `text`, trimmed.
+fn review_line<'a>(ran: &'a Ran, text: &str) -> Option<&'a str> {
+    ran.stderr
+        .lines()
+        .chain(ran.stdout.lines())
+        .map(str::trim)
+        .find(|l| l.contains(text))
 }
 
 // ── PQ-T-group-deleted (SPEC.md line 1294) ──
@@ -409,7 +446,7 @@ fn row_pq_t_group_deleted_load() {
         for who in ["alice", "dave"] {
             w.pull(who)?;
         }
-        judge_deletion(p, &w, Some(&earlier), true);
+        judge_deletion(p, &w, Some(&earlier), true, true);
         Ok(())
     });
 }
@@ -448,7 +485,7 @@ fn row_pq_t_group_deleted_markers_missing() {
         for who in ["alice", "dave"] {
             w.pull(who)?;
         }
-        judge_deletion(p, &w, Some(&earlier), true);
+        judge_deletion(p, &w, Some(&earlier), true, false);
         Ok(())
     });
 }
@@ -495,7 +532,7 @@ fn row_pq_t_group_deleted_no_history() {
                 format!("{who}'s repository no longer holds the revision it accepted"),
             )?;
         }
-        judge_deletion(p, &w, None, false);
+        judge_deletion(p, &w, None, false, true);
         Ok(())
     });
 }
@@ -561,6 +598,94 @@ fn row_pq_t_group_deleted_branch_mark() {
         p.target(
             driver::load(w.m("alice")).ok,
             "alice loads b after `murk trust`",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 9 (line 1389): `murk trust` shows "the schema entries the
+/// deletion marked" for each deleted group, not every mark the vault gained.
+/// alice makes `prod` (PAYMENT) and `reporting` (REPORT), both with carol,
+/// and a shared SHARED; bob, trusted and outside both, saves a shared PLAIN,
+/// and alice loads it. bob revokes carol deleting both groups, which
+/// marks PAYMENT, REPORT, SHARED and PLAIN. alice's load is refused (the
+/// control); the decisive step is her `murk trust`: under `prod` only
+/// PAYMENT, under `reporting` only REPORT, and the shared values once, apart
+/// from both groups.
+///
+/// Mutant: list every mark new since the revision at the mark under each
+/// deleted group, as if it were that group's.
+#[test]
+fn row_pq_t_group_deleted_two_groups() {
+    check("PQ-T-group-deleted:two-groups", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        for (g, value) in [("prod", "PAYMENT"), ("reporting", "REPORT")] {
+            driver::group_create(w.m("alice"), g).need(&format!("alice creates {g}"))?;
+            driver::group_add(w.m("alice"), g, "carol", &Confirm::Yes)
+                .need(&format!("alice adds carol to {g}"))?;
+            driver::add(w.m("alice"), value, "v", Some(g))
+                .need(&format!("alice stores {value} in {g}"))?;
+        }
+        driver::add(w.m("alice"), "SHARED", "s", None).need("alice stores a shared value")?;
+        w.commit_push("alice", "two groups and a shared value")?;
+        for who in ["bob", "carol"] {
+            w.pull(who)?;
+            driver::load(w.m(who)).need(&format!("{who} loads alice's groups"))?;
+        }
+        driver::add(w.m("bob"), "PLAIN", "p", None).need("bob, outside both, saves")?;
+        w.commit_push("bob", "a plain value")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads bob's vault")?;
+        let deleting = Revoke {
+            delete_groups: vec!["prod".to_string(), "reporting".to_string()],
+            allow_orphan: false,
+        };
+        driver::revoke(w.m("bob"), "carol", &deleting)
+            .need("bob revokes carol and deletes prod and reporting")?;
+        w.commit_push("bob", "bob deletes both groups")?;
+        w.pull("alice")?;
+        let refused = driver::load(w.m("alice"));
+        p.require(
+            refused.refused(),
+            format!(
+                "control: alice's load of the deletion is refused: {}",
+                refused.summary()
+            ),
+        )?;
+
+        p.reached();
+        let trust = driver::trust(w.m("alice"));
+        p.note(format!("alice: murk trust: {}", trust.summary()));
+        p.target(trust.ok, "alice's `murk trust` accepts the deletion");
+        for (g, own, other) in [
+            ("prod", "PAYMENT", "REPORT"),
+            ("reporting", "REPORT", "PAYMENT"),
+        ] {
+            p.target(
+                review_line(&trust, &format!("group {g} is deleted by bob (")).is_some(),
+                format!("the review shows the deletion of {g} by bob"),
+            );
+            p.target(
+                review_line(
+                    &trust,
+                    &format!("entries of group {g} the deletion marked revoked_at:"),
+                )
+                .is_some_and(|l| {
+                    l.contains(own) && [other, "SHARED", "PLAIN"].iter().all(|x| !l.contains(x))
+                }),
+                format!("under {g} the review lists {own} alone as marked"),
+            );
+        }
+        let wide: Vec<&str> = trust
+            .stderr
+            .lines()
+            .filter(|l| l.contains("entries outside the deleted groups newly marked"))
+            .collect();
+        p.target(
+            wide.len() == 1
+                && ["SHARED", "PLAIN"].iter().all(|x| wide[0].contains(x))
+                && ["PAYMENT", "REPORT"].iter().all(|x| !wide[0].contains(x)),
+            format!("the shared values' marks are shown once, apart from both groups: {wide:?}"),
         );
         Ok(())
     });
