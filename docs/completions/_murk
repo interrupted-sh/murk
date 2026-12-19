@@ -72,7 +72,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--tag=[Tag for grouping (repeatable)]:TAG:_default' \
 '--salvaged-from=[Post-quantum vaults\: add a value again that \`murk salvage\` marked owed rotation in this commit (the full commit id it printed). The entry keeps its \`revoked_at\` mark. Needs --group with the value'\''s audience in that commit]:COMMIT:_default' \
 '(--bundle --unattributed)*--pair=[With --salvaged-from\: the signer'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
-'(--unattributed)--bundle=[With --salvaged-from\: the signer'\''s key bundle from a file (\`-\` for stdin), compared at the terminal]:FILE:_default' \
+'(--unattributed)--bundle=[With --salvaged-from\: the signer'\''s key bundle from a file, compared at the terminal (not \`-\`\: the value is read from stdin)]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--scoped[Deprecated alias for \`--group me\`]' \

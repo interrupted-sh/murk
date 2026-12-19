@@ -195,7 +195,7 @@ On a terminal, murk asks for the value with a hidden prompt. When stdin is piped
 * `--rotated` — Post-quantum vaults: state that this value was rotated at its source, which clears the key's `revoked_at` mark (a plain write keeps it)
 * `--salvaged-from <COMMIT>` — Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value's audience in that commit
 * `--pair <RECIPIENT_FP>` — With --salvaged-from: the signer's pair you checked out of band
-* `--bundle <FILE>` — With --salvaged-from: the signer's key bundle from a file (`-` for stdin), compared at the terminal
+* `--bundle <FILE>` — With --salvaged-from: the signer's key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)
 * `--unattributed` — With --salvaged-from: check only the revision's integrity, not its signer
 * `--vault <VAULT>` — Vault filename
 
