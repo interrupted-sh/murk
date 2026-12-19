@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -671,7 +671,9 @@
+ /// header checks with the signature. Nothing else of the records judges it.
+ pub(crate) fn review_preflight(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+     let file = format::parse(bytes)?;
+-    let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
++    let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)
++        .ok()
++        .flatten();
+     let header = check::header(&file)?;
+     let place = places::assess(path, bytes, &file, records.as_ref());
+     Ok(Preflight {

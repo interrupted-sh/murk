@@ -1,0 +1,11 @@
+--- a/src/commands/pq_diff.rs
++++ b/src/commands/pq_diff.rs
+@@ -258,7 +258,7 @@
+ /// that differ. It opens nothing of the revision.
+ fn header_view(v: &HeaderView, show_values: bool, json: bool) {
+     let git_ref = murk_cli::terminal_text(&v.git_ref, false).into_owned();
+-    let headline = format!("{git_ref} lists a removed member");
++    let headline = format!("{git_ref}: header view");
+     if show_values {
+         eprintln!(
+             "{} no value is shown: murk opens none of {git_ref}",
