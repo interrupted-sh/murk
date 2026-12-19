@@ -1,13 +1,12 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -2222,9 +2222,12 @@
+@@ -2432,7 +2432,11 @@
+     // Whether `x`'s signer may change group `g`.
      let may = |x: &Input<'_>, g: &str| {
          let s = x.maker_of(g);
-         !recorded_out(g, s)
--            && records
-+            && (records
-                 .standing(g, s, listed)
-                 .unwrap_or_else(|| x.holds(g, s))
+-        records.may_change(removals.map(|(r, _)| r), g, s, listed, || x.holds(g, s))
++        !recorded_out(g, s)
++            && (records.may_change(None, g, s, listed, || x.holds(g, s))
 +                || bound.is_some_and(|(r, _)| {
 +                    x.fork.is_some() && r.groups_changed_by.get(g) == x.fork.as_ref()
 +                }))

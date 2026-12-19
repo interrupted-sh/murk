@@ -72,8 +72,14 @@ pub fn involves_pq(sides: &[&[u8]]) -> bool {
 pub fn pq_sides_parse(sides: &[&[u8]]) -> bool {
     sides
         .iter()
-        .filter(|s| is_pq(s))
-        .all(|s| format::parse(s).is_ok())
+        .all(|s| pq_side_read(s).is_none_or(|r| r.is_ok()))
+}
+
+/// How the strict 4.0 reader reads a merge input whose header names a 4.x
+/// version: `Err` names the field it refuses. `None` for any other kind,
+/// which the 3.x reader judges.
+pub fn pq_side_read(bytes: &[u8]) -> Option<Result<(), String>> {
+    is_pq(bytes).then(|| format::parse(bytes).map(|_| ()))
 }
 
 /// The label of a side's kind in a conflict marker (SPEC.md, Without a

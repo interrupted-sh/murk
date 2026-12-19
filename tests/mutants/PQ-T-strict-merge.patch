@@ -1,0 +1,12 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -79,7 +79,8 @@
+ /// version: `Err` names the field it refuses. `None` for any other kind,
+ /// which the 3.x reader judges.
+ pub fn pq_side_read(bytes: &[u8]) -> Option<Result<(), String>> {
+-    is_pq(bytes).then(|| format::parse(bytes).map(|_| ()))
++    let _ = bytes;
++    None
+ }
+ 
+ /// The label of a side's kind in a conflict marker (SPEC.md, Without a
