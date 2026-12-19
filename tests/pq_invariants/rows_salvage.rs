@@ -7308,6 +7308,47 @@ fn row_pq_t_attr_header_diff() {
     });
 }
 
+/// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
+///
+/// alice's vault id is checked out at a new place whose lineage check fails
+/// (a separate vault of that id, in a repository of its own). `murk diff
+/// HEAD` there leaves every file of her pin directory as it was, the lineage
+/// cache included, and a normal load there afterwards caches the failure
+/// (the control).
+///
+/// Mutant: let `murk diff` cache a failed lineage check.
+#[test]
+fn row_pq_t_diff_writes_no_lineage_cache() {
+    check("PQ-T-diff:writes-no-lineage-cache", |p| {
+        let mut far = World::team(&["alice", "bob", "carol"])?;
+        let separate = rows_places::separate_vault(&far, "alice", 5, "alice", None)?;
+        let elsewhere = rows_places::repo_with(&mut far, "alice", "elsewhere", &separate.bytes())?;
+        let id = driver::vault_id_at(&elsewhere.dir.join(".murk")).ok_or("no vault id")?;
+        let lineage = driver::pin_dir(&elsewhere).join(format!("pq-{id}.lineage"));
+        let pins = rows_places::pins(&elsewhere);
+        p.reached();
+        let diffed = driver::diff(&elsewhere, "HEAD");
+        p.note(format!("diff at a new place: {}", diffed.summary()));
+        p.target(
+            diffed.ok,
+            "murk diff HEAD at a new place whose lineage check fails runs",
+        );
+        p.target(
+            rows_places::pins(&elsewhere) == pins && !lineage.exists(),
+            "it leaves every file of the pin directory as it was, and caches no lineage failure",
+        );
+        let loaded = driver::load(&elsewhere);
+        p.target(
+            lineage.exists(),
+            format!(
+                "control: a normal load at that place caches the failed lineage check ({})",
+                loaded.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1393, "(1) a signature that does not verify refuses, whatever
 /// else holds", and line 1478: "a REF with a failed signature is refused under
 /// every label".
