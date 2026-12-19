@@ -1,0 +1,14 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1832,11 +1832,6 @@
+     if let Some(env) = env_pairs()? {
+         judge_signer(v, h, me, None, Some(&env), path, &registry::GroupMap::new())?;
+     }
+-    if let Some(mismatch) = crate::trust::env_expected_vault()?
+-        .and_then(|e| e.mismatch(&v.body.vault_id, v.body.generation))
+-    {
+-        return Err(mismatch.message(&path.to_string_lossy()));
+-    }
+     Ok(())
+ }
+ 

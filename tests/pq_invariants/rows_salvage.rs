@@ -7506,6 +7506,96 @@ fn row_pq_t_attr_header_diff() {
     });
 }
 
+/// SPEC.md, `murk diff`: "every refusal that needs no record of this
+/// machine stands: … `MURK_TRUSTED_SIGNERS` and `MURK_EXPECTED_VAULT` when
+/// they are set".
+///
+/// alice's committed vault holds `K`; her working vault adds `SAMPLE`. With
+/// `MURK_EXPECTED_VAULT` naming another vault id, her load is refused naming
+/// the variable (the control), and so is `murk diff HEAD --show-values`, in
+/// text and in `--json`: it prints no value.
+///
+/// Mutant: let the read for review leave out `MURK_EXPECTED_VAULT`.
+#[test]
+fn row_pq_t_diff_expected_vault() {
+    check("PQ-T-diff:expected-vault", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "K", "k-value", None).need("alice stores K")?;
+        w.commit_push("alice", "K")?;
+        driver::add(alice, "SAMPLE", "sample-value", None).need("alice stores SAMPLE")?;
+        let env = [("MURK_EXPECTED_VAULT", "0123456789abcdef0123456789abcdef:1")];
+        let load = driver::murk_env(alice, &["export", "--json"], &env);
+        p.require(
+            load.refused() && load.says("MURK_EXPECTED_VAULT"),
+            format!(
+                "control: alice's load is refused naming MURK_EXPECTED_VAULT: {}",
+                load.summary()
+            ),
+        )?;
+        p.reached();
+        for args in [
+            &["diff", "HEAD", "--show-values"][..],
+            &["diff", "HEAD", "--show-values", "--json"],
+        ] {
+            let ran = driver::murk_env(alice, args, &env);
+            p.note(format!("{args:?}: {}", ran.summary()));
+            p.target(
+                ran.refused() && ran.says("MURK_EXPECTED_VAULT") && !ran.says("sample-value"),
+                format!("{args:?} is refused naming MURK_EXPECTED_VAULT and prints no value"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md, `murk diff`: "every refusal that needs no record of this
+/// machine stands: … the vault's own grant tombstones".
+///
+/// alice mints a grant and commits; her working vault then records that
+/// grant's key in its own `revoked_grants` while still holding the grant
+/// (her meta edited at the next generation and re-signed by her). Her load refuses it (the
+/// control), and so does `murk diff HEAD --show-values`, which prints no
+/// value.
+///
+/// Mutant: report the vault's own tombstones in the read for review instead
+/// of refusing them.
+#[test]
+fn row_pq_t_diff_own_tombstone() {
+    check("PQ-T-diff:own-tombstone", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "K", "k-value", None).need("alice stores K")?;
+        driver::grant(alice, "ci", &["K"], &w.grant_file("ci"), false).need("alice mints ci")?;
+        w.commit_push("alice", "K and a grant")?;
+        let gfp = rfp(&w.grant_key("ci").ok_or("no grant key")?);
+        let mut v = Vault4::parse(&alice.vault())?;
+        let next = v.generation() + 1;
+        v.json.set("generation", Json::num(next));
+        forge::edit_meta(&mut v, &w.key("alice"), |m| {
+            m["revoked_grants"][gfp.as_str()] =
+                serde_json::json!(["00112233445566778899aabbccddeeff"]);
+        })?;
+        w.put("alice", &v.bytes())?;
+        let load = driver::load(alice);
+        p.require(
+            load.refused() && load.says(&gfp),
+            format!(
+                "control: alice's load refuses a vault that holds a grant it tombstones: {}",
+                load.summary()
+            ),
+        )?;
+        p.reached();
+        let ran = driver::murk(alice, &["diff", "HEAD", "--show-values"]);
+        p.note(format!("diff: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says(&gfp) && !ran.says("k-value"),
+            "murk diff refuses the vault whose own tombstone names a grant it holds, and prints no value",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
 ///
 /// alice's vault id is checked out at a new place whose lineage check fails

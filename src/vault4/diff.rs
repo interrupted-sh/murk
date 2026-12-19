@@ -54,9 +54,11 @@ pub struct Working {
 
 /// Read the vault at `path` with `me`'s key, for the diff (SPEC.md, Trust,
 /// rule 1: `murk diff` decrypts the working vault even when this machine has
-/// not accepted it). Every refusal that needs no record stands: the strict
-/// reader, the header checks and the signature, `me` a member, and rule 7's
-/// loss of this machine's records. Any other refusal of a load is returned
+/// not accepted it). Every refusal that needs no record stands
+/// ([`Reading::Review`]): the strict reader, the header checks and the
+/// signature, `me` a member, rule 7's loss of this machine's records,
+/// `MURK_TRUSTED_SIGNERS` and `MURK_EXPECTED_VAULT`, the vault's own grant
+/// tombstones and V2's owner tag. Any other refusal of a load is returned
 /// as `untrusted`, and the vault is read without it. Records nothing, a
 /// failed lineage check included.
 pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
@@ -232,7 +234,13 @@ fn history(
             let header = check::header(&file)?;
             let pre = super::revision_preflight(None, file, header, path);
             Ok(Revision::Full {
-                opened: Box::new(super::open_reading(path, pre, me, &[], Reading::Review)?),
+                opened: Box::new(super::open_reading(
+                    path,
+                    pre,
+                    me,
+                    &[],
+                    Reading::HistoryReview,
+                )?),
                 untrusted: Some(why),
             })
         }

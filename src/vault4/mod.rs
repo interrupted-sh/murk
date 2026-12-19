@@ -1393,8 +1393,19 @@ pub(crate) enum Reading {
     /// The vault at the path, read for review whatever this machine's
     /// records say about it, as `murk diff` reads the vault it reports on
     /// (SPEC.md, Trust, rule 1): every check that needs no record, and no
-    /// other. The caller says why a load refused it.
+    /// other. It leaves out exactly the checks that read this machine's
+    /// records (rule 10's removals, the marks, counter and fork, the epochs
+    /// and group changes, rule 14, this machine's own tombstones, the place
+    /// and the move judgement); every other refusal of a load stands
+    /// ([`judge_record_free`], [`judge_config`], the vault's own tombstones,
+    /// V2's owner tag). The caller says why a load refused it.
     Review,
+    /// A revision read as history on a machine with no records for the
+    /// vault and no `MURK_TRUSTED_SIGNERS`, as `murk diff REF` shows one with
+    /// a warning: [`Reading::History`] without the trust of its signer.
+    /// Tombstones are reported, not refused, and a private value that fails
+    /// the owner tag is skipped with a warning.
+    HistoryReview,
 }
 
 /// What a [`Reading::History`] read needs of `records` (SPEC.md, Historical
@@ -1468,7 +1479,7 @@ pub(crate) fn open_reading(
     }
     let place = match reading {
         Reading::Current => place_of(path),
-        Reading::History | Reading::Review => Place::Detached,
+        Reading::History | Reading::Review | Reading::HistoryReview => Place::Detached,
     };
     // A refusal that reads no record comes first, at any place; one that
     // reads this machine's records at a new place needs the place decision
@@ -1481,7 +1492,8 @@ pub(crate) fn open_reading(
             }
         }
         Reading::History => judge_history(&v, &h, me, records.as_ref(), path)?,
-        Reading::Review => {}
+        Reading::Review => judge_config(&v, &h, me, path)?,
+        Reading::HistoryReview => {}
     }
 
     let id = v.vault_id();
@@ -1510,20 +1522,28 @@ pub(crate) fn open_reading(
     // tombstones count; with records, this machine's too, less what it
     // re-admitted, through the place decision at a new place.
     let history = place == Place::Detached;
-    let tomb_warning = match grant::check_tombstones(
-        &h,
-        &grant::tombstoned(&meta, records.as_ref()),
-        history,
-        path,
-    ) {
-        Ok(w) => w,
-        Err(refusal) if reading == Reading::Review => {
-            Some(refusal.lines().next().unwrap_or_default().to_string())
+    let tomb_warning = if reading == Reading::Review {
+        // The vault's own tombstones need no record: they refuse as a load
+        // refuses them. What this machine's records add is reported.
+        grant::check_tombstones(&h, &grant::tombstoned(&meta, None), false, path)?;
+        grant::check_tombstones(&h, &grant::tombstoned(&meta, records.as_ref()), false, path)
+            .unwrap_or_else(|refusal| Some(refusal.lines().next().unwrap_or_default().to_string()))
+    } else {
+        match grant::check_tombstones(
+            &h,
+            &grant::tombstoned(&meta, records.as_ref()),
+            history,
+            path,
+        ) {
+            Ok(w) => w,
+            Err(refusal) if reading == Reading::HistoryReview => {
+                Some(refusal.lines().next().unwrap_or_default().to_string())
+            }
+            Err(refusal) if records.is_some() => {
+                return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+            }
+            Err(refusal) => return Err(refusal),
         }
-        Err(refusal) if records.is_some() => {
-            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
-        }
-        Err(refusal) => return Err(refusal),
     };
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
@@ -1639,9 +1659,10 @@ pub(crate) fn open_reading(
                 Ok(value) => {
                     private.insert(name.clone(), value);
                 }
-                // A read for review shows what opens; the value another key
-                // wrote is named, not shown.
-                Err(e) if reading != Reading::Current => {
+                // A revision read as history shows what opens; the value
+                // another key wrote is named, not shown. A load and a read
+                // for review refuse it: V2 needs no record.
+                Err(e) if matches!(reading, Reading::History | Reading::HistoryReview) => {
                     skipped.push(e.lines().next().unwrap_or_default().to_string());
                 }
                 Err(e) => return Err(e),
@@ -1798,6 +1819,23 @@ pub(crate) fn judge_record_free(
             "the vault is signed as your key under a signing key that is not yours: {}",
             check::TAMPERED
         ));
+    }
+    Ok(())
+}
+
+/// The refusals of a load that read no record of this machine but the
+/// operator's own settings: `MURK_TRUSTED_SIGNERS`, when set, must name the
+/// signer with its signing key, and `MURK_EXPECTED_VAULT`, when set, must
+/// match the vault's id and generation. A load applies both in [`judge`];
+/// a read for review ([`Reading::Review`]) applies them here.
+fn judge_config(v: &Vault4, h: &check::Header, me: &Member, path: &Path) -> Result<(), String> {
+    if let Some(env) = env_pairs()? {
+        judge_signer(v, h, me, None, Some(&env), path, &registry::GroupMap::new())?;
+    }
+    if let Some(mismatch) = crate::trust::env_expected_vault()?
+        .and_then(|e| e.mismatch(&v.body.vault_id, v.body.generation))
+    {
+        return Err(mismatch.message(&path.to_string_lossy()));
     }
     Ok(())
 }

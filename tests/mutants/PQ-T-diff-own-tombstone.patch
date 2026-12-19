@@ -1,0 +1,10 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1525,7 +1525,6 @@
+     let tomb_warning = if reading == Reading::Review {
+         // The vault's own tombstones need no record: they refuse as a load
+         // refuses them. What this machine's records add is reported.
+-        grant::check_tombstones(&h, &grant::tombstoned(&meta, None), false, path)?;
+         grant::check_tombstones(&h, &grant::tombstoned(&meta, records.as_ref()), false, path)
+             .unwrap_or_else(|refusal| Some(refusal.lines().next().unwrap_or_default().to_string()))
+     } else {
