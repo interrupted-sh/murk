@@ -278,21 +278,36 @@ pub struct Attribution {
     pub notes: Vec<String>,
 }
 
-/// Attribute the signer of a revision, as `signed` names it (SPEC.md, Attribution, Otherwise `--pair`,
-/// Rule 3 against verified pairs, No pair at all): only through a verified
-/// pair or the run's own pair, or the evidence given for this run, never
-/// through the revision's own `bindings`, the vouching rule or independent
-/// confirmation. `name` gives a recipient fingerprint's display form.
-pub fn attribute(
-    signed: &SignedAs,
+/// What this machine's verified pairs say about a signer: the identity a
+/// verified or own pair gives it, or the contradiction of one (SPEC.md,
+/// Attribution, Rule 3 against verified pairs). Salvage and the header diff
+/// both read it; neither attributes through anything else.
+#[derive(Clone, Debug)]
+pub struct Standing {
+    /// Set when a verified or own pair gives the signer exactly this pair.
+    pub attributed: Option<Identity>,
+    /// Set when the signer's pair contradicts a verified or own pair, in
+    /// words.
+    pub problem: Option<String>,
+    /// The pairs that count as verified (recipient, signer, own).
+    verified: Vec<(String, String, bool)>,
+}
+
+/// The standing of a revision signed as `recipient` with `signer`, read
+/// against this machine's verified pairs and the own pair of `me`.
+/// `subject` names the revision in a refusal (`commit 3f2a9c…`, or the ref
+/// the user gave), and `removed` the keys counted as removed: a pair
+/// verified before a removal still attributes, as the removed member's.
+/// `name` gives a recipient fingerprint's display form.
+pub fn standing(
+    subject: &str,
+    recipient: &str,
+    signer: &str,
     records: &PqTrust,
     me: &Member,
-    evidence: &Evidence,
     removed: &BTreeSet<String>,
     name: &dyn Fn(&str) -> String,
-) -> Result<Attribution, String> {
-    let short = &signed.commit[..12];
-    let (recipient, signer) = (signed.recipient.clone(), signed.signer.clone());
+) -> Standing {
     let (me_r, me_s) = (me.recipient_fp().to_string(), me.signer_fp().to_string());
     // The own pair, unless this machine records the key as removed or
     // pending removal; and a stored verified pair for the own recipient
@@ -316,7 +331,7 @@ pub fn attribute(
     let mut problem = None;
     if let Some((other, _, _)) = verified
         .iter()
-        .find(|(r, s, _)| *s == signer && *r != recipient)
+        .find(|(r, s, _)| s == signer && r != recipient)
     {
         problem = Some(format!(
             "signer {signer} is verified on this machine for another recipient ({}). One signing key never speaks for two recipients",
@@ -326,31 +341,66 @@ pub fn attribute(
     let mut attributed = None;
     if problem.is_none() && recipient == me_r && own_contradicted {
         problem = Some(format!(
-            "commit {short} is signed as {} with signer {signer}, and this machine verified {} with signer {}, but your key derives signer {me_s}: neither pair attributes it. If the verified pair is wrong, clear it with `murk trust --unverify {recipient}`",
-            name(&recipient),
-            name(&recipient),
+            "{subject} is signed as {} with signer {signer}, and this machine verified {} with signer {}, but your key derives signer {me_s}: neither pair attributes it. If the verified pair is wrong, clear it with `murk trust --unverify {recipient}`",
+            name(recipient),
+            name(recipient),
             stored_own.as_deref().unwrap_or_default()
         ));
     }
     if problem.is_none()
-        && let Some((_, held, is_own)) = verified.iter().find(|(r, _, _)| *r == recipient)
+        && let Some((_, held, is_own)) = verified.iter().find(|(r, _, _)| r == recipient)
     {
-        if *held == signer {
+        if held == signer {
             attributed = Some(if *is_own {
                 Identity::Own
-            } else if removed.contains(&recipient) {
+            } else if removed.contains(recipient) {
                 Identity::Removed
             } else {
                 Identity::Verified
             });
         } else {
             problem = Some(format!(
-                "commit {short} is signed as {} with signer {signer}, but this machine verified {} with signer {held}",
-                name(&recipient),
-                name(&recipient)
+                "{subject} is signed as {} with signer {signer}, but this machine verified {} with signer {held}",
+                name(recipient),
+                name(recipient)
             ));
         }
     }
+    Standing {
+        attributed,
+        problem,
+        verified,
+    }
+}
+
+/// Attribute the signer of a revision, as `signed` names it (SPEC.md, Attribution, Otherwise `--pair`,
+/// Rule 3 against verified pairs, No pair at all): only through a verified
+/// pair or the run's own pair, or the evidence given for this run, never
+/// through the revision's own `bindings`, the vouching rule or independent
+/// confirmation. `name` gives a recipient fingerprint's display form.
+pub fn attribute(
+    signed: &SignedAs,
+    records: &PqTrust,
+    me: &Member,
+    evidence: &Evidence,
+    removed: &BTreeSet<String>,
+    name: &dyn Fn(&str) -> String,
+) -> Result<Attribution, String> {
+    let short = &signed.commit[..12];
+    let (recipient, signer) = (signed.recipient.clone(), signed.signer.clone());
+    let Standing {
+        attributed,
+        problem,
+        verified,
+    } = standing(
+        &format!("commit {short}"),
+        &recipient,
+        &signer,
+        records,
+        me,
+        removed,
+        name,
+    );
 
     let mut notes = unverified_notes(records, &recipient, &signer, name);
     if matches!(evidence, Evidence::Unattributed) {

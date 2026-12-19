@@ -97,8 +97,18 @@ pub fn key_kind(r: &str) -> &'static str {
 /// Check the header: everything SPEC.md lists that needs no key, and the
 /// signature. Group stanza counts and the meta's references wait for
 /// [`meta`].
-#[allow(clippy::too_many_lines)] // one step per load-time check of SPEC.md, in its order
 pub fn header(v: &Vault4) -> Result<Header, String> {
+    let h = header_unsigned(v)?;
+    signature(v, &h)?;
+    Ok(h)
+}
+
+/// [`header`] without the check that the signature verifies: every other
+/// header check, and the signer's key from `bindings`. A caller that stops
+/// here must call [`signature`] itself; the header diff does, as a step of
+/// its own, so that a failed signature is refused whatever its labels say.
+#[allow(clippy::too_many_lines)] // one step per load-time check of SPEC.md, in its order
+pub(super) fn header_unsigned(v: &Vault4) -> Result<Header, String> {
     let b = &v.body;
     crate::validate::timestamp("created", &b.created)?;
     crate::validate::free_text("vault_name", &b.vault_name)?;
@@ -271,14 +281,6 @@ pub fn header(v: &Vault4) -> Result<Header, String> {
         }
     }
 
-    // The signature itself.
-    let sig_bytes = format::b64(&Path::root().at("sig").at("sig"), &sig.sig)?;
-    if sig_bytes.len() != SIG_LEN
-        || !signer_key.verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes)
-    {
-        return Err(tampered("the vault signature does not verify"));
-    }
-
     Ok(Header {
         recipients,
         grants,
@@ -286,6 +288,24 @@ pub fn header(v: &Vault4) -> Result<Header, String> {
         signer,
         signer_key,
     })
+}
+
+/// The signature itself: it must verify under the key `bindings` declares
+/// for its signer (`h.signer_key`), which is an integrity check and no
+/// attribution.
+pub(super) fn signature(v: &Vault4, h: &Header) -> Result<(), String> {
+    let Some(sig) = v.sig.as_ref() else {
+        return Err(tampered("the vault is unsigned"));
+    };
+    let sig_bytes = format::b64(&Path::root().at("sig").at("sig"), &sig.sig)?;
+    if sig_bytes.len() != SIG_LEN
+        || !h
+            .signer_key
+            .verify(SignatureContext::VAULT, &v.signed_message(), &sig_bytes)
+    {
+        return Err(tampered("the vault signature does not verify"));
+    }
+    Ok(())
 }
 
 /// The members of each group, by recipient fingerprint.

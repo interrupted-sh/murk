@@ -55,7 +55,7 @@ fn refuse_strict(what: &str) {
 
 /// This run's key, refused when it is an agent grant's, before any slot of
 /// any revision is opened.
-fn operator_key(vault_path: &str, what: &str) -> Member {
+pub(crate) fn operator_key(vault_path: &str, what: &str) -> Member {
     let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
     let text = key.expose_secret();
     let me = try_or_die(vault4::member_for(Path::new(vault_path), text));

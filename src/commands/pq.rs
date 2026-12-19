@@ -35,8 +35,9 @@ fn passes_yes(command: &Command) -> bool {
         Command::Group {
             sub: GroupCommand::Add { yes, .. } | GroupCommand::Confirm { yes, .. },
         } => *yes,
-        // Salvage writes nothing, so it never lists a new place.
-        Command::Salvage { .. } => true,
+        // Salvage and the diff write nothing, so they never list a new
+        // place.
+        Command::Salvage { .. } | Command::Diff { .. } => true,
         Command::Add {
             salvaged_from: Some(_),
             ..
@@ -488,9 +489,16 @@ pub(crate) fn route(command: &Command) -> bool {
         Command::Doctor { vault } if is_pq(vault) => {
             super::pq_commands::doctor(&murk_cli::resolve_vault_path(vault));
         }
-        Command::Diff { vault, .. } if is_pq(vault) => die(
-            &"`murk diff` does not support post-quantum vaults yet. To review a revision before `murk trust`, read its changes with `git diff` (the header and schema are plain text)",
-            1,
+        Command::Diff {
+            git_ref,
+            show_values,
+            json,
+            vault,
+        } if is_pq(vault) => super::pq_diff::diff(
+            git_ref,
+            *show_values,
+            *json,
+            &murk_cli::resolve_vault_path(vault),
         ),
         Command::Mcp { vault, .. } if is_pq(vault) => super::pq_commands::refuse_agent("mcp"),
         Command::Agent { sub } => {

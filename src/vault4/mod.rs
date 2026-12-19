@@ -14,6 +14,7 @@
 pub mod bundle;
 pub mod check;
 pub mod copy;
+pub mod diff;
 mod forget;
 pub mod format;
 pub mod grant;
@@ -640,6 +641,51 @@ impl Preflight {
     }
 }
 
+/// A revision of the vault at `path`, `file` (checked: `header`), read as
+/// history ([`Reading::History`]): `records`, this machine's records for the
+/// vault, judge it, at no place.
+pub(crate) fn revision_preflight(
+    records: Option<&PqTrust>,
+    file: Vault4,
+    header: check::Header,
+    path: &Path,
+) -> Preflight {
+    Preflight {
+        file,
+        header,
+        records: records.cloned(),
+        place: places::PlaceInfo {
+            place: pqtrust::Place::of(&path.to_string_lossy()),
+            state: places::State::NoRecords,
+        },
+        pending_move: false,
+        makers: BTreeMap::new(),
+        move_mode: crate::migration::judge::Mode::CurrentLoad,
+        anchor_file: None,
+    }
+}
+
+/// The 4.0 vault `bytes`, read from `path`, for review ([`Reading::Review`]):
+/// the strict reader, this machine's records for its vault id (so rule 7's
+/// loss rule refuses here, whatever a review would otherwise show) and the
+/// header checks with the signature. Nothing else of the records judges it.
+pub(crate) fn review_preflight(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+    let file = format::parse(bytes)?;
+    let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
+    let header = check::header(&file)?;
+    let place = places::assess(path, bytes, &file, records.as_ref());
+    Ok(Preflight {
+        file,
+        header,
+        records,
+        place,
+        pending_move: false,
+        makers: BTreeMap::new(),
+        move_mode: crate::migration::judge::Mode::CurrentLoad,
+        anchor_file: None,
+    })
+}
+
 /// The refusal for a 4.0 file at a vault id whose 3.x records are at other
 /// places only (SPEC.md, Which 3.x records judge a move, A place with no
 /// anchor).
@@ -957,6 +1003,23 @@ pub fn salvage_removed(
     current_generation: u64,
     rev: &BTreeSet<String>,
 ) -> BTreeSet<String> {
+    let mut out = removed_keys(records, current, current_generation);
+    out.extend(rev.difference(current).cloned());
+    out
+}
+
+/// The keys this machine counts as removed from the vault whose current
+/// recipients are `current`, at generation `current_generation`: the
+/// removals it recorded, committed or pending, and the removals the
+/// read-only load of that vault computes without committing (a trusted
+/// member that a vault newer than every one this machine accepted no longer
+/// lists). `murk diff` judges a revision by these (SPEC.md, Salvaging a
+/// revision from before a revoke, The header diff).
+pub fn removed_keys(
+    records: &PqTrust,
+    current: &BTreeSet<String>,
+    current_generation: u64,
+) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = records
         .removed
         .iter()
@@ -966,7 +1029,6 @@ pub fn salvage_removed(
     if current_generation > records.generation {
         out.extend(records.trusted.difference(current).cloned());
     }
-    out.extend(rev.difference(current).cloned());
     out
 }
 
@@ -1258,12 +1320,73 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
 /// in `repair` with values of its own: the load does not judge those (V2,
 /// The way out), and reads one only to see that a write leaves it as it is.
 /// Every other check stands.
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_repairing(
     path: &Path,
     pre: Preflight,
     me: &Member,
     repair: &[&str],
+) -> Result<Opened, String> {
+    open_reading(path, pre, me, repair, Reading::Current)
+}
+
+/// How a keyed open reads the vault it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// A load: every check of Trust in a 4.0 vault.
+    Current,
+    /// A revision read as history, as `murk diff REF` reads one (SPEC.md,
+    /// Historical revisions): its signer is one this machine's records
+    /// trust, it lists no key they record as removed, and nothing else of
+    /// the records applies (no mark, counter, fork, epoch, group or value
+    /// check). A private value that fails the owner tag is skipped with a
+    /// warning. Reads no place and records nothing.
+    History,
+    /// The vault at the path, read for review whatever this machine's
+    /// records say about it, as `murk diff` reads the vault it reports on
+    /// (SPEC.md, Trust, rule 1): every check that needs no record, and no
+    /// other. The caller says why a load refused it.
+    Review,
+}
+
+/// What a [`Reading::History`] read needs of `records` (SPEC.md, Historical
+/// revisions): the signer of `v` is trusted, and `v` lists no removed key.
+fn judge_history(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+    records: Option<&PqTrust>,
+    path: &Path,
+) -> Result<(), String> {
+    let env = env_pairs()?;
+    judge_signer(
+        v,
+        h,
+        me,
+        records,
+        env.as_ref(),
+        path,
+        &registry::GroupMap::new(),
+    )?;
+    if let Some(r) = records
+        && let Some(removed) = h
+            .recipients
+            .iter()
+            .map(|(_, f)| fp_text(f))
+            .find(|k| r.is_removed(k))
+    {
+        return Err(removed_listed(path, &removed, r));
+    }
+    Ok(())
+}
+
+/// [`open_repairing`] for a [`Reading`].
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub(crate) fn open_reading(
+    path: &Path,
+    pre: Preflight,
+    me: &Member,
+    repair: &[&str],
+    reading: Reading,
 ) -> Result<Opened, String> {
     let Preflight {
         file: v,
@@ -1275,7 +1398,7 @@ pub fn open_repairing(
         move_mode,
         anchor_file,
     } = pre;
-    if pending_move {
+    if pending_move && reading == Reading::Current {
         // The migration judgement seeds this machine's records from its 3.x
         // ones and opens the switch under them (SPEC.md, M6).
         let retiring = crate::env::retiring_identity()?;
@@ -1294,13 +1417,22 @@ pub fn open_repairing(
             },
         );
     }
-    let place = place_of(path);
+    let place = match reading {
+        Reading::Current => place_of(path),
+        Reading::History | Reading::Review => Place::Detached,
+    };
     // A refusal that reads no record comes first, at any place; one that
     // reads this machine's records at a new place needs the place decision
     // (rule 7, First use at a place).
     judge_record_free(&v, &h, me, path)?;
-    if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+    match reading {
+        Reading::Current => {
+            if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
+                return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+            }
+        }
+        Reading::History => judge_history(&v, &h, me, records.as_ref(), path)?,
+        Reading::Review => {}
     }
 
     let id = v.vault_id();
@@ -1336,6 +1468,9 @@ pub fn open_repairing(
         path,
     ) {
         Ok(w) => w,
+        Err(refusal) if reading == Reading::Review => {
+            Some(refusal.lines().next().unwrap_or_default().to_string())
+        }
         Err(refusal) if records.is_some() => {
             return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
         }
@@ -1376,7 +1511,8 @@ pub fn open_repairing(
     // group change (a new key included: another key under a known epoch,
     // or an epoch the audience had before) is judged. The load refuses;
     // recording the load afterwards decides nothing.
-    if let Some(r) = &records
+    if reading == Reading::Current
+        && let Some(r) = &records
         && let Err(refusal) = check_epochs(
             r,
             &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
@@ -1413,6 +1549,8 @@ pub fn open_repairing(
     // The values of the names `repair` replaces that open: kept only when
     // nothing refuses them, below.
     let mut repaired = BTreeMap::new();
+    // The private values a read for review could not open.
+    let mut skipped = Vec::new();
     // The bytes move into the string without a copy; bytes that are not
     // UTF-8 are wiped on the way out.
     let text = |name: &str, mut bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<String>, String> {
@@ -1448,7 +1586,17 @@ pub fn open_repairing(
             && !repair.contains(&name.as_str())
             && !me_grant
         {
-            private.insert(name.clone(), text(name, own.open(name, blob)?)?);
+            match own.open(name, blob).and_then(|plain| text(name, plain)) {
+                Ok(value) => {
+                    private.insert(name.clone(), value);
+                }
+                // A read for review shows what opens; the value another key
+                // wrote is named, not shown.
+                Err(e) if reading != Reading::Current => {
+                    skipped.push(e.lines().next().unwrap_or_default().to_string());
+                }
+                Err(e) => return Err(e),
+            }
         } else if repair.contains(&name.as_str())
             && !me_grant
             && let Some(blob) = entry.private.get(&me_text)
@@ -1462,7 +1610,8 @@ pub fn open_repairing(
     // Rule 14, after the owner tags of V2 and before any value is shown: a
     // replaced value put back (V3), and a value changed by a key that may
     // not change it (V4).
-    if let Some(r) = &records
+    if reading == Reading::Current
+        && let Some(r) = &records
         && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place, repair)
     {
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
@@ -1480,7 +1629,7 @@ pub fn open_repairing(
         private.extend(repaired);
     }
 
-    let mut warnings: Vec<String> = tomb_warning.into_iter().collect();
+    let mut warnings: Vec<String> = tomb_warning.into_iter().chain(skipped).collect();
     if let Some(vk) = v.body.bindings.get(&me_text)
         && b64d(vk) != me.verifying_key
     {

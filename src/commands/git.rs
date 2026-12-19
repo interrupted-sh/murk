@@ -3,7 +3,7 @@
 
 use super::*;
 use colored::Colorize;
-use murk_cli::{DiffKind, MergeDriverSetupStep, vault};
+use murk_cli::{DiffEntry, DiffKind, MergeDriverSetupStep, vault};
 use serde::de::IgnoredAny;
 use std::collections::HashMap;
 use std::fs;
@@ -717,20 +717,7 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
         // Values only with --show-values, as in the human output; a change
         // entry never carries one. serde_json copies into its own owned
         // String; zeroization ends at this boundary.
-        let secrets: Vec<serde_json::Value> = entries
-            .iter()
-            .map(|e| {
-                let mut obj = serde_json::json!({
-                    "key": e.key,
-                    "kind": diff_kind(&e.kind),
-                });
-                if values_for(&e.key) {
-                    obj["old_value"] = e.old_value.as_ref().map(|v| v.as_str()).into();
-                    obj["new_value"] = e.new_value.as_ref().map(|v| v.as_str()).into();
-                }
-                obj
-            })
-            .collect();
+        let secrets = secrets_json(&entries, &values_for);
         let changes: Vec<serde_json::Value> = changes.iter().map(|c| c.to_json(&names)).collect();
         let out = serde_json::json!({ "secrets": secrets, "changes": changes });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -747,6 +734,35 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
         return;
     }
 
+    print_secrets(&entries, &values_for);
+}
+
+/// The `secrets` of `murk diff --json`: values only for the entries
+/// `values_for` allows, as the exact bytes. serde_json copies into its own
+/// owned String; zeroization ends at this boundary.
+pub(super) fn secrets_json(
+    entries: &[DiffEntry],
+    values_for: &dyn Fn(&str) -> bool,
+) -> Vec<serde_json::Value> {
+    entries
+        .iter()
+        .map(|e| {
+            let mut obj = serde_json::json!({
+                "key": e.key,
+                "kind": diff_kind(&e.kind),
+            });
+            if values_for(&e.key) {
+                obj["old_value"] = e.old_value.as_ref().map(|v| v.as_str()).into();
+                obj["new_value"] = e.new_value.as_ref().map(|v| v.as_str()).into();
+            }
+            obj
+        })
+        .collect()
+}
+
+/// The secret lines of `murk diff`: values only for the entries `values_for`
+/// allows.
+pub(super) fn print_secrets(entries: &[DiffEntry], values_for: &dyn Fn(&str) -> bool) {
     // Values are shown in `.env` quoting: one line each, with control and
     // invisible characters escaped, so a value cannot drive the terminal or
     // pass for other output. `--json` carries the exact bytes.
@@ -755,7 +771,7 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
         murk_cli::dotenv::push_value(&mut out, v.map_or("", |v| v.as_str()));
         out
     };
-    for entry in &entries {
+    for entry in entries {
         let key = murk_cli::terminal_text(&entry.key, false);
         let old = shown(entry.old_value.as_ref());
         let new = shown(entry.new_value.as_ref());

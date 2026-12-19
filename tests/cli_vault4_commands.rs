@@ -434,10 +434,6 @@ fn unported_commands_refuse_naming_why() {
             "not yet supported for post-quantum vaults",
         ),
         (vec!["mcp"], "not yet supported for post-quantum vaults"),
-        (
-            vec!["diff", "HEAD"],
-            "does not support post-quantum vaults yet",
-        ),
         (vec!["init"], "murk init --pq"),
     ];
     for (args, says) in cases {
@@ -536,6 +532,104 @@ fn routing_keeps_the_3x_order_for_other_files() {
             r.stderr
         );
     }
+}
+
+/// `git ARGS` in `dir`, as a committer that git needs no setup for.
+fn git(dir: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// `murk diff` of a 4.0 vault lists what changed from the revision to the
+/// vault at the path (SPEC.md, Commands on a 4.0 vault): the values this
+/// key reads (shown only with `--show-values`), added, changed and removed
+/// ones apart, and who can read it. An unchanged vault says so.
+#[test]
+fn diff_lists_what_changed_since_a_revision() {
+    let (dir, alice) = alice_vault();
+    let d = dir.path();
+    git(d, &["init", "-q"]);
+    // Only the vault: this directory holds the trust pins too, and a file of
+    // them in git would turn them off.
+    git(d, &["add", VAULT]);
+    git(d, &["commit", "-q", "-m", "first"]);
+
+    let r = run(d, &alice, &["diff", "HEAD"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(r.stderr.contains("no changes"), "{}", r.stderr);
+    assert_eq!(r.stdout, "");
+
+    for (args, value) in [
+        (vec!["add", "DB"], "db-2\n"),
+        (vec!["add", "NEW"], "new-1\n"),
+        (vec!["add", "MINE", "--group", "me"], "mine-2\n"),
+    ] {
+        let r = run_in(d, &alice, &args, value);
+        assert!(r.ok, "{args:?}: {}", r.stderr);
+    }
+    let r = run(d, &alice, &["rm", "MINE"]);
+    assert!(r.ok, "{}", r.stderr);
+
+    // Names only, as in 3.x.
+    let r = run(d, &alice, &["diff", "HEAD"]);
+    assert!(r.ok, "{}", r.stderr);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(
+        lines.iter().any(|l| l.contains('~') && l.contains("DB")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains('+') && l.contains("NEW")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains('-') && l.contains("MINE")),
+        "{lines:?}"
+    );
+    assert!(
+        !r.stdout.contains("db-1") && !r.stdout.contains("db-2"),
+        "{}",
+        r.stdout
+    );
+
+    let r = run(d, &alice, &["diff", "HEAD", "--show-values"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("db-1") && r.stdout.contains("db-2"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains("new-1") && r.stdout.contains("mine-1"),
+        "{}",
+        r.stdout
+    );
+
+    let r = run(d, &alice, &["diff", "HEAD", "--json", "--show-values"]);
+    assert!(r.ok, "{}", r.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+    let secrets = doc["secrets"].as_array().unwrap();
+    let find = |k: &str| secrets.iter().find(|e| e["key"] == k).unwrap();
+    assert_eq!(find("DB")["kind"], "changed");
+    assert_eq!(find("DB")["old_value"], "db-1");
+    assert_eq!(find("DB")["new_value"], "db-2");
+    assert_eq!(find("NEW")["kind"], "added");
+    assert_eq!(find("MINE")["kind"], "removed");
+    assert!(doc["changes"].as_array().unwrap().is_empty());
+    assert!(doc.get("trusted").is_none(), "{doc}");
+
+    // A name that is no revision is refused.
+    let r = run(d, &alice, &["diff", "no-such-ref"]);
+    assert!(!r.ok);
 }
 
 /// `murk init` looks only at its own destination: a 4.0 vault of the same
