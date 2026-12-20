@@ -509,6 +509,55 @@ fn row_pq_v2_private_owner() {
     });
 }
 
+/// SPEC.md, `murk diff`: "every refusal that needs no record of this
+/// machine stands: … a private value of this key that fails its owner tag
+/// (V2)".
+///
+/// bob writes alice's private `P1` tagged with his own key and publishes;
+/// alice pulls. Her load refuses it (the control), and `murk diff HEAD~1
+/// --show-values` refuses too, naming `P1`, and prints neither bob's value
+/// nor hers.
+///
+/// Mutant: skip a private value that fails its owner tag in the read for
+/// review instead of refusing it.
+#[test]
+fn row_pq_t_diff_owner_tag() {
+    check("PQ-T-diff:owner-tag", |p| {
+        let w = private_scene()?;
+        let (alice, bob) = (w.key("alice"), w.key("bob"));
+        let bytes = forge_from(&w, "bob", &bob, |v| {
+            let blob = private_seal(
+                v,
+                &alice,
+                "P1",
+                SLOT_OWN,
+                Some(&bob.owner_key()),
+                BOBS.as_bytes(),
+            )?;
+            forge::set_place(v, &private(&alice, "P1"), &blob)
+        })?;
+        w.publish("bob", &bytes, "bob tags alice's P1")?;
+        w.pull("alice")?;
+        let load = driver::load(w.m("alice"));
+        p.require(
+            load.refused() && load.says(NOT_YOURS),
+            format!("control: alice's load refuses bob's P1: {}", load.summary()),
+        )?;
+        p.reached();
+        let ran = driver::murk(w.m("alice"), &["diff", "HEAD~1", "--show-values"]);
+        p.note(format!("diff: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says("P1") && ran.says(NOT_YOURS),
+            "murk diff refuses the vault whose private value fails alice's owner tag, naming P1",
+        );
+        p.target(
+            !ran.says(BOBS) && !ran.says("p-one"),
+            "it prints neither bob's value nor alice's",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md, Value encryption, V2, In the owner's keyed merge: "an
 /// ancestor's private value that fails V2 is an unusable base … When ours
 /// and theirs hold the same valid value … the result keeps it. When they

@@ -1,0 +1,11 @@
+--- a/src/commands/pq_diff.rs
++++ b/src/commands/pq_diff.rs
+@@ -271,7 +271,7 @@
+     let headline = if v.listed_removed.is_empty() {
+         format!("{git_ref} gives a member removed from a group that group's key")
+     } else {
+-        format!("{git_ref} lists a removed member")
++        format!("{git_ref}: header view")
+     };
+     if show_values {
+         eprintln!(

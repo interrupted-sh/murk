@@ -630,6 +630,14 @@ pub enum Command {
     /// Lists recipients, signer, signing keys, policy, grants and group members
     /// that changed, then the secrets. The vault at the ref is verified first.
     /// murk never shows a revision that this machine's trust pin refuses.
+    ///
+    /// In a post-quantum vault, a revision that lists or was signed by a key this
+    /// machine counts as removed (the review after pulling a revoke: `murk diff
+    /// ORIG_HEAD`) is shown by its header alone: its recipients with the removed key
+    /// named, the schema and the value slots that changed, with how its signer is
+    /// attributed. murk opens nothing of it, neither its meta nor any value. With
+    /// `--json` the view carries `"trusted": false` and `"attribution"`. To read the
+    /// values of such a revision, use `murk salvage`.
     Diff {
         /// Git ref to compare against
         #[arg(default_value = "HEAD")]

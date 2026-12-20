@@ -14,6 +14,7 @@
 pub mod bundle;
 pub mod check;
 pub mod copy;
+pub mod diff;
 mod forget;
 pub mod format;
 pub mod grant;
@@ -600,6 +601,12 @@ pub struct Preflight {
 }
 
 impl Preflight {
+    /// Whether the vault is a switch to post-quantum keys this machine has
+    /// not recorded, which the migration judgement decides (SPEC.md, M6).
+    pub fn pending_move(&self) -> bool {
+        self.pending_move
+    }
+
     /// The vault file it read and checked.
     pub fn file(&self) -> &Vault4 {
         &self.file
@@ -667,6 +674,58 @@ impl Preflight {
     }
 }
 
+/// A revision of the vault at `path`, `file` (checked: `header`), read as
+/// history ([`Reading::History`]): `records`, this machine's records for the
+/// vault, judge it, at no place.
+pub(crate) fn revision_preflight(
+    records: Option<&PqTrust>,
+    file: Vault4,
+    header: check::Header,
+    path: &Path,
+) -> Preflight {
+    Preflight {
+        file,
+        header,
+        records: records.cloned(),
+        place: places::PlaceInfo {
+            place: pqtrust::Place::of(&path.to_string_lossy()),
+            state: places::State::NoRecords,
+        },
+        pending_move: false,
+        makers: BTreeMap::new(),
+        move_mode: crate::migration::judge::Mode::CurrentLoad,
+        anchor_file: None,
+    }
+}
+
+/// The 4.0 vault `bytes`, read from `path`, for review ([`Reading::Review`]):
+/// the strict reader, this machine's records for its vault id (so rule 7's
+/// loss rule refuses here, whatever a review would otherwise show) and the
+/// header checks with the signature. Nothing else of the records judges it,
+/// and a failed lineage check is not cached: the diff writes nothing.
+pub(crate) fn review_preflight(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+    let file = format::parse(bytes)?;
+    let records = pqtrust::read(&path.to_string_lossy(), &file.body.vault_id)?;
+    let header = check::header(&file)?;
+    let place = places::assess(
+        path,
+        bytes,
+        &file,
+        records.as_ref(),
+        places::Cache::ReadOnly,
+    );
+    Ok(Preflight {
+        file,
+        header,
+        records,
+        place,
+        pending_move: false,
+        makers: BTreeMap::new(),
+        move_mode: crate::migration::judge::Mode::CurrentLoad,
+        anchor_file: None,
+    })
+}
+
 /// The refusal for a 4.0 file at a vault id whose 3.x records are at other
 /// places only (SPEC.md, Which 3.x records judge a move, A place with no
 /// anchor).
@@ -699,7 +758,13 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
 /// cache the failure in `pq-<vault id>.lineage`.
 pub fn preflight_unrecorded(path: &Path) -> Result<Preflight, String> {
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    preflight_at(path, &bytes, None, false, places::Cache::ReadOnly)
+    preflight_bytes_unrecorded(path, &bytes)
+}
+
+/// [`preflight_unrecorded`] of `bytes`, read from `path` by [`read_file`]
+/// (`murk diff`).
+pub fn preflight_bytes_unrecorded(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
+    preflight_at(path, bytes, None, false, places::Cache::ReadOnly)
 }
 
 /// [`preflight`] for `murk trust` of a switch (SPEC.md, M6 and M14), judged
@@ -993,6 +1058,23 @@ pub fn salvage_removed(
     current_generation: u64,
     rev: &BTreeSet<String>,
 ) -> BTreeSet<String> {
+    let mut out = removed_keys(records, current, current_generation);
+    out.extend(rev.difference(current).cloned());
+    out
+}
+
+/// The keys this machine counts as removed from the vault whose current
+/// recipients are `current`, at generation `current_generation`: the
+/// removals it recorded, committed or pending, and the removals the
+/// read-only load of that vault computes without committing (a trusted
+/// member that a vault newer than every one this machine accepted no longer
+/// lists). `murk diff` judges a revision by these (SPEC.md, Salvaging a
+/// revision from before a revoke, The header diff).
+pub fn removed_keys(
+    records: &PqTrust,
+    current: &BTreeSet<String>,
+    current_generation: u64,
+) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = records
         .removed
         .iter()
@@ -1002,7 +1084,6 @@ pub fn salvage_removed(
     if current_generation > records.generation {
         out.extend(records.trusted.difference(current).cloned());
     }
-    out.extend(rev.difference(current).cloned());
     out
 }
 
@@ -1294,12 +1375,84 @@ pub fn open_unrecorded(path: &Path, pre: Preflight, me: &Member) -> Result<Opene
 /// in `repair` with values of its own: the load does not judge those (V2,
 /// The way out), and reads one only to see that a write leaves it as it is.
 /// Every other check stands.
-#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
 pub fn open_repairing(
     path: &Path,
     pre: Preflight,
     me: &Member,
     repair: &[&str],
+) -> Result<Opened, String> {
+    open_reading(path, pre, me, repair, Reading::Current)
+}
+
+/// How a keyed open reads the vault it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// A load: every check of Trust in a 4.0 vault.
+    Current,
+    /// A revision read as history, as `murk diff REF` reads one (SPEC.md,
+    /// Historical revisions): its signer is one this machine's records
+    /// trust, it lists no key they record as removed, and nothing else of
+    /// the records applies (no mark, counter, fork, epoch, group or value
+    /// check). A private value that fails the owner tag is skipped with a
+    /// warning. Reads no place and records nothing.
+    History,
+    /// The vault at the path, read for review whatever this machine's
+    /// records say about it, as `murk diff` reads the vault it reports on
+    /// (SPEC.md, Trust, rule 1): every check that needs no record, and no
+    /// other. It leaves out exactly the checks that read this machine's
+    /// records (rule 10's removals, the marks, counter and fork, the epochs
+    /// and group changes, rule 14, this machine's own tombstones, the place
+    /// and the move judgement); every other refusal of a load stands
+    /// ([`judge_record_free`], [`judge_config`], the vault's own tombstones,
+    /// V2's owner tag). The caller says why a load refused it.
+    Review,
+    /// A revision read as history on a machine with no records for the
+    /// vault and no `MURK_TRUSTED_SIGNERS`, as `murk diff REF` shows one with
+    /// a warning: [`Reading::History`] without the trust of its signer.
+    /// Tombstones are reported, not refused, and a private value that fails
+    /// the owner tag is skipped with a warning.
+    HistoryReview,
+}
+
+/// What a [`Reading::History`] read needs of `records` (SPEC.md, Historical
+/// revisions): the signer of `v` is trusted, and `v` lists no removed key.
+fn judge_history(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+    records: Option<&PqTrust>,
+    path: &Path,
+) -> Result<(), String> {
+    let env = env_pairs()?;
+    judge_signer(
+        v,
+        h,
+        me,
+        records,
+        env.as_ref(),
+        path,
+        &registry::GroupMap::new(),
+    )?;
+    if let Some(r) = records
+        && let Some(removed) = h
+            .recipients
+            .iter()
+            .map(|(_, f)| fp_text(f))
+            .find(|k| r.is_removed(k))
+    {
+        return Err(removed_listed(path, &removed, r));
+    }
+    Ok(())
+}
+
+/// [`open_repairing`] for a [`Reading`].
+#[allow(clippy::too_many_lines)] // the steps of a keyed load, in order
+pub(crate) fn open_reading(
+    path: &Path,
+    pre: Preflight,
+    me: &Member,
+    repair: &[&str],
+    reading: Reading,
 ) -> Result<Opened, String> {
     let Preflight {
         file: v,
@@ -1311,7 +1464,7 @@ pub fn open_repairing(
         move_mode,
         anchor_file,
     } = pre;
-    if pending_move {
+    if pending_move && reading == Reading::Current {
         // The migration judgement seeds this machine's records from its 3.x
         // ones and opens the switch under them (SPEC.md, M6).
         let retiring = crate::env::retiring_identity()?;
@@ -1330,52 +1483,54 @@ pub fn open_repairing(
             },
         );
     }
-    let place = place_of(path);
+    let place = match reading {
+        Reading::Current => place_of(path),
+        Reading::History | Reading::Review | Reading::HistoryReview => Place::Detached,
+    };
     // A refusal that reads no record comes first, at any place; one that
     // reads this machine's records at a new place needs the place decision
     // (rule 7, First use at a place).
     judge_record_free(&v, &h, me, path)?;
-    if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
-        return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+    match reading {
+        Reading::Current => {
+            if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
+                return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+            }
+        }
+        Reading::History => judge_history(&v, &h, me, records.as_ref(), path)?,
+        Reading::Review => judge_config(&v, &h, me, path)?,
+        Reading::HistoryReview => {}
     }
 
     let id = v.vault_id();
     let ident = me.seed.identity();
-    let shared_key = AudienceKey::unwrap(
-        &ident,
-        &id,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
-        format!(
-            "the shared envelope has no stanza for your key: {}",
-            check::TAMPERED
-        )
-    })?;
-    let meta_plain = shared_key
-        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
-        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
-    let meta = format::parse_meta(&meta_plain)?;
-    let groups = check::meta(&v, &h, &meta)?;
+    let (shared_key, meta, groups) = open_shared_meta(&v, &h, me)?;
     // Rule 10, Revoked agent grants: with no records the vault's own
     // tombstones count; with records, this machine's too, less what it
     // re-admitted, through the place decision at a new place.
     let history = place == Place::Detached;
-    let tomb_warning = match grant::check_tombstones(
-        &h,
-        &grant::tombstoned(&meta, records.as_ref()),
-        history,
-        path,
-    ) {
-        Ok(w) => w,
-        Err(refusal) if records.is_some() => {
-            return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+    let tomb_warning = if reading == Reading::Review {
+        // The vault's own tombstones need no record: they refuse as a load
+        // refuses them. What this machine's records add is reported.
+        grant::check_tombstones(&h, &grant::tombstoned(&meta, None), false, path)?;
+        grant::check_tombstones(&h, &grant::tombstoned(&meta, records.as_ref()), false, path)
+            .unwrap_or_else(|refusal| Some(refusal.lines().next().unwrap_or_default().to_string()))
+    } else {
+        match grant::check_tombstones(
+            &h,
+            &grant::tombstoned(&meta, records.as_ref()),
+            history,
+            path,
+        ) {
+            Ok(w) => w,
+            Err(refusal) if reading == Reading::HistoryReview => {
+                Some(refusal.lines().next().unwrap_or_default().to_string())
+            }
+            Err(refusal) if records.is_some() => {
+                return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+            }
+            Err(refusal) => return Err(refusal),
         }
-        Err(refusal) => return Err(refusal),
     };
     let mut keys = BTreeMap::new();
     for (g, members) in &groups {
@@ -1412,7 +1567,8 @@ pub fn open_repairing(
     // group change (a new key included: another key under a known epoch,
     // or an epoch the audience had before) is judged. The load refuses;
     // recording the load afterwards decides nothing.
-    if let Some(r) = &records
+    if reading == Reading::Current
+        && let Some(r) = &records
         && let Err(refusal) = check_epochs(
             r,
             &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
@@ -1449,6 +1605,8 @@ pub fn open_repairing(
     // The values of the names `repair` replaces that open: kept only when
     // nothing refuses them, below.
     let mut repaired = BTreeMap::new();
+    // The private values a read for review could not open.
+    let mut skipped = Vec::new();
     // The bytes move into the string without a copy; bytes that are not
     // UTF-8 are wiped on the way out.
     let text = |name: &str, mut bytes: Zeroizing<Vec<u8>>| -> Result<Zeroizing<String>, String> {
@@ -1484,7 +1642,18 @@ pub fn open_repairing(
             && !repair.contains(&name.as_str())
             && !me_grant
         {
-            private.insert(name.clone(), text(name, own.open(name, blob)?)?);
+            match own.open(name, blob).and_then(|plain| text(name, plain)) {
+                Ok(value) => {
+                    private.insert(name.clone(), value);
+                }
+                // A revision read as history shows what opens; the value
+                // another key wrote is named, not shown. A load and a read
+                // for review refuse it: V2 needs no record.
+                Err(e) if matches!(reading, Reading::History | Reading::HistoryReview) => {
+                    skipped.push(e.lines().next().unwrap_or_default().to_string());
+                }
+                Err(e) => return Err(e),
+            }
         } else if repair.contains(&name.as_str())
             && !me_grant
             && let Some(blob) = entry.private.get(&me_text)
@@ -1498,7 +1667,8 @@ pub fn open_repairing(
     // Rule 14, after the owner tags of V2 and before any value is shown: a
     // replaced value put back (V3), and a value changed by a key that may
     // not change it (V4).
-    if let Some(r) = &records
+    if reading == Reading::Current
+        && let Some(r) = &records
         && let Err(refusal) = check_vault_values(r, &v, &h, &meta, me, &place, repair)
     {
         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
@@ -1516,7 +1686,7 @@ pub fn open_repairing(
         private.extend(repaired);
     }
 
-    let mut warnings: Vec<String> = tomb_warning.into_iter().collect();
+    let mut warnings: Vec<String> = tomb_warning.into_iter().chain(skipped).collect();
     if let Some(vk) = v.body.bindings.get(&me_text)
         && b64d(vk) != me.verifying_key
     {
@@ -1636,6 +1806,72 @@ pub(crate) fn judge_record_free(
             "the vault is signed as your key under a signing key that is not yours: {}",
             check::TAMPERED
         ));
+    }
+    Ok(())
+}
+
+/// The first reads of a keyed open, before any value: the `shared` key for
+/// `me`, the meta it opens, read by the strict reader, and the group lists
+/// the meta checks give.
+fn open_shared_meta(
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+) -> Result<(AudienceKey, Meta4, check::Groups), String> {
+    let id = v.vault_id();
+    let shared_key = AudienceKey::unwrap(
+        &me.seed.identity(),
+        &id,
+        Aud::Shared,
+        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    )
+    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
+    .ok_or_else(|| {
+        format!(
+            "the shared envelope has no stanza for your key: {}",
+            check::TAMPERED
+        )
+    })?;
+    let meta_plain = shared_key
+        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
+        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
+    let meta = format::parse_meta(&meta_plain)?;
+    let groups = check::meta(v, h, &meta)?;
+    Ok((shared_key, meta, groups))
+}
+
+/// The group lists of the revision `v` (header `h`) as a read as history
+/// ([`Reading::History`]) finds them first, before it opens any value: its
+/// record-free refusals, then this machine's (`records`), then the
+/// `shared` key and the meta. `murk diff` reads them to find a removal from
+/// a group (SPEC.md, The header diff); it opens nothing else of `v`.
+pub(crate) fn history_groups(
+    path: &Path,
+    v: &Vault4,
+    h: &check::Header,
+    me: &Member,
+    records: &PqTrust,
+) -> Result<check::Groups, String> {
+    judge_record_free(v, h, me, path)?;
+    judge_history(v, h, me, Some(records), path)?;
+    open_shared_meta(v, h, me).map(|(_, _, groups)| groups)
+}
+
+/// The refusals of a load that read no record of this machine but the
+/// operator's own settings: `MURK_TRUSTED_SIGNERS`, when set, must name the
+/// signer with its signing key, and `MURK_EXPECTED_VAULT`, when set, must
+/// match the vault's id and generation. A load applies both in [`judge`];
+/// a read for review ([`Reading::Review`]) applies them here.
+fn judge_config(v: &Vault4, h: &check::Header, me: &Member, path: &Path) -> Result<(), String> {
+    if let Some(env) = env_pairs()? {
+        judge_signer(v, h, me, None, Some(&env), path, &registry::GroupMap::new())?;
+    }
+    if let Some(mismatch) = crate::trust::env_expected_vault()?
+        .and_then(|e| e.mismatch(&v.body.vault_id, v.body.generation))
+    {
+        return Err(mismatch.message(&path.to_string_lossy()));
     }
     Ok(())
 }

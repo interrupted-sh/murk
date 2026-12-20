@@ -1,0 +1,11 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -235,7 +235,7 @@
+     Ok(groups
+         .iter()
+         .flat_map(|(g, ks)| ks.iter().map(move |k| (g.clone(), fp_text(k))))
+-        .filter(|(g, k)| records.is_group_removed(g, k))
++        .filter(|(g, k)| records.is_group_removed(g, k) && false)
+         .collect())
+ }
+ 

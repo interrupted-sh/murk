@@ -3,7 +3,7 @@
 
 use super::*;
 use colored::Colorize;
-use murk_cli::{DiffKind, MergeDriverSetupStep, vault};
+use murk_cli::{DiffEntry, DiffKind, MergeDriverSetupStep, vault};
 use serde::de::IgnoredAny;
 use std::collections::HashMap;
 use std::fs;
@@ -682,14 +682,60 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
             .collect();
     let mut entries = murk_cli::diff_secrets(&old_values, &current_values);
     entries.sort_by(|a, b| a.key.cmp(&b.key));
-    // The agent policy holds this key's reads (a grant, or self-scope) as it
-    // does for `get` and `export`: a forbidden key still shows as changed, but
-    // never with its values, on either side. The current vault's policy and
-    // tags decide, so a key gone from it is withheld too.
+    let withheld = withhold_by_policy(&mut entries, &vault, &murk, &pubkey, show_values);
+    let values_for = |key: &str| show_values && !withheld.contains(key);
+    let changes = old.as_ref().map_or_else(Vec::new, |(old_vault, old_murk)| {
+        structural_changes((old_vault, old_murk), (&vault, &murk))
+    });
+    // Display names: the current ones, and for keys gone since the ref (a
+    // revoked recipient, a former signer) the names they had there.
+    let mut names = old
+        .as_ref()
+        .map(|(_, old_murk)| old_murk.recipients.clone())
+        .unwrap_or_default();
+    names.extend(murk.recipients.iter().map(|(k, v)| (k.clone(), v.clone())));
+
+    if json {
+        // Values only with --show-values, as in the human output; a change
+        // entry never carries one. serde_json copies into its own owned
+        // String; zeroization ends at this boundary.
+        let secrets = secrets_json(&entries, &values_for);
+        let changes: Vec<serde_json::Value> = changes.iter().map(|c| c.to_json(&names)).collect();
+        let out = serde_json::json!({ "secrets": secrets, "changes": changes });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        return;
+    }
+
+    for change in &changes {
+        println!("{}", change.line(&names));
+    }
+    if entries.is_empty() {
+        if changes.is_empty() {
+            eprintln!("{}", "no changes".dimmed());
+        }
+        return;
+    }
+
+    print_secrets(&entries, &values_for);
+}
+
+/// Withhold the values of the keys the agent policy forbids this key to read
+/// (a grant, or an operator under self-scope), as `get` and `export` do: a
+/// forbidden key still shows as changed, but never with its values, on
+/// either side. The current vault's policy and tags decide, so a key gone
+/// from it is withheld too. Returns the withheld keys; with `show_values`
+/// it names them on stderr.
+pub(super) fn withhold_by_policy(
+    entries: &mut [DiffEntry],
+    vault: &murk_cli::types::Vault,
+    murk: &murk_cli::types::Murk,
+    pubkey: &str,
+    show_values: bool,
+) -> std::collections::HashSet<String> {
     let mut withheld = std::collections::HashSet::new();
-    if vault.policy.is_some() && murk_cli::agent_policy_applies(&murk, &pubkey) {
-        for entry in &mut entries {
-            if !murk_cli::is_agent_key_allowed(&vault, &entry.key) {
+    if vault.policy.is_some() && murk_cli::agent_policy_applies(murk, pubkey) {
+        for entry in entries.iter_mut() {
+            if !murk_cli::is_agent_key_allowed(vault, &entry.key) {
                 entry.old_value = None;
                 entry.new_value = None;
                 withheld.insert(entry.key.clone());
@@ -710,52 +756,35 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
             names.join(", ")
         );
     }
-    let values_for = |key: &str| show_values && !withheld.contains(key);
-    let changes = old.as_ref().map_or_else(Vec::new, |(old_vault, old_murk)| {
-        structural_changes((old_vault, old_murk), (&vault, &murk))
-    });
-    // Display names: the current ones, and for keys gone since the ref (a
-    // revoked recipient, a former signer) the names they had there.
-    let mut names = old
-        .as_ref()
-        .map(|(_, old_murk)| old_murk.recipients.clone())
-        .unwrap_or_default();
-    names.extend(murk.recipients.iter().map(|(k, v)| (k.clone(), v.clone())));
+    withheld
+}
 
-    if json {
-        // Values only with --show-values, as in the human output; a change
-        // entry never carries one. serde_json copies into its own owned
-        // String; zeroization ends at this boundary.
-        let secrets: Vec<serde_json::Value> = entries
-            .iter()
-            .map(|e| {
-                let mut obj = serde_json::json!({
-                    "key": e.key,
-                    "kind": diff_kind(&e.kind),
-                });
-                if values_for(&e.key) {
-                    obj["old_value"] = e.old_value.as_ref().map(|v| v.as_str()).into();
-                    obj["new_value"] = e.new_value.as_ref().map(|v| v.as_str()).into();
-                }
-                obj
-            })
-            .collect();
-        let changes: Vec<serde_json::Value> = changes.iter().map(|c| c.to_json(&names)).collect();
-        let out = serde_json::json!({ "secrets": secrets, "changes": changes });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-        return;
-    }
+/// The `secrets` of `murk diff --json`: values only for the entries
+/// `values_for` allows, as the exact bytes. serde_json copies into its own
+/// owned String; zeroization ends at this boundary.
+pub(super) fn secrets_json(
+    entries: &[DiffEntry],
+    values_for: &dyn Fn(&str) -> bool,
+) -> Vec<serde_json::Value> {
+    entries
+        .iter()
+        .map(|e| {
+            let mut obj = serde_json::json!({
+                "key": e.key,
+                "kind": diff_kind(&e.kind),
+            });
+            if values_for(&e.key) {
+                obj["old_value"] = e.old_value.as_ref().map(|v| v.as_str()).into();
+                obj["new_value"] = e.new_value.as_ref().map(|v| v.as_str()).into();
+            }
+            obj
+        })
+        .collect()
+}
 
-    for change in &changes {
-        println!("{}", change.line(&names));
-    }
-    if entries.is_empty() {
-        if changes.is_empty() {
-            eprintln!("{}", "no changes".dimmed());
-        }
-        return;
-    }
-
+/// The secret lines of `murk diff`: values only for the entries `values_for`
+/// allows.
+pub(super) fn print_secrets(entries: &[DiffEntry], values_for: &dyn Fn(&str) -> bool) {
     // Values are shown in `.env` quoting: one line each, with control and
     // invisible characters escaped, so a value cannot drive the terminal or
     // pass for other output. `--json` carries the exact bytes.
@@ -764,7 +793,7 @@ pub(crate) fn cmd_diff(git_ref: &str, show_values: bool, json: bool, vault_path:
         murk_cli::dotenv::push_value(&mut out, v.map_or("", |v| v.as_str()));
         out
     };
-    for entry in &entries {
+    for entry in entries {
         let key = murk_cli::terminal_text(&entry.key, false);
         let old = shown(entry.old_value.as_ref());
         let new = shown(entry.new_value.as_ref());

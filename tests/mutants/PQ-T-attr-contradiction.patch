@@ -1,11 +1,11 @@
 --- a/src/vault4/salvage.rs
 +++ b/src/vault4/salvage.rs
-@@ -318,7 +318,7 @@ pub fn attribute(
+@@ -350,7 +350,7 @@
      if problem.is_none()
-         && let Some((_, held, is_own)) = verified.iter().find(|(r, _, _)| *r == recipient)
+         && let Some((_, held, is_own)) = verified.iter().find(|(r, _, _)| r == recipient)
      {
--        if *held == signer {
-+        if *held == signer || true {
+-        if held == signer {
++        if held == signer || true {
              attributed = Some(if *is_own {
                  Identity::Own
-             } else if removed.contains(&recipient) {
+             } else if removed.contains(recipient) {

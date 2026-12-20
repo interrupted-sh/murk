@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1662,7 +1662,7 @@
+                 // A revision read as history shows what opens; the value
+                 // another key wrote is named, not shown. A load and a read
+                 // for review refuse it: V2 needs no record.
+-                Err(e) if matches!(reading, Reading::History | Reading::HistoryReview) => {
++                Err(e) if matches!(reading, Reading::History | Reading::HistoryReview | Reading::Review) => {
+                     skipped.push(e.lines().next().unwrap_or_default().to_string());
+                 }
+                 Err(e) => return Err(e),

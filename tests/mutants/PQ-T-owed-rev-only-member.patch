@@ -1,9 +1,9 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1002,7 +1002,7 @@
-     if current_generation > records.generation {
-         out.extend(records.trusted.difference(current).cloned());
-     }
+@@ -1053,7 +1053,7 @@
+     rev: &BTreeSet<String>,
+ ) -> BTreeSet<String> {
+     let mut out = removed_keys(records, current, current_generation);
 -    out.extend(rev.difference(current).cloned());
 +    let _ = rev;
      out

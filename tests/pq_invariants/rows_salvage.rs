@@ -7345,21 +7345,28 @@ fn diff_labelled(p: &mut Probe, m: &Machine, rev: &str, label: Label) {
 /// bob saved last and carol loaded his save (its fork fingerprint is one her
 /// trust file holds), then carol went dormant. alice revoked bob and carol
 /// pulled it by a fast-forward without loading it: `ORIG_HEAD` is bob's save,
-/// which lists bob. dave's pair is held on alice's word, unverified.
+/// which lists bob. bob authorized dave from his bundle, so bob's save
+/// publishes dave's entry (a save publishes the entries its machine
+/// confirmed itself, never one held on another signer's word, SPEC.md,
+/// Signer registry in a 4.0 vault, What a save writes): `ORIG_HEAD` can be
+/// signed by dave too, which the content re-signed by dave needs. dave's
+/// pair is held on bob's word at carol, unverified.
 fn scene_labels() -> Result<World, String> {
     let mut w = founded(&["bob", "carol", "dave"])?;
-    for who in ["bob", "carol", "dave"] {
-        w.join("alice", who, &Confirm::Yes)?;
-    }
-    for who in ["alice", "bob", "carol", "dave"] {
-        w.pull(who)?;
-        driver::load(w.m(who)).need(&format!("{who} loads the team vault"))?;
-    }
+    w.join("alice", "bob", &Confirm::Yes)?;
+    w.join("alice", "carol", &Confirm::Yes)?;
+    // The vault carol pulled is signed by alice, so this is the comparison
+    // of alice's pair.
     Tty::answering(&YES)
         .run(w.m("carol"), &args(&["trust"]))
         .need("carol compares alice's pair at a terminal")?;
     if !verified(w.m("carol"), &w.key("alice")) {
         return Err("carol's comparison did not verify alice's pair".into());
+    }
+    w.join("bob", "dave", &Confirm::Yes)?;
+    for who in ["alice", "bob", "carol", "dave"] {
+        w.pull(who)?;
+        driver::load(w.m(who)).need(&format!("{who} loads the team vault"))?;
     }
     driver::add(w.m("bob"), "BOB_LAST", "bob-last", None).need("bob saves last")?;
     w.commit_push("bob", "bob saves last")?;
@@ -7499,6 +7506,318 @@ fn row_pq_t_attr_header_diff() {
     });
 }
 
+/// SPEC.md, `murk diff`: "every refusal that needs no record of this
+/// machine stands: … `MURK_TRUSTED_SIGNERS` and `MURK_EXPECTED_VAULT` when
+/// they are set".
+///
+/// alice's committed vault holds `K`; her working vault adds `SAMPLE`. With
+/// `MURK_EXPECTED_VAULT` naming another vault id, her load is refused naming
+/// the variable (the control), and so is `murk diff HEAD --show-values`, in
+/// text and in `--json`: it prints no value.
+///
+/// Mutant: let the read for review leave out `MURK_EXPECTED_VAULT`.
+#[test]
+fn row_pq_t_diff_expected_vault() {
+    check("PQ-T-diff:expected-vault", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "K", "k-value", None).need("alice stores K")?;
+        w.commit_push("alice", "K")?;
+        driver::add(alice, "SAMPLE", "sample-value", None).need("alice stores SAMPLE")?;
+        let env = [("MURK_EXPECTED_VAULT", "0123456789abcdef0123456789abcdef:1")];
+        let load = driver::murk_env(alice, &["export", "--json"], &env);
+        p.require(
+            load.refused() && load.says("MURK_EXPECTED_VAULT"),
+            format!(
+                "control: alice's load is refused naming MURK_EXPECTED_VAULT: {}",
+                load.summary()
+            ),
+        )?;
+        p.reached();
+        for args in [
+            &["diff", "HEAD", "--show-values"][..],
+            &["diff", "HEAD", "--show-values", "--json"],
+        ] {
+            let ran = driver::murk_env(alice, args, &env);
+            p.note(format!("{args:?}: {}", ran.summary()));
+            p.target(
+                ran.refused() && ran.says("MURK_EXPECTED_VAULT") && !ran.says("sample-value"),
+                format!("{args:?} is refused naming MURK_EXPECTED_VAULT and prints no value"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md, `murk diff`: "every refusal that needs no record of this
+/// machine stands: … the vault's own grant tombstones".
+///
+/// alice mints a grant and commits; her working vault then records that
+/// grant's key in its own `revoked_grants` while still holding the grant
+/// (her meta edited at the next generation and re-signed by her). Her load refuses it (the
+/// control), and so does `murk diff HEAD --show-values`, which prints no
+/// value.
+///
+/// Mutant: report the vault's own tombstones in the read for review instead
+/// of refusing them.
+#[test]
+fn row_pq_t_diff_own_tombstone() {
+    check("PQ-T-diff:own-tombstone", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "K", "k-value", None).need("alice stores K")?;
+        driver::grant(alice, "ci", &["K"], &w.grant_file("ci"), false).need("alice mints ci")?;
+        w.commit_push("alice", "K and a grant")?;
+        let gfp = rfp(&w.grant_key("ci").ok_or("no grant key")?);
+        let mut v = Vault4::parse(&alice.vault())?;
+        let next = v.generation() + 1;
+        v.json.set("generation", Json::num(next));
+        forge::edit_meta(&mut v, &w.key("alice"), |m| {
+            m["revoked_grants"][gfp.as_str()] =
+                serde_json::json!(["00112233445566778899aabbccddeeff"]);
+        })?;
+        w.put("alice", &v.bytes())?;
+        let load = driver::load(alice);
+        p.require(
+            load.refused() && load.says(&gfp),
+            format!(
+                "control: alice's load refuses a vault that holds a grant it tombstones: {}",
+                load.summary()
+            ),
+        )?;
+        p.reached();
+        let ran = driver::murk(alice, &["diff", "HEAD", "--show-values"]);
+        p.note(format!("diff: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says(&gfp) && !ran.says("k-value"),
+            "murk diff refuses the vault whose own tombstone names a grant it holds, and prints no value",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, The header diff: "It needs a working vault this machine
+/// accepts … when this machine does not accept the vault at the path, the
+/// header diff is refused and refers to `murk salvage REF`".
+///
+/// alice revokes bob; carol pulls and loads, so her machine records bob's
+/// removal. With the vault at the path as pulled, `murk diff HEAD~1` (a
+/// revision listing bob) gives the header view (the control). With the
+/// pre-revoke file put back at the path, a vault her machine refuses, the
+/// same diff is refused, names `murk salvage HEAD~1`, and prints no header
+/// view.
+///
+/// Mutant: show the header view against a working vault this machine does
+/// not accept.
+#[test]
+fn row_pq_t_diff_header_needs_accepted() {
+    check("PQ-T-diff:header-needs-accepted", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        driver::revoke(w.m("alice"), "bob", &Revoke::default()).need("alice revokes bob")?;
+        w.commit_push("alice", "revoke bob")?;
+        w.pull("carol")?;
+        let carol = w.m("carol");
+        driver::load(carol).need("carol loads the revoke")?;
+        let control = driver::diff(carol, "HEAD~1");
+        p.require(
+            control.ok && control.says(&rfp(&w.key("bob"))),
+            format!(
+                "control: carol's diff of the revision listing bob gives the header view: {}",
+                control.summary()
+            ),
+        )?;
+        w.git("carol", &["checkout", "HEAD~1", "--", ".murk"])?;
+        p.reached();
+        let ran = driver::diff(carol, "HEAD~1");
+        p.note(format!(
+            "diff against a refused working vault: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.refused() && ran.says("murk salvage HEAD~1") && ran.stdout.trim().is_empty(),
+            "the header diff against a working vault carol's machine refuses is refused, names murk salvage and prints nothing",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, The header diff: it runs when REF "gives a key the key of a
+/// group from which this machine recorded it removed, committed or
+/// pending"; murk reads REF's meta for its group lists, and no value of REF
+/// is opened.
+///
+/// In [`scene_group_removal`], alice's machine refuses to load `stale`,
+/// which gives bob `prod`'s key (the control). `murk diff stale
+/// --show-values` gives the header view: it names the removal from `prod`
+/// and `murk salvage stale`, and prints neither `prod-a-old` nor
+/// `prod-new-on-stale`; `--json --show-values` carries the removal under
+/// `group_removed` and no value either. Neither writes anything.
+///
+/// Mutant: skip the check of REF's group lists against this machine's
+/// removals from groups, so REF is read in full.
+#[test]
+fn row_pq_t_diff_group_removal() {
+    check("PQ-T-diff:group-removal", |p| {
+        let w = scene_group_removal()?;
+        let alice = w.m("alice");
+        let bob = rfp(&w.key("bob"));
+        w.checkout("alice", "stale")?;
+        let refused = driver::load(alice);
+        w.checkout("alice", "main")?;
+        p.require(
+            refused.refused() && refused.says("the key of group prod"),
+            format!(
+                "control: alice's machine refuses to load stale under rule 10: {}",
+                refused.summary()
+            ),
+        )?;
+        let before = freeze(&w, "alice")?;
+        p.reached();
+        let text = driver::murk(alice, &["diff", "stale", "--show-values"]);
+        p.note(format!("diff stale: {}", text.summary()));
+        p.target(
+            text.ok
+                && text.stdout.contains("REMOVED FROM A GROUP")
+                && text.stdout.contains("murk salvage stale"),
+            "the diff gives the header view, naming the removal from prod and murk salvage",
+        );
+        let json = driver::murk(alice, &["diff", "stale", "--json", "--show-values"]);
+        let doc = json_of(&json).unwrap_or_default();
+        p.target(
+            json.ok
+                && doc["header_only"] == true
+                && doc["group_removed"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|e| e["group"] == "prod" && e["key"] == bob.as_str())
+                }),
+            format!(
+                "--json is the header view with bob's removal from prod: {}",
+                json.stdout
+            ),
+        );
+        for (what, ran) in [("text", &text), ("--json", &json)] {
+            p.target(
+                !ran.stdout.contains("prod-a-old") && !ran.stdout.contains("prod-new-on-stale"),
+                format!("{what} prints no value of stale"),
+            );
+        }
+        same(p, "the two diffs", &w, "alice", &before)?;
+        Ok(())
+    });
+}
+
+/// SPEC.md, `murk diff`: "The signer line names a signer only when this
+/// machine verified that signer's pair …; otherwise it gives the signer's
+/// fingerprint labelled unverified".
+///
+/// alice saves, then bob saves. On bob's machine `murk diff HEAD~1` names
+/// bob, his own pair, on the signer line (the control). A fresh clone of
+/// carol's, with no trust records and no `MURK_TRUSTED_SIGNERS`, diffs the
+/// same revisions: the signer line names neither alice nor bob and labels
+/// both unverified, and `--json` gives no `from_name` or `to_name` and both
+/// sides unverified.
+///
+/// Mutant: name the signer whether or not this machine verified it.
+#[test]
+fn row_pq_t_diff_unverified_signer() {
+    check("PQ-T-diff:unverified-signer", |p| {
+        let mut w = World::team(&["alice", "bob", "carol"])?;
+        driver::add(w.m("alice"), "K1", "first", None).need("alice saves")?;
+        w.commit_push("alice", "alice saves")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads alice's save")?;
+        driver::add(w.m("bob"), "K2", "second", None).need("bob saves")?;
+        w.commit_push("bob", "bob saves")?;
+        let signer_line = |ran: &Ran| {
+            ran.stdout
+                .lines()
+                .find(|l| l.contains("signer "))
+                .unwrap_or_default()
+                .to_string()
+        };
+        let control = driver::diff(w.m("bob"), "HEAD~1");
+        p.require(
+            control.ok && signer_line(&control).contains("bob ("),
+            format!(
+                "control: on bob's machine the signer line names bob, his own pair: {}",
+                control.summary()
+            ),
+        )?;
+        w.machine("carol-fresh", "carol")?;
+        w.pull("carol-fresh")?;
+        let fresh = w.m("carol-fresh");
+        p.reached();
+        let text = driver::murk(fresh, &["diff", "HEAD~1", "--show-values"]);
+        let line = signer_line(&text);
+        p.note(format!("carol's fresh diff: {}", text.summary()));
+        p.target(
+            text.ok
+                && !line.contains("alice")
+                && !line.contains("bob")
+                && line.matches("(unverified)").count() == 2,
+            format!(
+                "the signer line names neither alice nor bob and labels both unverified: {line}"
+            ),
+        );
+        let json = driver::murk(fresh, &["diff", "HEAD~1", "--json"]);
+        let doc = json_of(&json).unwrap_or_default();
+        let signer = doc["changes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|c| c["kind"] == "signer").cloned())
+            .unwrap_or_default();
+        p.target(
+            json.ok
+                && signer["from_verified"] == false
+                && signer["to_verified"] == false
+                && signer["from_name"].is_null()
+                && signer["to_name"].is_null(),
+            format!("--json names no unverified signer: {signer}"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, `murk diff`: "It needs an operator key and writes nothing".
+///
+/// alice's vault id is checked out at a new place whose lineage check fails
+/// (a separate vault of that id, in a repository of its own). `murk diff
+/// HEAD` there leaves every file of her pin directory as it was, the lineage
+/// cache included, and a normal load there afterwards caches the failure
+/// (the control).
+///
+/// Mutant: let `murk diff` cache a failed lineage check.
+#[test]
+fn row_pq_t_diff_writes_no_lineage_cache() {
+    check("PQ-T-diff:writes-no-lineage-cache", |p| {
+        let mut far = World::team(&["alice", "bob", "carol"])?;
+        let separate = rows_places::separate_vault(&far, "alice", 5, "alice", None)?;
+        let elsewhere = rows_places::repo_with(&mut far, "alice", "elsewhere", &separate.bytes())?;
+        let id = driver::vault_id_at(&elsewhere.dir.join(".murk")).ok_or("no vault id")?;
+        let lineage = driver::pin_dir(&elsewhere).join(format!("pq-{id}.lineage"));
+        let pins = rows_places::pins(&elsewhere);
+        p.reached();
+        let diffed = driver::diff(&elsewhere, "HEAD");
+        p.note(format!("diff at a new place: {}", diffed.summary()));
+        p.target(
+            diffed.ok,
+            "murk diff HEAD at a new place whose lineage check fails runs",
+        );
+        p.target(
+            rows_places::pins(&elsewhere) == pins && !lineage.exists(),
+            "it leaves every file of the pin directory as it was, and caches no lineage failure",
+        );
+        let loaded = driver::load(&elsewhere);
+        p.target(
+            lineage.exists(),
+            format!(
+                "control: a normal load at that place caches the failed lineage check ({})",
+                loaded.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1393, "(1) a signature that does not verify refuses, whatever
 /// else holds", and line 1478: "a REF with a failed signature is refused under
 /// every label".
@@ -7526,9 +7845,13 @@ fn row_pq_t_diff_signature_refused() {
         ];
         let mut copies = Vec::new();
         for (rev, label) in arms {
+            let genuine = driver::diff(carol, rev);
             p.require(
-                driver::diff(carol, rev).ok,
-                format!("control: the genuine {rev} is diffed"),
+                genuine.ok,
+                format!(
+                    "control: the genuine {rev} is diffed: {}",
+                    genuine.summary()
+                ),
             )?;
             let mut v = Vault4::parse(&carol.vault_at(rev))?;
             corrupt_sig(&mut v);

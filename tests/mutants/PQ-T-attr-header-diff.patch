@@ -1,0 +1,12 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -282,6 +282,9 @@
+     /// else; (3) the signer's verified or own pair; (4) content this machine
+     /// accepted; (5) nothing.
+     fn of(standing: salvage::Standing, accepted: bool) -> Self {
++        if accepted {
++            return Self::Accepted;
++        }
+         if let Some(problem) = standing.problem {
+             return Self::Contradicted(problem);
+         }
