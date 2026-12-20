@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1753,11 +1744,6 @@ fn merge(
+             t.v.body.agents.get(k),
+         );
+         if !grant_keys.contains(k) {
+-            if y != x && y.is_some() || z != x && z.is_some() {
+-                conflicts.push(format!(
+-                    "agents.{k}: the record of a grant the merged vault no longer holds changed on a side; {RECOVER}"
+-                ));
+-            }
+             continue;
+         }
+         match pick(&x, &y, &z) {

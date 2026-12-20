@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -607,7 +607,7 @@
+                     .meta
+                     .groups
+                     .get(g)
+-                    .is_none_or(|m| !m.contains(&mine) || m.iter().any(|k| out_of(g, k)));
++                    .is_none_or(|m| m.iter().any(|k| out_of(g, k)));
+             push(Audience::Group(g.clone()), text(name, plain)?, readable);
+         }
+         if let Some(blob) = entry.private.get(&mine) {

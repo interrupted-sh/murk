@@ -1,0 +1,75 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -76,8 +76,10 @@
+ fn current_vault(vault_path: &str, what: &str) -> (Opened, PqTrust) {
+     let path = Path::new(vault_path);
+     let me = operator_key(vault_path, what);
+-    let o = vault4::preflight_unrecorded(path)
+-        .and_then(|pre| vault4::open_unrecorded(path, pre, &me))
++    vault4::SALVAGE_LOAD.store(true, std::sync::atomic::Ordering::Relaxed);
++    let loaded = vault4::preflight_unrecorded(path).and_then(|pre| vault4::open_unrecorded(path, pre, &me));
++    vault4::SALVAGE_LOAD.store(false, std::sync::atomic::Ordering::Relaxed);
++    let o = loaded
+         .unwrap_or_else(|e| {
+             die(
+                 &format_args!(
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -579,6 +579,9 @@
+     }
+ }
+ 
++/// Set while `murk salvage` loads the current vault read-only.
++pub static SALVAGE_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ /// A 4.0 vault read, checked and judged against this machine's trust
+ /// records, before any key is used.
+ pub struct Preflight {
+@@ -745,6 +748,7 @@
+     // a vault no longer listing it fails them too, as tampering).
+     if let (Some(r), Some(sig)) = (&records, &file.sig)
+         && r.is_removed(&sig.signer)
++        && !SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
+     {
+         return Err(signed_by_removed(path, &sig.signer));
+     }
+@@ -1282,13 +1286,18 @@
+     let Preflight {
+         file: v,
+         header: h,
+-        records,
++        mut records,
+         place: info,
+         pending_move,
+         makers,
+         move_mode,
+         anchor_file,
+     } = pre;
++    let held = if SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed) {
++        records.take()
++    } else {
++        None
++    };
+     if pending_move {
+         // The migration judgement seeds this machine's records from its 3.x
+         // ones and opens the switch under them (SPEC.md, M6).
+@@ -1313,7 +1322,9 @@
+     // reads this machine's records at a new place needs the place decision
+     // (rule 7, First use at a place).
+     judge_record_free(&v, &h, me, path)?;
+-    if let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path) {
++    if !SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
++        && let Err(refusal) = judge(&v, &h, me, records.as_ref(), &place, path)
++    {
+         return at_new_place(path, me, &v, &info, records.as_ref(), repair, refusal);
+     }
+ 
+@@ -1516,7 +1527,7 @@
+         repair: repair.iter().map(|k| (*k).to_string()).collect(),
+         warnings,
+         commits,
+-        records,
++        records: records.or(held),
+         git_place: place,
+         place: info,
+         judged: None,

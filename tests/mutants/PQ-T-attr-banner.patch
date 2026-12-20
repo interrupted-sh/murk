@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -383,7 +383,7 @@ fn banner(
+         String::new()
+     };
+     let identity = match r.attribution.identity {
+-        Identity::Own => "CONFIRMED by this machine's own key, for this run".to_string(),
++        Identity::Own => "CONFIRMED by a pair verified on this machine".to_string(),
+         Identity::Verified => "CONFIRMED by a pair verified on this machine".to_string(),
+         Identity::Removed => format!(
+             "the REMOVED member {signer_name}, by the pair verified on this machine before the removal. This shows that {signer_name} signed it, not that {signer_name} may"

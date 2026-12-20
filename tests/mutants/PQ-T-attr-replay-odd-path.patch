@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -604,7 +604,7 @@ pub fn check_salvaged(
+ 
+ /// `text` in POSIX single quotes (`'` as `'\''`).
+ pub fn sh_quote(text: &str) -> String {
+-    format!("'{}'", text.replace('\'', r"'\''"))
++    format!("\"{}\"", text.replace('"', "\\\""))
+ }
+ 
+ /// The argv of the command salvage offers for a marked value: `murk add KEY

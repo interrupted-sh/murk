@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -573,7 +573,7 @@ pub fn check_salvaged(
+     groups: &BTreeMap<String, BTreeSet<String>>,
+ ) -> Result<(), String> {
+     let of_key: Vec<&Shown> = shown.iter().filter(|s| s.name == key).collect();
+-    let same: Vec<&&Shown> = of_key.iter().filter(|s| s.audience == *audience).collect();
++    let same: Vec<&&Shown> = of_key.iter().filter(|_| true).collect();
+     if same.is_empty()
+         && let Some(other) = of_key.first()
+     {

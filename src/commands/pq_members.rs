@@ -164,7 +164,7 @@ fn unverified_note(name: &str, how: Unverified) {
 }
 
 /// `--pair R S`: two full fingerprints.
-fn typed_pair(pair: Option<&Vec<String>>) -> Option<(String, String)> {
+pub(crate) fn typed_pair(pair: Option<&Vec<String>>) -> Option<(String, String)> {
     let p = pair?;
     let parse = |t: &str| {
         t.parse::<Fingerprint>()

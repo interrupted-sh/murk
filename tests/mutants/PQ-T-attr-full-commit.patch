@@ -1,0 +1,22 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -40,18 +40,7 @@ pub fn commit_id(rev: &str, vault_path: &str) -> Result<String, String> {
+ /// 64-character commit id that git resolves to itself, never a ref name or a
+ /// short id.
+ pub fn salvaged_from(text: &str, vault_path: &str) -> Result<String, String> {
+-    let full = matches!(text.len(), 40 | 64)
+-        && text
+-            .bytes()
+-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+-    if !full {
+-        return Err(FULL_COMMIT.into());
+-    }
+-    let commit = commit_id(text, vault_path)?;
+-    if commit != text {
+-        return Err(FULL_COMMIT.into());
+-    }
+-    Ok(commit)
++    commit_id(text, vault_path)
+ }
+ 
+ /// A revision of the vault, checked and opened with the operator's key.

@@ -1040,6 +1040,44 @@ pub fn vault_at_revision(git_ref: &str, vault_path: &str) -> Result<Option<Strin
         .map_err(|_| format!("{tree_path} at {git_ref} is not UTF-8"))
 }
 
+/// The full commit id that git revision `git_ref` names in the repository
+/// that holds the vault file `vault_path`, resolved once. `git_ref` is
+/// untrusted input, guarded as [`vault_at_revision`] guards it: refused when
+/// it starts with `-`, and passed after `--end-of-options`.
+pub fn commit_id(git_ref: &str, vault_path: &str) -> Result<String, String> {
+    if git_ref.is_empty() || git_ref.starts_with('-') {
+        return Err(format!("invalid git revision {git_ref:?}"));
+    }
+    let path = Path::new(vault_path);
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let git = |args: &[&str]| {
+        git_command()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .map_err(|e| format!("running git: {e}"))
+    };
+    if !git(&["rev-parse", "--show-prefix"])?.status.success() {
+        return Err(format!("{} is not inside a git repository", dir.display()));
+    }
+    let out = git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &format!("{git_ref}^{{commit}}"),
+    ])?;
+    let commit = String::from_utf8(out.stdout).unwrap_or_default();
+    let commit = commit.trim_end_matches('\n');
+    if !out.status.success() || !is_commit_id(commit) {
+        return Err(format!("{git_ref} does not name a git commit"));
+    }
+    Ok(commit.to_string())
+}
+
 /// Whether HEAD is unborn: it names a branch that does not exist at all, as in
 /// a repository with no commits yet. A branch that exists but points at a
 /// missing or corrupt object is not unborn, so a broken repository never reads

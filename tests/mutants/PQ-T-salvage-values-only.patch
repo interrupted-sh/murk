@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1557,7 +1557,7 @@ fn merge(
+                         let blob = key.seal(&id, &Slot::Secret(name), &op);
+                         values.insert((aud.clone(), name.clone()), STANDARD.encode(blob));
+                         sources.insert((aud.label(), name.clone()), index(other));
+-                        if removed_from {
++                        if removed_from && false {
+                             revoked_now.insert(name.clone());
+                         }
+                     }

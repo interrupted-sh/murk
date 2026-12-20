@@ -1,0 +1,12 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -719,6 +719,9 @@ fn judge_inputs(
+     let base_groups = ancestor_groups(&sides[0].0, &sides[0].1, me);
+     for i in [1, 2] {
+         let (v, h) = &sides[i];
++        if records.is_some_and(|r| r.is_removed(&fp_text(&h.signer))) {
++            continue;
++        }
+         judge_signer(v, h, me, records, env, Path::new(names[i]), &base_groups)
+             .map_err(|e| format!("{} is refused: {e}", names[i]))?;
+     }

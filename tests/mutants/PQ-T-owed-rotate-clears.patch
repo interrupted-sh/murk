@@ -1,0 +1,20 @@
+diff --git a/src/commands/pq.rs b/src/commands/pq.rs
+index 9ef60ee..e70c0cc 100644
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1114,6 +1114,15 @@ fn add(
+     };
+     let (me, o) = open_repairing_deferred(vault_path, repair);
+     let (mut header, mut murk) = projection(&o, &me);
++    if rotated && !o.file.body.secrets.contains_key(key) {
++        die(
++            &format_args!(
++                "--rotated needs a value of {} to rotate, and the vault holds none. Nothing was changed",
++                key.bold()
++            ),
++            1,
++        );
++    }
+     if rotated {
+         refuse_unrotated(
+             key,

@@ -1,0 +1,15 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1161,12 +1161,6 @@ fn add(
+     // A value salvage marked keeps its debt: the add sets `revoked_at`, and
+     // only `murk rotate` or `--rotated` clears it (SPEC.md, Adding values
+     // again).
+-    if salvaged.is_some()
+-        && let Some(entry) = header.schema.get_mut(key)
+-        && entry.revoked_at.is_none()
+-    {
+-        entry.revoked_at = Some(murk_cli::time::UtcTime::now().format());
+-    }
+     let mut changes = changes_of(&o, &me, &header, &murk);
+     if rotated {
+         changes.rotated.insert(key.to_string());

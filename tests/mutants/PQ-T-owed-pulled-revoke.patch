@@ -1,0 +1,13 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -999,10 +999,6 @@
+         .map(|r| r.key.clone())
+         .chain(records.pending_removals.iter().map(|r| r.key.clone()))
+         .collect();
+-    if current_generation > records.generation {
+-        out.extend(records.trusted.difference(current).cloned());
+-    }
+-    out.extend(rev.difference(current).cloned());
+     out
+ }
+ 

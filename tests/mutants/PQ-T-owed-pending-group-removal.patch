@@ -1,0 +1,10 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -193,6 +193,7 @@
+             records
+                 .pending_group_removals
+                 .iter()
++                .filter(|_| false)
+                 .map(|r| (&r.group, &r.key)),
+         );
+     for (g, k) in pairs {

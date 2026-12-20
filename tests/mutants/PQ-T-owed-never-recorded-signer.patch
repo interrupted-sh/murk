@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -450,7 +450,7 @@ pub(crate) fn add_check(
+             1,
+         );
+     };
+-    let ev = evidence(s.pair, s.bundle, s.unattributed);
++    let ev = Evidence::Unattributed;
+     let r = read_revision(vault_path, commit, o, records, &ev, WHAT);
+     try_or_die(salvage::check_salvaged(
+         &r.shown,

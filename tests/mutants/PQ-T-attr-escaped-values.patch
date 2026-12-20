@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -295,7 +295,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
+     }
+     for s in &r.shown {
+         let mut value = zeroize::Zeroizing::new(String::new());
+-        murk_cli::dotenv::push_value(&mut value, &s.value);
++        value.push_str(&s.value);
+         let current = match s.current {
+             salvage::Current::Same => "same as the current vault",
+             salvage::Current::Differs => "differs from the current vault",

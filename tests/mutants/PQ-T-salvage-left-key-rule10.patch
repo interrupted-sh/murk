@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -620,7 +620,7 @@
+             .recipients
+             .iter()
+             .map(|(_, f)| fp_text(f))
+-            .find(|k| r.is_removed(k))
++            .find(|k| r.is_removed(k) && false)
+         {
+             Some(removed) => Err(removed_listed(path, &removed, r)),
+             None => Ok(()),

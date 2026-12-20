@@ -2689,6 +2689,165 @@ fn row_pq_m10_branches() {
     });
 }
 
+/// M10, `murk salvage REV --retiring-key FILE` of a 3.x revision of a moved
+/// vault: "it decrypts only with the retiring key in FILE, and only when
+/// `migrated` holds a statement that hands that key over to the operator key
+/// of this run; it attributes a 3.x signer only through the old verifying key
+/// of a statement in `migrated` and the verified pair of its new key; it
+/// writes nothing. A FILE whose key `migrated` does not hand over to the
+/// operator key is refused".
+///
+/// bob saved `SIDE` on a 3.x branch `side` that diverged before alice
+/// switched `main`; alice's machine recorded the switch. Salvage of `side` on
+/// alice's machine, at a terminal: with no retiring key it is refused naming
+/// `--retiring-key`; with carol's legacy key it is refused (carol's key hands
+/// over to carol's new key, not alice's); with alice's legacy key and no
+/// evidence it is refused (bob's new pair is not verified here); with bob's
+/// new pair as `--pair` it shows `SIDE`; with `--unattributed` it shows it
+/// marked owed rotation, and prints the replay command with
+/// `--retiring-key`. None of them writes anything. `murk add --salvaged-from`
+/// with alice's retiring key and `--unattributed` then adds the value with
+/// `revoked_at`.
+///
+/// Mutant: decrypt a 3.x revision with a retiring key that `migrated` does
+/// not hand over to the operator key.
+#[test]
+fn row_pq_t_salvage_retiring_key() {
+    check("PQ-T-salvage:retiring-key", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.prepare_setup(&["alice", "bob", "carol"])?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["push", "-q", "origin", "HEAD:side"])?;
+        t.w.git("bob", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::add(t.m("bob"), "SIDE", "side-value", None).need("bob saves on side")?;
+        t.w.commit("bob", "side")?;
+        t.w.git("bob", &["push", "-q", "origin", "side"])?;
+        t.switch_setup("alice")?;
+        t.w.push("alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        t.w.fetch("alice")?;
+        let commit = t.w.git("alice", &["rev-parse", "origin/side^{commit}"])?;
+        let prefix = commit[..12].to_string();
+        let mine = legacy_path(&t.w, "alice").display().to_string();
+        let carols = legacy_path(&t.w, "carol").display().to_string();
+        let bob = t.pq("bob");
+        let bob_pair = driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp());
+        let alice = t.m("alice").clone();
+
+        p.reached();
+        let before = (alice.vault(), t.files("alice"));
+        let salvage = |ev: &driver::Evidence, key: Option<&str>| {
+            let env: Vec<(&str, &str)> = key.map(|k| vec![(RETIRING_VAR, k)]).unwrap_or_default();
+            terminal::salvage_tty(&alice, "origin/side", ev, &prefix, false, None, &env)
+        };
+        let none = salvage(&bob_pair, None);
+        p.target(
+            none.refused() && none.says("--retiring-key") && !none.says("side-value"),
+            format!(
+                "with no retiring key salvage is refused naming --retiring-key: {}",
+                none.summary()
+            ),
+        );
+        let other = salvage(&bob_pair, Some(&carols));
+        p.target(
+            other.refused()
+                && other.says("not the key you handed over from")
+                && !other.says("side-value"),
+            format!(
+                "with carol's legacy key salvage is refused: {}",
+                other.summary()
+            ),
+        );
+        let unattributed_pair = salvage(&driver::Evidence::Verified, Some(&mine));
+        p.target(
+                unattributed_pair.refused() && !unattributed_pair.says("side-value"),
+                format!(
+                    "with alice's legacy key and no evidence, bob's unverified new pair attributes nothing: {}",
+                    unattributed_pair.summary()
+                ),
+            );
+        let typed = salvage(&bob_pair, Some(&mine));
+        p.target(
+            typed.ok && typed.says("side-value") && typed.says("--pair (typed)"),
+            format!(
+                "with bob's new pair as --pair it shows SIDE: {}",
+                typed.summary()
+            ),
+        );
+        let unknown = salvage(&driver::Evidence::Unattributed, Some(&mine));
+        p.target(
+            unknown.ok
+                && unknown.says("UNKNOWN")
+                && unknown
+                    .stdout
+                    .lines()
+                    .any(|l| l.contains("SIDE") && l.contains("Rotate it at its source"))
+                && unknown
+                    .stdout
+                    .lines()
+                    .any(|l| l.contains("--salvaged-from") && l.contains("--retiring-key")),
+            format!(
+                "with --unattributed it shows SIDE marked and replays with --retiring-key: {}",
+                unknown.summary()
+            ),
+        );
+        p.target(
+            (alice.vault(), t.files("alice")) == before,
+            "salvage writes nothing: the vault and the trust files are as they were",
+        );
+        let added = driver::murk_in(
+            &alice,
+            &[
+                "add",
+                "SIDE",
+                "--salvaged-from",
+                &commit,
+                "--vault",
+                ".murk",
+                "--group",
+                "everyone",
+                "--unattributed",
+                "--retiring-key",
+                &mine,
+            ],
+            "side-value",
+        );
+        p.target(
+            added.ok && t.vault("alice")?.revoked_at("SIDE").is_some(),
+            format!(
+                "murk add --salvaged-from --retiring-key --unattributed adds SIDE with revoked_at: {}",
+                added.summary()
+            ),
+        );
+        let refused = driver::murk_in(
+            &alice,
+            &[
+                "add",
+                "SIDE2",
+                "--salvaged-from",
+                &commit,
+                "--vault",
+                ".murk",
+                "--group",
+                "everyone",
+                "--unattributed",
+                "--retiring-key",
+                &carols,
+            ],
+            "side-value",
+        );
+        p.target(
+            refused.refused() && refused.says("not the key you handed over from"),
+            format!(
+                "murk add --salvaged-from with carol's legacy key is refused: {}",
+                refused.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// H4 (M10): carol's machine recorded the switch of `other`, which the team
 /// dropped, and dave's removal under it. The switch of main is refused as a
 /// second move, `murk trust --yes` refuses it, and `murk trust` at a
@@ -7383,3 +7542,396 @@ mod switch_judgement;
 // What a machine does with a move it records or recovers: no row of its own.
 #[path = "recorded_moves.rs"]
 mod recorded_moves;
+
+/// A member who left before the move (SPEC.md, M10): alice, bob and dave
+/// share a 3.x vault with `ops` (alice and dave) and `prod` (alice and bob),
+/// a shared value, a value in each group and a private value of alice's and
+/// of dave's; bob saves last (`REV`). alice then revokes dave in 3.x, alice
+/// and bob hand over, and alice switches. dave pulls the 4.0 vault and runs
+/// `murk salvage` on `REV` with his legacy key, which no statement in
+/// `migrated` hands over.
+struct Left {
+    t: Team,
+    /// The full commit id of `REV`.
+    rev: String,
+}
+
+/// The vault bytes, every file of the pin directory and git's state.
+type Frozen = (Vec<u8>, BTreeMap<String, Vec<u8>>, String);
+
+impl Left {
+    fn new() -> Result<Self, String> {
+        let t = Team::new(&["alice", "bob", "dave"])?;
+        let alice = t.m("alice");
+        for args in [
+            &["group", "create", "ops"][..],
+            &["group", "add", "ops", "--member", "dave"],
+            &["group", "create", "prod"],
+            &["group", "add", "prod", "--member", "bob"],
+        ] {
+            driver::murk(alice, args).need(&format!("alice: {args:?}"))?;
+        }
+        for (key, value, group) in [
+            ("SHARED", "shared-1", None),
+            ("OPS", "ops-1", Some("ops")),
+            ("PROD", "prod-1", Some("prod")),
+            ("MINE", "alice-mine", Some("me")),
+        ] {
+            driver::add(alice, key, value, group).need(&format!("alice adds {key}"))?;
+        }
+        t.w.commit_push("alice", "values")?;
+        t.settle("dave")?;
+        driver::add(t.m("dave"), "MINE", "dave-mine", Some("me")).need("dave adds MINE")?;
+        t.w.commit_push("dave", "dave's own value")?;
+        t.settle("bob")?;
+        driver::add(t.m("bob"), "NOTE", "bob-note", None).need("bob adds NOTE")?;
+        t.w.commit_push("bob", "bob's note")?;
+        let rev = t.w.git("bob", &["rev-parse", "HEAD"])?.trim().to_string();
+        t.settle("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"]).need("alice revokes dave")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        t.prepare_setup(&["alice", "bob"])?;
+        t.switch_setup("alice")?;
+        t.w.push("alice")?;
+        t.w.pull("dave")?;
+        t.w.pull("bob")?;
+        Ok(Self { t, rev })
+    }
+
+    /// `murk salvage REV` on `who`'s machine at a terminal, with `ev`, as
+    /// `--json` when `json`, with `env`.
+    fn salvage(&self, who: &str, ev: &driver::Evidence, json: bool, env: &[(&str, &str)]) -> Ran {
+        terminal::salvage_tty(
+            self.t.m(who),
+            &self.rev,
+            ev,
+            &self.rev[..12],
+            json,
+            None,
+            env,
+        )
+    }
+
+    /// What dave's machine holds that salvage must leave alone: the vault
+    /// bytes, every file of the pin directory and git's state.
+    fn frozen(&self) -> Result<Frozen, String> {
+        let m = self.t.m("dave");
+        let mut git = String::new();
+        for args in [
+            &["rev-parse", "HEAD"][..],
+            &["status", "--porcelain"],
+            &["count-objects", "-v"],
+        ] {
+            git.push_str(&self.t.w.git("dave", args)?);
+        }
+        Ok((m.vault(), super::rows_places::pins(m), git))
+    }
+}
+
+/// SPEC.md, M10: `murk salvage REV` run with a legacy operator key that has
+/// no statement in `migrated` "decrypts only what that key's own 3.x wraps
+/// in REV open … and writes nothing", with its own checks of the current
+/// vault: an integrity check that proves the file intact, not who signed it.
+///
+/// In the [`Left`] scene, dave's salvage of `REV` with `--unattributed`
+/// shows the shared value, `OPS` and his own `MINE`, and nothing of `PROD` or
+/// of alice's `MINE`; its review says his key is not a member and that the
+/// current vault was checked for integrity only; it prints no replay command
+/// and compares nothing with the current vault. With alice's legacy key as
+/// `--retiring-key` it is refused and shows nothing. No run writes anything.
+///
+/// Mutant: decrypt with the `--retiring-key` file instead of the operator's
+/// own legacy key.
+#[test]
+fn row_pq_t_salvage_left_key_wraps() {
+    check("PQ-T-salvage:left-key-wraps", |p| {
+        let s = Left::new()?;
+        let before = s.frozen()?;
+        let alices = legacy_path(&s.t.w, "alice").display().to_string();
+        p.reached();
+        let ran = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        p.note(format!("dave's salvage: {}", ran.summary()));
+        p.target(
+            ran.ok
+                && ran.says("shared-1")
+                && ran.says("ops-1")
+                && ran.says("dave-mine")
+                && ran.says("bob-note"),
+            "dave's salvage with --unattributed shows the shared values, OPS and his own MINE",
+        );
+        p.target(
+            !ran.says("prod-1") && !ran.says("alice-mine"),
+            "it shows nothing of prod or of alice's private value: only dave's own 3.x wraps open",
+        );
+        p.target(
+            ran.says("not a member of the post-quantum vault")
+                && ran.says("proves the file is intact, not who signed it"),
+            "the review says dave's key is not a member and that the current vault was checked for integrity only",
+        );
+        p.target(
+            !ran.says("--salvaged-from") && ran.says("not compared"),
+            "it prints no replay command and compares nothing with the current vault",
+        );
+        let retiring = s.salvage(
+            "dave",
+            &driver::Evidence::Unattributed,
+            false,
+            &[(RETIRING_VAR, &alices)],
+        );
+        p.target(
+            retiring.refused() && !retiring.says("prod-1") && !retiring.says("alice-mine"),
+            format!(
+                "with alice's legacy key as --retiring-key it is refused and shows nothing: {}",
+                retiring.summary()
+            ),
+        );
+        p.target(
+            s.frozen()? == before,
+            "no run wrote anything: the vault, every file of the pin directory and git are as they were",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, M10: the same salvage "attributes no signer through `migrated`,
+/// shows every signer as salvage does with no verified pair": a pair cannot
+/// attribute a 3.x signer, so only `--unattributed` shows values; and a
+/// legacy key that a statement in `migrated` does hand over reads only as
+/// the member it became, with `--retiring-key`.
+///
+/// In the [`Left`] scene `REV` is signed by bob, who handed over. dave's
+/// salvage with no evidence, with bob's new pair as `--pair`, and with bob's
+/// bundle as `--bundle` answered yes, are each refused and show nothing, the
+/// first naming `--unattributed`. bob's salvage with his own legacy key and
+/// `--unattributed` is refused with the advice to run with his new key and
+/// `--retiring-key`. No run writes anything on dave's machine.
+///
+/// Mutant: let `--pair` or `--bundle` stand for `--unattributed`, attributing
+/// a 3.x signer without `migrated`.
+#[test]
+fn row_pq_t_salvage_left_key_no_attribution() {
+    check("PQ-T-salvage:left-key-no-attribution", |p| {
+        let s = Left::new()?;
+        let before = s.frozen()?;
+        let bob = s.t.pq("bob");
+        p.reached();
+        let none = s.salvage("dave", &driver::Evidence::Verified, false, &[]);
+        p.target(
+            none.refused() && none.says("--unattributed") && !none.says("shared-1"),
+            format!(
+                "with no evidence it is refused naming --unattributed: {}",
+                none.summary()
+            ),
+        );
+        let pair = s.salvage(
+            "dave",
+            &driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp()),
+            false,
+            &[],
+        );
+        p.target(
+            pair.refused() && !pair.says("shared-1"),
+            format!(
+                "with bob's new pair as --pair it is refused and shows nothing: {}",
+                pair.summary()
+            ),
+        );
+        let bundle = s.salvage(
+            "dave",
+            &driver::Evidence::Bundle(bob.bundle(), true),
+            false,
+            &[],
+        );
+        p.target(
+            bundle.refused() && !bundle.says("shared-1"),
+            format!(
+                "with bob's bundle as --bundle it is refused and shows nothing: {}",
+                bundle.summary()
+            ),
+        );
+        let handed = s.salvage("bob", &driver::Evidence::Unattributed, false, &[]);
+        p.target(
+            handed.refused() && handed.says("--retiring-key") && !handed.says("shared-1"),
+            format!(
+                "bob's legacy key, which a statement hands over, is refused with the --retiring-key advice: {}",
+                handed.summary()
+            ),
+        );
+        p.target(
+            s.frozen()? == before,
+            "no run wrote anything on dave's machine",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, M10: `murk salvage REV --retiring-key FILE` "marks every value
+/// it shows owed rotation, because a 3.x revision is encrypted to legacy keys
+/// (M15), and its review says that it reads a 3.x revision with the retiring
+/// key".
+///
+/// bob saved `SIDE` on a 3.x branch `side` that diverged before alice
+/// switched `main`. Salvage of `side` on alice's machine, with her retiring
+/// key and bob's new pair typed (attributed, so nothing else marks it),
+/// marks `SIDE` owed rotation and prints its `murk add --salvaged-from`
+/// command; the review says it reads a 3.x revision with the retiring key.
+///
+/// The same holds for the other way to read a 3.x revision (M10, a legacy
+/// operator key that has no statement in `migrated`): in the [`Left`]
+/// scene, dave's salvage of `REV` with `--unattributed` marks each value it
+/// shows (the team's seed values among them) owed rotation, in text and in
+/// `--json`, where each value has no replay and is not compared with the
+/// current vault; nothing is written on his machine.
+///
+/// Mutant: mark a 3.x revision's values by their schema entries only.
+#[test]
+fn row_pq_t_salvage_retiring_key_owed() {
+    check("PQ-T-salvage:retiring-key-owed", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.prepare_setup(&["alice", "bob", "carol"])?;
+        t.w.pull("bob")?;
+        t.w.git("bob", &["push", "-q", "origin", "HEAD:side"])?;
+        t.w.git("bob", &["checkout", "-q", "-B", "side", "origin/side"])?;
+        driver::add(t.m("bob"), "SIDE", "side-value", None).need("bob saves on side")?;
+        t.w.commit("bob", "side")?;
+        t.w.git("bob", &["push", "-q", "origin", "side"])?;
+        t.switch_setup("alice")?;
+        t.w.push("alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        t.w.fetch("alice")?;
+        let commit = t.w.git("alice", &["rev-parse", "origin/side^{commit}"])?;
+        let mine = legacy_path(&t.w, "alice").display().to_string();
+        let bob = t.pq("bob");
+        let bob_pair = driver::Evidence::Pair(bob.recipient_fp(), bob.signer_fp());
+        let left = Left::new()?;
+        let before = left.frozen()?;
+        p.reached();
+        let ran = terminal::salvage_tty(
+            t.m("alice"),
+            "origin/side",
+            &bob_pair,
+            &commit[..12],
+            false,
+            None,
+            &[(RETIRING_VAR, mine.as_str())],
+        );
+        p.note(format!("salvage of the 3.x branch: {}", ran.summary()));
+        let side = ran
+            .stdout
+            .lines()
+            .find(|l| l.contains("SIDE") && l.contains(" = "))
+            .unwrap_or_default();
+        p.target(
+            ran.ok && side.contains("side-value") && side.contains("Rotate it at its source"),
+            format!("SIDE, a value only the 3.x branch holds, is marked owed rotation: {side}"),
+        );
+        p.target(
+            ran.stdout
+                .lines()
+                .any(|l| l.contains("--salvaged-from") && l.contains("SIDE")),
+            "its murk add --salvaged-from command is printed",
+        );
+        p.target(
+            ran.says("3.x revision of this vault, read with the retiring key"),
+            "the review says it reads a 3.x revision with the retiring key",
+        );
+
+        let ran = left.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        let lines: Vec<&str> = ran.stdout.lines().filter(|l| l.contains(" = ")).collect();
+        p.note(format!("dave's salvage: {}", ran.summary()));
+        p.target(
+            ran.ok
+                && ["SHARED", "OPS", "MINE", "NOTE"]
+                    .iter()
+                    .all(|k| lines.iter().any(|l| l.contains(&format!("{k} ("))))
+                && lines.iter().all(|l| l.contains("Rotate it at its source")),
+            format!(
+                "with a legacy operator key each value shown is marked owed rotation: {lines:?}"
+            ),
+        );
+        let json = left.salvage("dave", &driver::Evidence::Unattributed, true, &[]);
+        let doc: serde_json::Value = serde_json::from_str(&json.stdout).unwrap_or_default();
+        let values = doc["values"].as_array().cloned().unwrap_or_default();
+        p.target(
+            json.ok
+                && values.len() == lines.len()
+                && values.iter().all(|v| {
+                    v["owed_rotation"] == true
+                        && v["replay"].is_null()
+                        && v["current"] == "not-compared"
+                }),
+            format!(
+                "with --json each value is owed rotation, with no replay and not compared: {}",
+                json.stdout
+            ),
+        );
+        p.target(
+            left.frozen()? == before,
+            "no run wrote anything on dave's machine",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, M10, the checks that replace the load for a legacy key with no
+/// statement in `migrated`: "Where this machine holds 4.0 records for the
+/// vault id, the identity gate and rule 10 apply as in a load, and any
+/// mismatch refuses."
+///
+/// In the [`Left`] scene, dave's machine is given alice's 4.0 trust file for
+/// the vault id: dave's salvage of `REV` with `--unattributed` still shows
+/// his values (the control). Then the file records bob, whom the current
+/// vault lists, as removed: the same salvage is refused, naming bob as a key
+/// this machine recorded as removed, shows no value and writes nothing.
+///
+/// Mutant: drop rule 10's check of the recipients the current vault lists
+/// for a legacy key.
+#[test]
+fn row_pq_t_salvage_left_key_rule10() {
+    check("PQ-T-salvage:left-key-rule10", |p| {
+        let s = Left::new()?;
+        let dave = s.t.m("dave");
+        let alices = driver::pq_file(s.t.m("alice")).ok_or("alice has no trust file")?;
+        let name = alices.file_name().ok_or("no file name")?.to_owned();
+        let daves = driver::pin_dir(dave).join(&name);
+        std::fs::copy(&alices, &daves).map_err(|e| e.to_string())?;
+        let control = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        p.require(
+            control.ok && control.says("dave-mine"),
+            format!(
+                "control: with 4.0 records for the vault id dave's salvage still shows his values: {}",
+                control.summary()
+            ),
+        )?;
+        let bob = s.t.pq("bob").recipient_fp().to_string();
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&daves).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let at = v["generation"].as_u64().unwrap_or(1);
+        if let Some(trusted) = v["trusted"].as_array_mut() {
+            trusted.retain(|k| k.as_str() != Some(bob.as_str()));
+        }
+        if let Some(removed) = v["removed"].as_array_mut() {
+            removed.push(serde_json::json!({ "key": bob, "at": at }));
+            removed.sort_by_key(|e| e["key"].to_string());
+        }
+        let mut out = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        std::fs::write(&daves, out).map_err(|e| e.to_string())?;
+        let before = s.frozen()?;
+        p.reached();
+        let ran = s.salvage("dave", &driver::Evidence::Unattributed, false, &[]);
+        p.target(
+            ran.refused()
+                && ran.says(&format!("lists {bob}, which this machine recorded as removed"))
+                && !ran.says("dave-mine"),
+            format!(
+                "with bob recorded as removed, the salvage is refused by rule 10 and shows nothing: {}",
+                ran.summary()
+            ),
+        );
+        p.target(s.frozen()? == before, "the refused salvage wrote nothing");
+        Ok(())
+    });
+}

@@ -1,0 +1,15 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -725,7 +725,11 @@ pub(crate) fn unverify(recipient: &str, vault_path: &str) {
+         )
+     });
+     let me = super::pq::member_of(vault_path);
+-    let Some(p) = rec.pair_of(recipient).cloned() else {
++    let Some(p) = rec
++        .pair_of(recipient)
++        .filter(|_| !rec.is_removed(recipient))
++        .cloned()
++    else {
+         die(
+             &format_args!("this machine records no pair for {recipient}"),
+             1,

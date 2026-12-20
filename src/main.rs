@@ -71,6 +71,9 @@ fn run() {
             ..
         } => cmd_init(&vault, KeyChoice::from_flags(reuse_key, separate_key)),
         Command::Recover => cmd_recover(),
+        // `commands::pq::route` handles every salvage, and refuses one on a
+        // vault that is not post-quantum.
+        Command::Salvage { .. } => {}
         Command::Restore { vault } => cmd_restore(&vault),
         Command::Import {
             file,
@@ -95,9 +98,17 @@ fn run() {
             scoped,
             tag,
             rotated,
+            salvaged_from,
             vault,
+            ..
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
+            if salvaged_from.is_some() {
+                commands::die(
+                    &"`murk add --salvaged-from` is for post-quantum vaults (made with `murk init --pq`)",
+                    1,
+                );
+            }
             if rotated {
                 commands::die(
                     &"`murk add --rotated` is for post-quantum vaults: in a 3.x vault a write of the value already clears `revoked_at`",

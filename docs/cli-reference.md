@@ -58,6 +58,7 @@ These rules hold for every command.
 * [`murk group add`↴](#murk-group-add)
 * [`murk group rm`↴](#murk-group-rm)
 * [`murk group confirm`↴](#murk-group-confirm)
+* [`murk salvage`↴](#murk-salvage)
 * [`murk verify`↴](#murk-verify)
 * [`murk trust`↴](#murk-trust)
 * [`murk doctor`↴](#murk-doctor)
@@ -98,6 +99,7 @@ Encrypted secrets manager for developers: one file, age encryption, git-friendly
 * `policy` — Manage the agent access policy (experimental)
 * `circle` — Manage recipients
 * `group` — Manage recipient groups (experimental)
+* `salvage` — Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load
 * `verify` — Verify vault integrity without exporting secrets
 * `trust` — Review who signed the vault and what changed, then trust it on this machine
 * `doctor` — Check the surrounding repo for hygiene issues
@@ -191,6 +193,10 @@ On a terminal, murk asks for the value with a hidden prompt. When stdin is piped
 * `--group <GROUP>` — Who can read the secret: `everyone`, `me` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret's tier. A new secret is shared with everyone
 * `--tag <TAG>` — Tag for grouping (repeatable)
 * `--rotated` — Post-quantum vaults: state that this value was rotated at its source, which clears the key's `revoked_at` mark (a plain write keeps it)
+* `--salvaged-from <COMMIT>` — Post-quantum vaults: add a value again that `murk salvage` marked owed rotation in this commit (the full commit id it printed). The entry keeps its `revoked_at` mark. Needs --group with the value's audience in that commit
+* `--pair <RECIPIENT_FP>` — With --salvaged-from: the signer's pair you checked out of band
+* `--bundle <FILE>` — With --salvaged-from: the signer's key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)
+* `--unattributed` — With --salvaged-from: check only the revision's integrity, not its signer
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -919,6 +925,30 @@ Post-quantum vaults: check each member's pair out of band and publish the pairs 
 * `--yes` — Do not ask: confirms nothing a terminal comparison or --pair does not
 * `--pair <RECIPIENT_FP>` — The pair of one member, checked out of band
 * `--bundle <FILE>` — One member's key bundle from a file (`-` for stdin)
+* `--vault <VAULT>` — Vault filename
+
+  Default value: `.murk`
+
+
+
+## `murk salvage`
+
+Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load
+
+Reads the vault at REV with your own key only, after a review at the terminal, and writes nothing. Attributes the revision's signer only through a pair verified on this machine, --pair or --bundle, or shows it as UNKNOWN with --unattributed. Prints the `murk add --salvaged-from` command for each value that owes a rotation
+
+**Usage:** `murk salvage [OPTIONS] <REV>`
+
+###### **Arguments:**
+
+* `<REV>` — The git revision that holds the vault to read
+
+###### **Options:**
+
+* `--json` — Output JSON on stdout; the review stays on the terminal
+* `--pair <RECIPIENT_FP>` — The signer's pair you checked out of band
+* `--bundle <FILE>` — The signer's key bundle from a file (`-` for stdin), compared at the terminal
+* `--unattributed` — Check only the revision's integrity, not who signed it: every value is marked owed rotation
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

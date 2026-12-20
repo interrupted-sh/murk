@@ -575,6 +575,13 @@ impl Vault4 {
         }
     }
 
+    /// Remove the `bindings` entry of `recipient`.
+    pub fn drop_binding(&mut self, recipient: &Fp) {
+        if let Some(b) = self.json.get_mut("bindings") {
+            b.remove(&recipient.to_string());
+        }
+    }
+
     /// The envelope of an audience: its epoch and wrap.
     pub fn envelope(&self, aud: &Aud) -> Option<([u8; 16], Vec<u8>)> {
         let env = match aud {

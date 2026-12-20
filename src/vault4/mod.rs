@@ -23,6 +23,7 @@ pub mod merge;
 pub mod places;
 pub mod registry;
 mod review;
+pub mod salvage;
 pub mod seal;
 mod values;
 
@@ -242,6 +243,12 @@ impl Opened {
         self.judged.as_deref()
     }
 
+    /// This machine's trust records as the load read them (`None` on a
+    /// machine with no trust file for the vault id).
+    pub fn records(&self) -> Option<&PqTrust> {
+        self.records.as_ref()
+    }
+
     /// The value of `key` this member reads: its private value, else its
     /// group value, else the shared value.
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -422,7 +429,7 @@ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
 /// recorded as removed (committed or pending).
 pub fn signed_by_removed(path: &Path, key: &str) -> String {
     format!(
-        "{} is signed by {key}, which this machine recorded as removed from this vault. A vault its key signed after the removal is never loaded here; re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
+        "{} is signed by {key}, which this machine recorded as removed from this vault. A vault its key signed after the removal is never loaded here; re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` on it (`murk salvage REV`) and add them again with the command it prints",
         path.display()
     )
 }
@@ -593,6 +600,33 @@ pub struct Preflight {
 }
 
 impl Preflight {
+    /// The vault file it read and checked.
+    pub fn file(&self) -> &Vault4 {
+        &self.file
+    }
+
+    /// Rule 10 on the header alone, as a load applies it where this machine
+    /// holds records for the vault id: a vault that lists a key this machine
+    /// recorded as removed (committed or pending) is refused. For a run whose
+    /// key opens nothing of the vault (`murk salvage` with a legacy key that
+    /// handed over to nothing), with [`preflight`]'s refusal of a removed
+    /// signer.
+    pub fn refuse_listed_removed(&self, path: &Path) -> Result<(), String> {
+        let Some(r) = &self.records else {
+            return Ok(());
+        };
+        match self
+            .header
+            .recipients
+            .iter()
+            .map(|(_, f)| fp_text(f))
+            .find(|k| r.is_removed(k))
+        {
+            Some(removed) => Err(removed_listed(path, &removed, r)),
+            None => Ok(()),
+        }
+    }
+
     /// The vault `file` (checked: `header`) judged against `records`, the
     /// records a move seeded, at a place with no 4.0 records yet: what the
     /// migration judgement opens the switch with.
@@ -657,7 +691,15 @@ pub fn preflight(path: &Path) -> Result<Preflight, String> {
 /// command that works from the one snapshot it read itself, so that
 /// everything it reports and records is about that file.
 pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
-    preflight_at(path, bytes, None, false)
+    preflight_at(path, bytes, None, false, places::Cache::Write)
+}
+
+/// [`preflight`] for a command that writes nothing at all (`murk salvage`):
+/// the same checks, and at a new place whose lineage check fails it does not
+/// cache the failure in `pq-<vault id>.lineage`.
+pub fn preflight_unrecorded(path: &Path) -> Result<Preflight, String> {
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    preflight_at(path, &bytes, None, false, places::Cache::ReadOnly)
 }
 
 /// [`preflight`] for `murk trust` of a switch (SPEC.md, M6 and M14), judged
@@ -668,7 +710,7 @@ pub fn preflight_bytes(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {
 /// command that judges a move on a machine whose CI runs under the variable.
 pub fn preflight_trust(path: &Path, anchor: Option<&str>) -> Result<Preflight, String> {
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(preflight_at(path, &bytes, anchor, true)?.for_trust())
+    Ok(preflight_at(path, &bytes, anchor, true, places::Cache::Write)?.for_trust())
 }
 
 fn preflight_at(
@@ -676,6 +718,7 @@ fn preflight_at(
     bytes: &[u8],
     chosen: Option<&str>,
     for_trust: bool,
+    cache: places::Cache,
 ) -> Result<Preflight, String> {
     // The version first: a newer file says it needs a newer murk, whatever
     // else is wrong; then the variable's own form.
@@ -728,7 +771,7 @@ fn preflight_at(
         return Err(signed_by_removed(path, &sig.signer));
     }
     let header = check::header(&file)?;
-    let place = places::assess(path, bytes, &file, records.as_ref());
+    let place = places::assess(path, bytes, &file, records.as_ref(), cache);
     Ok(Preflight {
         file,
         header,
@@ -967,7 +1010,7 @@ pub fn salvage_removed(
 /// which this machine recorded its removal (committed or pending).
 pub fn group_removed_listed(path: &Path, group: &str, key: &str) -> String {
     format!(
-        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
+        "{} gives {key} the key of group {}, but this machine recorded {key} as removed from {}. Merge the branch that removed {key} from {} (the merge driver re-encrypts the group without {key}), or add {key} to {} again on purpose with `murk group add {} --member {key}` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` on it (`murk salvage REV`) and add them again with the command it prints",
         path.display(),
         show(group),
         show(group),
@@ -1069,7 +1112,7 @@ fn load_baseline(
 pub fn removed_listed(path: &Path, key: &str, r: &PqTrust) -> String {
     let all = places::all(r);
     format!(
-        "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
+        "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` on it (`murk salvage REV`) and add them again with the command it prints",
         path.display(),
         if all.is_empty() {
             path.display().to_string()

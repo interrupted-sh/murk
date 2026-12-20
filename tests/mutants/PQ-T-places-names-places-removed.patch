@@ -7,5 +7,5 @@
 -    let all = places::all(r);
 +    let all: Vec<String> = { let _ = places::all(r); Vec::new() };
      format!(
-         "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` once it is available (it is not in this release yet); until then, re-adding {key} on purpose as above is the only way to read them on this machine",
+         "{} lists {key}, which this machine recorded as removed from this vault (this holds at every place of the vault on this machine: {}). Merge the branch that removed {key} (the merge driver removes {key} and re-encrypts), or re-add {key} on purpose with `murk circle authorize` or `murk trust --re-add {key}`. To read this revision's values, use `murk salvage` on it (`murk salvage REV`) and add them again with the command it prints",
          path.display(),

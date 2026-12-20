@@ -1,0 +1,11 @@
+--- a/src/vault4/salvage.rs
++++ b/src/vault4/salvage.rs
+@@ -285,7 +285,7 @@ pub fn attribute(
+         .pair_of(&me_r)
+         .filter(|p| p.verified)
+         .map(|p| p.signer.clone());
+-    let own_contradicted = own && stored_own.as_ref().is_some_and(|s| *s != me_s);
++    let own_contradicted = false;
+     let mut verified: Vec<(String, String, bool)> = records
+         .pairs
+         .iter()

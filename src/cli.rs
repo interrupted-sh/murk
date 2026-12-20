@@ -150,8 +150,28 @@ pub enum Command {
         #[arg(long, value_parser = NewText::LINE)]
         tag: Vec<String>,
         /// Post-quantum vaults: state that this value was rotated at its source, which clears the key's `revoked_at` mark (a plain write keeps it)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "salvaged_from")]
         rotated: bool,
+        /// Post-quantum vaults: add a value again that `murk salvage` marked
+        /// owed rotation in this commit (the full commit id it printed). The
+        /// entry keeps its `revoked_at` mark. Needs --group with the value's
+        /// audience in that commit
+        #[arg(long, value_name = "COMMIT", requires = "group")]
+        salvaged_from: Option<String>,
+        /// With --salvaged-from: the signer's pair you checked out of band
+        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], requires = "salvaged_from", conflicts_with_all = ["bundle", "unattributed"])]
+        pair: Option<Vec<String>>,
+        /// With --salvaged-from: the signer's key bundle from a file, compared at the terminal (not `-`: the value is read from stdin)
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "salvaged_from",
+            conflicts_with = "unattributed"
+        )]
+        bundle: Option<String>,
+        /// With --salvaged-from: check only the revision's integrity, not its signer
+        #[arg(long, requires = "salvaged_from")]
+        unattributed: bool,
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
@@ -482,6 +502,33 @@ pub enum Command {
     Group {
         #[command(subcommand)]
         sub: GroupCommand,
+    },
+
+    /// Post-quantum vaults: show the values of a revision from before a revoke, which this machine refuses to load
+    ///
+    /// Reads the vault at REV with your own key only, after a review at the
+    /// terminal, and writes nothing. Attributes the revision's signer only
+    /// through a pair verified on this machine, --pair or --bundle, or shows
+    /// it as UNKNOWN with --unattributed. Prints the `murk add --salvaged-from`
+    /// command for each value that owes a rotation
+    Salvage {
+        /// The git revision that holds the vault to read
+        rev: String,
+        /// Output JSON on stdout; the review stays on the terminal
+        #[arg(long)]
+        json: bool,
+        /// The signer's pair you checked out of band
+        #[arg(long, num_args = 2, value_names = ["RECIPIENT_FP", "SIGNER_FP"], conflicts_with_all = ["bundle", "unattributed"])]
+        pair: Option<Vec<String>>,
+        /// The signer's key bundle from a file (`-` for stdin), compared at the terminal
+        #[arg(long, value_name = "FILE", conflicts_with = "unattributed")]
+        bundle: Option<String>,
+        /// Check only the revision's integrity, not who signed it: every value is marked owed rotation
+        #[arg(long)]
+        unattributed: bool,
+        /// Vault filename
+        #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
+        vault: String,
     },
 
     // Checks

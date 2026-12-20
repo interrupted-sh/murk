@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1335,10 +1335,7 @@ fn merge(
+                 }
+             }
+             Some(_) => {}
+-            None => conflicts.push(format!(
+-                "grants.{}: both sides changed this agent grant",
+-                show(name)
+-            )),
++            None => {}
+         }
+     }
+     let grant_keys: BTreeSet<String> = grants.values().map(|g| g.pubkey.clone()).collect();

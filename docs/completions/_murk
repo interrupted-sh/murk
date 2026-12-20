@@ -70,10 +70,14 @@ _arguments "${_arguments_options[@]}" : \
 '--example=[Example value]:EXAMPLE:_default' \
 '--group=[Who can read the secret\: \`everyone\`, \`me\` (a private value for you only) or a group name (experimental). Omit it to keep an existing secret'\''s tier. A new secret is shared with everyone]:GROUP:_default' \
 '*--tag=[Tag for grouping (repeatable)]:TAG:_default' \
+'--salvaged-from=[Post-quantum vaults\: add a value again that \`murk salvage\` marked owed rotation in this commit (the full commit id it printed). The entry keeps its \`revoked_at\` mark. Needs --group with the value'\''s audience in that commit]:COMMIT:_default' \
+'(--bundle --unattributed)*--pair=[With --salvaged-from\: the signer'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'(--unattributed)--bundle=[With --salvaged-from\: the signer'\''s key bundle from a file, compared at the terminal (not \`-\`\: the value is read from stdin)]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--scoped[Deprecated alias for \`--group me\`]' \
-'--rotated[Post-quantum vaults\: state that this value was rotated at its source, which clears the key'\''s \`revoked_at\` mark (a plain write keeps it)]' \
+'(--salvaged-from)--rotated[Post-quantum vaults\: state that this value was rotated at its source, which clears the key'\''s \`revoked_at\` mark (a plain write keeps it)]' \
+'--unattributed[With --salvaged-from\: check only the revision'\''s integrity, not its signer]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':key -- Name of the secret:_default' \
@@ -712,6 +716,19 @@ esac
     ;;
 esac
 ;;
+(salvage)
+_arguments "${_arguments_options[@]}" : \
+'(--bundle --unattributed)*--pair=[The signer'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
+'(--unattributed)--bundle=[The signer'\''s key bundle from a file (\`-\` for stdin), compared at the terminal]:FILE:_default' \
+'--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
+'--json[Output JSON on stdout; the review stays on the terminal]' \
+'--unattributed[Check only the revision'\''s integrity, not who signed it\: every value is marked owed rotation]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':rev -- The git revision that holds the vault to read:_default' \
+&& ret=0
+;;
 (verify)
 _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
@@ -1076,6 +1093,10 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(salvage)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (verify)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1168,6 +1189,7 @@ _murk_commands() {
 'authorize:Add a recipient to the vault' \
 'revoke:Remove a recipient from the vault' \
 'group:Manage recipient groups (experimental)' \
+'salvage:Post-quantum vaults\: show the values of a revision from before a revoke, which this machine refuses to load' \
 'verify:Verify vault integrity without exporting secrets' \
 'trust:Review who signed the vault and what changed, then trust it on this machine' \
 'doctor:Check the surrounding repo for hygiene issues' \
@@ -1554,6 +1576,7 @@ _murk__subcmd__help_commands() {
 'authorize:Add a recipient to the vault' \
 'revoke:Remove a recipient from the vault' \
 'group:Manage recipient groups (experimental)' \
+'salvage:Post-quantum vaults\: show the values of a revision from before a revoke, which this machine refuses to load' \
 'verify:Verify vault integrity without exporting secrets' \
 'trust:Review who signed the vault and what changed, then trust it on this machine' \
 'doctor:Check the surrounding repo for hygiene issues' \
@@ -1837,6 +1860,11 @@ _murk__subcmd__help__subcmd__rotate_commands() {
     local commands; commands=()
     _describe -t commands 'murk help rotate commands' commands "$@"
 }
+(( $+functions[_murk__subcmd__help__subcmd__salvage_commands] )) ||
+_murk__subcmd__help__subcmd__salvage_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk help salvage commands' commands "$@"
+}
 (( $+functions[_murk__subcmd__help__subcmd__scan_commands] )) ||
 _murk__subcmd__help__subcmd__scan_commands() {
     local commands; commands=()
@@ -1971,6 +1999,11 @@ _murk__subcmd__rm_commands() {
 _murk__subcmd__rotate_commands() {
     local commands; commands=()
     _describe -t commands 'murk rotate commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__salvage_commands] )) ||
+_murk__subcmd__salvage_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk salvage commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__scan_commands] )) ||
 _murk__subcmd__scan_commands() {

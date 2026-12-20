@@ -1,0 +1,11 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -491,7 +491,7 @@ fn check_member(
+         confirmation: confirmed.then(|| Confirmation {
+             recipient: r,
+             signer: s,
+-            verified: asked == Some(true),
++            verified: asked == Some(true) && b.is_none(),
+         }),
+         key,
+         verified,

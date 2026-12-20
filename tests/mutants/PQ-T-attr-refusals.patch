@@ -1,0 +1,11 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -452,7 +452,7 @@
+     );
+     let _ = std::io::stderr().flush();
+     let mut line = String::new();
+-    if std::io::BufReader::new(&tty).read_line(&mut line).is_err() || line.trim() != short {
++    if std::io::BufReader::new(&tty).read_line(&mut line).is_err() || !short.starts_with(line.trim()) {
+         die(
+             &format_args!("that is not the start of commit {short}…: nothing was shown"),
+             1,
