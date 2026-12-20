@@ -3450,8 +3450,9 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         let damaged = fs::read(&pq).ok();
         p.require(
-            driver::pq_records_checked(bob).is_none_or(|r| r.is_err()),
-            format!("control: {cause} no longer reads by the grammar"),
+            driver::pq_records_checked(bob)
+                .is_none_or(|r| r.is_err() || r.is_ok_and(|r| r.vault_id != records.vault_id)),
+            format!("control: {cause} no longer gives the vault's records"),
         )?;
         let held = Held::of(bob);
         let loss_message = Some("post-quantum trust records");
@@ -3524,9 +3525,12 @@ fn loss_and_recovery(p: &mut Probe) -> Result<(), String> {
             );
         }
         p.target(
-            driver::pq_records_checked(bob)
-                .is_some_and(|r| r.is_ok_and(|r| r.removed.is_empty() && !r.pairs.is_empty())),
-            format!("the new trust file reads by the grammar and holds nothing of the old one: carol's removal went with {cause}, for the recovery starts from no records"),
+            driver::pq_records_checked(bob).is_some_and(|r| {
+                r.is_ok_and(|r| {
+                    r.vault_id == records.vault_id && r.removed.is_empty() && !r.pairs.is_empty()
+                })
+            }),
+            format!("the new trust file reads by the grammar for the vault's id and holds nothing of the old one: carol's removal went with {cause}, for the recovery starts from no records"),
         );
         p.target(
             driver::load(bob).ok,
@@ -3587,9 +3591,11 @@ fn kinds_and_collisions(p: &mut Probe) -> Result<(), String> {
         "with the 4.0 vault back in place it loads again",
     );
 
-    // a second file with the id of a 4.0 vault
+    // a second file with the id of a 4.0 vault, tracked: rule 6 scans the
+    // git-tracked vault files of the checkout, as the 3.x rule does
     let copy = bob.dir.join("copy.murk");
     fs::write(&copy, &good).map_err(|e| e.to_string())?;
+    w.git("bob", &["add", "copy.murk"])?;
     let held = Held::of(bob);
     let same = Some("same vault id");
     let first = driver::murk(bob, &["export", "--json"]);
@@ -3619,7 +3625,7 @@ fn kinds_and_collisions(p: &mut Probe) -> Result<(), String> {
         "`murk trust --shares-identity-with` on a 4.0 vault",
         Some("not available for post-quantum vaults"),
     );
-    fs::remove_file(&copy).map_err(|e| e.to_string())?;
+    w.git("bob", &["rm", "-q", "-f", "copy.murk"])?;
     p.target(
         driver::load(bob).ok,
         "with the copy deleted the vault loads again",
@@ -4407,15 +4413,11 @@ fn diverged(w: &World, a: &str, b: &str) -> Result<MergeInputs, String> {
 /// Set the overall mark of `m`'s trust file to `mark`.
 fn set_mark(m: &Machine, mark: u64) -> Result<(), String> {
     let path = driver::pq_file(m).ok_or("no trust file")?;
-    let mut file: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    file["generation"] = serde_json::json!(mark);
-    fs::write(
-        &path,
-        serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
+    // The harness's own JSON keeps every object's key order, so the lists
+    // stay sorted by their canonical JSON as murk wrote them.
+    let mut file = Json::parse(&fs::read(&path).map_err(|e| e.to_string())?)?;
+    file.set("generation", Json::num(mark));
+    fs::write(&path, file.pretty()).map_err(|e| e.to_string())
 }
 
 /// A murk command on a legacy machine whose `HOME` and working directory are

@@ -1877,6 +1877,42 @@ impl GroupRecords {
         self.held.iter().map(|(g, (_, m))| (g, m))
     }
 
+    /// Every group these records compare a vault with (G2) that the vault's
+    /// groups `groups` lack while a member of its record is still in
+    /// `listed`: the deletions rule 9 judges, with that record and whether
+    /// it is the judged branch's mark (else the recorded groups). A deletion
+    /// of a group with no member left who is a recipient is not judged.
+    /// The refusal of a deletion and `murk trust`'s review of it both read
+    /// this, so the review shows every deletion a load refuses.
+    pub(crate) fn judged_deletions<'a>(
+        &'a self,
+        groups: &'a registry::GroupMap,
+        listed: &'a BTreeSet<String>,
+    ) -> impl Iterator<Item = (&'a String, &'a BTreeSet<String>, bool)> + 'a {
+        self.held.iter().filter_map(move |(g, (how, m))| {
+            (matches!(how, Held::Mark | Held::Recorded)
+                && !groups.contains_key(g)
+                && m.iter().any(|k| listed.contains(k)))
+            .then_some((g, m, *how == Held::Mark))
+        })
+    }
+
+    /// Whether `signer` (the maker of a revision's change to `g`) may change
+    /// group `g`: not recorded in `removals` as removed from the vault or
+    /// from `g`, and a member by [`GroupRecords::standing`], else by
+    /// `fallback`, the revision's own groups (when no record decides it).
+    pub(crate) fn may_change(
+        &self,
+        removals: Option<&PqTrust>,
+        g: &str,
+        signer: &str,
+        listed: &BTreeSet<String>,
+        fallback: impl FnOnce() -> bool,
+    ) -> bool {
+        !removals.is_some_and(|r| r.is_removed(signer) || r.is_group_removed(g, signer))
+            && self.standing(g, signer, listed).unwrap_or_else(fallback)
+    }
+
     /// The record that decides group `g` (G2, else G4), after the cuts of
     /// G5 and G5b: [`GroupRecords::decided`] for one group.
     pub(crate) fn decides(&self, g: &str) -> Option<&BTreeSet<String>> {
@@ -2439,10 +2475,7 @@ pub(crate) fn check_group_changes(
     // Whether `x`'s signer may change group `g`.
     let may = |x: &Input<'_>, g: &str| {
         let s = x.maker_of(g);
-        !recorded_out(g, s)
-            && records
-                .standing(g, s, listed)
-                .unwrap_or_else(|| x.holds(g, s))
+        records.may_change(removals.map(|(r, _)| r), g, s, listed, || x.holds(g, s))
     };
     // Rule 10's group bound and V7, in a keyed merge: an input's change to
     // `g` counts only when the input is numbered above this machine's last
@@ -2542,12 +2575,16 @@ pub(crate) fn check_group_changes(
     if let Some((r, _)) = removals {
         check_replaced_keys(r, records, inputs, listed, path, against)?;
     }
+    let judged: BTreeSet<&String> = records
+        .judged_deletions(groups, listed)
+        .map(|(g, _, _)| g)
+        .collect();
     let all_names: BTreeSet<&String> = records.compared_names().chain(groups.keys()).collect();
     for g in all_names {
         let (before, after) = (records.compared(g), groups.get(g));
         match (before, after) {
-            (Some(b), None) => {
-                if b.iter().any(|k| listed.contains(k)) {
+            (Some(_), None) => {
+                if judged.contains(g) {
                     let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
                     if let Err(why) = credit(&by, g, &|_| true) {
                         return Err(why.unwrap_or_else(|| {

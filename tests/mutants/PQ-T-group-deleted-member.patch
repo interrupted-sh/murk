@@ -1,8 +1,8 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1972,7 +1972,7 @@
-             (Some(b), None) => {
-                 if b.iter().any(|k| listed.contains(k)) {
+@@ -2543,7 +2543,7 @@
+             (Some(_), None) => {
+                 if judged.contains(g) {
                      let by = makers(&|x| x.groups.is_some_and(|gs| !gs.contains_key(g.as_str())));
 -                    if let Err(why) = credit(&by, g, &|_| true) {
 +                    if let Err(why) = credit(&by, g, &|_| false) {

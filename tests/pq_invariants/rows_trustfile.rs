@@ -1898,17 +1898,47 @@ fn atomic_trust_first(p: &mut Probe, half: Half) -> Result<(), String> {
     replace_targets(p, &label, &left, half, true, &|_| true, &mine);
     match half {
         Half::Tmp => {
-            let stopped = driver::load(&ci);
+            // SPEC.md, What must hold, the witness: a stop of a first trust
+            // "leaves the machine fresh, or refused with the loss message at
+            // every place, never a load from empty records". The witness is
+            // written before the trust file (rule 7). With no witness the
+            // machine holds nothing and is fresh; with one it holds records
+            // it cannot read, so a load that went through as a fresh
+            // machine's would be a load from empty records: it must be the
+            // loss refusal. No load writes anything either way.
+            let witness = driver::witness_file_of(&ci, &id).is_some_and(|f| f.exists());
+            p.note(format!("{label}: the witness is written: {witness}"));
             let fresh = driver::load(&control);
             p.note(format!(
-                "{label}: a load: {} (a fresh machine: {})",
-                stopped.summary(),
+                "{label}: a fresh machine's load: {}",
                 fresh.summary()
             ));
             p.target(
-                stopped.ok == fresh.ok && !says_loss(&stopped),
-                format!("{label}: the machine is still fresh: a load does what a fresh machine's does, never the loss message"),
+                pq_records_of(&ci, VAULT).is_none(),
+                format!("{label}: no trust file stands that a load could read, empty or not"),
             );
+            w.fetch("ci")?;
+            let spot = w.root.path().join("ci-sibling");
+            let sibling = w.worktree("ci", &spot, "ci-sibling", "origin/main")?;
+            for (place, m) in [("the checkout", &ci), ("a sibling worktree", &sibling)] {
+                let files = tree(&driver::pin_dir(m));
+                let stopped = driver::load(m);
+                p.note(format!("{label}: a load in {place}: {}", stopped.summary()));
+                let still_fresh = stopped.ok == fresh.ok && !says_loss(&stopped);
+                let lost = stopped.refused() && says_loss(&stopped);
+                p.target(
+                    still_fresh || lost,
+                    format!("{label}: a load in {place} does what a fresh machine's does, or is refused with the loss message"),
+                );
+                p.target(
+                    !witness || lost,
+                    format!("{label}: never a load from empty records: with the witness written, a load in {place} is refused with the loss message"),
+                );
+                p.target(
+                    tree(&driver::pin_dir(m)) == files,
+                    format!("{label}: a load in {place} writes nothing"),
+                );
+            }
             let again = driver::trust(&ci);
             p.note(format!("{label}: murk trust again: {}", again.summary()));
             p.target(
@@ -2012,8 +2042,10 @@ fn atomic_trust_recovery(p: &mut Probe, half: Half) -> Result<(), String> {
 /// SPEC.md lines 1499 and 1518 (the point `trust`: "the replace of `murk
 /// trust` or a recovery"): a stop before and after the rename of the replace
 /// `murk trust` makes, for a first `murk trust` on a fresh machine (the old
-/// state is no trust file: the machine is still fresh, and `murk trust`
-/// goes through again; the new state is a trust file with the pin missing,
+/// state is no trust file: the machine is fresh, or, with the witness that
+/// rule 7 writes first, refused with the loss message at every place, never
+/// loaded from empty records, and `murk trust` goes through again; the new
+/// state is a trust file with the pin missing,
 /// which applies, and the next write restores the marker) and for the recovery
 /// of a corrupt trust file (the unreadable file stands and every load is
 /// refused until the rename; the old bytes are already kept at `.bad-…`; the

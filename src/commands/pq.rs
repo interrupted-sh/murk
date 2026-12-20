@@ -1510,6 +1510,9 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
         for c in &r.standings {
             eprintln!("  {}", murk_cli::terminal_text(c, false).yellow());
         }
+        for l in &r.deleted_groups {
+            eprintln!("  {}", murk_cli::terminal_text(l, false).yellow());
+        }
         if !r.values.is_empty() {
             eprintln!("  changed values (accepting records them as this machine's latest)");
         }
