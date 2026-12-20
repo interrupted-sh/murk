@@ -7886,16 +7886,21 @@ fn row_pq_t_salvage_left_key_rule10() {
 /// by the migration judgement (M6); and the diff "writes nothing".
 ///
 /// alice, bob and carol move to post-quantum keys: alice switches and
-/// pushes, loads the switch, adds `AFTER` and pushes. bob pulls both and,
-/// with his post-quantum key and his retiring key, runs `murk diff HEAD~1
-/// --show-values` before any load: the diff shows `AFTER`; every file of
+/// pushes, loads the switch, adds `AFTER` and pushes. bob pulls both. With
+/// his post-quantum key and no retiring key, `murk diff HEAD~1`, in text and
+/// in `--json`, is refused with the load's own reason, which names
+/// `--retiring-key` and never tells him to delete his pin; with carol's
+/// legacy key as his retiring key the diff gives the same refusal as his
+/// load. With his own retiring key, `murk diff HEAD~1 --show-values` before
+/// any load shows `AFTER`. Across every run, every file of
 /// bob's home and of his checkout, `.git` included, hashes as before (git's
 /// own background maintenance is off in his clone, so nothing else writes
 /// there); his 3.x pin is still in place, and he holds no post-quantum
 /// records.
 ///
-/// Mutant: read the working vault for review before the keyed load, so the
-/// 3.x pin refuses the switch.
+/// Mutant: read the working vault for review before the keyed load, or
+/// after a refused pending move, so the 3.x pin's refusal replaces the
+/// load's.
 #[test]
 fn row_pq_t_diff_pending_switch() {
     check("PQ-T-diff:pending-switch", |p| {
@@ -7918,6 +7923,41 @@ fn row_pq_t_diff_pending_switch() {
             "bob's machine holds only its 3.x records for the vault",
         )?;
         p.reached();
+        let carols = legacy_path(&t.w, "carol").display().to_string();
+        for (what, env) in [
+            ("with no retiring key", vec![]),
+            (
+                "with carol's legacy key as the retiring key",
+                vec![(RETIRING_VAR, carols.as_str())],
+            ),
+        ] {
+            let load = driver::murk_env(&bob, &["export", "--json"], &env);
+            let first = |r: &Ran| {
+                r.stderr
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            for args in [&["diff", "HEAD~1"][..], &["diff", "HEAD~1", "--json"]] {
+                let ran = driver::murk_env(&bob, args, &env);
+                p.note(format!("{what}, {args:?}: {}", ran.summary()));
+                p.target(
+                    ran.refused()
+                        && !load.ok
+                        && first(&ran) == first(&load)
+                        && !ran.says("Delete the pin")
+                        && ran.stdout.trim().is_empty(),
+                    format!("{what}, {args:?} is refused with the load's own reason and never says to delete the pin"),
+                );
+            }
+            if env.is_empty() {
+                p.target(
+                    load.says("--retiring-key"),
+                    "with no retiring key the reason names --retiring-key",
+                );
+            }
+        }
         let ran = t.murk("bob", &["diff", "HEAD~1", "--show-values"]);
         p.note(format!("bob's diff: {}", ran.summary()));
         p.target(

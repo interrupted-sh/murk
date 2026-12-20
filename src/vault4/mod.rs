@@ -601,6 +601,12 @@ pub struct Preflight {
 }
 
 impl Preflight {
+    /// Whether the vault is a switch to post-quantum keys this machine has
+    /// not recorded, which the migration judgement decides (SPEC.md, M6).
+    pub fn pending_move(&self) -> bool {
+        self.pending_move
+    }
+
     /// The vault file it read and checked.
     pub fn file(&self) -> &Vault4 {
         &self.file

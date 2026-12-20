@@ -68,15 +68,22 @@ pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
     // The keyed load first, as SPEC says: it judges a pulled switch by the
     // migration judgement, where the review read would refuse a vault id
     // this machine holds as 3.x.
-    match super::preflight_bytes_unrecorded(path, &bytes)
-        .and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current))
-    {
+    let pre = super::preflight_bytes_unrecorded(path, &bytes);
+    let pending_move = pre.as_ref().is_ok_and(super::Preflight::pending_move);
+    match pre.and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current)) {
         Ok(opened) => Ok(Working {
             opened,
             untrusted: None,
         }),
+        // A pulled switch is judged by the migration judgement alone: its
+        // refusal (no retiring key, a wrong one, a switch it refuses) is the
+        // answer, and the review read, which cannot read a vault id this
+        // machine holds as 3.x, is not tried.
+        Err(why) if pending_move => Err(why),
         Err(why) => {
-            let review = super::review_preflight(path, &bytes)?;
+            // When the review read refuses too, the load's own reason is the
+            // one to give.
+            let review = super::review_preflight(path, &bytes).map_err(|_| why.clone())?;
             Ok(Working {
                 opened: super::open_reading(path, review, me, &[], Reading::Review)?,
                 untrusted: Some(why),
