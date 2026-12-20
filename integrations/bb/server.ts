@@ -58,14 +58,53 @@ function canonicalVault(vaultPath: string): string {
   }
 }
 
-/** Human-readable grant scope: project-wide, or narrowed to one thread. */
-function scopeLabel(grant: GrantRecord): string {
-  return grant.threadId ? `thread ${grant.threadId}` : `project ${grant.projectId}`;
+/**
+ * Grant scope: `thread "Title" (id)`, `thread id` when the title is unknown, or
+ * `every thread in project id`. A title is user text: one quoted line, with
+ * every control, line-break and bidi character escaped, so it cannot forge or
+ * reorder lines on screen.
+ */
+function scopeText(grant: GrantRecord, title: string | null): string {
+  if (!grant.threadId) return `every thread in project ${grant.projectId}`;
+  if (!title) return `thread ${grant.threadId}`;
+  const quoted = JSON.stringify(title).replace(
+    /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  return `thread ${quoted} (${grant.threadId})`;
 }
 
-/** The time left until `expiresAt`, to the nearest minute: "1 hour", "1 day 2 hours 5 minutes". */
-function formatDuration(expiresAt: string, now: Date): string {
-  const totalMinutes = Math.round((Date.parse(expiresAt) - now.getTime()) / 60_000);
+/** A path under the home directory as `~/…`. */
+function tildePath(p: string): string {
+  const home = homedir();
+  return p.startsWith(home + path.sep) ? "~" + p.slice(home.length) : p;
+}
+
+/** One aligned label row of command output: `  Label     text`. */
+function row(label: string, text: string): string {
+  return `  ${label.padEnd(10)}${text}`;
+}
+
+/** `items` joined with commas, wrapped into label rows no wider than 80 columns. */
+function wrappedRows(label: string, items: readonly string[]): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const item of items) {
+    const next = line ? `${line}, ${item}` : item;
+    if (line && 12 + next.length > 80) {
+      lines.push(`${line},`);
+      line = item;
+    } else {
+      line = next;
+    }
+  }
+  lines.push(line);
+  return lines.map((text, i) => row(i === 0 ? label : "", text));
+}
+
+/** A span to the nearest minute: "1 hour", "1 day 2 hours 5 minutes". */
+function formatSpan(ms: number): string {
+  const totalMinutes = Math.round(ms / 60_000);
   if (totalMinutes < 1) return "less than a minute";
   const units: Array<[number, string]> = [
     [Math.floor(totalMinutes / 1440), "day"],
@@ -78,12 +117,19 @@ function formatDuration(expiresAt: string, now: Date): string {
     .join(" ");
 }
 
+/** "in 2 hours, at 17:01 (22:01 UTC)" for a future time, "3 hours ago, at …" for a past one. */
+function formatWhen(iso: string, now: Date): string {
+  const ms = Date.parse(iso) - now.getTime();
+  const span = ms > 0 ? `in ${formatSpan(ms)}` : `${formatSpan(-ms)} ago`;
+  return `${span}, at ${formatTime(iso, now)}`;
+}
+
 /**
  * Local clock time with UTC in brackets: "21:40 (20:40 UTC)". Adds the date
  * when the time is not today. On a UTC host, shows UTC alone.
  */
-function formatExpiry(expiresAt: string, now: Date): string {
-  const at = new Date(expiresAt);
+function formatTime(iso: string, now: Date): string {
+  const at = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
   const local = (d: Date) => ({
     day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
@@ -712,37 +758,21 @@ export default async function plugin(bb: BbPluginApi) {
 
     const now = new Date();
     const { keys } = grant;
-    const many = keys.length > 1;
-    const it = many ? "them" : "it";
-    const value = many ? "values" : "value";
-    const keyList = many ? `${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}` : keys[0];
-    // A title is user text: one quoted line, with every control, line-break and
-    // bidi character escaped, so it cannot forge or reorder lines on screen.
-    const title = threadTitle
-      ? JSON.stringify(threadTitle).replace(
-          /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-          (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-        )
-      : null;
-    const target = grant.threadId
-      ? `thread ${title ? `${title} (${grant.threadId})` : grant.threadId}`
-      : `all threads in project ${grant.projectId}`;
-    const readers = grant.threadId ? "Agents in that thread" : "Agents in any thread of that project";
+    const value = keys.length > 1 ? "values" : "value";
     const delivery = grant.reveal
-      ? `This is a reveal grant: while reveal grants are allowed, murk_get returns the ${value} inline, to the agent, instead of writing a file.`
-      : `murk_get writes the ${value} to ${grant.threadId ? `${deliveryFilename(grant.threadId)} in the thread's` : ".murk-<thread id>.env in the agent's"} worktree ` +
-        `and does not return ${it} inline.`;
-    const home = homedir();
-    const vault = grant.vaultPath.startsWith(home + path.sep) ? "~" + grant.vaultPath.slice(home.length) : grant.vaultPath;
+      ? `murk_get returns the ${value} inline while reveal grants are allowed`
+      : `murk_get writes ${grant.threadId ? `${deliveryFilename(grant.threadId)} in the thread's` : ".murk-<thread id>.env in each agent's"} worktree, never inline`;
     return {
       exitCode: 0,
       stdout: [
-        `Shared ${keyList} with ${target} for ${formatDuration(grant.expiresAt, now)}, until ${formatExpiry(grant.expiresAt, now)}.`,
+        `Granted ${keys.length} ${keys.length === 1 ? "key" : "keys"} to ${scopeText(grant, threadTitle)}.`,
         "",
-        `${readers} read ${it} with murk_get. ${delivery}`,
-        `Vault: ${vault}`,
+        row("Expires", formatWhen(grant.expiresAt, now)),
+        ...keys.map((key, i) => row(i === 0 ? "Keys" : "", key)),
+        row("Delivery", delivery),
+        row("Vault", tildePath(grant.vaultPath)),
         "",
-        `To revoke ${it} early: bb murk grant revoke ${grant.id}`,
+        `Revoke early: bb murk grant revoke ${grant.id}`,
       ].join("\n"),
     };
   }
@@ -758,22 +788,57 @@ export default async function plugin(bb: BbPluginApi) {
     const grants = store
       .list({ includeRevoked })
       .filter((grant) => !fromThread || grant.revokedAt || (!grant.revokePendingAt && !grant.forgottenAt));
-    if (grants.length === 0) return { exitCode: 0, stdout: "no grants" };
-    const lines = grants.map((grant) => {
-      const scope = scopeLabel(grant);
-      const status = grant.revokedAt
-        ? "revoked"
-        : grant.forgottenAt
-          ? "FORGOTTEN (vault not revoked)"
-          : grant.revokePendingAt
-            ? "REVOKE-PENDING"
-            : isExpired(grant.expiresAt)
-              ? "EXPIRED"
-              : "active";
-      const reveal = grant.reveal ? "reveal" : "file-only";
-      return `${grant.id}  ${status}  ${reveal}  ${scope}  expires ${grant.expiresAt}  keys: ${grant.keys.join(", ")}`;
+    if (grants.length === 0) {
+      const mint = fromThread ? "" : "\nMint one with: bb murk grant mint --keys KEY[,KEY…] [--thread <threadId>]";
+      return { exitCode: 0, stdout: `No grants.${mint}` };
+    }
+    // Titles are looked up live: a deleted thread, or one bb cannot find, shows its id alone.
+    const titles = new Map<string, string | null>();
+    await Promise.all(
+      [...new Set(grants.flatMap((grant) => (grant.threadId ? [grant.threadId] : [])))].map(async (threadId) => {
+        try {
+          titles.set(threadId, (await bb.sdk.threads.get({ threadId })).title ?? null);
+        } catch {
+          titles.set(threadId, null);
+        }
+      }),
+    );
+    const now = new Date();
+    // Grants that need you come first; the store's order holds within a status.
+    const order = ["REVOKE-PENDING", "FORGOTTEN (vault not revoked)", "active", "EXPIRED", "revoked"];
+    const listed = grants
+      .map((grant) => ({
+        grant,
+        status: grant.revokedAt
+          ? "revoked"
+          : grant.forgottenAt
+            ? "FORGOTTEN (vault not revoked)"
+            : grant.revokePendingAt
+              ? "REVOKE-PENDING"
+              : isExpired(grant.expiresAt, now)
+                ? "EXPIRED"
+                : "active",
+      }))
+      .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+    const blocks = listed.map(({ grant, status }) => {
+      const vaultRevoke = `murk agent revoke ${shellQuote(grant.murkName)} --vault ${shellQuote(grant.vaultPath)}`;
+      const next: Record<string, string> = {
+        "REVOKE-PENDING": `may still be live in the vault; fix the cause and run bb murk grant revoke ${grant.id}`,
+        "FORGOTTEN (vault not revoked)": `never revoked in a vault; revoke it there with ${vaultRevoke}`,
+        EXPIRED: `still listed in the vault; bb murk grant revoke ${grant.id} removes it`,
+      };
+      return [
+        `${grant.id}  ${status}  ${scopeText(grant, grant.threadId ? (titles.get(grant.threadId) ?? null) : null)}`,
+        grant.revokedAt
+          ? row("Revoked", formatWhen(grant.revokedAt, now))
+          : row(isExpired(grant.expiresAt, now) ? "Expired" : "Expires", formatWhen(grant.expiresAt, now)),
+        ...wrappedRows("Keys", grant.keys),
+        row("Delivery", grant.reveal ? "inline (reveal grant)" : "file only"),
+        row("Vault", tildePath(grant.vaultPath)),
+        ...(next[status] ? [row("Next", next[status])] : []),
+      ].join("\n");
     });
-    return { exitCode: 0, stdout: lines.join("\n") };
+    return { exitCode: 0, stdout: blocks.join("\n\n") };
   }
 
   /**
@@ -796,15 +861,19 @@ export default async function plugin(bb: BbPluginApi) {
   async function cliRevoke(id: string, forget: boolean): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
     const grant = store.get(id);
     if (!grant) return { exitCode: 1, stderr: `murk: no grant ${id}` };
-    if (grant.revokedAt) return { exitCode: 0, stdout: `grant ${id} is already revoked` };
+    if (grant.revokedAt) return { exitCode: 0, stdout: `Grant ${id} is already revoked.` };
     const vaultRevoke = `murk agent revoke ${shellQuote(grant.murkName)} --vault ${shellQuote(grant.vaultPath)}`;
     if (forget) {
       if (grant.forgottenAt) {
         return {
           exitCode: 0,
-          stdout:
-            `grant ${id} (${grant.murkName}) is already forgotten here; nothing was revoked in a vault\n` +
-            `to revoke it in the vault, run bb murk grant revoke ${id}, or: ${vaultRevoke}`,
+          stdout: [
+            `Grant ${id} (${grant.murkName}) is already forgotten here. Nothing was revoked in a vault.`,
+            "",
+            "To revoke it in the vault, run either:",
+            `  bb murk grant revoke ${id}`,
+            `  ${vaultRevoke}`,
+          ].join("\n"),
         };
       }
       // Clears local state only, for a grant no revoke can reach: its vault
@@ -822,11 +891,15 @@ export default async function plugin(bb: BbPluginApi) {
       store.markForgotten(id);
       return {
         exitCode: 0,
-        stdout:
-          `forgot grant ${id} (${grant.murkName}) here and deleted its key file; nothing was revoked in a vault\n` +
-          `bb murk grant list shows it as FORGOTTEN (vault not revoked). The grant may still exist in this vault ` +
-          `or any copy of it (another clone, a branch, git history): run ${vaultRevoke}, or ` +
-          `murk agent revoke ${shellQuote(grant.murkName)} wherever a copy lives`,
+        stdout: [
+          `Forgot grant ${id} (${grant.murkName}) here and deleted its key file. Nothing was revoked in a vault.`,
+          "",
+          "bb murk grant list shows it as FORGOTTEN (vault not revoked).",
+          "The grant may still exist in this vault or any copy of it (another clone, a branch, git history).",
+          "Revoke it there:",
+          `  ${vaultRevoke}`,
+          `  murk agent revoke ${shellQuote(grant.murkName)}    (run in any other copy)`,
+        ].join("\n"),
       };
     }
     // Only murk can say the grant is gone from the vault. A vault that now
@@ -860,31 +933,43 @@ export default async function plugin(bb: BbPluginApi) {
       // One neutral hint, whatever murk printed: its output can carry text
       // that whoever writes the vault planted, and the vault file can be moved
       // by anyone who can write the worktree. Neither may steer the operator.
-      const forgotten = grant.forgottenAt
-        ? `this grant was forgotten here earlier (revoke --forget): that cleared only the plugin's own state; ` +
-          `it was never revoked in a vault\n`
-        : "";
-      const next =
-        forgotten +
-        `the message above is what murk reported; the plugin does not guess its cause. ` +
-        `Fix the cause and run bb murk grant revoke ${id} again, or revoke it in the vault yourself: ${vaultRevoke}\n` +
-        `if the vault file is missing, run git status in its checkout first: a moved or deleted file can be restored\n` +
-        `only if you removed the grant from the vault yourself, or the vault is gone for good, run ` +
-        `bb murk grant revoke --forget ${id}: it clears the grant here only, and the grant stays in any copy of that vault`;
+      // murk's report stays on the first line (murkError flattens it), so
+      // nothing it prints can forge a line of the advice below.
       return {
         exitCode: 1,
-        stderr:
-          `murk: grant ${id} (${grant.murkName}) may still be live in the vault: could not remove it: ${vaultError}\n` +
-          `deleted its key file here, so threads no longer get it from the plugin; a copy of the key still reads the vault\n` +
-          next,
+        stderr: [
+          `murk: grant ${id} (${grant.murkName}) may still be live in the vault: could not remove it: ${vaultError}`,
+          "",
+          "Done here: deleted its key file, so threads no longer get the grant from the plugin.",
+          "A copy of that key can still read the vault.",
+          ...(grant.forgottenAt
+            ? [
+                "This grant was forgotten here earlier (revoke --forget): that cleared only the plugin's own state;",
+                "it was never revoked in a vault.",
+              ]
+            : []),
+          "",
+          "The first line ends with what murk reported; the plugin does not guess its cause. Next, either:",
+          `  1. Fix the cause, then run: bb murk grant revoke ${id}`,
+          `  2. Revoke it in the vault yourself: ${vaultRevoke}`,
+          "",
+          "If the vault file is missing, run git status in its checkout first: a moved or deleted file can be restored.",
+          "Only if you removed the grant from the vault yourself, or the vault is gone for good:",
+          `  bb murk grant revoke --forget ${id}`,
+          "  This clears the grant here only. The grant stays in any copy of that vault.",
+        ].join("\n"),
       };
     }
     store.markRevoked(id);
     return {
       exitCode: 0,
-      stdout:
-        `revoked grant ${id} (${grant.murkName}) and deleted its key file\n` +
-        `note: rotate the affected keys (murk rotate KEY) — old vault versions in git history remain readable`,
+      stdout: [
+        `Revoked grant ${id} (${grant.murkName}) and deleted its key file.`,
+        "",
+        "A copy of the grant key can still read older versions of the vault in git history.",
+        `Rotate the ${grant.keys.length === 1 ? "key" : "keys"} it covered:`,
+        ...grant.keys.map((key) => `  murk rotate --vault ${shellQuote(grant.vaultPath)} ${key}`),
+      ].join("\n"),
     };
   }
 

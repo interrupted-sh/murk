@@ -51,6 +51,12 @@ bb murk grant mint --keys API_KEY --upgrade
 
 ## Changelog
 
+### Unreleased
+
+- `bb murk grant mint` prints a short summary instead of a paragraph: what was granted and to whom, then aligned rows for expiry, keys (one per line), delivery and vault, and the revoke command on its own line.
+- `bb murk grant list` shows one block per grant, with the thread's title, the expiry in local time, and the vault. `REVOKE-PENDING` and `FORGOTTEN` grants come first, each with its next step.
+- `bb murk grant revoke` names each key to rotate. When the revoke fails, the message lists what was already done, then the ways forward, one per line.
+
 ### 0.2.1
 
 - `bb murk grant revoke --forget` lists the grant as `FORGOTTEN (vault not revoked)`, never as revoked, and a later `bb murk grant revoke` of it runs murk again.

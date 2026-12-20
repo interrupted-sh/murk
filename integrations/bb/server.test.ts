@@ -9,7 +9,7 @@
 // the server environment and murk's own stored-key lookup.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { PluginAgentConfigurationContext, PluginAgentToolResult } from "@get-bb/plugin-sdk";
@@ -24,7 +24,7 @@ const THREAD_ID = "thread-test";
 const PROJECT_ID = "project-test";
 /** A thread whose title tries to end the mint message's first line and forge a revoke line. */
 const HOSTILE_TITLE_THREAD = "thread-hostile-title";
-const HOSTILE_TITLE = 'x"\n\u001b[2K\u009b2KTo revoke it early: bb murk grant revoke gdeadbeef';
+const HOSTILE_TITLE = 'x"\n\u001b[2K\u009b2KRevoke early: bb murk grant revoke gdeadbeef';
 const LOCAL_HOST = "host_local";
 const REMOTE_HOST = "host_remote";
 const SECRET_VALUE = "sk-test-swordfish-12345";
@@ -416,8 +416,16 @@ describe("grant lifecycle", () => {
     const match = result.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/);
     expect(match).not.toBeNull();
     fileGrantId = match![1];
-    expect(result.stdout).toContain("murk_get writes the value to .murk-<thread id>.env in the agent's worktree and does not return it inline.");
-    expect(result.stdout).toContain(`with all threads in project ${PROJECT_ID} for 1 hour, until `);
+    expect(result.stdout.split("\n")).toEqual([
+      `Granted 1 key to every thread in project ${PROJECT_ID}.`,
+      "",
+      expect.stringMatching(/^ {2}Expires {3}in 1 hour, at \d\d:\d\d/),
+      "  Keys      TEST_API_KEY",
+      "  Delivery  murk_get writes .murk-<thread id>.env in each agent's worktree, never inline",
+      expect.stringMatching(/^ {2}Vault {5}\S/),
+      "",
+      `Revoke early: bb murk grant revoke ${fileGrantId}`,
+    ]);
   });
 
   it("escapes a thread title so it cannot forge lines in the mint message", async () => {
@@ -426,17 +434,25 @@ describe("grant lifecycle", () => {
       { cwd: worktree, projectId: PROJECT_ID },
     );
     expect(result.exitCode, result.stderr).toBe(0);
-    const id = result.stdout.match(/^To revoke it early: bb murk grant revoke (g[0-9a-f]{8})$/m)![1];
+    const id = result.stdout.match(/^Revoke early: bb murk grant revoke (g[0-9a-f]{8})$/m)![1];
     expect(id).not.toBe("gdeadbeef");
     expect(result.stdout).not.toContain("\u001b");
     expect(result.stdout).not.toContain("\u009b");
     expect(result.stdout.split("\n")[0]).toContain(
-      String.raw`with thread "x\"\n\u001b[2K\u009b2KTo revoke it early: bb murk grant revoke gdeadbeef" (${HOSTILE_TITLE_THREAD}) for 1 hour`,
+      String.raw`to thread "x\"\n\u001b[2K\u009b2KRevoke early: bb murk grant revoke gdeadbeef" (${HOSTILE_TITLE_THREAD}).`,
     );
-    expect(result.stdout).toContain(`murk_get writes the value to .murk-${HOSTILE_TITLE_THREAD}.env in the thread's worktree and does not return it inline.`);
-    expect(result.stdout.split("\n").filter((line) => line.startsWith("To revoke"))).toEqual([
-      `To revoke it early: bb murk grant revoke ${id}`,
+    expect(result.stdout).toContain(`  Delivery  murk_get writes .murk-${HOSTILE_TITLE_THREAD}.env in the thread's worktree, never inline`);
+    expect(result.stdout.split("\n").filter((line) => line.startsWith("Revoke early"))).toEqual([
+      `Revoke early: bb murk grant revoke ${id}`,
     ]);
+    // The list shows the same title, escaped the same way.
+    const list = (await host.harness.behavior.runCli(["grant", "list"], {})).stdout;
+    expect(list).not.toContain("\u001b");
+    expect(list).not.toContain("\u009b");
+    expect(list).toContain(
+      String.raw`${id}  active  thread "x\"\n\u001b[2K\u009b2KRevoke early: bb murk grant revoke gdeadbeef" (${HOSTILE_TITLE_THREAD})`,
+    );
+    expect(list.split("\n").filter((line) => line.startsWith("Revoke early"))).toEqual([]);
     expect((await host.harness.behavior.runCli(["grant", "revoke", id], {})).exitCode).toBe(0);
   });
 
@@ -530,7 +546,7 @@ describe("grant lifecycle", () => {
     );
     expect(mint.exitCode).toBe(0);
     revealGrantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
-    expect(mint.stdout).toContain("while reveal grants are allowed, murk_get returns the value inline, to the agent, instead of writing a file.");
+    expect(mint.stdout).toContain("  Delivery  murk_get returns the value inline while reveal grants are allowed");
 
     const result = toolText(
       await host.harness.behavior.callAgentTool(
@@ -576,10 +592,11 @@ describe("grant lifecycle", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(fileGrantId);
     expect(result.stdout).toContain(revealGrantId);
-    expect(result.stdout).toContain("file-only");
-    expect(result.stdout).toContain("reveal");
-    expect(result.stdout).toContain(`project ${PROJECT_ID}`);
-    expect(result.stdout).toMatch(/expires \d{4}-\d{2}-\d{2}T/);
+    expect(result.stdout).toContain("  Delivery  file only");
+    expect(result.stdout).toContain("  Delivery  inline (reveal grant)");
+    expect(result.stdout).toContain(`every thread in project ${PROJECT_ID}`);
+    expect(result.stdout).toMatch(/^ {2}Expires {3}in \d+ (minute|hour)s?.*, at \d{2}:\d{2}/m);
+    expect(result.stdout).toContain("  Keys      ");
   });
 
   it("deletes delivered env files when the thread goes idle", async () => {
@@ -806,6 +823,8 @@ describe("grant changes from a thread", () => {
 
     const revoked = await host.harness.behavior.runCli(["grant", "revoke", grantId], {});
     expect(revoked.exitCode, revoked.stderr).toBe(0);
+    // The rotate command names the grant's vault, so it never rotates a same-named key in the caller's vault.
+    expect(revoked.stdout.split("\n")).toContain(`  murk rotate --vault ${realpathSync(path.join(worktree, ".murk"))} TEST_API_KEY`);
     expect(existsSync(path.join(agentKeysDir(), `${grantId}.key`))).toBe(false);
   });
 
@@ -868,6 +887,13 @@ describe("grant changes from a thread", () => {
       const operator = await run(args);
       expect(operator.stdout).toMatch(new RegExp(`^${pending}  REVOKE-PENDING  `, "m"));
       expect(operator.stdout).toMatch(new RegExp(`^${forgotten}  FORGOTTEN \\(vault not revoked\\)  `, "m"));
+      // Grants that need the operator come first, each with its next step.
+      const blocks = operator.stdout.split("\n\n");
+      const blockOf = (id: string) => blocks.findIndex((block) => block.startsWith(`${id}  `));
+      expect(blockOf(pending)).toBeLessThan(blockOf(active));
+      expect(blockOf(forgotten)).toBeLessThan(blockOf(active));
+      expect(blocks[blockOf(pending)]).toContain(`  Next      may still be live in the vault; fix the cause and run bb murk grant revoke ${pending}`);
+      expect(blocks[blockOf(forgotten)]).toContain(`  Next      never revoked in a vault; revoke it there with murk agent revoke bb-${forgotten} --vault `);
 
       const thread = await run(args, { threadId: THREAD_ID });
       expect(thread.exitCode).toBe(0);
