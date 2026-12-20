@@ -308,7 +308,10 @@ impl Target {
 
 /// Whether `bytes` is a vault this murk reads (the parser the merge uses).
 fn parses_as_vault(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes).is_ok_and(|text| vault::parse(text).is_ok())
+    match murk_cli::vault4::merge::pq_side_read(bytes) {
+        Some(read) => read.is_ok(),
+        None => std::str::from_utf8(bytes).is_ok_and(|text| vault::parse(text).is_ok()),
+    }
 }
 
 /// Whether the file at `path` now reads as a vault. The last check before
@@ -485,7 +488,13 @@ fn refuse_unreadable(ours_path: &str, sides: &[Vec<u8>; 3], target: &Target, is_
                         "UTF-16 text, but murk reads only UTF-8".to_string()
                     }
                     Err(_) => "not UTF-8 text".to_string(),
-                    Ok(text) => vault::parse(text).err()?.to_string(),
+                    // A side whose header says 4.x is read by the strict 4.0
+                    // reader, which names the field it refuses; the 3.x
+                    // reader would only say the version is too new.
+                    Ok(text) => match murk_cli::vault4::merge::pq_side_read(side) {
+                        Some(read) => read.err()?,
+                        None => vault::parse(text).err()?.to_string(),
+                    },
                 }
             };
             Some((label, reason))

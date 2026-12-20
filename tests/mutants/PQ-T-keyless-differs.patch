@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -311,7 +311,10 @@
+         ));
+     }
+     let view = t.signed_message();
+-    if view == b.signed_message() || view == o.signed_message() {
++    if view == b.signed_message()
++        || view == o.signed_message()
++        || (t.body.secrets == b.body.secrets && t.body.schema == b.body.schema && t.body.meta == b.body.meta)
++    {
+         return Ok(Outcome::Kept {
+             clean: true,
+             lines: Vec::new(),

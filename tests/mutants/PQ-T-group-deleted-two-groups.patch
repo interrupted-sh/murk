@@ -1,0 +1,15 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -468,8 +468,10 @@
+         Some(at) => {
+             let own = group_values(at, g);
+             owned.extend(own.iter().copied());
+-            let marked: Vec<String> = own
+-                .into_iter()
++            let marked: Vec<String> = v
++                .body
++                .schema
++                .keys()
+                 .filter(|k| newly_marked(v, Some(at), k))
+                 .map(|k| show(k))
+                 .collect();

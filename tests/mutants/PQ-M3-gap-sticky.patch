@@ -1,0 +1,10 @@
+--- a/src/handover.rs
++++ b/src/handover.rs
+@@ -705,6 +705,7 @@
+         .ok_or("the pin file has no pin file name")?
+         .to_string();
+     note_gaps(&mut record, &pins_of(w.id), fresh);
++    record.incomplete.clear();
+     observe(&mut record, w);
+     record.covered.insert(
+         this,
