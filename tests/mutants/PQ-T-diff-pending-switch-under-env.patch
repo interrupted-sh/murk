@@ -1,0 +1,13 @@
+diff --git a/src/vault4/diff.rs b/src/vault4/diff.rs
+index 64c62cf..9fd14a7 100644
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -83,7 +83,7 @@ pub fn working(path: &Path, me: &Member) -> Result<Working, String> {
+         Err(why) => {
+             // When the review read refuses too, the load's own reason is the
+             // one to give.
+-            let review = super::review_preflight(path, &bytes).map_err(|_| why.clone())?;
++            let review = super::review_preflight(path, &bytes)?;
+             Ok(Working {
+                 opened: super::open_reading(path, review, me, &[], Reading::Review)?,
+                 untrusted: Some(why),

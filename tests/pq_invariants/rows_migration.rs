@@ -8037,6 +8037,104 @@ fn row_pq_t_diff_pending_switch() {
     });
 }
 
+/// SPEC.md, `murk diff`: a pulled switch's refusal "is given as the load
+/// gives it", with no fallback to the review read. Under
+/// `MURK_TRUSTED_SIGNERS` with pair entries, the keyed load refuses the
+/// switch before it judges it (M12: a load under that variable does not
+/// judge a move), so the diff falls back to the review read, which refuses
+/// the vault id this machine holds as 3.x; the load's reason is the one
+/// given.
+///
+/// The scene of `PQ-T-diff:pending-switch`: bob pulls alice's switch and
+/// her `AFTER`, and holds his own retiring key. With
+/// `MURK_TRUSTED_SIGNERS` naming alice's and bob's pairs, `murk diff
+/// HEAD~1`, in text and in `--json`, is refused with the first line of his
+/// load under the same variable, which names `MURK_TRUSTED_SIGNERS`, never
+/// tells him to delete his pin, and prints nothing on stdout. Without the
+/// variable the same diff shows `AFTER`. Nothing in bob's home or checkout,
+/// `.git` included, changes; his 3.x pin is still in place.
+///
+/// Mutant: give the review read's refusal instead of the load's when both
+/// refuse.
+#[test]
+fn row_pq_t_diff_pending_switch_under_env() {
+    check("PQ-T-diff:pending-switch-under-env", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        t.move_setup(&["alice", "bob", "carol"], "alice")?;
+        t.use_pq("alice");
+        t.load("alice").need("alice records the switch")?;
+        driver::add(t.m("alice"), "AFTER", "after-the-move", None).need("alice adds AFTER")?;
+        t.w.commit_push("alice", "after the move")?;
+        t.w.pull("bob")?;
+        t.use_pq("bob");
+        let bob = t.m("bob").clone();
+        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
+            t.w.git("bob", &["config", key, value])?;
+        }
+        let pin = driver::pin_file(&bob).ok_or("bob has no 3.x pin for the vault")?;
+        let before = hashed(&[&bob.home, &bob.dir]);
+        let mine = legacy_path(&t.w, "bob").display().to_string();
+        let pairs = format!(
+            "{},{}",
+            t.pq("alice").pair_entry(),
+            t.pq("bob").pair_entry()
+        );
+        let env = [
+            (RETIRING_VAR, mine.as_str()),
+            ("MURK_TRUSTED_SIGNERS", pairs.as_str()),
+        ];
+        let load = driver::murk_env(&bob, &["export", "--json"], &env);
+        p.note(format!("bob's load under the variable: {}", load.summary()));
+        p.require(
+            !load.ok && load.says("MURK_TRUSTED_SIGNERS"),
+            "bob's load under MURK_TRUSTED_SIGNERS refuses the move, naming the variable",
+        )?;
+        let first = |r: &Ran| {
+            r.stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or_default()
+                .to_string()
+        };
+        p.reached();
+        for args in [&["diff", "HEAD~1"][..], &["diff", "HEAD~1", "--json"]] {
+            let ran = driver::murk_env(&bob, args, &env);
+            p.note(format!("{args:?}: {}", ran.summary()));
+            p.target(
+                ran.refused()
+                    && first(&ran) == first(&load)
+                    && !ran.says("Delete the pin")
+                    && ran.stdout.trim().is_empty(),
+                format!("{args:?} under MURK_TRUSTED_SIGNERS is refused with the load's own reason and never says to delete the pin"),
+            );
+        }
+        let ran = t.murk("bob", &["diff", "HEAD~1", "--show-values"]);
+        p.note(format!(
+            "bob's diff without the variable: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.ok && ran.says("AFTER") && ran.says("after-the-move"),
+            "without the variable bob's diff shows AFTER",
+        );
+        let after = hashed(&[&bob.home, &bob.dir]);
+        let moved: Vec<&String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        p.target(
+            moved.is_empty(),
+            format!("the diffs write nothing in bob's home or checkout, .git included: {moved:?}"),
+        );
+        p.target(
+            pin.exists() && !t.has_pq_records("bob"),
+            "bob's 3.x pin is still in place, and he holds no post-quantum records",
+        );
+        Ok(())
+    });
+}
+
 /// The SHA-256 of every file under `roots`, and every directory, by path.
 fn hashed(roots: &[&std::path::Path]) -> BTreeMap<String, Option<String>> {
     fn walk(p: &std::path::Path, out: &mut BTreeMap<String, Option<String>>) {
