@@ -117,6 +117,17 @@ function formatSpan(ms: number): string {
     .join(" ");
 }
 
+/**
+ * `text` with every control character written out ("\n", "\x1b"), so text
+ * the plugin does not control (murk's report, a path) prints on one line and
+ * cannot move the cursor or forge a line of the advice around it.
+ */
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) =>
+    c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
+}
+
 /** "in 2 hours, at 17:01 (22:01 UTC)" for a future time, "3 hours ago, at …" for a past one. */
 function formatWhen(iso: string, now: Date): string {
   const ms = Date.parse(iso) - now.getTime();
@@ -933,12 +944,13 @@ export default async function plugin(bb: BbPluginApi) {
       // One neutral hint, whatever murk printed: its output can carry text
       // that whoever writes the vault planted, and the vault file can be moved
       // by anyone who can write the worktree. Neither may steer the operator.
-      // murk's report stays on the first line (murkError flattens it), so
-      // nothing it prints can forge a line of the advice below.
+      // The cause (murk's report, or a path in the plugin's own message) is
+      // written out by oneLine, so it stays on the first line and cannot forge
+      // a line of the advice below.
       return {
         exitCode: 1,
         stderr: [
-          `murk: grant ${id} (${grant.murkName}) may still be live in the vault: could not remove it: ${vaultError}`,
+          `murk: grant ${id} (${grant.murkName}) may still be live in the vault: could not remove it: ${oneLine(vaultError)}`,
           "",
           "Done here: deleted its key file, so threads no longer get the grant from the plugin.",
           "A copy of that key can still read the vault.",
@@ -968,7 +980,7 @@ export default async function plugin(bb: BbPluginApi) {
         "",
         "A copy of the grant key can still read older versions of the vault in git history.",
         `Rotate the ${grant.keys.length === 1 ? "key" : "keys"} it covered:`,
-        ...grant.keys.map((key) => `  murk rotate --vault ${shellQuote(grant.vaultPath)} ${key}`),
+        ...grant.keys.map((key) => `  murk rotate --vault ${shellQuote(grant.vaultPath)} ${shellQuote(key)}`),
       ].join("\n"),
     };
   }

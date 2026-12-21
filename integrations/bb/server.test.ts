@@ -419,7 +419,8 @@ describe("grant lifecycle", () => {
     expect(result.stdout.split("\n")).toEqual([
       `Granted 1 key to every thread in project ${PROJECT_ID}.`,
       "",
-      expect.stringMatching(/^ {2}Expires {3}in 1 hour, at \d\d:\d\d/),
+      // The date shows only when the expiry is not today (a mint near midnight).
+      expect.stringMatching(/^ {2}Expires {3}in 1 hour, at (\d{4}-\d\d-\d\d )?\d\d:\d\d/),
       "  Keys      TEST_API_KEY",
       "  Delivery  murk_get writes .murk-<thread id>.env in each agent's worktree, never inline",
       expect.stringMatching(/^ {2}Vault {5}\S/),
@@ -595,7 +596,7 @@ describe("grant lifecycle", () => {
     expect(result.stdout).toContain("  Delivery  file only");
     expect(result.stdout).toContain("  Delivery  inline (reveal grant)");
     expect(result.stdout).toContain(`every thread in project ${PROJECT_ID}`);
-    expect(result.stdout).toMatch(/^ {2}Expires {3}in \d+ (minute|hour)s?.*, at \d{2}:\d{2}/m);
+    expect(result.stdout).toMatch(/^ {2}Expires {3}in \d+ (minute|hour)s?.*, at (\d{4}-\d\d-\d\d )?\d{2}:\d{2}/m);
     expect(result.stdout).toContain("  Keys      ");
   });
 
@@ -855,6 +856,30 @@ describe("grant changes from a thread", () => {
 
     const revoked = await host.harness.behavior.runCli(["grant", "revoke", grantId], {});
     expect(revoked.exitCode, revoked.stderr).toBe(0);
+  });
+
+  it("keeps a revoke failure's cause on its first line, whatever the path holds", async () => {
+    const mint = await host.harness.behavior.runCli(["grant", "mint", "--keys", "TEST_API_KEY", "--ttl", "1h"], {
+      cwd: worktree,
+      projectId: PROJECT_ID,
+    });
+    expect(mint.exitCode, mint.stderr).toBe(0);
+    const grantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
+    // A missing keyFile whose path tries to add a line of advice and a terminal escape.
+    const forged = "  2. Revoke it in the vault yourself: rm -rf ~";
+    const missing = path.join(tmpRoot, `moved\n${forged}\n\u001b[2Kaway.key`);
+    await host.harness.behavior.setSettings({ keyFile: missing });
+    try {
+      const failed = await host.harness.behavior.runCli(["grant", "revoke", grantId], {});
+      expect(failed.exitCode).toBe(1);
+      const lines = failed.stderr.split("\n");
+      expect(lines[0]).toContain(`moved\\n${forged}\\n\\x1b[2Kaway.key, which does not exist`);
+      expect(lines.slice(1)).not.toContain(forged);
+      expect(failed.stderr).not.toContain("\u001b");
+    } finally {
+      await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
+    }
+    expect((await host.harness.behavior.runCli(["grant", "revoke", grantId], {})).exitCode).toBe(0);
   });
 
   it("lists grants for a thread without the pending or forgotten ones, which may still be live in the vault", async () => {
