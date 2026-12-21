@@ -794,6 +794,19 @@ pub fn trust_interactive(m: &Machine, verify: bool) -> Ran {
     terminal::on_terminal(m, &args, &[], &answers, true)
 }
 
+/// `murk trust --re-add K…` on a terminal: the trust question answered yes,
+/// then the verification question answered no. stdout is the command's,
+/// stderr the screen.
+pub fn trust_re_add_interactive(m: &Machine, keys: &[&str]) -> Ran {
+    let mut args = vec!["trust".to_string()];
+    for k in keys {
+        args.push("--re-add".to_string());
+        args.push((*k).to_string());
+    }
+    let answers = ["y", "n"].map(String::from);
+    terminal::on_terminal(m, &args, &[], &answers, true)
+}
+
 /// `murk trust` at a terminal where the vault is at a new place for an id
 /// this machine already knows: it answers the place decision "same", then
 /// accepts the review and declines verification.

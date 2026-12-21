@@ -1,0 +1,32 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3807,7 +3807,10 @@
+                 aud.show()
+             ));
+         }
+-        let key = AudienceKey::generate(aud.clone(), members.clone(), &me.fp)?;
++        let key = match o.keys.get(&aud) {
++            Some(k) if members.is_subset(k.members()) => k.same_key_for(members.clone()),
++            _ => AudienceKey::generate(aud.clone(), members.clone(), &me.fp)?,
++        };
+         let wrap = key.wrap(&id, &to(members), &me.fp)?;
+         let env = format::Envelope {
+             epoch: seal::hex(key.epoch()),
+--- a/src/vault4/seal.rs
++++ b/src/vault4/seal.rs
+@@ -477,6 +477,15 @@
+         &self.members
+     }
+ 
++    pub fn same_key_for(&self, members: BTreeSet<[u8; 32]>) -> Self {
++        Self {
++            key: self.key.clone(),
++            epoch: os_random(),
++            aud: self.aud.clone(),
++            members,
++        }
++    }
++
+     /// The wrap of this key to `to`: refused unless `to` is exactly the
+     /// member set the key was made or unwrapped for, and holds `saver`.
+     pub fn wrap(
