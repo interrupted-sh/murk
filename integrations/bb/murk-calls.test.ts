@@ -474,13 +474,13 @@ describe("a revoke that fails at the vault step", () => {
     const failed = await runCli(["grant", "revoke", id], {});
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr).toContain(`grant not found: ${murkName}`);
-    expect(failed.stderr).toContain(`run bb murk grant revoke --forget ${id}: it clears the grant here only`);
+    expect(failed.stderr).toContain(`  bb murk grant revoke --forget ${id}\n  This clears the grant here only.`);
     expect(calls().map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["agent revoke"]);
     expect(await status(id)).toBe("REVOKE-PENDING");
 
     const forgot = await runCli(["grant", "revoke", "--forget", id], {});
     expect(forgot.exitCode, forgot.stderr).toBe(0);
-    expect(forgot.stdout).toContain("nothing was revoked in a vault");
+    expect(forgot.stdout).toContain("Nothing was revoked in a vault.");
     expect(forgot.stdout).toContain("FORGOTTEN (vault not revoked)");
     expect(await status(id)).toBe("FORGOTTEN (vault not revoked)");
     // The default list still shows it: it was not revoked.
@@ -500,7 +500,7 @@ describe("a revoke that fails at the vault step", () => {
       // Forgetting again keeps it forgotten and says how to revoke it.
       const again = await runCli(["grant", "revoke", "--forget", id], {});
       expect(again.exitCode, again.stderr).toBe(0);
-      expect(again.stdout).toContain("already forgotten here; nothing was revoked in a vault");
+      expect(again.stdout).toContain("is already forgotten here. Nothing was revoked in a vault.");
       expect(again.stdout).toContain(`murk agent revoke ${murkName} --vault ${vaultFile}`);
 
       // revoke while the vault is still gone: murk runs, fails, and the
@@ -511,7 +511,7 @@ describe("a revoke that fails at the vault step", () => {
       expect(failed.stdout ?? "").not.toContain("already revoked");
       expect(failed.stderr).not.toContain("already revoked");
       expect(failed.stderr).toContain("forgotten here earlier (revoke --forget): that cleared only the plugin's own state");
-      expect(failed.stderr).toContain(`revoke it in the vault yourself: murk agent revoke ${murkName} --vault ${vaultFile}`);
+      expect(failed.stderr).toContain(`Revoke it in the vault yourself: murk agent revoke ${murkName} --vault ${vaultFile}`);
       expect(revokeCalls()).toBe(1);
       expect(await status(id)).toBe("FORGOTTEN (vault not revoked)");
     } finally {
@@ -563,7 +563,7 @@ describe("a revoke that fails at the vault step", () => {
       expect(text, label).not.toContain("is gone. Restore it");
     }
     expect(hints["stale keyFile"]).toContain("run git status in its checkout first");
-    expect(hints["stale keyFile"]).toContain(`bb murk grant revoke --forget ${id}: it clears the grant here only`);
+    expect(hints["stale keyFile"]).toContain(`  bb murk grant revoke --forget ${id}\n  This clears the grant here only.`);
     expect((await runCli(["grant", "revoke", "--forget", id], {})).exitCode).toBe(0);
   });
 
@@ -672,7 +672,7 @@ describe("a revoke that fails at the vault step", () => {
     try {
       const failed = await runCli(["grant", "revoke", id], {});
       expect(failed.exitCode).toBe(1);
-      expect(failed.stderr).toContain("if the vault file is missing, run git status in its checkout first");
+      expect(failed.stderr).toContain("If the vault file is missing, run git status in its checkout first");
       expect(failed.stderr).toContain(`bb murk grant revoke --forget ${id}`);
       const forgot = await runCli(["grant", "revoke", "--forget", id], {});
       expect(forgot.exitCode, forgot.stderr).toBe(0);
@@ -703,7 +703,7 @@ describe("a revoke that fails at the vault step", () => {
         clearCalls();
         const forgot = await runCli(["grant", "revoke", ...args], {});
         expect(forgot.exitCode, forgot.stderr).toBe(0);
-        expect(forgot.stdout).toContain("deleted its key file; nothing was revoked in a vault");
+        expect(forgot.stdout).toContain("deleted its key file. Nothing was revoked in a vault.");
         expect(existsSync(keyPath(id))).toBe(false);
         expect(calls()).toEqual([]);
         expect(await status(id)).toBe("FORGOTTEN (vault not revoked)");
@@ -761,8 +761,8 @@ describe("a revoke that fails at the vault step", () => {
       expect(result.stderr ?? "").not.toContain("may still be live");
     }
     expect(results.map((result) => result.stdout.split("\n")[0]).sort()).toEqual([
-      `grant ${id} is already revoked`,
-      `revoked grant ${id} (bb-${id}) and deleted its key file`,
+      `Grant ${id} is already revoked.`,
+      `Revoked grant ${id} (bb-${id}) and deleted its key file.`,
     ]);
     expect(revokeCalls()).toBe(1);
     expect(vaultGrants()).not.toContain(`bb-${id}`);
