@@ -856,7 +856,11 @@ fn row_pq_p1_audience() {
 /// comparison clears it."
 ///
 /// carol is in `shared` and `prod`, and has made a key herself (she added bob
-/// to `prod`). bob forks two branches before the removal: `stale`, where he
+/// to `prod`). bob forks `carol-base` from carol's save; a keyed merge of it
+/// after the removal has an ancestor signed by the removed key, which is no
+/// authority (SPEC.md, Removed members in a 4.0 merge), so it conflicts and
+/// keeps ours. alice then saves, and bob forks two branches from that save,
+/// before the removal: `stale`, where he
 /// keeps writing shared and prod values under keys carol holds (a control:
 /// carol opens them), and `quiet`, where he only adds a private value. alice
 /// revokes carol; every save from a machine that has seen the removal (alice
@@ -868,7 +872,11 @@ fn row_pq_p1_audience() {
 /// every clean result, and the conflicted file of a keyed merge whose ours saw
 /// the removal (SPEC.md line 1354, "Conflicted files": ours' envelopes and
 /// values under ours' epoch), holds nothing carol opens. The clean merge with
-/// `quiet` stays. Last, alice removes bob from `prod` alone and every later
+/// `quiet` stays; bob's machine then refuses his own private value that
+/// alice's merge carried until he reviews it with `murk trust` (V4). alice
+/// merges the removal into `stale`, which changed values only (clean,
+/// judged), and the merged fork loads and saves. Last, alice removes bob
+/// from `prod` alone and every later
 /// save is judged for `prod` with bob's retained keys (and for carol again).
 ///
 /// Straight after bob pulls the revoke (a fast-forward, before his machine
@@ -878,9 +886,7 @@ fn row_pq_p1_audience() {
 /// read-only load of the current vault computes and does not commit (line
 /// 1370): salvage records nothing.
 ///
-/// Then, on alice's machine: she merges the removal into `stale`, which
-/// changed values only (clean, judged), and the merged fork loads and saves.
-/// `murk salvage` runs on a terminal (SPEC.md line 1378: its commit-prefix
+/// Then, on alice's machine: `murk salvage` runs on a terminal (SPEC.md line 1378: its commit-prefix
 /// question reads `/dev/tty`). Salvage of `quiet` (signed by bob, listing
 /// carol, not loadable here) is refused before its review with no pair and
 /// with a pair that is not bob's (alice's own signer, which counts as
@@ -894,8 +900,9 @@ fn row_pq_p1_audience() {
 /// files, the refs and the objects as they were, and `quiet` still does not
 /// load. `murk add --salvaged-from` of a value from `stale` sets `revoked_at`;
 /// a plain `murk add` of another value and of the same value keeps it; `murk
-/// add --rotated` and `murk rotate` clear it. At the end `murk trust --re-add
-/// carol` makes the fork that lists her load again. Every refusal of a fork
+/// add --rotated` and `murk rotate` clear it. At the end `murk trust --re-add`
+/// of carol and of bob (whom quiet still gives prod's key), at a terminal,
+/// makes the fork that lists her load again. Every refusal of a fork
 /// that lists carol carries rule 10's message.
 ///
 /// Witness: [`oracles::p2_removal`] with the keys [`oracles::held_keys`]
@@ -934,11 +941,25 @@ fn row_pq_p2_removal() {
         w.commit_push("carol", "carol makes a prod key")?;
         w.pull("alice")?;
         w.pull("bob")?;
-        // two forks that will not see the removal
-        w.branch("bob", "stale")?;
-        w.push("bob")?;
-        w.branch("bob", "quiet")?;
-        w.push("bob")?;
+        // A fork whose common ancestor with main is carol's own save: once
+        // carol is removed, that ancestor is no authority on what changed.
+        w.branch("bob", "carol-base")?;
+        driver::add(w.m("bob"), "S0", "s-0", None)
+            .need("bob, on a fork from carol's save, stores a shared value")?;
+        w.commit_push("bob", "a fork from carol's save")?;
+        w.checkout("bob", "main")?;
+        // alice saves on main, so that the two forks that will not see the
+        // removal share an ancestor signed by a member who stays. bob's own
+        // main stays at carol's save, so that his pull of the revoke later
+        // leaves ORIG_HEAD there.
+        driver::add(w.m("alice"), "PRE", "pre-1", None)
+            .need("alice stores a shared value before the removal")?;
+        w.commit_push("alice", "a value before the removal")?;
+        w.fetch("bob")?;
+        for fork in ["stale", "quiet"] {
+            w.git("bob", &["checkout", "-q", "-B", fork, "origin/main"])?;
+            w.push("bob")?;
+        }
         w.checkout("bob", "stale")?;
 
         let carol_out = Removal::new(&w, "alice", &carol, None)?;
@@ -1125,15 +1146,56 @@ fn row_pq_p2_removal() {
             kept.clean(),
             "a fork that only added a private value merges cleanly with the removal",
         );
-        if kept.clean() {
+        let quiet_merged = kept.clean();
+        if quiet_merged {
             w.push("alice")?;
         } else {
             w.reset_to("alice", &head)?;
         }
 
+        // A keyed merge over an ancestor signed by the removed key is
+        // two-way: that ancestor is no authority, so it conflicts and keeps
+        // ours as it was.
+        let head = w.head("alice")?;
+        let ours = w.m("alice").vault();
+        let over_carol = w.merge("alice", "origin/carol-base");
+        p.note(format!(
+            "the merge of the fork from carol's save into main: {}",
+            over_carol.git.summary()
+        ));
+        p.target(
+            !over_carol.clean()
+                && over_carol
+                    .git
+                    .says("the common ancestor is not an authority on what changed")
+                && over_carol.git.says(&carol.recipient_fp().to_string()),
+            "a keyed merge whose common ancestor is carol's own save is refused: that ancestor is not an authority, as it is signed by the removed key",
+        );
+        p.target(
+            over_carol.file == ours,
+            "the refused merge over carol's save leaves the working file as ours",
+        );
+        w.reset_to("alice", &head)?;
+
         // bob pulls main: his saves have seen the removal too.
         w.checkout("bob", "main")?;
         w.pull("bob")?;
+        if quiet_merged {
+            // main now carries bob's private value from quiet in a vault
+            // alice signed, and his record of main does not hold it: V4
+            // refuses it until he reviews it (SPEC.md, rule 14, V4 and
+            // The cost).
+            let first = driver::load(w.m("bob"));
+            p.note(format!(
+                "bob's load of main with quiet merged: {}",
+                first.summary()
+            ));
+            p.target(
+                first.refused() && first.says("your private value of BP changed"),
+                "bob's load of main refuses his private value that alice's merge carried, until he reviews it",
+            );
+            driver::trust(w.m("bob")).need("bob accepts the merged main with `murk trust`")?;
+        }
         let b2 = driver::add(w.m("bob"), "B2", "b-2", None);
         carol_out.after(
             p,
@@ -1152,6 +1214,39 @@ fn row_pq_p2_removal() {
         )?;
         w.commit_push("bob", "bob has seen the removal")?;
         w.pull("alice")?;
+
+        // A fork made before the removal loads and saves on a machine that
+        // recorded it only once it has merged the removal. The merge comes
+        // before alice takes bob out of prod: after that, bob's prod value
+        // on stale has no member of prod behind it on this machine (V5).
+        at_branch(&w, "alice", "stale")?;
+        let head = w.head("alice")?;
+        let merged = w.merge("alice", "main");
+        p.note(format!(
+            "alice's merge of main into stale: {}",
+            merged.git.summary()
+        ));
+        p.target(
+            merged.clean(),
+            "alice's keyed merge of the removal into the stale fork, which only changed values, is clean",
+        );
+        if merged.clean() {
+            carol_out.judge(
+                p,
+                "the stale fork after it merged the removal",
+                &merged.file,
+            );
+            p.target(
+                driver::load(w.m("alice")).ok,
+                "the merged fork loads on alice's machine: it no longer lists carol",
+            );
+            let save = driver::add(w.m("alice"), "MERGED", "m-1", Some("prod"));
+            p.target(save.ok, "alice saves on the merged fork");
+            carol_out.judge(p, "alice's save on the merged fork", &w.m("alice").vault());
+        } else {
+            w.reset_to("alice", &head)?;
+        }
+        back_to_main(&w, "alice")?;
 
         // The removal of one member from one audience.
         let bob_out = Removal::new(&w, "alice", &bob, Some(vec![prod.clone()]))?;
@@ -1184,33 +1279,6 @@ fn row_pq_p2_removal() {
             &w.m("alice").vault(),
         );
         w.commit("alice", "bob leaves prod")?;
-
-        // A fork made before the removal loads and saves on a machine that
-        // recorded it only once it has merged the removal.
-        at_branch(&w, "alice", "stale")?;
-        let head = w.head("alice")?;
-        let merged = w.merge("alice", "origin/main");
-        p.target(
-            merged.clean(),
-            "alice's keyed merge of the removal into the stale fork, which only changed values, is clean",
-        );
-        if merged.clean() {
-            carol_out.judge(
-                p,
-                "the stale fork after it merged the removal",
-                &merged.file,
-            );
-            p.target(
-                driver::load(w.m("alice")).ok,
-                "the merged fork loads on alice's machine: it no longer lists carol",
-            );
-            let save = driver::add(w.m("alice"), "MERGED", "m-1", Some("prod"));
-            p.target(save.ok, "alice saves on the merged fork");
-            carol_out.judge(p, "alice's save on the merged fork", &w.m("alice").vault());
-        } else {
-            w.reset_to("alice", &head)?;
-        }
-        back_to_main(&w, "alice")?;
 
         // murk salvage of a revision this machine will not load
         let alice = w.key("alice");
@@ -1429,8 +1497,26 @@ fn row_pq_p2_removal() {
 
         // a deliberate re-admission ends the interval
         at_branch(&w, "alice", "quiet")?;
-        let re_add = driver::trust_re_add(w.m("alice"), &carol.recipient_fp().to_string());
-        p.target(re_add.ok, "`murk trust --re-add` of carol is accepted");
+        // quiet lists carol and gives bob prod's key, and this machine
+        // recorded both removals: each is lifted only by its own re-add.
+        // quiet's prod key is one bob holds, and bob is not in prod here, so
+        // `--yes` refuses it: the re-add is made at a terminal, where the
+        // review shows that key.
+        let re_add = driver::trust_re_add_interactive(
+            w.m("alice"),
+            &[
+                &carol.recipient_fp().to_string(),
+                &bob.recipient_fp().to_string(),
+            ],
+        );
+        p.note(format!(
+            "murk trust --re-add carol --re-add bob: {}",
+            re_add.summary()
+        ));
+        p.target(
+            re_add.ok,
+            "`murk trust --re-add` of carol, and of bob to prod, is accepted",
+        );
         p.target(
             driver::load(w.m("alice")).ok,
             "after the deliberate re-admission the fork that lists carol loads again: the interval ends",
