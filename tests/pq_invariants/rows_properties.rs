@@ -1315,6 +1315,41 @@ fn row_pq_p2_removal() {
         );
         w.commit("alice", "bob leaves prod")?;
 
+        // The stale fork, merged only now that this machine also recorded
+        // bob's removal from prod: bob's prod value on it (S2) has no input
+        // signed by a member of prod behind it here, so the keyed merge is
+        // V5's conflict, never clean, and writes nothing (SPEC.md, rule 14,
+        // V5). A branch of its own, so no mark of stale takes part.
+        w.git(
+            "alice",
+            &["checkout", "-q", "-f", "-B", "stale-late", "origin/stale"],
+        )?;
+        let held = Held::of(w.m("alice"));
+        let late = trial(&w, "alice", "main", false)?;
+        let what = "alice's keyed merge of main into the stale fork after bob left prod";
+        p.note(format!("{what}: {}", late.merged.git.summary()));
+        p.target(
+            !late.merged.clean()
+                && late
+                    .merged
+                    .git
+                    .says("the merge changes the values of group prod (S2)")
+                && late.merged.git.says(
+                    "no input that holds the change, made it and is signed by a member of prod",
+                ),
+            format!("{what} is V5's conflict on S2, not a clean merge"),
+        );
+        p.target(
+            late.merged.file == late.ours,
+            format!("{what} leaves the working file as ours"),
+        );
+        judge(
+            p,
+            format!("{what} leaves the pin and the trust file byte for byte as they were"),
+            &oracles::p9_unchanged(&held.trust, &driver::trust_files(w.m("alice")), what),
+        );
+        back_to_main(&w, "alice")?;
+
         // murk salvage of a revision this machine will not load
         let alice = w.key("alice");
         let quiet = w.git("alice", &["rev-parse", "origin/quiet"])?;
