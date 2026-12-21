@@ -1107,7 +1107,7 @@ fn row_pq_p2_removal() {
                 &format!("alice's load of {what}, which lists carol"),
                 None,
             );
-            rule10(p, &load, &format!("alice's load of {what}"), true);
+            rule10(p, &load, &format!("alice's load of {what}"), false);
             let save = driver::add(w.m("alice"), "NOPE", "no", None);
             refused(
                 p,
@@ -1117,6 +1117,7 @@ fn row_pq_p2_removal() {
                 &format!("alice's save on {what}"),
                 None,
             );
+            rule10(p, &save, &format!("alice's save on {what}"), false);
         }
         back_to_main(&w, "alice")?;
 
@@ -1153,29 +1154,63 @@ fn row_pq_p2_removal() {
             w.reset_to("alice", &head)?;
         }
 
-        // A keyed merge over an ancestor signed by the removed key is
-        // two-way: that ancestor is no authority, so it conflicts and keeps
-        // ours as it was.
-        let head = w.head("alice")?;
-        let ours = w.m("alice").vault();
-        let over_carol = w.merge("alice", "origin/carol-base");
-        p.note(format!(
-            "the merge of the fork from carol's save into main: {}",
-            over_carol.git.summary()
-        ));
-        p.target(
-            !over_carol.clean()
-                && over_carol
-                    .git
-                    .says("the common ancestor is not an authority on what changed")
-                && over_carol.git.says(&carol.recipient_fp().to_string()),
-            "a keyed merge whose common ancestor is carol's own save is refused: that ancestor is not an authority, as it is signed by the removed key",
-        );
-        p.target(
-            over_carol.file == ours,
-            "the refused merge over carol's save leaves the working file as ours",
-        );
-        w.reset_to("alice", &head)?;
+        // A merge over an ancestor signed by the removed key, on the machine
+        // that recorded the removal, in both directions, keyed and without a
+        // key. Keyed, that ancestor is no authority (SPEC.md, Keyed merge,
+        // The ancestor; Removed members in a 4.0 merge), so the merge is
+        // two-way: a conflict that names the reason and keeps ours. Without
+        // a key, a changed 4.0 side is a conflict too. Nothing is written:
+        // not the vault file, the pin or the trust file.
+        for (ours_branch, theirs) in [("main", "origin/carol-base"), ("carol-base", "main")] {
+            if ours_branch == "main" {
+                back_to_main(&w, "alice")?;
+            } else {
+                at_branch(&w, "alice", ours_branch)?;
+            }
+            for keyless in [false, true] {
+                let what = format!(
+                    "alice's merge of {theirs} into {ours_branch} over carol's save, {}",
+                    if keyless { "without a key" } else { "keyed" }
+                );
+                let held = Held::of(w.m("alice"));
+                let t = trial(&w, "alice", theirs, keyless)?;
+                p.note(format!("{what}: {}", t.merged.git.summary()));
+                p.target(!t.merged.clean(), format!("{what} is not clean"));
+                if keyless {
+                    // SPEC.md, Merges in a 4.0 vault, Without a key: any
+                    // change of theirs exits 1, and its file is judged as a
+                    // keyed conflicted file is.
+                    p.target(
+                        t.merged.git.says("only a merge with a key can combine"),
+                        format!("{what} says only a merge with a key can combine the sides"),
+                    );
+                } else {
+                    p.target(
+                        t.merged
+                            .git
+                            .says("the common ancestor is not an authority on what changed")
+                            && t.merged.git.says(&carol.recipient_fp().to_string()),
+                        format!("{what} says carol's save is not an authority on what changed"),
+                    );
+                    p.target(
+                        t.merged.file == t.ours,
+                        format!("{what} leaves the working file as ours"),
+                    );
+                }
+                judge(
+                    p,
+                    format!("{what} leaves the pin and the trust file byte for byte as they were"),
+                    &oracles::p9_unchanged(&held.trust, &driver::trust_files(w.m("alice")), &what),
+                );
+                // A file that is ours unchanged is the stale fork's own when
+                // ours is carol-base: judged only when ours saw the removal,
+                // or when the merge was clean.
+                if ours_branch == "main" || t.merged.clean() {
+                    carol_out.judge(p, &what, &t.merged.file);
+                }
+            }
+        }
+        back_to_main(&w, "alice")?;
 
         // bob pulls main: his saves have seen the removal too.
         w.checkout("bob", "main")?;
@@ -1435,9 +1470,21 @@ fn row_pq_p2_removal() {
             &snap.changed(&w, "alice"),
         );
         at_branch(&w, "alice", "quiet")?;
-        p.target(
-            driver::load(w.m("alice")).refused(),
-            "after salvage the revision still does not load: salvage made it count as nothing",
+        let held = Held::of(w.m("alice"));
+        let after_salvage = driver::load(w.m("alice"));
+        refused(
+            p,
+            w.m("alice"),
+            &held,
+            &after_salvage,
+            "after salvage alice's load of the quiet fork, which lists carol (salvage made it count as nothing)",
+            None,
+        );
+        rule10(
+            p,
+            &after_salvage,
+            "after salvage alice's load of the quiet fork",
+            false,
         );
         back_to_main(&w, "alice")?;
 
@@ -3121,6 +3168,11 @@ fn history_and_removal(p: &mut Probe) -> Result<(), String> {
     // history loads and loads under MURK_TRUSTED_SIGNERS write nothing
     let files = driver::trust_files(w.m("bob"));
     let history = driver::diff(w.m("bob"), "HEAD~1");
+    p.note(format!("murk diff HEAD~1: {}", history.summary()));
+    p.target(
+        history.ok && history.stdout.lines().any(|l| l.trim() == "+ DB"),
+        "murk diff of an earlier revision reads it and shows DB added",
+    );
     judge(
         p,
         "a history load wrote no entry and no epoch",
@@ -3130,7 +3182,6 @@ fn history_and_removal(p: &mut Probe) -> Result<(), String> {
             "murk diff of an earlier revision",
         ),
     );
-    p.note(format!("murk diff HEAD~1: {}", history.summary()));
     let files = driver::trust_files(w.m("ci"));
     let ran = driver::load_trusting(w.m("ci"), &entries);
     p.target(
@@ -3143,11 +3194,35 @@ fn history_and_removal(p: &mut Probe) -> Result<(), String> {
         &oracles::p9_unchanged(&files, &driver::trust_files(w.m("ci")), "the CI load"),
     );
 
-    // a vault with a new pair and a new epoch, first read under MURK_TRUSTED_SIGNERS
+    // a vault with a new pair and a new epoch, first read as history: a
+    // revision newer than bob's mark, which a load that records would
+    // record (a new recipient, pair and epoch)
     w.join("alice", "dave", &Confirm::Yes)?;
+    w.fetch("bob")?;
+    let files = driver::trust_files(w.m("bob"));
+    let newer = driver::diff(w.m("bob"), "origin/main");
+    p.note(format!("murk diff origin/main: {}", newer.summary()));
+    p.target(
+        newer.ok && newer.says("dave"),
+        "murk diff of a revision newer than bob's mark reads it and shows dave",
+    );
+    judge(
+        p,
+        "a history load of a revision newer than the mark wrote no entry, no pair and no epoch",
+        &oracles::p9_unchanged(
+            &files,
+            &driver::trust_files(w.m("bob")),
+            "murk diff of a newer revision",
+        ),
+    );
+    // then read under MURK_TRUSTED_SIGNERS
     w.pull("bob")?;
     let files = driver::trust_files(w.m("bob"));
-    driver::load_trusting(w.m("bob"), &entries);
+    let pinned = driver::load_trusting(w.m("bob"), &entries);
+    p.target(
+        pinned.ok && pinned.stdout.contains("db-1"),
+        "a pinned machine loads the vault with dave under MURK_TRUSTED_SIGNERS",
+    );
     judge(
         p,
         "a pinned machine's load under MURK_TRUSTED_SIGNERS wrote nothing",
