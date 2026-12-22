@@ -175,9 +175,10 @@ pub fn revision(
 
     if let Some(why) = &current.untrusted {
         return Err(format!(
-            "{git_ref} lists a key this machine counts as removed from this vault or from a group, so murk diff opens no value of it, and the vault at {} is not one this machine accepts ({}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
+            "{git_ref} lists a key this machine counts as removed from this vault or from a group, so murk diff opens no value of it, and the vault at {} is not one this machine accepts ({}{}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
             path.display(),
-            why.lines().next().unwrap_or_default()
+            why.lines().next().unwrap_or_default(),
+            deleted_by(here, records)
         ));
     }
 
@@ -223,6 +224,47 @@ pub fn revision(
         slots: slot_changes(&file, &here.file),
         names,
     })))
+}
+
+/// Who deleted the groups this machine holds that the working vault `here`
+/// no longer has (SPEC.md, The header diff; rule 9, A group deleted by a
+/// non-member), as the header view's refusal names them: by the name the
+/// vault gives the signer when this machine holds the signer's pair
+/// verified, otherwise by recipient fingerprint. Empty when the vault
+/// deletes no group this machine holds.
+fn deleted_by(here: &Opened, records: &PqTrust) -> String {
+    let held: BTreeSet<&String> = records
+        .groups
+        .keys()
+        .chain(records.groups_at_mark.values().flat_map(|m| m.keys()))
+        .collect();
+    let gone: Vec<String> = held
+        .into_iter()
+        .filter(|g| !here.meta.groups.contains_key(*g))
+        .map(|g| format!("group {}", show(g)))
+        .collect();
+    if gone.is_empty() {
+        return String::new();
+    }
+    let signer = fp_text(&here.header.signer);
+    let signer_key = here.header.signer_key.fingerprint().to_string();
+    let verified = records
+        .pair_of(&signer)
+        .is_some_and(|p| p.verified && p.signer == signer_key);
+    let who = match here.meta.recipients.get(&signer).filter(|_| verified) {
+        Some(name) => format!(
+            "{} (recipient {signer}, whose pair is verified on this machine)",
+            crate::validate::terminal_text(name, false)
+        ),
+        None => format!(
+            "recipient {signer} (its pair is not verified on this machine, so it is not named)"
+        ),
+    };
+    format!(
+        "; {} {} deleted by {who}",
+        gone.join(", "),
+        if gone.len() == 1 { "was" } else { "were" }
+    )
 }
 
 /// Each group whose key the revision `file` gives a key `records` hold as

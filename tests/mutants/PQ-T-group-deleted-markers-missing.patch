@@ -1,0 +1,22 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1578,6 +1578,9 @@
+             &epoch_records(&v.body.envelopes, &h.shared, &groups, &commits),
+         )
+         .and_then(|()| {
++            if !v.body.schema.values().any(|e| e.revoked_at.is_some()) {
++                return Ok(());
++            }
+             check_groups_made_by(
+                 r,
+                 &meta.groups,
+@@ -3067,6 +3070,9 @@
+                     path,
+                 )
+                 .and_then(|()| {
++                    if !o.file.body.schema.values().any(|e| e.revoked_at.is_some()) {
++                        return Ok(());
++                    }
+                     check_groups(
+                         txn,
+                         &o.meta.groups,
