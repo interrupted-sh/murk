@@ -1867,10 +1867,12 @@ fn row_pq_m6_private_owner() {
         t.use_pq("carol");
         p.reached();
         let (ran, same) = t.judge("carol", "main")?;
+        // The refusal is the one of the private staging, naming the value
+        // it carries, not only that bob's handover is unproven (M6 step 4).
         p.target(
-            ran.refused() && ran.says("bob"),
+            ran.refused() && ran.says("bob") && ran.says("private values (K)"),
             format!(
-                "carol's machine refuses bob's private staging, whose owner is unproven there: {}",
+                "carol's machine refuses bob's private staging, whose owner is unproven there, naming K: {}",
                 ran.summary()
             ),
         );
