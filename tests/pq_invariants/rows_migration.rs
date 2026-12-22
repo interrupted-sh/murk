@@ -2620,6 +2620,350 @@ fn row_pq_m7_private() {
     });
 }
 
+/// The team of the PQ-M7-unchecked rows: alice, bob and carol. `prod` holds
+/// alice and bob, with the value P1; with `private`, bob owns a private
+/// value K; carol is in no group. Every member hands over, alice (who hands
+/// over after bob) stages prod, and alice switches; the switch is committed
+/// on alice's machine, not pushed.
+fn unchecked_team_with(private: bool) -> Result<Team, String> {
+    let t = Team::new(&["alice", "bob", "carol"])?;
+    t.settle("alice")?;
+    driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+    driver::murk(t.m("alice"), &["group", "add", "prod", "--member", "bob"])
+        .need("alice adds bob to prod")?;
+    driver::add(t.m("alice"), "P1", UNCHECKED_P1, Some("prod")).need("alice adds P1")?;
+    t.w.commit_push("alice", "prod")?;
+    t.settle("bob")?;
+    if private {
+        driver::add(t.m("bob"), "K", "bob-own", Some("me")).need("bob adds his own K")?;
+        t.w.commit_push("bob", "bob's K")?;
+    }
+    for who in ["alice", "carol"] {
+        t.settle(who)?;
+    }
+    t.prepare_setup(&["bob", "alice", "carol"])?;
+    t.switch_setup("alice")?;
+    Ok(t)
+}
+
+/// [`unchecked_team_with`] with no private value.
+fn unchecked_team() -> Result<Team, String> {
+    unchecked_team_with(false)
+}
+
+/// 64 lowercase hex characters as their 32 bytes.
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    bytes.try_into().ok()
+}
+
+/// The value of P1 in prod, which carol never reads before it is compared.
+const UNCHECKED_P1: &str = "prod-one-value";
+
+/// carol pulls the switch and loads it for the first time, with her
+/// post-quantum key and her legacy key: her machine records the move.
+fn carol_first_load(t: &mut Team) -> Result<(), String> {
+    t.w.pull("carol")?;
+    t.use_pq("carol");
+    t.load("carol").need("carol's first load of the move")?;
+    Ok(())
+}
+
+/// `migration.unchecked` of `who`'s trust file.
+fn unchecked_of(t: &Team, who: &str) -> Vec<String> {
+    driver::pq_json(t.m(who))
+        .and_then(|r| r["migration"]["unchecked"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect()
+}
+
+/// bob, loading on carol's machine (her home directory and checkout) with
+/// his post-quantum key and his legacy key: another operator of the same
+/// home directory, whose keys open prod and his own private values.
+fn bob_at_carol(t: &Team, args: &[&str]) -> Ran {
+    let mut m = t.m("carol").clone();
+    m.key_file = t.pq_file("bob");
+    let legacy = legacy_path(&t.w, "bob").display().to_string();
+    driver::murk_env(&m, args, &[(RETIRING_VAR, legacy.as_str())])
+}
+
+/// alice, a member of prod and its stager, re-seals prod's value `key` in
+/// the switch `v` as `value`, signs a staging of prod over it, and signs the
+/// vault. Only a key that opens prod can see the change.
+fn forge_prod_value(v: &mut Vault4, t: &Team, key: &str, value: &[u8]) -> Result<(), String> {
+    use sha2::Digest;
+    let alice = t.pq("alice");
+    let aud = Aud::Group("prod".into());
+    let place = Place::Sealed(aud.clone(), Slot::Secret(key.into()));
+    let k = v.audience_key(&aud, &alice).ok_or("alice opens prod")?;
+    let (epoch, wrap) = v.envelope(&aud).ok_or("the switch has prod")?;
+    let binding = v.binding_at(&place).ok_or("P1 has a place in prod")?;
+    forge::set_place(v, &place, &vault4::seal(&k, &epoch, &binding, value))?;
+    // The staging's signed message (SPEC.md, M4, A group G).
+    let olds: BTreeSet<String> = ["alice", "bob"]
+        .into_iter()
+        .map(|w| t.legacy[w].pubkey.clone())
+        .collect();
+    let mut statements = BTreeMap::new();
+    for (st, _, _) in handovers(v) {
+        let parsed = parse_statement(&st).ok_or("a statement parses")?;
+        if olds.contains(&parsed.old_recipient) {
+            statements.insert(parsed.old_recipient, sha2::Sha256::digest(&st).to_vec());
+        }
+    }
+    let mut sh = murk_cli::migration::stage::STATEMENTS_TAG
+        .as_bytes()
+        .to_vec();
+    sh.push(0);
+    for (old, digest) in &statements {
+        sh.extend_from_slice(&keys::length_prefixed(old.as_bytes()));
+        sh.extend_from_slice(digest);
+    }
+    let sh: [u8; 32] = sha2::Sha256::digest(&sh).into();
+    let fps = [t.pq("alice").recipient_fp().0, t.pq("bob").recipient_fp().0];
+    let mh = hex32(&murk_cli::vault4::seal::members_hash(fps.iter())).ok_or("a members hash")?;
+    let base: [u8; 32] = v
+        .json
+        .at(&["migrated", "groups", "prod", "base"])
+        .and_then(|b| b.as_str())
+        .and_then(hex32)
+        .ok_or("prod's staging has a base")?;
+    let mut values = BTreeMap::new();
+    if let Some(secrets) = v.json.get("secrets") {
+        for (name, e) in secrets.entries() {
+            if let Some(blob) = e.at(&["grouped", "prod"]).and_then(|b| b.as_str()) {
+                values.insert(name.clone(), vault4::unb64(blob).ok_or("a blob")?);
+            }
+        }
+    }
+    let vid = v.vault_id().ok_or("a vault id")?;
+    let msg = murk_cli::migration::stage::group_message(
+        &vid,
+        "prod",
+        &epoch,
+        (&mh, &sh),
+        &base,
+        &wrap,
+        &values,
+    );
+    let sig = alice
+        .signing_key()
+        .sign(murk_cli::migration::stage::STAGE_TAG, &msg);
+    let staged = v
+        .json
+        .at_mut(&["migrated", "groups", "prod"])
+        .ok_or("the switch has prod's staging")?;
+    staged.set("by", Json::str(t.legacy["alice"].pubkey.clone()));
+    staged.set("sig", Json::str(vault4::b64(&sig)));
+    v.sign(&alice);
+    Ok(())
+}
+
+/// M7 (ruling: record unchecked audiences): carol's first load of the move
+/// opens neither prod nor bob's private values with either of her keys, and
+/// lists both by label in `migration.unchecked`, sorted, in the write that
+/// records the move.
+///
+/// Mutant: the first recording lists no unchecked audience.
+#[test]
+fn row_pq_m7_unchecked_listed() {
+    check("PQ-M7-unchecked:listed", |p| {
+        let mut t = unchecked_team_with(true)?;
+        t.w.push("alice")?;
+        p.reached();
+        carol_first_load(&mut t)?;
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        let listed = unchecked_of(&t, "carol");
+        p.target(
+            listed == vec!["group:prod".to_string(), format!("private:{bob_fp}")],
+            format!(
+                "carol's trust file lists prod and bob's private values as unchecked: {listed:?}"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// M7: alice's switch carries a P1 in prod that she re-sealed with another
+/// value and signed as prod's stager. carol's first load cannot open prod,
+/// so it lists it and loads. bob, loading on carol's machine with his keys,
+/// opens prod: the load compares it with the 3.x revision first, refuses it
+/// naming P1 and prod, shows no value and records nothing.
+///
+/// Mutant: the comparison of a group's values passes every value.
+#[test]
+fn row_pq_m7_unchecked_tampered() {
+    check("PQ-M7-unchecked:tampered", |p| {
+        let mut t = unchecked_team()?;
+        let mut v = t.vault("alice")?;
+        forge_prod_value(&mut v, &t, "P1", b"forged-value")?;
+        t.w.put("alice", &v.bytes())?;
+        t.w.git("alice", &["commit", "-q", "--amend", "-a", "--no-edit"])?;
+        t.w.push("alice")?;
+        carol_first_load(&mut t)?;
+        p.require(
+            unchecked_of(&t, "carol").contains(&"group:prod".to_string()),
+            "carol's first load lists prod as unchecked",
+        )?;
+        let before = t.files("carol");
+        p.reached();
+        let ran = bob_at_carol(&t, &["export", "--json"]);
+        p.target(
+            ran.refused() && ran.says("P1") && ran.says("group prod") && ran.says("changes"),
+            format!(
+                "bob's load on carol's machine refuses the changed P1: {}",
+                ran.summary()
+            ),
+        );
+        p.target(
+            !ran.stdout.contains("forged-value") && !ran.stdout.contains(UNCHECKED_P1),
+            "the refusal shows no value",
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// M7: with the honest switch, bob's load on carol's machine compares prod
+/// with the 3.x revision, shows it, and takes its label off carol's list.
+///
+/// Mutant: a load that compared an audience leaves its label on the list.
+#[test]
+fn row_pq_m7_unchecked_compared() {
+    check("PQ-M7-unchecked:compared", |p| {
+        let mut t = unchecked_team()?;
+        t.w.push("alice")?;
+        carol_first_load(&mut t)?;
+        p.require(
+            unchecked_of(&t, "carol") == vec!["group:prod".to_string()],
+            "carol's first load lists prod",
+        )?;
+        p.reached();
+        let ran = bob_at_carol(&t, &["export", "--json"]);
+        p.target(
+            ran.ok && ran.stdout.contains(UNCHECKED_P1),
+            format!(
+                "bob's load on carol's machine compares and shows prod: {}",
+                ran.summary()
+            ),
+        );
+        let left = unchecked_of(&t, "carol");
+        p.target(
+            left.is_empty(),
+            format!("the comparison takes prod off carol's list: {left:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// After the move alice adds carol to prod. carol's key now opens prod,
+/// which her first load listed as unchecked, and her legacy key was never a
+/// member of prod in 3.x: no legacy key she holds opens its 3.x side.
+fn carol_joins_prod() -> Result<Team, String> {
+    let mut t = unchecked_team()?;
+    t.w.push("alice")?;
+    carol_first_load(&mut t)?;
+    if !unchecked_of(&t, "carol").contains(&"group:prod".to_string()) {
+        return Err("carol's first load did not list prod".into());
+    }
+    t.use_pq("alice");
+    t.murk(
+        "alice",
+        &["group", "add", "prod", "--member", "carol", "--yes"],
+    )
+    .need("alice adds carol to prod")?;
+    t.w.commit_push("alice", "carol joins prod")?;
+    t.w.pull("carol")?;
+    Ok(t)
+}
+
+/// M7, no legacy key: carol's load, with her legacy key and with none,
+/// refuses the vault naming group prod, that it was never compared, and
+/// `murk trust` at a terminal; it shows no value of prod and records
+/// nothing. `murk trust --yes`, in agent context and with no terminal
+/// refuses it too, and records nothing.
+///
+/// Mutant: a load with no legacy key for a listed audience shows it
+/// uncompared.
+#[test]
+fn row_pq_m7_unchecked_no_key() {
+    check("PQ-M7-unchecked:no-key", |p| {
+        let t = carol_joins_prod()?;
+        let before = t.files("carol");
+        p.reached();
+        for (what, ran) in [
+            ("with her legacy key", t.load("carol")),
+            ("with no legacy key", driver::load(t.m("carol"))),
+        ] {
+            p.target(
+                ran.refused()
+                    && ran.says("group prod")
+                    && ran.says("never compared")
+                    && ran.says("murk trust"),
+                format!(
+                    "carol's load {what} refuses prod uncompared: {}",
+                    ran.summary()
+                ),
+            );
+            p.target(
+                !ran.stdout.contains(UNCHECKED_P1) && !ran.stderr.contains(UNCHECKED_P1),
+                format!("carol's load {what} shows no value of prod"),
+            );
+            p.target(
+                t.files("carol") == before,
+                format!("carol's load {what} records nothing"),
+            );
+        }
+        for (what, ran) in unattended_trusts(&t, "carol") {
+            p.target(
+                ran.refused() && ran.says("never compared") && t.files("carol") == before,
+                format!(
+                    "{what} refuses prod uncompared and records nothing: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// M7, no legacy key: `murk trust` at a terminal says that prod was never
+/// compared with its 3.x side, and accepting it takes prod off carol's list
+/// in the write that records the acceptance; carol's next load shows P1.
+///
+/// Mutant: accepting the review leaves the label on the list.
+#[test]
+fn row_pq_m7_unchecked_review() {
+    check("PQ-M7-unchecked:review", |p| {
+        let t = carol_joins_prod()?;
+        p.reached();
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok && review.says("never compared"),
+            format!(
+                "`murk trust` at a terminal says prod was never compared, and takes it: {}",
+                review.summary()
+            ),
+        );
+        let left = unchecked_of(&t, "carol");
+        p.target(
+            !left.contains(&"group:prod".to_string()),
+            format!("accepting takes prod off carol's list: {left:?}"),
+        );
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok && loaded.stdout.contains(UNCHECKED_P1),
+            format!("carol's next load shows P1: {}", loaded.summary()),
+        );
+        Ok(())
+    });
+}
+
 /// R-M5 (M7): the switch keeps each member's display name. A switch with
 /// the same recipients and bob renamed is refused.
 #[test]

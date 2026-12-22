@@ -153,11 +153,20 @@ fn fp_text(fp: &[u8; 32]) -> String {
     crate::pq::Fingerprint::from_bytes(*fp).to_string()
 }
 
+/// An audience neither key opens, which the comparison could not look at
+/// (M7, What the comparison opens).
+pub(crate) struct Unchecked {
+    /// Its label in the trust file's `migration.unchecked`.
+    pub label: String,
+    /// How the review names it.
+    pub shown: String,
+}
+
 /// Compare the switch with its base. Returns the audiences neither key
 /// opens, which the comparison could not look at (M7, What the comparison
 /// opens), or the refusal.
 #[allow(clippy::too_many_lines)] // one block per kind of change M7 names
-pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<String>, String> {
+pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
     let rev = i.base_fork;
     let refuse = |what: String| changes(&what, rev);
     let (o, base) = (i.opened, i.base);
@@ -389,24 +398,37 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<String>, String> {
     let mut unchecked = Vec::new();
     for (g, m) in &o.meta.groups {
         if !m.contains(&me_new) {
-            unchecked.push(format!("group {}", show(g)));
+            unchecked.push(Unchecked {
+                label: crate::migration::unchecked::group_label(g),
+                shown: format!("group {}", show(g)),
+            });
         }
     }
-    let others: BTreeSet<&String> = base
+    // Each other owner whose private values the switch carries, by the new
+    // key that owns them there.
+    let others: BTreeSet<String> = base
         .vault
         .secrets
         .values()
         .flat_map(|e| e.private.keys())
         .filter(|p| !same_recipient(p, &me_legacy))
+        .map(|p| canonical_recipient(p).into_owned())
+        .filter(|p| !i.migrated.drop_private.contains(p))
         .collect();
-    for p in others {
+    for p in &others {
+        let Some(new) = i.map.get(p) else {
+            continue;
+        };
         let name = base
             .murk
             .recipients
             .iter()
             .find(|(k, _)| same_recipient(k, p))
             .map_or_else(|| truncate_pubkey(p), |(_, n)| n.clone());
-        unchecked.push(format!("the private values of {}", show(&name)));
+        unchecked.push(Unchecked {
+            label: crate::migration::unchecked::private_label(new),
+            shown: format!("the private values of {}", show(&name)),
+        });
     }
     Ok(unchecked)
 }

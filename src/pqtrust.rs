@@ -378,8 +378,9 @@ pub struct LegacyCut {
 /// (SPEC.md, Encodings, `migration`; Moving a 3.x vault to 4.0, M6): the
 /// 3.x fork fingerprint of the base, the generation of the switch, the
 /// SHA-256 of its `migrated` field, its own fork fingerprint, the mapping
-/// from each legacy recipient to its new fingerprint, and the cuts this
-/// machine recorded under any move.
+/// from each legacy recipient to its new fingerprint, the cuts this machine
+/// recorded under any move, and the audiences its first recording could not
+/// compare.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveRecord {
@@ -389,6 +390,14 @@ pub struct MoveRecord {
     pub switch: String,
     pub mapping: Vec<Mapped>,
     pub legacy_cuts: Vec<LegacyCut>,
+    /// Each audience the first recording of the move could not compare with
+    /// its 3.x side, by label (SPEC.md, M7, What the comparison opens):
+    /// `group:<name>` or `private:<recipient fingerprint>`. A later load that
+    /// opens one compares it first, and a comparison that passes, or a
+    /// review that accepts it, takes it out. A file written before the field
+    /// reads it as empty.
+    #[serde(default)]
+    pub unchecked: Vec<String>,
 }
 
 /// How many places and accepted heads the file keeps (Encodings, `seq`).
@@ -839,6 +848,7 @@ impl PqTrust {
         if let Some(m) = &mut self.migration {
             sort_canonical(&mut m.mapping)?;
             sort_canonical(&mut m.legacy_cuts)?;
+            sort_canonical(&mut m.unchecked)?;
         }
         let mut bytes = serde_json::to_vec_pretty(&*self)
             .map_err(|e| format!("internal error: trust file: {e}"))?;
@@ -1027,7 +1037,28 @@ fn move_record(m: &MoveRecord) -> R {
         &m.legacy_cuts,
         |c| (c.legacy.clone(), c.scope.clone()),
         "migration.legacy_cuts",
-    )
+    )?;
+    for label in &m.unchecked {
+        unchecked_label(label)?;
+    }
+    sorted_unique(&m.unchecked, Clone::clone, "migration.unchecked")
+}
+
+/// One label of `migration.unchecked`: `group:<name>` (a group name holds no
+/// `:` and no control character) or `private:<recipient fingerprint>`.
+fn unchecked_label(label: &str) -> R {
+    if let Some(g) = label.strip_prefix("group:") {
+        if g.is_empty() || g.contains(':') {
+            return Err(format!("migration.unchecked: {label:?} names no group"));
+        }
+        return text(g, "migration.unchecked");
+    }
+    if let Some(fp) = label.strip_prefix("private:") {
+        return fingerprint(fp, "migration.unchecked");
+    }
+    Err(format!(
+        "migration.unchecked: {label:?} is neither group:<name> nor private:<recipient fingerprint>"
+    ))
 }
 
 /// An inherited standing as it is read.
@@ -3688,6 +3719,7 @@ mod tests {
             switch: "a".repeat(32),
             mapping: Vec::new(),
             legacy_cuts: Vec::new(),
+            unchecked: Vec::new(),
         });
         assert!(legacy_belongs(&copy, &r), "the recorded move's switch");
         if let Some(m) = r.migration.as_mut() {
@@ -4045,6 +4077,7 @@ mod tests {
                     generation: 9,
                 },
             ],
+            unchecked: Vec::new(),
         });
         let bytes = t.to_bytes().unwrap();
         let back = parse(&bytes).unwrap();
@@ -4062,6 +4095,70 @@ mod tests {
         doc.as_object_mut().unwrap().remove("migration");
         let err = parse(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert!(err.contains("migration"), "{err}");
+    }
+
+    /// Row PQ-M7-unchecked:grammar. `migration.unchecked` is a sorted,
+    /// unique list of `group:<name>` and `private:<recipient fingerprint>`
+    /// labels: duplicates, an unsorted list, an unknown label and a wrong
+    /// type are refused, and a file written before the field reads it as
+    /// empty (SPEC.md, Encodings, `migration`).
+    #[test]
+    fn row_pq_m7_unchecked_grammar() {
+        let mut t = PqTrust::fresh(ID);
+        t.migration = Some(MoveRecord {
+            base: "ab".repeat(16),
+            generation: 9,
+            migrated_sha256: "cd".repeat(32),
+            switch: "ef".repeat(16),
+            mapping: Vec::new(),
+            legacy_cuts: Vec::new(),
+            unchecked: vec![format!("private:{}", fp(1)), "group:prod".into()],
+        });
+        let bytes = t.to_bytes().unwrap();
+        let back = parse(&bytes).unwrap().migration.unwrap();
+        assert_eq!(
+            back.unchecked,
+            vec!["group:prod".to_string(), format!("private:{}", fp(1))],
+            "written sorted, read back"
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let with = |list: serde_json::Value| {
+            let mut d = doc.clone();
+            d["migration"]["unchecked"] = list;
+            parse(&serde_json::to_vec(&d).unwrap())
+        };
+        eprintln!("ROW PQ-M7-unchecked:grammar DECISIVE");
+        for (what, list) in [
+            (
+                "a duplicate",
+                serde_json::json!(["group:prod", "group:prod"]),
+            ),
+            (
+                "an unsorted list",
+                serde_json::json!(["group:z", "group:a"]),
+            ),
+            ("an unknown label", serde_json::json!(["shared"])),
+            ("a group with no name", serde_json::json!(["group:"])),
+            (
+                "a private label with no fingerprint",
+                serde_json::json!(["private:bob"]),
+            ),
+            ("a wrong type", serde_json::json!([7])),
+            ("not a list", serde_json::json!("group:prod")),
+        ] {
+            let err = with(list).expect_err(what);
+            assert!(
+                err.contains("unchecked") || err.contains("invalid type"),
+                "{what}: {err}"
+            );
+        }
+        let mut d = doc.clone();
+        d["migration"].as_object_mut().unwrap().remove("unchecked");
+        let old = parse(&serde_json::to_vec(&d).unwrap()).unwrap();
+        assert!(
+            old.migration.unwrap().unchecked.is_empty(),
+            "a file written before the field reads it as empty"
+        );
     }
 
     #[test]

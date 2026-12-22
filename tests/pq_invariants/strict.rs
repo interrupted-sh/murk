@@ -834,7 +834,8 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             "mapping",
             "legacy_cuts",
         ],
-        &[],
+        // Read as empty in a file written before it existed (Encodings).
+        &["unchecked"],
     )?;
     let m = |k: &str| migration.get(k).expect("a required field checked above");
     hex(
@@ -876,5 +877,21 @@ pub fn check_pq_file(bytes: &[u8]) -> R {
             }
         }
     }
-    sorted_unique(cuts, None, "pq.json.migration.legacy_cuts")
+    sorted_unique(cuts, None, "pq.json.migration.legacy_cuts")?;
+    // `unchecked`: the audiences the first recording could not compare, by
+    // label (`group:<name>` or `private:<recipient fingerprint>`).
+    let Some(unchecked) = migration.get("unchecked") else {
+        return Ok(());
+    };
+    let labels = list(unchecked, "pq.json.migration.unchecked")?;
+    for (i, l) in labels.iter().enumerate() {
+        let p = format!("pq.json.migration.unchecked[{i}]");
+        let label = string(l, &p)?;
+        match (label.strip_prefix("group:"), label.strip_prefix("private:")) {
+            (Some(g), _) if !g.is_empty() && !g.contains(':') => {}
+            (_, Some(fp)) => fingerprint(fp, &p)?,
+            _ => return Err(format!("{p}: {label:?} is not an audience label")),
+        }
+    }
+    sorted_unique(labels, None, "pq.json.migration.unchecked")
 }

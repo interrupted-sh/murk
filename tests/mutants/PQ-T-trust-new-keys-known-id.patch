@@ -1,6 +1,6 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -764,7 +764,7 @@
+@@ -1074,7 +1074,7 @@
      // The post-quantum vault id the pin at this path names, when it is
      // another id, with its records: read before anything this command
      // writes (rule 9, N1).
@@ -9,12 +9,12 @@
          .then(|| pqtrust::other_pq_id(&path_str, &id))
          .flatten();
      // At a path whose pin names another post-quantum vault id, a vault of a
-@@ -1100,7 +1100,7 @@
+@@ -1414,7 +1414,7 @@
      };
      // A vault this machine's own records already accept still needs the
      // old id's judgement and seeding when its path's pin names another id.
 -    let already = already && replaces.is_none();
 +    let already = false && already && replaces.is_none();
-     // A key that needs a person is refused where no person answers, before
-     // the place decision or anything else is written. (A change of vault id
-     // at a pinned path was refused above: it needs a terminal whatever its
+     // The audiences this key opens that the move's first recording here
+     // could not compare (SPEC.md, M7): each is compared now when this run
+     // holds the legacy key that opens its 3.x side, and a change refuses;

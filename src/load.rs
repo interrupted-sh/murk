@@ -885,6 +885,20 @@ pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
     inspect_read(vault_path, vault, identity, secret_key.expose_secret())
 }
 
+/// Decrypt `vault`, the base of a move this machine recorded, with the
+/// legacy `identity`, checking its integrity and its signature, and judge
+/// nothing else: a later load compares an audience the move's first
+/// recording could not compare with it (SPEC.md, M7). The caller binds it
+/// to the base the trust file recorded by its fork fingerprint.
+pub(crate) fn decrypt_base(
+    vault: &types::Vault,
+    identity: &crypto::MurkIdentity,
+) -> Result<types::Murk, String> {
+    decrypt_vault_with_signature(vault, identity)
+        .map(|(murk, _)| murk)
+        .map_err(|e| e.to_string())
+}
+
 /// The base of a move, judged as a current 3.x load on its branch would
 /// judge it (SPEC.md, M6, step 2).
 pub(crate) struct JudgedBase {

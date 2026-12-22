@@ -235,6 +235,10 @@ pub struct Opened {
     /// machine held as 3.x (SPEC.md, M6): [`record_open`] writes its first
     /// recording.
     pub(crate) judged: Option<Box<crate::migration::judge::Judged>>,
+    /// The labels of `migration.unchecked` this load compared with their
+    /// 3.x side before it opened any of their values (SPEC.md, M7):
+    /// [`record_open`] takes them out of the list.
+    pub(crate) compared_unchecked: Vec<String>,
 }
 
 impl Opened {
@@ -1590,6 +1594,23 @@ pub(crate) fn open_reading(
     }
 
     let me_text = fp_text(&me.fp);
+    // An audience the move's first recording on this machine could not
+    // compare is compared with its 3.x side before any of its values is
+    // opened, whatever reads the vault (SPEC.md, M7, What the comparison
+    // opens).
+    let compared_unchecked = match records.as_ref().and_then(|r| r.migration.as_ref()) {
+        Some(m) if !m.unchecked.is_empty() => {
+            let labels = crate::migration::unchecked::opened_by(m, &me_text, |g| {
+                groups.get(g).is_some_and(|ms| ms.contains(&me.fp))
+            });
+            if !labels.is_empty() {
+                crate::migration::unchecked::compare(path, &v, me, m, &labels)
+                    .map_err(|r| r.message().to_string())?;
+            }
+            labels
+        }
+        _ => Vec::new(),
+    };
     let own = OwnPrivate::new(me, &ident, &v, &h, &meta, path);
     // A key that opens the meta loads as an operator even with an `agents`
     // entry; its own `scoped` entries are judged as private values unless
@@ -1712,6 +1733,7 @@ pub(crate) fn open_reading(
         git_place: place,
         place: info,
         judged: None,
+        compared_unchecked,
     })
 }
 
@@ -3063,6 +3085,18 @@ fn record_load(
             };
             verdict = Some(judged.clone());
             judged?;
+            // The audiences this load compared with their 3.x side leave
+            // the list of unchecked ones (SPEC.md, M7), in this write.
+            let cleared = env.is_none()
+                && txn.pending_removals.is_empty()
+                && txn.pending_group_removals.is_empty()
+                && txn
+                    .migration
+                    .as_ref()
+                    .is_some_and(|m| m.unchecked.iter().any(|l| o.compared_unchecked.contains(l)));
+            if cleared && let Some(m) = txn.migration.as_mut() {
+                m.unchecked.retain(|l| !o.compared_unchecked.contains(l));
+            }
             if !records_something
                 || !txn.pending_removals.is_empty()
                 || !txn.pending_group_removals.is_empty()
@@ -3073,6 +3107,9 @@ fn record_load(
                     && epochs.iter().any(|e| fills_commitment(txn, e))
                 {
                     fill_commitments(txn, &epochs);
+                    return Ok(());
+                }
+                if cleared {
                     return Ok(());
                 }
                 return Err(NOTHING_TO_RECORD.into());
@@ -5232,6 +5269,7 @@ mod tests {
                 state: places::State::NoRecords,
             },
             judged: None,
+            compared_unchecked: Vec::new(),
         }
     }
 

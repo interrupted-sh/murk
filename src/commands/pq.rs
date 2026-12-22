@@ -1563,6 +1563,7 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 .filter(|k| k.needs_person())
                 .map(|k| k.refusal())
                 .chain(r.old_refusals.iter().cloned())
+                .chain(r.uncompared.iter().cloned())
                 .collect();
             if !asked.is_empty() {
                 for l in &asked {

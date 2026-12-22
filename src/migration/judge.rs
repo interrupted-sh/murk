@@ -657,8 +657,14 @@ fn judge(
             };
             compare::key_is_yours(&inputs)?;
             // A difference the comparison finds is no review's to accept:
-            // only what it could not compare is (M14, Hard refusals).
-            compare::keys_only(&inputs)?
+            // only what it could not compare is (M14, Hard refusals). What
+            // neither key opens is recorded, and compared by the first later
+            // load that opens it (M7, What the comparison opens).
+            let found = compare::keys_only(&inputs)?;
+            if let Some(m) = seeded.migration.as_mut() {
+                m.unchecked = found.iter().map(|u| u.label.clone()).collect();
+            }
+            found.into_iter().map(|u| u.shown).collect()
         }
         (Known::Missing, _) => vec![
             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
@@ -1448,6 +1454,7 @@ fn seed(
             })
             .collect(),
         legacy_cuts,
+        unchecked: Vec::new(),
     });
     Ok(s)
 }

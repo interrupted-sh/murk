@@ -837,6 +837,7 @@ mod tests {
                 key: P.into(),
             }],
             legacy_cuts: Vec::new(),
+            unchecked: Vec::new(),
         });
         r
     }

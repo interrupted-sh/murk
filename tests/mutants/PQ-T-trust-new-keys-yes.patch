@@ -1,8 +1,8 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -1040,7 +1040,7 @@
-             .filter(|k| k.needs_person())
+@@ -1449,7 +1449,7 @@
              .map(NewKey::refusal)
+             .chain(uncompared.iter().cloned())
              .collect();
 -        if !refused.is_empty() {
 +        if false && !refused.is_empty() {

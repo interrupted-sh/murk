@@ -1,6 +1,6 @@
 --- a/src/vault4/review.rs
 +++ b/src/vault4/review.rs
-@@ -324,7 +324,7 @@
+@@ -1479,7 +1479,7 @@
              ],
          )
      };
@@ -9,16 +9,16 @@
          decided = Some(ask(if already {
              "`--re-add` changes its records"
          } else {
-@@ -377,7 +377,7 @@
+@@ -1545,7 +1545,7 @@
                  .is_some_and(|p| p.signer == signer_fp && !p.verified);
-         if flag || !readd.is_empty() {
+         if flag || !readd.is_empty() || !unchecked_labels.is_empty() {
              // The verified flag is known only after the review.
 -            if decided.is_none() && info.is_new() {
 +            if false && decided.is_none() && info.is_new() {
                  decided = Some(ask("recording the pair as verified changes its records")?);
              }
              let cleared = decided.clone().or_else(|| info.cleared(&id));
-@@ -421,7 +421,7 @@
+@@ -1707,7 +1707,7 @@
          }
          Ok(())
      };
