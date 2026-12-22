@@ -132,11 +132,18 @@ pub fn git_in(dir: &Path, home: &Path, key_file: Option<&Path>) -> std::process:
         .env("GIT_COMMITTER_EMAIL", "test@test.com")
         .env("GIT_AUTHOR_DATE", &date)
         .env("GIT_COMMITTER_DATE", &date)
+        // No background gc or maintenance: a detached `git maintenance run
+        // --auto` after a pull writes into `.git` while a row checks that a
+        // command wrote nothing there.
         .args([
             "-c",
             "commit.gpgsign=false",
             "-c",
             "init.defaultBranch=main",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
         ]);
     for var in super::MURK_CONTEXT_VARS {
         cmd.env_remove(var);
