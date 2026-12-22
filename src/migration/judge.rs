@@ -527,6 +527,17 @@ fn judge(
     for s in stmts.values() {
         cuts_in_groups(&switch_meta.groups, &records, s)?;
     }
+    // Every legacy key this machine's 3.x records hold has a statement in
+    // the move or a removal recorded here (M6, step 4): a key with neither
+    // would leave a group or a deleted-group standing with a member the
+    // trust file cannot name. No review accepts that (M14, hard refusals).
+    let held = held_keys(
+        (known != Known::Missing).then(|| base_members(&base)),
+        &base.after,
+        &records,
+    );
+    let names = (known == Known::Full).then_some(&base.murk.recipients);
+    no_statement(&held, names, &records, |k| stmts.contains_key(k))?;
     let map: BTreeMap<String, String> = stmts
         .values()
         .map(|s| (s.old.clone(), s.new_fp.clone()))
@@ -575,17 +586,16 @@ fn judge(
             s.standing
         ))?;
     }
-    // An unproven statement is shown to the reviewer, whatever the groups
-    // say: accepting gives its pair standing only on the signer's word, which
-    // is asked for and never taken under `--yes` (M14, M6 step 4).
-    if mode == Mode::Trust {
-        for s in stmts.values().filter(|s| !s.proven()) {
-            findings.soft(format!(
-                "{}'s handover is not proven on this machine ({})",
-                show(&s.name),
-                s.standing
-            ))?;
-        }
+    // A statement this machine cannot prove leaves its legacy key unresolved
+    // here, and the move is refused (M6, step 4). Only a person at a
+    // terminal accepts it, on the signer's word, which is never taken under
+    // `--yes` (M14); the switcher's own run counts a pair it compared (M6,
+    // step 6).
+    for s in stmts
+        .values()
+        .filter(|s| !s.proven() && !s.compared(ctx.compared))
+    {
+        findings.soft(unproven_refusal(s, mode))?;
     }
     let on_word = if mode == Mode::Trust
         && (stmts.values().any(|s| !s.proven()) || !made.unmade.is_empty() || !made.signer_counts)
@@ -1084,6 +1094,133 @@ fn statements(
     Ok(out)
 }
 
+/// The members of a deleted-group standing that keep it: each key not
+/// recorded leaving the group, and each whose only recorded leave is the
+/// deletion itself (the standing is who the group had when it went).
+fn standing_members(
+    records: &MoveRecords,
+    g: &str,
+    members: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    members
+        .iter()
+        .filter(|l| records.left_at(g, l).is_none() || deletion_leave(records, g, l))
+        .cloned()
+        .collect()
+}
+
+/// A leave that only the deletion of the group recorded: every place that
+/// records `l` leaving `g` holds `g` as deleted with `l` among its members
+/// when it went.
+fn deletion_leave(records: &MoveRecords, g: &str, l: &str) -> bool {
+    records.left_at(g, l).is_some_and(|left| {
+        left.iter().all(|at| {
+            records
+                .deleted_groups
+                .get(g)
+                .is_some_and(|ds| ds.iter().any(|d| d.place == *at && d.members.contains(l)))
+        })
+    })
+}
+
+/// Every legacy key the move must resolve on this machine, with where the
+/// 3.x records hold it (SPEC.md, M6, step 4): `members`, the non-grant
+/// members of the base when this machine knows them, and each key of a
+/// group that `anchor` holds, or of a deleted-group standing of any place,
+/// after the cuts.
+pub(crate) fn held_keys(
+    members: Option<BTreeSet<String>>,
+    anchor: &TrustPin,
+    records: &MoveRecords,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for k in members.into_iter().flatten() {
+        held.entry(k).or_default().insert("the vault".into());
+    }
+    for (g, members) in &anchor.groups {
+        for k in members {
+            held.entry(k.clone())
+                .or_default()
+                .insert(format!("group {}", show(g)));
+        }
+    }
+    let deleted = anchor.sidecar.deleted_groups.iter().chain(
+        records
+            .deleted_groups
+            .iter()
+            .flat_map(|(g, ds)| ds.iter().map(move |d| (g, &d.members))),
+    );
+    for (g, members) in deleted {
+        for k in standing_members(records, g, members) {
+            held.entry(k)
+                .or_default()
+                .insert(format!("the deleted group {}", show(g)));
+        }
+    }
+    held
+}
+
+/// The refusal of a legacy key this machine's 3.x records hold (`held`) that
+/// has no statement in the move (`has_statement`) and no removal recorded
+/// here (SPEC.md, M6, step 4). A hard refusal: no review accepts it (M14).
+/// `names` are the display names of a base this machine opened and judged:
+/// a key they do not name is shown by its recipient.
+pub(crate) fn no_statement(
+    held: &BTreeMap<String, BTreeSet<String>>,
+    names: Option<&std::collections::HashMap<String, String>>,
+    records: &MoveRecords,
+    has_statement: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let unresolved: Vec<String> = held
+        .iter()
+        .filter(|(k, _)| !has_statement(k) && records.removed_at(k).is_none())
+        .map(|(k, at)| {
+            let name = names.and_then(|names| {
+                names
+                    .iter()
+                    .find(|(r, _)| same_recipient(r, k))
+                    .map(|(_, n)| n.clone())
+                    .filter(|n| !n.is_empty())
+            });
+            let who = match name {
+                Some(n) => format!("{} (recipient {})", show(&n), show_key(k)),
+                None => format!("recipient {}", show_key(k)),
+            };
+            format!(
+                "{who}, held in {}",
+                at.iter().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })
+        .collect();
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the move leaves legacy keys this machine's 3.x records hold with no handover statement and no removal recorded here: {}. Nothing was changed. Each of them hands over (`murk circle migrate`, as a member of the 3.x revision that moves), or is revoked with `murk circle revoke` and the values they could read rotated; then move again",
+        unresolved.join("; ")
+    ))
+}
+
+/// The refusal of a statement this machine cannot prove (SPEC.md, M6, step
+/// 4), and in `murk trust` what accepting it does (M14).
+fn unproven_refusal(s: &Stmt, mode: Mode) -> String {
+    let who = s.who();
+    if mode == Mode::Trust {
+        return format!(
+            "{who}'s handover to recipient {} is UNPROVEN: it is not proven on this machine ({}). Accepting puts that key in {}'s place on the word of the switch's signer: it gets their groups, marks and deleted-group standings here, and every cut this machine recorded on their legacy key applies to it",
+            s.new_fp,
+            s.standing,
+            show(&s.name)
+        );
+    }
+    format!(
+        "the move hands {who} over to recipient {}, but that handover is not proven on this machine ({}), so it leaves their legacy key unresolved here. Nothing was changed. {} hands over again where this machine can check it, or is revoked with `murk circle revoke` and the values they could read rotated; or review the move with `murk trust` at a terminal",
+        s.new_fp,
+        s.standing,
+        show(&s.name)
+    )
+}
+
 /// Step 3, last sentence: a switch whose group G holds P is refused when the
 /// 3.x records hold L leaving G with no later return.
 fn cuts_in_groups(
@@ -1190,19 +1327,9 @@ fn seed(
             .insert(b.clone(), pqtrust::NO_HEAD.to_string());
     }
     s.generation = after.generation;
-    // A leave that only the deletion of the group recorded: every place that
-    // records `l` leaving `g` holds `g` as deleted with `l` among its members
-    // when it went. The standing of that deletion keeps `l`.
-    let deletion_leave = |g: &str, l: &str| -> bool {
-        records.left_at(g, l).is_some_and(|left| {
-            left.iter().all(|at| {
-                records
-                    .deleted_groups
-                    .get(g)
-                    .is_some_and(|ds| ds.iter().any(|d| d.place == *at && d.members.contains(l)))
-            })
-        })
-    };
+    // A leave that only the deletion of the group recorded keeps `l` in the
+    // standing of that deletion.
+    let deletion_leave = |g: &str, l: &str| deletion_leave(records, g, l);
     // The cuts: a key that left a group stays out of it, as its new key.
     let mut legacy_cuts = Vec::new();
     for (g, left) in &records.left {
@@ -1215,10 +1342,10 @@ fn seed(
                 .map(|seen| seen.at)
                 .max()
                 .unwrap_or(0);
-            // An unproven key erases no restriction: it is not cut from any
-            // group, mark or deleted group (SPEC.md, M6). Its cut is only
-            // noted, until a proven statement or a review resolves it.
-            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven))
+            // Every key the move maps is resolved by now (a proven
+            // statement, a pair the switcher's run compared, or a review's
+            // word): its cut applies to its new key (SPEC.md, M6, step 4).
+            if let Some(p) = map.get(l)
                 && !deletion_leave(g, l)
             {
                 s.record_group_removal(g, p, at);
@@ -1257,13 +1384,7 @@ fn seed(
     // own: a key a place recorded leaving a group stays in the standing of
     // the place that deleted the group when its deletion is what recorded
     // the leave (the standing is who the group had when it went).
-    let cut_standing = |g: &str, members: &BTreeSet<String>| -> BTreeSet<String> {
-        members
-            .iter()
-            .filter(|l| records.left_at(g, l).is_none() || deletion_leave(g, l))
-            .cloned()
-            .collect()
-    };
+    let cut_standing = |g: &str, members: &BTreeSet<String>| standing_members(records, g, members);
     for (g, members) in &after.sidecar.deleted_groups {
         let m = translate(&cut_standing(g, members));
         if !m.is_empty() {

@@ -1,12 +1,11 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -526,8 +526,7 @@
-                         "its legacy signature does not verify under the key this machine holds for it",
-                     ));
-                 }
--                let registry_key = base.after.signers.get(&old) == Some(&h.old_vk_b64())
--                    && base.after.believed_keys(&groups).contains(&old);
-+                let registry_key = true;
-                 let adder = base
-                     .after
-                     .added_by
+@@ -593,7 +593,7 @@
+     // step 6).
+     for s in stmts
+         .values()
+-        .filter(|s| !s.proven() && !s.compared(ctx.compared))
++        .filter(|s| mode == Mode::Trust && !s.proven() && !s.compared(ctx.compared))
+     {
+         findings.soft(unproven_refusal(s, mode))?;
+     }

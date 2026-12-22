@@ -24,7 +24,7 @@ use base64::engine::general_purpose::STANDARD;
 use crate::crypto::MurkIdentity;
 use crate::handover::{self, Handover, Judge, Standing};
 use crate::migration::records::MoveRecords;
-use crate::migration::{self, Wrappable};
+use crate::migration::{self, Wrappable, judge};
 use crate::pq;
 use crate::types::{self, SecretEntry};
 use crate::validate::terminal_text;
@@ -490,6 +490,15 @@ pub fn build_switch(
     let delete = basis.delete_groups(&opts.delete_groups)?;
     let dropped = basis.drop_private(&opts.drop_private)?;
     basis.refuse_missing(&delete, &dropped)?;
+    // Every legacy key this machine's 3.x records hold in a group or a
+    // deleted-group standing hands over or is removed first (SPEC.md, M6,
+    // step 4): the switch would leave it unresolved here.
+    if let Some(anchor) = &records.anchor {
+        let held = judge::held_keys(Some(basis.members.clone()), anchor, records);
+        judge::no_statement(&held, Some(&base_murk.recipients), records, |k| {
+            basis.wrap.statements.contains_key(k)
+        })?;
+    }
     let base_fork = crate::trust::vault_fingerprint(base);
     if base_fork.is_empty() {
         return Err("the vault is not signed (its last save came from a key that cannot sign), so the move cannot name it as its base. Save it once with a key that can sign, commit it, then run `murk circle migrate --finish` again. Nothing was changed".into());

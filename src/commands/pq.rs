@@ -1734,7 +1734,7 @@ fn trust_move(yes: bool, re_add: &[String], vault_path: &str) -> bool {
             if s.proven {
                 "proven on this machine, and current"
             } else {
-                "not proven on this machine, and current: it gets no standing here"
+                "UNPROVEN on this machine, and current: the judgement refuses it, and accepting takes it on the signer's word"
             }
         );
     }

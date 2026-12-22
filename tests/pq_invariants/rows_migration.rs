@@ -1318,9 +1318,39 @@ fn bob_adds_k(t: &Team) -> Result<(), String> {
 /// bob's key, loads alice's save; mallory last, so that the base is hers.
 const UNPROVEN_ORDER: [&str; 4] = ["carol", "bob", "alice", "mallory"];
 
-/// S4 and C1 (M6 steps 3 and 4): a statement that no key on carol's machine
-/// proves gives its new key no standing: the switch loads, bob's new key is
-/// not trusted, and bob's first signed 4.0 save waits for `murk trust`.
+/// The ways a run where no person answers a review: `murk trust --yes`,
+/// `murk trust` in agent context, and `murk trust` with no terminal (stdin
+/// a pipe). Each must refuse a move that only a person may accept.
+fn unattended_trusts(t: &Team, who: &str) -> Vec<(&'static str, Ran)> {
+    let legacy = legacy_path(&t.w, who).display().to_string();
+    let env = [(RETIRING_VAR, legacy.as_str())];
+    let agent = [(RETIRING_VAR, legacy.as_str()), ("MURK_AGENT", "1")];
+    vec![
+        (
+            "murk trust --yes",
+            driver::murk_env(t.m(who), &["trust", "--yes"], &env),
+        ),
+        (
+            "murk trust in agent context",
+            driver::murk_env(t.m(who), &["trust"], &agent),
+        ),
+        (
+            "murk trust with no terminal",
+            driver::murk_env(t.m(who), &["trust"], &env),
+        ),
+    ]
+}
+
+/// S4 and C1 (M6 step 4): a statement that no key on carol's machine proves
+/// leaves bob's legacy key unresolved there, so the switch is refused
+/// there: by a load, which names bob and the ways forward, and by every
+/// `murk trust` that no person answers (`--yes`, agent context, no
+/// terminal). Each records nothing. Only `murk trust` at a terminal takes
+/// it: the review says the statement is unproven and that accepting puts
+/// bob's new key in his place; bob's new key is then not trusted, and bob's
+/// first signed 4.0 save waits for `murk trust`.
+///
+/// Mutant: the judgement takes an unproven statement outside the review.
 #[test]
 fn row_pq_m6_unproven() {
     check("PQ-M6-unproven", |p| {
@@ -1338,10 +1368,52 @@ fn row_pq_m6_unproven() {
         }
         t.use_pq("carol");
         t.w.pull("carol")?;
+        let before = t.files("carol");
+        let refused = t.load("carol");
+        p.target(
+            refused.refused()
+                && refused.says("bob")
+                && refused.says("not proven on this machine")
+                && refused.says("murk circle revoke")
+                && refused.says("murk trust"),
+            format!(
+                "carol's machine refuses the switch while bob's handover is unproven there, naming bob and the ways forward: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        for (what, ran) in unattended_trusts(&t, "carol") {
+            p.target(
+                ran.refused() && t.files("carol") == before,
+                format!(
+                    "{what} refuses the unproven statement and records nothing: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str())],
+            &["y", "n"].map(String::from),
+            true,
+        );
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the switch: {}",
+                review.summary()
+            ),
+        );
+        p.target(
+            review.says("UNPROVEN") && review.says("in bob's place"),
+            "the review says bob's handover is unproven and that accepting puts his new key in his place",
+        );
         let loaded = t.load("carol");
         p.target(
             loaded.ok,
-            format!("carol's machine takes the switch: {}", loaded.summary()),
+            format!("the switch then loads: {}", loaded.summary()),
         );
         let bob_fp = t.pq("bob").recipient_fp().to_string();
         let trusted = driver::pq_json(t.m("carol"))
@@ -1379,10 +1451,11 @@ fn row_pq_m6_unproven() {
     });
 }
 
-/// S4: an unproven key stays in a deleted group as an unresolved member: bob
-/// is the only former member of `ops` on carol's machine, and his statement
-/// is unproven there, so alice's re-creation of `ops` after the move is
-/// refused; once alice revokes bob's new key on purpose, it loads.
+/// S4: bob is the only former member of `ops` on carol's machine, and his
+/// statement is unproven there, so the switch is refused there; `murk
+/// trust` at a terminal takes it, putting bob's new key in his place in the
+/// deleted group's standing, so alice's re-creation of `ops` after the move
+/// is refused; once alice revokes bob's new key on purpose, it loads.
 #[test]
 fn row_pq_m6_tombstone() {
     check("PQ-M6-tombstone", |p| {
@@ -1428,10 +1501,29 @@ fn row_pq_m6_tombstone() {
         }
         t.use_pq("carol");
         t.w.pull("carol")?;
+        let refused = t.load("carol");
+        p.target(
+            refused.refused() && refused.says("bob"),
+            format!(
+                "carol's machine refuses the switch while bob's handover is unproven there: {}",
+                refused.summary()
+            ),
+        );
+        let review = driver::trust_interactive(t.m("carol"), false);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` at a terminal takes the switch: {}",
+                review.summary()
+            ),
+        );
         let loaded = t.load("carol");
         p.target(
             loaded.ok,
-            format!("carol's machine takes the switch: {}", loaded.summary()),
+            format!(
+                "carol's machine then loads the switch: {}",
+                loaded.summary()
+            ),
         );
         t.use_pq("alice");
         let made = t.murk("alice", &["group", "create", "ops"]);
@@ -1463,6 +1555,270 @@ fn row_pq_m6_tombstone() {
             after.ok,
             format!("after the deliberate revoke ops loads: {}", after.summary()),
         );
+        Ok(())
+    });
+}
+
+/// Every file in `m`'s home directory and its checkout, `.git` included,
+/// with its bytes: what "writes nothing" is checked against.
+fn every_file(m: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for root in [&m.home, &m.dir] {
+        for e in walkdir::WalkDir::new(root).into_iter().flatten() {
+            if e.file_type().is_file()
+                && let Ok(bytes) = std::fs::read(e.path())
+            {
+                out.insert(e.path().to_path_buf(), bytes);
+            }
+        }
+    }
+    out
+}
+
+/// The paths where `after` differs from `before`.
+fn changed_files(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<PathBuf> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(*k) != after.get(*k))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The team of the PQ-M6-unresolved rows: alice, bob and carol, carol with
+/// a second machine `carol2` (her legacy key, its own home directory), and
+/// dave, whose legacy key is never a recipient of main. On a branch `side`,
+/// carol2 authorizes dave, makes `ops` with dave in it and deletes it again,
+/// so carol2's 3.x records hold `ops` as deleted with dave among its
+/// members; it saves on `side` until it is well ahead of main, pushes it and
+/// goes back to main. carol2 never saves on main, so main stays below
+/// `side`'s counter there and no load of main is newer than every vault
+/// carol2 accepted: none records dave as removed (3.x rule 10), and his key
+/// stays unresolved there. With `revoke`, carol2 then revokes dave on
+/// `side`, so its records hold his removal. Every member then hands over and
+/// stages on main. Returns the team and dave's key.
+fn unresolved_team_with(revoke: bool) -> Result<(Team, Legacy), String> {
+    let mut t = Team::new(&["alice", "bob", "carol"])?;
+    legacy_machine_as(&mut t.w, "carol2", "carol")?;
+    t.settle("carol2")?;
+    let dave = Legacy::generate();
+    let c = t.m("carol2");
+    t.w.git("carol2", &["checkout", "-q", "-b", "side"])?;
+    driver::murk(c, &["circle", "authorize", &dave.pubkey, "--name", "dave"])
+        .need("carol2 authorizes dave on side")?;
+    driver::murk(c, &["group", "create", "ops"]).need("carol2 creates ops")?;
+    driver::murk(c, &["group", "add", "ops", "--member", "dave"])
+        .need("carol2 adds dave to ops")?;
+    t.w.commit("carol2", "ops with dave")?;
+    driver::murk(c, &["group", "rm", "ops"]).need("carol2 deletes ops")?;
+    for i in 0..12 {
+        driver::add(c, &format!("SIDE_{i}"), "side", None).need("carol2 saves on side")?;
+    }
+    t.w.commit("carol2", "ops deleted")?;
+    t.w.git("carol2", &["push", "-q", "-u", "origin", "side"])?;
+    t.w.git("carol2", &["checkout", "-q", "main"])?;
+    t.accept("carol2")?;
+    if !driver::deleted_group_held(c, "ops") {
+        return Err("carol2's 3.x records do not hold ops as deleted".into());
+    }
+    if revoke {
+        t.w.git("carol2", &["checkout", "-q", "side"])?;
+        driver::murk(c, &["circle", "revoke", "dave"]).need("carol2 revokes dave on side")?;
+        t.w.commit("carol2", "revoke dave")?;
+        t.w.git("carol2", &["push", "-q", "origin", "side"])?;
+        t.w.git("carol2", &["checkout", "-q", "main"])?;
+        t.accept("carol2")?;
+    }
+    t.prepare_setup(&["alice", "bob", "carol"])?;
+    t.settle("carol2")?;
+    let removed = driver::pin_json(t.m("carol2"))
+        .is_some_and(|p| p["removed"].get(dave.pubkey.as_str()).is_some());
+    if removed != revoke {
+        return Err(format!("carol2's records hold dave as removed: {removed}"));
+    }
+    Ok((t, dave))
+}
+
+/// [`unresolved_team_with`], dave not revoked.
+fn unresolved_team() -> Result<(Team, Legacy), String> {
+    unresolved_team_with(false)
+}
+
+/// `murk circle migrate --finish --to-key FILE --yes` on carol2, with
+/// carol's post-quantum key and `extra`.
+fn finish_on_carol2(t: &Team, extra: &[&str]) -> Ran {
+    let file = t.pq_file("carol").display().to_string();
+    let mut args = vec!["circle", "migrate", "--finish", "--to-key", &file, "--yes"];
+    args.extend_from_slice(extra);
+    driver::murk(t.m("carol2"), &args)
+}
+
+/// carol2 run with carol's post-quantum key, and her legacy key as the
+/// retiring key.
+fn carol2_pq(t: &Team) -> (Machine, String) {
+    let mut m = t.m("carol2").clone();
+    m.key_file = t.pq_file("carol");
+    (m, legacy_path(&t.w, "carol").display().to_string())
+}
+
+/// Whether `ran` is the refusal of a move that leaves dave's legacy key,
+/// held only in the deleted group `ops`, unresolved: it names his key, where
+/// the records hold it, and both ways forward.
+fn names_unresolved_dave(ran: &Ran, dave: &Legacy) -> bool {
+    ran.refused()
+        && ran.says(&dave.pubkey)
+        && ran.says("the deleted group ops")
+        && ran.says("hands over")
+        && ran.says("murk circle revoke")
+}
+
+/// M6 step 4 (ruling: refuse), at the switch: dave's legacy key is only in
+/// a deleted-group standing on carol2 (not a recipient of main, the base),
+/// with no handover statement and no removal recorded there. carol's
+/// `murk circle migrate --finish` on carol2 refuses, naming dave's key, the
+/// deleted group and both ways forward, and writes nothing: every file in
+/// carol2's home directory and checkout, `.git` included, is as it was.
+///
+/// Mutant: the check of unresolved legacy keys passes every key.
+#[test]
+fn row_pq_m6_unresolved_finish() {
+    check("PQ-M6-unresolved:finish", |p| {
+        let (t, dave) = unresolved_team()?;
+        let before = every_file(t.m("carol2"));
+        p.reached();
+        let ran = finish_on_carol2(&t, &[]);
+        p.target(
+            names_unresolved_dave(&ran, &dave),
+            format!(
+                "the switch on carol2 is refused while dave's key is unresolved: {}",
+                ran.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol2")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// M6 step 4 (ruling: refuse), the way forward: the world of
+/// PQ-M6-unresolved:finish, where carol2 revoked dave on `side` before the
+/// handovers, so its records hold his removal: the switch on carol2 goes
+/// through. carol2 never loads main as a current load (`side` is ahead), so
+/// no recording there accepted alice's and bob's statements: carol compares
+/// their pairs and gives them with `--pair`, as M4 asks.
+///
+/// Mutant: a removal recorded here no longer resolves a legacy key.
+#[test]
+fn row_pq_m6_unresolved_revoked() {
+    check("PQ-M6-unresolved:revoked", |p| {
+        let (t, _) = unresolved_team_with(true)?;
+        let mut pairs = Vec::new();
+        for who in ["alice", "bob"] {
+            let k = t.pq(who);
+            pairs.push(k.recipient_fp().to_string());
+            pairs.push(k.signer_fp().to_string());
+        }
+        let args: Vec<&str> = pairs
+            .chunks(2)
+            .flat_map(|c| ["--pair", c[0].as_str(), c[1].as_str()])
+            .collect();
+        p.reached();
+        let ran = finish_on_carol2(&t, &args);
+        p.target(
+            ran.ok,
+            format!(
+                "once dave is revoked, the switch on carol2 goes through: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// bob moves main; carol2 pulls it. Returns the team and dave's key.
+fn unresolved_switched() -> Result<(Team, Legacy), String> {
+    let (t, dave) = unresolved_team()?;
+    t.switch_setup("bob")?;
+    t.w.push("bob")?;
+    t.w.pull("carol2")?;
+    Ok((t, dave))
+}
+
+/// M6 step 4 (ruling: refuse), on another machine: bob's switch leaves
+/// dave's legacy key, which carol2's 3.x records hold only in the deleted
+/// group `ops`, unresolved there. carol2's load refuses it, naming dave's
+/// key, the deleted group and both ways forward, and `murk trust --yes`
+/// refuses it too; neither records anything.
+///
+/// Mutant: the migration judgement skips the check of unresolved legacy
+/// keys.
+#[test]
+fn row_pq_m6_unresolved_judge() {
+    check("PQ-M6-unresolved:judge", |p| {
+        let (t, dave) = unresolved_switched()?;
+        let (m, legacy) = carol2_pq(&t);
+        let env = [(RETIRING_VAR, legacy.as_str())];
+        let before = t.files("carol2");
+        p.reached();
+        let ran = driver::murk_env(&m, &["export", "--json"], &env);
+        p.target(
+            names_unresolved_dave(&ran, &dave),
+            format!(
+                "carol2 refuses bob's switch while dave's key is unresolved: {}",
+                ran.summary()
+            ),
+        );
+        p.target(t.files("carol2") == before, "the load records nothing");
+        let trusted = driver::murk_env(&m, &["trust", "--yes"], &env);
+        p.target(
+            names_unresolved_dave(&trusted, &dave),
+            format!("`murk trust --yes` refuses it: {}", trusted.summary()),
+        );
+        p.target(
+            t.files("carol2") == before,
+            "`murk trust --yes` records nothing",
+        );
+        Ok(())
+    });
+}
+
+/// M14, hard refusals: a legacy key with no statement and no removal is no
+/// review's to accept. `murk trust` at a terminal on carol2, with carol's
+/// legacy key, refuses bob's switch naming dave, whatever is answered, and
+/// records nothing.
+///
+/// Mutant: the review takes an unresolved legacy key as something a person
+/// may accept.
+#[test]
+fn row_pq_m6_unresolved_review() {
+    check("PQ-M6-unresolved:review", |p| {
+        let (t, dave) = unresolved_switched()?;
+        let (m, legacy) = carol2_pq(&t);
+        let before = t.files("carol2");
+        p.reached();
+        let review = terminal::on_terminal(
+            &m,
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str())],
+            &["y", "n"].map(String::from),
+            true,
+        );
+        p.target(
+            names_unresolved_dave(&review, &dave),
+            format!(
+                "`murk trust` at a terminal refuses the switch while dave's key is unresolved: {}",
+                review.summary()
+            ),
+        );
+        p.target(t.files("carol2") == before, "the review records nothing");
         Ok(())
     });
 }
