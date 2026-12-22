@@ -295,6 +295,16 @@ pub fn murk_env(m: &Machine, args: &[&str], env: &[(&str, &str)]) -> Ran {
     run(cmd, None)
 }
 
+/// [`murk_env`] with `stdin` piped in.
+pub fn murk_env_in(m: &Machine, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Ran {
+    let mut cmd = m.murk();
+    cmd.args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    run(cmd, Some(stdin))
+}
+
 /// `murk init --pq`: make or reuse the machine's post-quantum key and, in a
 /// directory with no vault, make a 4.0 vault. Prints the key's bundle.
 pub fn init_pq(m: &Machine) -> Ran {

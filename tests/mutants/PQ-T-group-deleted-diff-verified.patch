@@ -1,11 +1,11 @@
 --- a/src/vault4/diff.rs
 +++ b/src/vault4/diff.rs
-@@ -251,7 +251,7 @@
-     let verified = records
-         .pair_of(&signer)
-         .is_some_and(|p| p.verified && p.signer == signer_key);
--    let who = match here.meta.recipients.get(&signer).filter(|_| verified) {
-+    let who = match here.meta.recipients.get(&signer).filter(|_| false && verified) {
-         Some(name) => format!(
-             "{} (recipient {signer}, whose pair is verified on this machine)",
-             crate::validate::terminal_text(name, false)
+@@ -250,7 +250,7 @@
+                 let verified = records
+                     .pair_of(&signer)
+                     .is_some_and(|p| p.verified && p.signer == d.signer);
+-                match d.names.get(&signer).filter(|_| verified) {
++                match d.names.get(&signer).filter(|_| false && verified) {
+                     Some(name) => format!(
+                         "was deleted by {} (recipient {signer}, whose pair is verified on this machine)",
+                         crate::validate::terminal_text(name, false)

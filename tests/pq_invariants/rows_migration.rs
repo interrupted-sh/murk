@@ -1319,24 +1319,31 @@ fn bob_adds_k(t: &Team) -> Result<(), String> {
 const UNPROVEN_ORDER: [&str; 4] = ["carol", "bob", "alice", "mallory"];
 
 /// The ways a run where no person answers a review: `murk trust --yes`,
-/// `murk trust` in agent context, and `murk trust` with no terminal (stdin
-/// a pipe). Each must refuse a move that only a person may accept.
+/// `murk trust` in agent context, under `MURK_STRICT`, and with no terminal,
+/// each with `y` piped on stdin, which never answers a review. Each must
+/// refuse a move or an audience that only a person may accept.
 fn unattended_trusts(t: &Team, who: &str) -> Vec<(&'static str, Ran)> {
     let legacy = legacy_path(&t.w, who).display().to_string();
     let env = [(RETIRING_VAR, legacy.as_str())];
     let agent = [(RETIRING_VAR, legacy.as_str()), ("MURK_AGENT", "1")];
+    let strict = [(RETIRING_VAR, legacy.as_str()), ("MURK_STRICT", "1")];
+    let yes = "y\ny\ny\n";
     vec![
         (
             "murk trust --yes",
-            driver::murk_env(t.m(who), &["trust", "--yes"], &env),
+            driver::murk_env_in(t.m(who), &["trust", "--yes"], &env, yes),
         ),
         (
             "murk trust in agent context",
-            driver::murk_env(t.m(who), &["trust"], &agent),
+            driver::murk_env_in(t.m(who), &["trust"], &agent, yes),
+        ),
+        (
+            "murk trust under MURK_STRICT",
+            driver::murk_env_in(t.m(who), &["trust"], &strict, yes),
         ),
         (
             "murk trust with no terminal",
-            driver::murk_env(t.m(who), &["trust"], &env),
+            driver::murk_env_in(t.m(who), &["trust"], &env, yes),
         ),
     ]
 }
@@ -2711,11 +2718,37 @@ fn unchecked_of(t: &Team, who: &str) -> Vec<String> {
 /// his post-quantum key and his legacy key: another operator of the same
 /// home directory, whose keys open prod and his own private values.
 fn bob_at_carol(t: &Team, args: &[&str]) -> Ran {
-    let mut m = t.m("carol").clone();
-    m.key_file = t.pq_file("bob");
-    let legacy = legacy_path(&t.w, "bob").display().to_string();
+    let (m, legacy) = bob_machine_at_carol(t);
     driver::murk_env(&m, args, &[(RETIRING_VAR, legacy.as_str())])
 }
+
+/// carol's machine run with bob's post-quantum key, and the file of bob's
+/// legacy key.
+fn bob_machine_at_carol(t: &Team) -> (Machine, String) {
+    let mut m = t.m("carol").clone();
+    m.key_file = t.pq_file("bob");
+    (m, legacy_path(&t.w, "bob").display().to_string())
+}
+
+/// The world of PQ-M7-unchecked:tampered: alice's switch carries a P1 in
+/// prod she re-sealed with `FORGED_P1` and signed as prod's stager; carol's
+/// first load cannot open prod and lists it.
+fn tampered_team() -> Result<Team, String> {
+    let mut t = unchecked_team()?;
+    let mut v = t.vault("alice")?;
+    forge_prod_value(&mut v, &t, "P1", FORGED_P1.as_bytes())?;
+    t.w.put("alice", &v.bytes())?;
+    t.w.git("alice", &["commit", "-q", "--amend", "-a", "--no-edit"])?;
+    t.w.push("alice")?;
+    carol_first_load(&mut t)?;
+    if !unchecked_of(&t, "carol").contains(&"group:prod".to_string()) {
+        return Err("carol's first load did not list prod".into());
+    }
+    Ok(t)
+}
+
+/// The value alice's forged switch gives P1.
+const FORGED_P1: &str = "forged-value";
 
 /// alice, a member of prod and its stager, re-seals prod's value `key` in
 /// the switch `v` as `value`, signs a staging of prod over it, and signs the
@@ -2824,17 +2857,7 @@ fn row_pq_m7_unchecked_listed() {
 #[test]
 fn row_pq_m7_unchecked_tampered() {
     check("PQ-M7-unchecked:tampered", |p| {
-        let mut t = unchecked_team()?;
-        let mut v = t.vault("alice")?;
-        forge_prod_value(&mut v, &t, "P1", b"forged-value")?;
-        t.w.put("alice", &v.bytes())?;
-        t.w.git("alice", &["commit", "-q", "--amend", "-a", "--no-edit"])?;
-        t.w.push("alice")?;
-        carol_first_load(&mut t)?;
-        p.require(
-            unchecked_of(&t, "carol").contains(&"group:prod".to_string()),
-            "carol's first load lists prod as unchecked",
-        )?;
+        let t = tampered_team()?;
         let before = t.files("carol");
         p.reached();
         let ran = bob_at_carol(&t, &["export", "--json"]);
@@ -2930,6 +2953,115 @@ fn row_pq_m7_unchecked_against_switch() {
     check("PQ-M7-unchecked:against-switch", compared_after_edit);
 }
 
+/// M7 and `murk init --pq --from-copy`: a copy would carry prod's values
+/// under a new vault id, where nothing lists prod any more, so the copy
+/// compares every audience its key opens that this machine lists as
+/// unchecked, as a load does, before its review. In the world of
+/// PQ-M7-unchecked:tampered, bob's copy on carol's machine at a terminal is
+/// refused with the load's words, naming P1 and prod, with his legacy key;
+/// with none, it is refused as never compared. Neither shows a value, and
+/// neither writes anything: every file in carol's home directory and
+/// checkout, `.git` included, is as it was.
+///
+/// Mutant: `--from-copy` skips the comparison of unchecked audiences.
+#[test]
+fn row_pq_m7_unchecked_from_copy() {
+    check("PQ-M7-unchecked:from-copy", |p| {
+        let t = tampered_team()?;
+        let (m, legacy) = bob_machine_at_carol(&t);
+        let args: Vec<String> = ["init", "--pq", "--from-copy"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let answers = ["y", "y", "y", "y"].map(String::from);
+        let before = every_file(&m);
+        p.reached();
+        let with_key = terminal::on_terminal(
+            &m,
+            &args,
+            &[(RETIRING_VAR, legacy.as_str())],
+            &answers,
+            false,
+        );
+        p.target(
+            with_key.refused()
+                && with_key.says("changes P1 (group prod)")
+                && !with_key.says(FORGED_P1)
+                && !with_key.says(UNCHECKED_P1),
+            format!(
+                "the copy with bob's legacy key refuses the changed P1 and shows no value: {}",
+                with_key.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(&m));
+        p.target(
+            moved.is_empty(),
+            format!("that refusal writes nothing: {moved:?}"),
+        );
+        let no_key = terminal::on_terminal(&m, &args, &[], &answers, false);
+        p.target(
+            no_key.refused()
+                && no_key.says("group prod")
+                && no_key.says("never compared")
+                && !no_key.says(FORGED_P1),
+            format!(
+                "the copy with no legacy key refuses prod as never compared: {}",
+                no_key.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(&m));
+        p.target(
+            moved.is_empty(),
+            format!("that refusal writes nothing either: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// M7: bob, whose key opens prod on carol's machine, loads with his legacy
+/// key after `murk trust` there takes prod and his private values: the
+/// review compares both with the 3.x revision (his private K included),
+/// takes both labels off carol's list, and the next load shows P1 and K.
+/// A load alone cannot take the private label off there: rule 14 refuses
+/// bob's private value on carol's records first (a value changed in a vault
+/// alice signed), so `murk trust`, which accepts that, is the route.
+///
+/// Mutant: a load and a review never take a private label as one their key
+/// opens.
+#[test]
+fn row_pq_m7_unchecked_private_review() {
+    check("PQ-M7-unchecked:private-review", |p| {
+        let mut t = unchecked_team_with(true)?;
+        t.w.push("alice")?;
+        carol_first_load(&mut t)?;
+        let bob_fp = t.pq("bob").recipient_fp().to_string();
+        p.require(
+            unchecked_of(&t, "carol").contains(&format!("private:{bob_fp}")),
+            "carol's first load lists bob's private values",
+        )?;
+        p.reached();
+        let review = bob_at_carol(&t, &["trust", "--yes"]);
+        p.target(
+            review.ok,
+            format!(
+                "`murk trust` with bob's legacy key compares his private values and prod: {}",
+                review.summary()
+            ),
+        );
+        let left = unchecked_of(&t, "carol");
+        p.target(
+            left.is_empty(),
+            format!("the comparison takes both labels off carol's list: {left:?}"),
+        );
+        let loaded = bob_at_carol(&t, &["export", "--json"]);
+        p.target(
+            loaded.ok && loaded.stdout.contains("bob-own") && loaded.stdout.contains(UNCHECKED_P1),
+            format!("bob's next load there shows K and P1: {}", loaded.summary()),
+        );
+        Ok(())
+    });
+}
+
 /// After the move alice adds carol to prod. carol's key now opens prod,
 /// which her first load listed as unchecked, and her legacy key was never a
 /// member of prod in 3.x: no legacy key she holds opens its 3.x side.
@@ -2997,6 +3129,134 @@ fn row_pq_m7_unchecked_no_key() {
                 ),
             );
         }
+        Ok(())
+    });
+}
+
+/// M7, no legacy key: no run that a person does not answer takes an
+/// audience uncompared, whatever is piped in. `murk trust --yes`, in agent
+/// context, under `MURK_STRICT` and with no terminal, each with `y` piped
+/// on stdin, refuse prod naming it as never compared, record nothing, and
+/// leave it listed.
+///
+/// Mutant: the unattended refusal of `murk trust` leaves out an audience
+/// that no legacy key compares.
+#[test]
+fn row_pq_m7_unchecked_no_key_piped() {
+    check("PQ-M7-unchecked:no-key-piped", |p| {
+        let t = carol_joins_prod()?;
+        let before = t.files("carol");
+        p.reached();
+        for (what, ran) in unattended_trusts(&t, "carol") {
+            p.target(
+                ran.refused() && ran.says("never compared") && t.files("carol") == before,
+                format!(
+                    "{what}, with y piped in, refuses prod uncompared and records nothing: {}",
+                    ran.summary()
+                ),
+            );
+        }
+        p.target(
+            unchecked_of(&t, "carol").contains(&"group:prod".to_string()),
+            "prod stays listed",
+        );
+        Ok(())
+    });
+}
+
+/// M7, a group joined before this machine's first recording: carol never
+/// loads the switch; alice adds her to prod after the move, and carol pulls
+/// that revision. Her load refuses prod as never compared and names `murk
+/// trust` at a terminal, the route that works: `murk trust` at a terminal,
+/// with her legacy key (which was not in prod in 3.x), says prod was never
+/// compared and takes the move with it uncompared, listing nothing; her
+/// next load shows P1.
+///
+/// Mutant: the first recording's review refuses an audience of the later
+/// revision that no legacy key compares.
+#[test]
+fn row_pq_m7_unchecked_join_before_first_load() {
+    check("PQ-M7-unchecked:join-before-first-load", |p| {
+        let mut t = unchecked_team()?;
+        t.w.push("alice")?;
+        t.use_pq("alice");
+        t.murk(
+            "alice",
+            &["group", "add", "prod", "--member", "carol", "--yes"],
+        )
+        .need("alice adds carol to prod")?;
+        t.w.commit_push("alice", "carol joins prod")?;
+        t.w.pull("carol")?;
+        t.use_pq("carol");
+        let before = t.files("carol");
+        p.reached();
+        let refused = t.load("carol");
+        p.target(
+            refused.refused()
+                && refused.says("never compared")
+                && refused.says("murk trust` at a terminal"),
+            format!(
+                "carol's load refuses prod uncompared, naming `murk trust`: {}",
+                refused.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str())],
+            &["y", "n"].map(String::from),
+            true,
+        );
+        p.target(
+            review.ok && review.says("never compared"),
+            format!(
+                "`murk trust` at a terminal with her legacy key takes it, saying prod was never compared: {}",
+                review.summary()
+            ),
+        );
+        let left = unchecked_of(&t, "carol");
+        p.target(left.is_empty(), format!("nothing is listed: {left:?}"));
+        let loaded = t.load("carol");
+        p.target(
+            loaded.ok && loaded.stdout.contains(UNCHECKED_P1),
+            format!("her next load shows P1: {}", loaded.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M7, no history: carol's checkout no longer holds the switch or its 3.x
+/// revision. bob's `murk trust` there, with his legacy key, cannot compare
+/// prod: it refuses, names fetching the full history, says no review takes
+/// its place, and does not send him to `murk trust`, which is the command
+/// refusing; it records nothing.
+///
+/// Mutant: the refusal sends the user to `murk trust` again.
+#[test]
+fn row_pq_m7_unchecked_no_history() {
+    check("PQ-M7-unchecked:no-history", |p| {
+        let mut t = unchecked_team()?;
+        t.w.push("alice")?;
+        carol_first_load(&mut t)?;
+        t.w.git("carol", &["checkout", "-q", "--orphan", "squashed"])?;
+        t.w.git("carol", &["commit", "-q", "-m", "squash"])?;
+        let before = t.files("carol");
+        p.reached();
+        let ran = bob_at_carol(&t, &["trust", "--yes"]);
+        p.target(
+            ran.refused()
+                && ran.says("not in this checkout's history")
+                && ran.says("git fetch --unshallow")
+                && ran.says("no review accepts it")
+                && !ran.says("murk trust` at a terminal"),
+            format!(
+                "bob's `murk trust` names fetching the full history and no route through a review: {}",
+                ran.summary()
+            ),
+        );
+        p.target(t.files("carol") == before, "the refusal records nothing");
         Ok(())
     });
 }

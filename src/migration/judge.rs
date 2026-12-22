@@ -35,7 +35,7 @@ use crate::handover::{self, Handover, Judge, Statement, Unproven};
 use crate::load::JudgedBase;
 use crate::migration::records::MoveRecords;
 use crate::migration::recover::{self, Kept};
-use crate::migration::{compare, history, stage};
+use crate::migration::{compare, history, stage, unchecked};
 use crate::pins::TrustPin;
 use crate::pqtrust::{self, LegacyCopy, LegacyCut, LegacyPin, Mapped, MoveRecord, PqTrust, Txn};
 use crate::recipients::{canonical_recipient, same_recipient, truncate_pubkey};
@@ -717,6 +717,37 @@ fn judge(
     // A later revision loads as a 4.0 load of the records this recording
     // leaves (SPEC.md, M6, step 2).
     let opened = if later {
+        // An audience the comparison of the switch could not open, which the
+        // key opens in the later revision (a group it joined after the
+        // move), is compared first. With no legacy key that opens its 3.x
+        // side, only a person at a terminal takes it, uncompared (SPEC.md,
+        // M7). Either way it is not listed: this first recording settles it.
+        if let Some(m) = seeded.migration.clone()
+            && !m.unchecked.is_empty()
+        {
+            let later_meta = vault4::open_meta(&candidate, &header, me)?;
+            let me_fp = me.recipient_fp().to_string();
+            for label in unchecked::opened_by(&m, &me_fp, |g| {
+                later_meta
+                    .groups
+                    .get(g)
+                    .is_some_and(|ms| ms.contains(&me_fp))
+            }) {
+                match unchecked::compare(path, &candidate, me, &m, std::slice::from_ref(&label)) {
+                    Ok(()) => {}
+                    Err(unchecked::Refusal::NoKey(why)) if mode == Mode::Trust => {
+                        findings.soft(format!(
+                            "{} was never compared with its 3.x revision on this machine: {why}",
+                            unchecked::shown(&label)
+                        ))?;
+                    }
+                    Err(r) => return Err(r.message().to_string()),
+                }
+                if let Some(m) = seeded.migration.as_mut() {
+                    m.unchecked.retain(|l| *l != label);
+                }
+            }
+        }
         let mut after = seeded.clone();
         vault4::record_switch(&mut after, &recording)?;
         let pre = vault4::Preflight::seeded(candidate, header, after, path, BTreeMap::new());

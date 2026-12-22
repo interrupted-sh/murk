@@ -45,7 +45,7 @@ pub fn private_label(fp: &str) -> String {
 pub fn shown(label: &str) -> String {
     match (label.strip_prefix("group:"), label.strip_prefix("private:")) {
         (Some(g), _) => format!("group {}", show(g)),
-        (_, Some(_)) => "your private values".to_string(),
+        (_, Some(_)) => "the audience of your private values".to_string(),
         _ => show(label),
     }
 }
@@ -93,6 +93,27 @@ fn no_key(id: &str, label: &str, why: &str) -> Refusal {
     ))
 }
 
+/// The refusal when the switch or the 3.x revision the move was made from
+/// is not in this checkout's history (a shallow clone, a history rewritten):
+/// only the full history lets the comparison run, and no review takes its
+/// place.
+fn no_history(id: &str, label: &str) -> Refusal {
+    Refusal::Changed(format!(
+        "{} of vault {id} cannot be compared with its 3.x revision: the switch or the 3.x revision it was made from is not in this checkout's history. murk shows none of its values. Nothing was changed. Fetch the full history (`git fetch --unshallow`, or a full clone) and run the command again; no review accepts it instead, because only that comparison shows the move left its values as they were",
+        shown(label)
+    ))
+}
+
+/// The refusal when the history holds a switch or a 3.x revision other than
+/// the ones this machine recorded for the move: there is no way to accept
+/// the audience on this machine.
+fn cannot_compare(id: &str, label: &str, why: &str) -> Refusal {
+    Refusal::Changed(format!(
+        "{} of vault {id} cannot be compared with its 3.x revision: {why}. murk shows none of its values. Nothing was changed. No review accepts it on this machine: its values can be checked only against the switch and the 3.x revision this machine recorded",
+        shown(label)
+    ))
+}
+
 /// Compare each audience of `labels` (all opened by `me`) in the vault
 /// `current` at `path`, whose move `m` records, with its 3.x side, using
 /// the legacy key `MURK_RETIRING_KEY_FILE` or `--retiring-key` names. Shows
@@ -127,15 +148,8 @@ pub fn compare(
             "the legacy key this run holds is not the key that handed over to your key in the move",
         ));
     }
-    let cannot = |why: &str| {
-        Refusal::Changed(format!(
-            "{} of vault {id} cannot be compared with its 3.x revision: {why}. murk shows none of its values. Nothing was changed. Pull the full history, or review the vault with `murk trust` at a terminal",
-            shown(first)
-        ))
-    };
-    let found = history::find(path, current, false).map_err(|_| {
-        cannot("the switch or the 3.x revision it was made from is not in this checkout's history")
-    })?;
+    let cannot = |why: &str| cannot_compare(id, first, why);
+    let found = history::find(path, current, false).map_err(|_| no_history(id, first))?;
     if found.switch.fork_fingerprint() != m.switch {
         return Err(cannot(
             "the switch in the history is not the one this machine recorded",

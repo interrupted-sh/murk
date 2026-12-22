@@ -1,0 +1,11 @@
+--- a/src/migration/unchecked.rs
++++ b/src/migration/unchecked.rs
+@@ -99,7 +99,7 @@
+ /// place.
+ fn no_history(id: &str, label: &str) -> Refusal {
+     Refusal::Changed(format!(
+-        "{} of vault {id} cannot be compared with its 3.x revision: the switch or the 3.x revision it was made from is not in this checkout's history. murk shows none of its values. Nothing was changed. Fetch the full history (`git fetch --unshallow`, or a full clone) and run the command again; no review accepts it instead, because only that comparison shows the move left its values as they were",
++        "{} of vault {id} cannot be compared with its 3.x revision: the switch or the 3.x revision it was made from is not in this checkout's history. murk shows none of its values. Nothing was changed. Pull the full history, or review the vault with `murk trust` at a terminal",
+         shown(label)
+     ))
+ }

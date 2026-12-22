@@ -522,6 +522,47 @@ fn row_pq_t_group_deleted_diff_verified() {
     });
 }
 
+/// SPEC.md, The header diff: the deleter is the signer of the revision that
+/// deleted the group, never a later saver. alice verifies bob's pair at a
+/// terminal; bob, outside `prod`, deletes it; dave accepts the deletion with
+/// `murk trust` at a terminal and saves a shared value on top of it. alice's
+/// `murk diff` against the revision at the mark refuses (she accepts neither
+/// vault) and names bob, by name, and never dave.
+///
+/// Mutant: the refusal names the signer of the vault at the path.
+#[test]
+fn row_pq_t_group_deleted_diff_later_save() {
+    check("PQ-T-group-deleted:diff-later-save", |p| {
+        let w = prod_world()?;
+        driver::trust_interactive(w.m("alice"), true)
+            .need("alice verifies bob's pair at a terminal")?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        w.commit_push("bob", "bob revokes carol and deletes prod")?;
+        w.pull("dave")?;
+        driver::trust_interactive(w.m("dave"), false).need("dave accepts bob's deletion")?;
+        driver::add(w.m("dave"), "OTHER", "later", None).need("dave saves on top of it")?;
+        w.commit_push("dave", "dave saves")?;
+        w.pull("alice")?;
+        let bob_fp = rfp(&w.key("bob"));
+        let dave_fp = rfp(&w.key("dave"));
+        p.reached();
+        let ran = driver::diff(w.m("alice"), &earlier);
+        p.target(
+            ran.refused()
+                && ran.says(&format!("group prod was deleted by bob (recipient {bob_fp}"))
+                && !ran.says(&format!("deleted by recipient {dave_fp}"))
+                && !ran.says("deleted by dave")
+                && !ran.says(UNCHECKED_VALUE),
+            format!(
+                "alice's `murk diff` names bob, who deleted prod, and not dave, who saved later: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1294, "… and with the `revoked_at` markers present and
 /// missing", and line 1181: "an exception conditioned on `revoked_at` cannot
 /// be checked". Same scenario as `PQ-T-group-deleted:load`, but bob's own code
