@@ -1458,6 +1458,51 @@ fn row_pq_m6_unproven() {
     });
 }
 
+/// M6 step 4 and M14: CI runs no person's review, even with a terminal
+/// attached. In the world of PQ-M6-unproven, carol's `murk trust` on a
+/// pseudo-terminal with `CI=1`, answering yes, refuses the move whose
+/// statement for bob is unproven there, names CI, and writes nothing: every
+/// file in carol's home directory and checkout, `.git` included, is as it
+/// was, so no trust file records bob's statement.
+///
+/// Mutant: the review of a move takes an unproven statement under CI.
+#[test]
+fn row_pq_m6_unproven_ci() {
+    check("PQ-M6-unproven:ci", |p| {
+        let mut t = unproven_team(|_| Ok(()))?;
+        for who in UNPROVEN_ORDER {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.move_setup(&[], "alice")?;
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        p.target(
+            review.refused() && review.says("unproven handover of bob") && review.says("under CI"),
+            format!(
+                "`murk trust` on a terminal under CI refuses bob's unproven statement: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
 /// S4: bob is the only former member of `ops` on carol's machine, and his
 /// statement is unproven there, so the switch is refused there; `murk
 /// trust` at a terminal takes it, putting bob's new key in his place in the
@@ -3257,6 +3302,46 @@ fn row_pq_m7_unchecked_no_history() {
             ),
         );
         p.target(t.files("carol") == before, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// M7: CI runs no person's review, even with a terminal attached. In the
+/// world of PQ-M7-unchecked:no-key, carol's `murk trust` on a
+/// pseudo-terminal with `CI=1`, answering yes, refuses prod as never
+/// compared, names CI, writes nothing (every file in carol's home directory
+/// and checkout, `.git` included, is as it was), and prod stays listed.
+///
+/// Mutant: the review takes an audience never compared under CI.
+#[test]
+fn row_pq_m7_unchecked_review_ci() {
+    check("PQ-M7-unchecked:review-ci", |p| {
+        let t = carol_joins_prod()?;
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        p.target(
+            review.refused() && review.says("never compared") && review.says("under CI"),
+            format!(
+                "`murk trust` on a terminal under CI refuses prod uncompared: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        p.target(
+            unchecked_of(&t, "carol").contains(&"group:prod".to_string()),
+            "prod stays listed",
+        );
         Ok(())
     });
 }

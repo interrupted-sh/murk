@@ -107,6 +107,10 @@ pub struct Judged {
     /// comparison, so a switch stopped before it is recorded needs a review
     /// here for each of them (SPEC.md, M13, Each stop).
     pub compared_owners: Vec<String>,
+    /// Each audience of a later revision that the review would take with no
+    /// comparison, because no legacy key this run holds opens its 3.x side
+    /// (SPEC.md, M7). Empty outside [`Mode::Trust`], which refuses instead.
+    pub uncompared: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -716,6 +720,7 @@ fn judge(
     let recording = SwitchRecording::of(path, &opened, me);
     // A later revision loads as a 4.0 load of the records this recording
     // leaves (SPEC.md, M6, step 2).
+    let mut uncompared = Vec::new();
     let opened = if later {
         // An audience the comparison of the switch could not open, which the
         // key opens in the later revision (a group it joined after the
@@ -740,6 +745,7 @@ fn judge(
                             "{} was never compared with its 3.x revision on this machine: {why}",
                             unchecked::shown(&label)
                         ))?;
+                        uncompared.push(unchecked::shown(&label));
                     }
                     Err(r) => return Err(r.message().to_string()),
                 }
@@ -796,6 +802,7 @@ fn judge(
             base_note,
             makers: made.lines,
             compared_owners: made.compared_owners,
+            uncompared,
             on_word,
             grants_dropped: base
                 .vault
@@ -1805,6 +1812,39 @@ fn on_reviewer_word(
         }
     }
     Ok(said)
+}
+
+impl Judged {
+    /// What only a person at a terminal outside CI may accept in this move's
+    /// review (SPEC.md, M6 step 4 and M7): each statement this machine does
+    /// not prove, and each audience no legacy key compares. Empty when the
+    /// review holds neither.
+    pub fn escapes(&self) -> Vec<String> {
+        self.statements
+            .iter()
+            .filter(|s| !s.proven)
+            .map(|s| format!("the unproven handover of {}", show(&s.name)))
+            .chain(
+                self.uncompared
+                    .iter()
+                    .map(|a| format!("{a}, never compared with its 3.x revision")),
+            )
+            .collect()
+    }
+}
+
+/// The refusal under CI of a review that would take what [`Judged::escapes`]
+/// lists, before anything is written: CI runs no person's review, even
+/// with a terminal attached (SPEC.md, M6, M7 and M14). `None` outside CI or
+/// with nothing to refuse.
+pub fn ci_refusal(judged: &Judged) -> Option<String> {
+    let escapes = judged.escapes();
+    (crate::hardening::ci_context() && !escapes.is_empty()).then(|| {
+        format!(
+            "refusing to accept {} under CI: only a person at a terminal outside CI accepts them. Nothing was changed. Run `murk trust` at a terminal outside CI",
+            escapes.join("; ")
+        )
+    })
 }
 
 /// The refusal of a command run with a retired legacy key on a 4.0 vault

@@ -1438,6 +1438,15 @@ pub fn trust(
             unchecked_labels.push(label);
         }
     }
+    // An audience never compared is taken only at a terminal outside CI,
+    // whatever else the review holds (SPEC.md, M7); a review of anything
+    // else runs under CI as before.
+    if !uncompared.is_empty() && unattended.is_none() && crate::hardening::ci_context() {
+        return Err(format!(
+            "refusing to accept {} under CI: only a person at a terminal outside CI accepts it. Nothing was written. Run `murk trust` at a terminal outside CI",
+            uncompared.join("; ")
+        ));
+    }
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written. (A change of vault id
     // at a pinned path was refused above: it needs a terminal whatever its
