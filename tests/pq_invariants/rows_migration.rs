@@ -1704,8 +1704,39 @@ fn row_pq_m6_unresolved_finish() {
             moved.is_empty(),
             format!("the refusal writes nothing: {moved:?}"),
         );
+        // The pairs PQ-M6-unresolved:revoked gives do not lift it: there,
+        // only the revoke differs.
+        let pairs = carol2_pairs(&t);
+        let args: Vec<&str> = pairs.iter().map(String::as_str).collect();
+        let paired = finish_on_carol2(&t, &args);
+        p.target(
+            names_unresolved_dave(&paired, &dave),
+            format!(
+                "with alice's and bob's pairs given, the switch on carol2 is still refused: {}",
+                paired.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol2")));
+        p.target(
+            moved.is_empty(),
+            format!("that refusal writes nothing either: {moved:?}"),
+        );
         Ok(())
     });
+}
+
+/// `--pair` for alice's and bob's new pairs: carol2 never loads main as a
+/// current load (`side` is ahead), so no recording there accepted their
+/// statements, and carol compares their pairs out of band (M4).
+fn carol2_pairs(t: &Team) -> Vec<String> {
+    let mut args = Vec::new();
+    for who in ["alice", "bob"] {
+        let k = t.pq(who);
+        args.push("--pair".to_string());
+        args.push(k.recipient_fp().to_string());
+        args.push(k.signer_fp().to_string());
+    }
+    args
 }
 
 /// M6 step 4 (ruling: refuse), the way forward: the world of
@@ -1720,16 +1751,8 @@ fn row_pq_m6_unresolved_finish() {
 fn row_pq_m6_unresolved_revoked() {
     check("PQ-M6-unresolved:revoked", |p| {
         let (t, _) = unresolved_team_with(true)?;
-        let mut pairs = Vec::new();
-        for who in ["alice", "bob"] {
-            let k = t.pq(who);
-            pairs.push(k.recipient_fp().to_string());
-            pairs.push(k.signer_fp().to_string());
-        }
-        let args: Vec<&str> = pairs
-            .chunks(2)
-            .flat_map(|c| ["--pair", c[0].as_str(), c[1].as_str()])
-            .collect();
+        let pairs = carol2_pairs(&t);
+        let args: Vec<&str> = pairs.iter().map(String::as_str).collect();
         p.reached();
         let ran = finish_on_carol2(&t, &args);
         p.target(
@@ -2831,36 +2854,80 @@ fn row_pq_m7_unchecked_tampered() {
     });
 }
 
-/// M7: with the honest switch, bob's load on carol's machine compares prod
-/// with the 3.x revision, shows it, and takes its label off carol's list.
+/// The new value alice gives P1 in prod after the move, and the value of
+/// P2, a prod key she adds after it.
+const EDITED_P1: &str = "prod-one-edited";
+const ADDED_P2: &str = "prod-two-added";
+
+/// The scenario of PQ-M7-unchecked:compared and :against-switch: carol's
+/// first load of the honest switch lists prod. alice, a member of prod, then
+/// changes P1 and adds P2 in prod in a later 4.0 save, which carol loads.
+/// bob, loading on carol's machine with his keys, opens prod: the delayed
+/// comparison is of the recorded switch with the recorded 3.x revision, never
+/// of the vault at the path, so alice's later edit is no change of the move,
+/// and the load shows the new values and takes prod off carol's list.
+fn compared_after_edit(p: &mut Probe) -> Result<(), String> {
+    let mut t = unchecked_team()?;
+    t.w.push("alice")?;
+    carol_first_load(&mut t)?;
+    p.require(
+        unchecked_of(&t, "carol") == vec!["group:prod".to_string()],
+        "carol's first load lists prod",
+    )?;
+    t.use_pq("alice");
+    driver::add(t.m("alice"), "P1", EDITED_P1, Some("prod")).need("alice changes P1")?;
+    driver::add(t.m("alice"), "P2", ADDED_P2, Some("prod")).need("alice adds P2")?;
+    t.w.commit_push("alice", "prod edited after the move")?;
+    t.w.pull("carol")?;
+    t.load("carol").need("carol loads alice's edit")?;
+    p.require(
+        unchecked_of(&t, "carol") == vec!["group:prod".to_string()],
+        "carol's load of the edit, which cannot open prod, leaves it listed",
+    )?;
+    p.reached();
+    let ran = bob_at_carol(&t, &["export", "--json"]);
+    p.target(
+        ran.ok,
+        format!(
+            "bob's load on carol's machine compares prod clean after alice's edit: {}",
+            ran.summary()
+        ),
+    );
+    p.target(
+        ran.stdout.contains(EDITED_P1)
+            && ran.stdout.contains(ADDED_P2)
+            && !ran.stdout.contains(UNCHECKED_P1),
+        "bob's load shows the values alice wrote after the move",
+    );
+    let left = unchecked_of(&t, "carol");
+    p.target(
+        left.is_empty(),
+        format!("the comparison takes prod off carol's list: {left:?}"),
+    );
+    Ok(())
+}
+
+/// M7: with the honest switch, bob's later load on carol's machine compares
+/// prod with the 3.x revision, shows it, and takes its label off carol's
+/// list, also after a member changed and added prod values after the move
+/// ([`compared_after_edit`]).
 ///
 /// Mutant: a load that compared an audience leaves its label on the list.
 #[test]
 fn row_pq_m7_unchecked_compared() {
-    check("PQ-M7-unchecked:compared", |p| {
-        let mut t = unchecked_team()?;
-        t.w.push("alice")?;
-        carol_first_load(&mut t)?;
-        p.require(
-            unchecked_of(&t, "carol") == vec!["group:prod".to_string()],
-            "carol's first load lists prod",
-        )?;
-        p.reached();
-        let ran = bob_at_carol(&t, &["export", "--json"]);
-        p.target(
-            ran.ok && ran.stdout.contains(UNCHECKED_P1),
-            format!(
-                "bob's load on carol's machine compares and shows prod: {}",
-                ran.summary()
-            ),
-        );
-        let left = unchecked_of(&t, "carol");
-        p.target(
-            left.is_empty(),
-            format!("the comparison takes prod off carol's list: {left:?}"),
-        );
-        Ok(())
-    });
+    check("PQ-M7-unchecked:compared", compared_after_edit);
+}
+
+/// M7: the delayed comparison is of the switch this machine recorded, found
+/// in the history, with the 3.x revision it was made from; never of the
+/// vault at the path, which members change after the move
+/// ([`compared_after_edit`]).
+///
+/// Mutant: the comparison opens the vault at the path in place of the
+/// switch.
+#[test]
+fn row_pq_m7_unchecked_against_switch() {
+    check("PQ-M7-unchecked:against-switch", compared_after_edit);
 }
 
 /// After the move alice adds carol to prod. carol's key now opens prod,

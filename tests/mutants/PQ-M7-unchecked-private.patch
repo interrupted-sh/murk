@@ -1,0 +1,11 @@
+--- a/src/migration/unchecked.rs
++++ b/src/migration/unchecked.rs
+@@ -304,7 +304,7 @@
+                 .map(|(_, v)| v.as_str())
+         });
+         let in_switch = now.get(k).map(|v| v.as_str());
+-        if in_base.is_none() || in_base != in_switch {
++        if in_base.is_none() {
+             return Err(Refusal::Changed(compare::changes(&show(k), revision)));
+         }
+     }

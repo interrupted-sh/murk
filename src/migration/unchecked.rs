@@ -18,8 +18,10 @@
 //! and says so. Only `murk trust` at a terminal accepts an audience
 //! uncompared.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
 use std::path::Path;
+use zeroize::Zeroizing;
 
 use crate::migration::{compare, history};
 use crate::pqtrust::MoveRecord;
@@ -262,30 +264,127 @@ impl Sides<'_> {
         Ok(())
     }
 
-    /// The loading key's own private values: the same names and plaintexts
-    /// as its legacy key's in the 3.x revision, none when the switch
-    /// dropped them.
+    /// The loading key's own private values ([`same_private`]).
     fn private(&self, dropped: bool) -> Result<(), Refusal> {
-        let was = self
-            .base
-            .secrets
-            .iter()
-            .filter(|(_, e)| {
-                !dropped && e.private.keys().any(|o| same_recipient(o, self.legacy_key))
-            })
-            .map(|(k, _)| k);
-        let names: BTreeSet<&String> = was.chain(self.opened.private.keys()).collect();
-        for k in names {
-            let a = self.base_murk.private.get(k).and_then(|v| {
-                v.iter()
-                    .find(|(o, _)| same_recipient(o, self.legacy_key))
-                    .map(|(_, v)| v.as_str())
-            });
-            let b = self.opened.private.get(k).map(|v| v.as_str());
-            if a.is_none() || a != b {
-                return Err(Refusal::Changed(compare::changes(&show(k), self.revision)));
-            }
+        same_private(
+            &self.base.secrets,
+            &self.base_murk.private,
+            &self.opened.private,
+            self.legacy_key,
+            dropped,
+            self.revision,
+        )
+    }
+}
+
+/// The private values of the legacy key `legacy_key` in the 3.x revision
+/// (`base_secrets`, and their plaintexts as that key opened them,
+/// `base_private`) against the loading key's own private values in the
+/// switch, `now`: the same names and plaintexts, and none at all when the
+/// switch dropped them (`dropped`, M5 `--drop-private`). `revision` names the
+/// 3.x revision in the refusal.
+fn same_private(
+    base_secrets: &BTreeMap<String, crate::types::SecretEntry>,
+    base_private: &HashMap<String, HashMap<String, Zeroizing<String>>>,
+    now: &BTreeMap<String, Zeroizing<String>>,
+    legacy_key: &str,
+    dropped: bool,
+    revision: &str,
+) -> Result<(), Refusal> {
+    let owned = base_secrets
+        .iter()
+        .filter(|(_, e)| !dropped && e.private.keys().any(|o| same_recipient(o, legacy_key)))
+        .map(|(k, _)| k);
+    let names: BTreeSet<&String> = owned.chain(now.keys()).collect();
+    for k in names {
+        // A dropped value has no 3.x side the switch may carry.
+        let in_base = base_private.get(k).filter(|_| !dropped).and_then(|v| {
+            v.iter()
+                .find(|(o, _)| same_recipient(o, legacy_key))
+                .map(|(_, v)| v.as_str())
+        });
+        let in_switch = now.get(k).map(|v| v.as_str());
+        if in_base.is_none() || in_base != in_switch {
+            return Err(Refusal::Changed(compare::changes(&show(k), revision)));
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEGACY: &str = "age1legacykeyofbob";
+    const REV: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The 3.x side of a comparison: the entries, and the plaintexts.
+    type Base = (
+        BTreeMap<String, crate::types::SecretEntry>,
+        HashMap<String, HashMap<String, Zeroizing<String>>>,
+    );
+
+    /// A 3.x revision in which bob's legacy key owns `K` with `value`.
+    fn base(value: &str) -> Base {
+        let mut entry = crate::types::SecretEntry::default();
+        entry.private.insert(LEGACY.into(), "ciphertext".into());
+        let secrets = BTreeMap::from([("K".to_string(), entry)]);
+        let private = HashMap::from([(
+            "K".to_string(),
+            HashMap::from([(LEGACY.to_string(), Zeroizing::new(value.to_string()))]),
+        )]);
+        (secrets, private)
+    }
+
+    fn switch(pairs: &[(&str, &str)]) -> BTreeMap<String, Zeroizing<String>> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), Zeroizing::new((*v).to_string())))
+            .collect()
+    }
+
+    /// Row PQ-M7-unchecked:private. A later load that opens its own private
+    /// values, which the move's first recording on this machine could not
+    /// compare, compares them with its legacy key's in the 3.x revision
+    /// (SPEC.md, M7): the same values pass; a changed value, a value the
+    /// switch adds, and one it leaves out are refused; with the values
+    /// dropped by the switch (`--drop-private`) the switch carries none, and
+    /// one it carries anyway is refused.
+    #[test]
+    fn row_pq_m7_unchecked_private() {
+        let (secrets, private) = base("bob-own");
+        let check = |now: &BTreeMap<String, Zeroizing<String>>, dropped: bool| {
+            same_private(&secrets, &private, now, LEGACY, dropped, REV)
+        };
+        eprintln!("ROW PQ-M7-unchecked:private DECISIVE");
+        assert_eq!(check(&switch(&[("K", "bob-own")]), false), Ok(()));
+        let changed = check(&switch(&[("K", "forged")]), false);
+        assert!(
+            matches!(&changed, Err(Refusal::Changed(m)) if m.contains("changes K") && !m.contains("forged") && !m.contains("bob-own")),
+            "a changed value is refused, naming K and no value: {changed:?}"
+        );
+        assert!(
+            matches!(
+                check(&switch(&[("K", "bob-own"), ("X", "added")]), false),
+                Err(Refusal::Changed(_))
+            ),
+            "a value the switch adds is refused"
+        );
+        assert!(
+            matches!(check(&switch(&[]), false), Err(Refusal::Changed(_))),
+            "a value the switch leaves out is refused"
+        );
+        assert_eq!(
+            check(&switch(&[]), true),
+            Ok(()),
+            "dropped values: the switch carries none"
+        );
+        assert!(
+            matches!(
+                check(&switch(&[("K", "bob-own")]), true),
+                Err(Refusal::Changed(_))
+            ),
+            "dropped values the switch carries anyway are refused"
+        );
     }
 }

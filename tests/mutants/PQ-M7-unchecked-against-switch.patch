@@ -1,0 +1,11 @@
+--- a/src/migration/unchecked.rs
++++ b/src/migration/unchecked.rs
+@@ -157,7 +157,7 @@
+             &format!("the legacy key this run holds does not open the 3.x revision ({e})"),
+         )
+     })?;
+-    let switch = found.switch;
++    let switch = current.clone();
+     let switch_header = check::header(&switch).map_err(|e| cannot(&e))?;
+     if !switch_header.lists(&me.fp) {
+         return Err(no_key(
