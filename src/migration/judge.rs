@@ -1816,9 +1816,10 @@ fn on_reviewer_word(
 
 impl Judged {
     /// What only a person at a terminal outside CI may accept in this move's
-    /// review (SPEC.md, M6 step 4 and M7): each statement this machine does
-    /// not prove, and each audience no legacy key compares. Empty when the
-    /// review holds neither.
+    /// review (SPEC.md, M6 step 4, M7 and M14, Reviewable): each statement
+    /// this machine does not prove, each audience of a later revision no
+    /// legacy key compares, and what the comparison of the switch could not
+    /// look at. Empty when the review holds none of them.
     pub fn escapes(&self) -> Vec<String> {
         self.statements
             .iter()
@@ -1829,6 +1830,7 @@ impl Judged {
                     .iter()
                     .map(|a| format!("{a}, never compared with its 3.x revision")),
             )
+            .chain(self.unchecked.iter().cloned())
             .collect()
     }
 }
@@ -1841,7 +1843,7 @@ pub fn ci_refusal(judged: &Judged) -> Option<String> {
     let escapes = judged.escapes();
     (crate::hardening::ci_context() && !escapes.is_empty()).then(|| {
         format!(
-            "refusing to accept {} under CI: only a person at a terminal outside CI accepts them. Nothing was changed. Run `murk trust` at a terminal outside CI",
+            "refusing to accept {} under CI: only a person at a terminal outside CI accepts them. Nothing was changed. Run `murk trust` at a terminal outside CI; in CI, a move is recorded with no review only where it is compared in full: pass the legacy key with --retiring-key FILE, with the full history checked out",
             escapes.join("; ")
         )
     })

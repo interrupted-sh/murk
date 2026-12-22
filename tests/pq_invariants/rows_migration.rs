@@ -1458,6 +1458,80 @@ fn row_pq_m6_unproven() {
     });
 }
 
+/// The world of PQ-M6-unproven:recover-ci: every member hands over on main
+/// in PQ-M6-unproven's order; mallory switches a branch `other`, and carol's
+/// machine records that switch at a terminal, bob's handover unproven there;
+/// then alice switches main, the move the team keeps. Returns the team with
+/// carol on main.
+fn unproven_recovery_world() -> Result<Team, String> {
+    let mut t = unproven_team(|_| Ok(()))?;
+    for who in UNPROVEN_ORDER {
+        t.hand_over_and_push(who)
+            .need(&format!("{who} hands over"))?;
+    }
+    t.w.pull("mallory")?;
+    t.w.git("mallory", &["checkout", "-q", "-B", "other"])?;
+    t.finish("mallory", &[]).need("mallory switches `other`")?;
+    t.w.commit("mallory", "switch other")?;
+    t.w.git("mallory", &["push", "-q", "origin", "other"])?;
+    t.use_pq("carol");
+    t.checkout("carol", "other")?;
+    let legacy = legacy_path(&t.w, "carol").display().to_string();
+    terminal::on_terminal(
+        t.m("carol"),
+        &["trust".to_string()],
+        &[(RETIRING_VAR, legacy.as_str())],
+        &["y", "n"].map(String::from),
+        false,
+    )
+    .need("carol's machine records `other`'s switch at a terminal")?;
+    t.switch_setup("alice")?;
+    t.w.push("alice")?;
+    t.checkout("carol", "main")?;
+    Ok(t)
+}
+
+/// M10 and M6 step 4: the review of a recovery runs no person's review under
+/// CI either. In [`unproven_recovery_world`], carol's `murk trust` of the
+/// kept switch on a pseudo-terminal with `CI=1`, answering yes, refuses it
+/// while bob's handover is unproven there, names CI, and writes nothing:
+/// every file in carol's home directory and checkout, `.git` included, is as
+/// it was, so the dropped move stays the one recorded.
+///
+/// Mutant: the review of a recovery takes an unproven statement under CI.
+#[test]
+fn row_pq_m6_unproven_recover_ci() {
+    check("PQ-M6-unproven:recover-ci", |p| {
+        let t = unproven_recovery_world()?;
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        p.target(
+            review.refused()
+                && review.says("another move than the one this machine recorded")
+                && review.says("unproven handover of bob")
+                && review.says("under CI"),
+            format!(
+                "the recovery review on a terminal under CI refuses bob's unproven statement: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
 /// M6 step 4 and M14: CI runs no person's review, even with a terminal
 /// attached. In the world of PQ-M6-unproven, carol's `murk trust` on a
 /// pseudo-terminal with `CI=1`, answering yes, refuses the move whose
@@ -2622,6 +2696,66 @@ fn row_pq_m7_pq_only() {
         p.target(
             after.ok && after.values().get("DB").map(String::as_str) == Some("postgres://one"),
             format!("the honest switch then loads: {}", after.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// M14, Reviewable: CI runs no person's review, even with a terminal
+/// attached. bob's first recording of an honest switch with no legacy key,
+/// `murk trust` on a pseudo-terminal with `CI=1` answering yes, refuses
+/// what it could not compare, names CI, and writes nothing: every file in
+/// bob's home directory and checkout, `.git` included, is as it was, and no
+/// move is recorded. The same review with his legacy key, which compares
+/// the switch in full and so holds nothing taken on his word, still runs
+/// under CI and records the move.
+///
+/// Mutant: the review takes what it could not compare under CI.
+#[test]
+fn row_pq_m7_pq_only_ci() {
+    check("PQ-M7-pq-only:ci", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+        t.w.commit_push("alice", "DB")?;
+        t.settle("bob")?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let before = every_file(t.m("bob"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("bob"),
+            &["trust".to_string()],
+            &[("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        p.target(
+            review.refused() && review.says("could not compare") && review.says("under CI"),
+            format!(
+                "`murk trust` on a terminal under CI refuses what it could not compare: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("bob")));
+        p.target(
+            moved.is_empty() && !t.has_pq_records("bob"),
+            format!("the refusal writes nothing and records no move: {moved:?}"),
+        );
+        let legacy = legacy_path(&t.w, "bob").display().to_string();
+        let compared = terminal::on_terminal(
+            t.m("bob"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        p.target(
+            compared.ok && t.has_pq_records("bob"),
+            format!(
+                "with the legacy key the review holds nothing on bob's word and runs under CI: {}",
+                compared.summary()
+            ),
         );
         Ok(())
     });

@@ -1,0 +1,10 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1830,7 +1830,6 @@
+                     .iter()
+                     .map(|a| format!("{a}, never compared with its 3.x revision")),
+             )
+-            .chain(self.unchecked.iter().cloned())
+             .collect()
+     }
+ }
