@@ -81,6 +81,11 @@ pub struct Judged {
     /// Each audience neither key opens, so the comparison of M7 could not
     /// look at its values (SPEC.md, M7, What the comparison opens).
     pub unchecked: Vec<String>,
+    /// Whether the run held a legacy key and the base was found and judged,
+    /// so the switch was compared with it in full: what is in
+    /// [`Self::unchecked`] then is only what neither key opens, which a load
+    /// records and lists for a later comparison.
+    pub compared_in_full: bool,
     /// Each statement of the move, for the review of `murk trust`.
     pub statements: Vec<StatementReview>,
     /// What only a person may accept in `murk trust` (SPEC.md, M14,
@@ -648,7 +653,10 @@ fn judge(
     if let Some(kept) = ctx.recovery {
         recover::cuts_hold(kept, &opened, &map)?;
     }
-    let unchecked = match (known, retiring) {
+    let compared_in_full = matches!((&known, retiring), (Known::Full, Some(_)));
+    // Each line the review shows for what could not be compared, with the
+    // label of the audience it names, when it names one.
+    let mut unchecked: Vec<(Option<String>, String)> = match (known, retiring) {
         (Known::Full, Some(legacy)) => {
             let inputs = compare::Inputs {
                 opened: &opened,
@@ -668,17 +676,31 @@ fn judge(
             if let Some(m) = seeded.migration.as_mut() {
                 m.unchecked = found.iter().map(|u| u.label.clone()).collect();
             }
-            found.into_iter().map(|u| u.shown).collect()
+            found
+                .into_iter()
+                .map(|u| {
+                    let line = format!(
+                        "could not compare {}: neither key opens it, so it is listed for the first later load that opens it",
+                        u.shown
+                    );
+                    (Some(u.label), line)
+                })
+                .collect()
         }
-        (Known::Missing, _) => vec![
+        (Known::Missing, _) => vec![(
+            None,
             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
-        ],
-        (_, Some(_)) => vec![
+        )],
+        (_, Some(_)) => vec![(
+            None,
             "could not compare: the 3.x revision was found but not judged (see above), so its meta and every audience of the switch were not compared".to_string(),
-        ],
+        )],
         _ => vec![
-            could_not_compare(&opened),
-            "could not compare: whether each statement in `migrated` is the one in the 3.x revision's meta (no legacy key)".to_string(),
+            (None, could_not_compare(&opened)),
+            (
+                None,
+                "could not compare: whether each statement in `migrated` is the one in the 3.x revision's meta (no legacy key)".to_string(),
+            ),
         ],
     };
     // Without the base, the groups of the switch are shown against what this
@@ -752,6 +774,7 @@ fn judge(
                 if let Some(m) = seeded.migration.as_mut() {
                     m.unchecked.retain(|l| *l != label);
                 }
+                unchecked.retain(|(l, _)| l.as_deref() != Some(label.as_str()));
             }
         }
         let mut after = seeded.clone();
@@ -786,7 +809,8 @@ fn judge(
             base_fork: migrated.base.clone(),
             vault_path,
             history: history_load,
-            unchecked,
+            unchecked: unchecked.into_iter().map(|(_, line)| line).collect(),
+            compared_in_full,
             statements: stmts
                 .values()
                 .map(|s| StatementReview {
@@ -1842,9 +1866,28 @@ impl Judged {
 pub fn ci_refusal(judged: &Judged) -> Option<String> {
     let escapes = judged.escapes();
     (crate::hardening::ci_context() && !escapes.is_empty()).then(|| {
+        let mut routes = Vec::new();
+        if judged.statements.iter().any(|s| !s.proven) {
+            routes.push(
+                "an unproven handover has none: its member hands over again where this machine can check it, or is revoked",
+            );
+        }
+        if !judged.uncompared.is_empty() {
+            routes.push(
+                "an audience never compared is compared by a load with the legacy key that opened it in 3.x (--retiring-key FILE)",
+            );
+        }
+        if !judged.unchecked.is_empty() {
+            routes.push(if judged.compared_in_full {
+                "a load with this legacy key (`murk export`, say) records the move and lists each audience neither key opens for a later comparison; `murk trust` under CI does not take one"
+            } else {
+                "a load with the legacy key (--retiring-key FILE) and the full history checked out compares the move, records it, and lists each audience neither key opens for a later comparison"
+            });
+        }
         format!(
-            "refusing to accept {} under CI: only a person at a terminal outside CI accepts them. Nothing was changed. Run `murk trust` at a terminal outside CI; in CI, a move is recorded with no review only where it is compared in full: pass the legacy key with --retiring-key FILE, with the full history checked out",
-            escapes.join("; ")
+            "refusing to accept {} under CI: only a person at a terminal outside CI accepts them. Nothing was changed. Run `murk trust` at a terminal outside CI. The route in CI: {}",
+            escapes.join("; "),
+            routes.join("; ")
         )
     })
 }

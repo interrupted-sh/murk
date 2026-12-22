@@ -6,6 +6,6 @@
      // else runs under CI as before.
 -    if !uncompared.is_empty() && unattended.is_none() && crate::hardening::ci_context() {
 +    if !uncompared.is_empty() && unattended.is_none() && false {
-         return Err(format!(
-             "refusing to accept {} under CI: only a person at a terminal outside CI accepts it. Nothing was written. Run `murk trust` at a terminal outside CI",
-             uncompared.join("; ")
+         let written = if decided.is_some() {
+             "Nothing was written but the place listing you answered at the terminal"
+         } else {

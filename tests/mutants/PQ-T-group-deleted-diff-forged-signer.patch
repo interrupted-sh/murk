@@ -1,0 +1,11 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -251,7 +251,7 @@
+             Some(d)
+                 if records
+                     .pair_of(&d.recipient)
+-                    .is_some_and(|p| p.verified && p.signer != d.signer) =>
++                    .is_some_and(|p| false && p.verified && p.signer != d.signer) =>
+             {
+                 "was deleted by a revision whose signing key contradicts the pair this machine verified for the recipient it claims to be signed by, so no deleter is named".to_string()
+             }

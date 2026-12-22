@@ -245,6 +245,16 @@ fn deleted_by(path: &Path, here: &Opened, me: &Member, records: &PqTrust) -> Str
     let mut said = Vec::new();
     for g in held.keys().filter(|g| !here.meta.groups.contains_key(*g)) {
         let who = match deleter_of(path, here, me, g) {
+            // A revision signed under a key that contradicts the pair this
+            // machine verified for its claimed signer is that signer only on
+            // its own word: it names no one.
+            Some(d)
+                if records
+                    .pair_of(&d.recipient)
+                    .is_some_and(|p| p.verified && p.signer != d.signer) =>
+            {
+                "was deleted by a revision whose signing key contradicts the pair this machine verified for the recipient it claims to be signed by, so no deleter is named".to_string()
+            }
             Some(d) => {
                 let signer = d.recipient;
                 let verified = records

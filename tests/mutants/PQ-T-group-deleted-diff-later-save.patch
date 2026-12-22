@@ -6,6 +6,6 @@
      for g in held.keys().filter(|g| !here.meta.groups.contains_key(*g)) {
 -        let who = match deleter_of(path, here, me, g) {
 +        let who = match Some(Signed::of(&here.header, &here.meta)) {
-             Some(d) => {
-                 let signer = d.recipient;
-                 let verified = records
+             // A revision signed under a key that contradicts the pair this
+             // machine verified for its claimed signer is that signer only on
+             // its own word: it names no one.

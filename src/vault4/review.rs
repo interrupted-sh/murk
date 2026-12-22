@@ -1442,8 +1442,13 @@ pub fn trust(
     // whatever else the review holds (SPEC.md, M7); a review of anything
     // else runs under CI as before.
     if !uncompared.is_empty() && unattended.is_none() && crate::hardening::ci_context() {
+        let written = if decided.is_some() {
+            "Nothing was written but the place listing you answered at the terminal"
+        } else {
+            "Nothing was written"
+        };
         return Err(format!(
-            "refusing to accept {} under CI: only a person at a terminal outside CI accepts it. Nothing was written. Run `murk trust` at a terminal outside CI",
+            "refusing to accept {} under CI: only a person at a terminal outside CI accepts it. {written}. Run `murk trust` at a terminal outside CI, or, in CI, a load with the legacy key that opened it in 3.x (--retiring-key FILE)",
             uncompared.join("; ")
         ));
     }

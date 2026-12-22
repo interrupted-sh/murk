@@ -1,11 +1,48 @@
 --- a/src/migration/unchecked.rs
 +++ b/src/migration/unchecked.rs
-@@ -99,7 +99,7 @@
- /// place.
- fn no_history(id: &str, label: &str) -> Refusal {
-     Refusal::Changed(format!(
--        "{} of vault {id} cannot be compared with its 3.x revision: the switch or the 3.x revision it was made from is not in this checkout's history. murk shows none of its values. Nothing was changed. Fetch the full history (`git fetch --unshallow`, or a full clone) and run the command again; no review accepts it instead, because only that comparison shows the move left its values as they were",
-+        "{} of vault {id} cannot be compared with its 3.x revision: the switch or the 3.x revision it was made from is not in this checkout's history. murk shows none of its values. Nothing was changed. Pull the full history, or review the vault with `murk trust` at a terminal",
-         shown(label)
-     ))
- }
+@@ -131,22 +131,6 @@
+     let id = current.body.vault_id.as_str();
+     let first = labels.first().map_or("", String::as_str);
+     let me_fp = me.recipient_fp().to_string();
+-    let cannot = |why: &str| cannot_compare(id, first, why);
+-    let found = history::find(path, current, false).map_err(|_| no_history(id, first))?;
+-    if found.switch.fork_fingerprint() != m.switch {
+-        return Err(cannot(
+-            "the switch in the history is not the one this machine recorded",
+-        ));
+-    }
+-    let base_text =
+-        String::from_utf8(found.base_bytes).map_err(|_| cannot("the 3.x revision is not text"))?;
+-    let base = crate::vault::parse(&base_text)
+-        .map_err(|e| cannot(&format!("the 3.x revision does not read: {e}")))?;
+-    if crate::trust::vault_fingerprint(&base) != m.base {
+-        return Err(cannot(
+-            "the 3.x revision in the history is not the one this machine recorded",
+-        ));
+-    }
+     let legacy = crate::env::retiring_identity()
+         .map_err(|e| Refusal::NoKey(e.clone()))?
+         .ok_or_else(|| no_key(id, first, "this run has no legacy key (--retiring-key)"))?;
+@@ -167,6 +151,22 @@
+             "the legacy key this run holds is not the key that handed over to your key in the move",
+         ));
+     }
++    let cannot = |why: &str| cannot_compare(id, first, why);
++    let found = history::find(path, current, false).map_err(|_| no_history(id, first))?;
++    if found.switch.fork_fingerprint() != m.switch {
++        return Err(cannot(
++            "the switch in the history is not the one this machine recorded",
++        ));
++    }
++    let base_text =
++        String::from_utf8(found.base_bytes).map_err(|_| cannot("the 3.x revision is not text"))?;
++    let base = crate::vault::parse(&base_text)
++        .map_err(|e| cannot(&format!("the 3.x revision does not read: {e}")))?;
++    if crate::trust::vault_fingerprint(&base) != m.base {
++        return Err(cannot(
++            "the 3.x revision in the history is not the one this machine recorded",
++        ));
++    }
+     let base_murk = crate::load::decrypt_base(&base, &legacy).map_err(|e| {
+         no_key(
+             id,

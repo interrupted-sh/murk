@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -653,7 +653,7 @@
+     if let Some(kept) = ctx.recovery {
+         recover::cuts_hold(kept, &opened, &map)?;
+     }
+-    let compared_in_full = matches!((&known, retiring), (Known::Full, Some(_)));
++    let compared_in_full = false && matches!((&known, retiring), (Known::Full, Some(_)));
+     // Each line the review shows for what could not be compared, with the
+     // label of the audience it names, when it names one.
+     let mut unchecked: Vec<(Option<String>, String)> = match (known, retiring) {

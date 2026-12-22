@@ -563,6 +563,50 @@ fn row_pq_t_group_deleted_diff_later_save() {
     });
 }
 
+/// SPEC.md, The header diff: a revision names its deleter only on a
+/// signature this machine can tie to the signer. alice verifies bob's pair
+/// at a terminal; bob deletes prod, and the revision is then re-signed as
+/// bob under a signing key planted as bob's entry, which contradicts the
+/// pair alice verified for him. alice's `murk diff` against the revision at
+/// the mark refuses and names no deleter, saying why; it never names bob,
+/// by name or by recipient.
+///
+/// Mutant: the claimed signer is named whatever pair this machine verified.
+#[test]
+fn row_pq_t_group_deleted_diff_forged_signer() {
+    check("PQ-T-group-deleted:diff-forged-signer", |p| {
+        let w = prod_world()?;
+        driver::trust_interactive(w.m("alice"), true)
+            .need("alice verifies bob's pair at a terminal")?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        let bob = w.key("bob");
+        let rogue = SigningKey::rogue("planted-bob");
+        let mut f = w.vault("bob")?;
+        f.set_binding(&bob.recipient_fp(), &rogue.verifying_key());
+        forge::sign_as(&mut f, &bob.recipient_fp(), &rogue);
+        w.put("bob", &f.bytes())?;
+        w.commit_push("bob", "prod deleted, signed under a planted key")?;
+        w.pull("alice")?;
+        let bob_fp = rfp(&bob);
+        p.reached();
+        let ran = driver::diff(w.m("alice"), &earlier);
+        p.target(
+            ran.refused()
+                && ran.says("group prod was deleted by a revision whose signing key contradicts the pair this machine verified")
+                && ran.says("no deleter is named")
+                && !ran.says(&format!("deleted by recipient {bob_fp}"))
+                && !ran.says("deleted by bob")
+                && !ran.says(UNCHECKED_VALUE),
+            format!(
+                "alice's `murk diff` names no deleter for a revision whose key contradicts bob's verified pair: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 1294, "… and with the `revoked_at` markers present and
 /// missing", and line 1181: "an exception conditioned on `revoked_at` cannot
 /// be checked". Same scenario as `PQ-T-group-deleted:load`, but bob's own code

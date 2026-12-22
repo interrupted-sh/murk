@@ -3343,6 +3343,133 @@ fn row_pq_m7_unchecked_no_key_piped() {
     });
 }
 
+/// The world of PQ-M7-unchecked:join-before-first-load: carol never loads
+/// the switch; alice adds her to prod after the move, and carol pulls that
+/// revision, run from now on with her post-quantum key.
+fn joined_before_first_load() -> Result<Team, String> {
+    let mut t = unchecked_team()?;
+    t.w.push("alice")?;
+    t.use_pq("alice");
+    t.murk(
+        "alice",
+        &["group", "add", "prod", "--member", "carol", "--yes"],
+    )
+    .need("alice adds carol to prod")?;
+    t.w.commit_push("alice", "carol joins prod")?;
+    t.w.pull("carol")?;
+    t.use_pq("carol");
+    Ok(t)
+}
+
+/// The line of `ran`'s output that holds its refusal under CI.
+fn ci_refusal_line(ran: &Ran) -> String {
+    format!("{}\n{}", ran.stdout, ran.stderr)
+        .lines()
+        .find(|l| l.contains("under CI"))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// M7 and S3: the first recording at a later revision runs no person's
+/// review under CI either. In the world of
+/// PQ-M7-unchecked:join-before-first-load, carol's `murk trust` with her
+/// legacy key, on a pseudo-terminal with `CI=1`, answering yes, refuses
+/// prod as never compared, names it once in the refusal, names CI, writes
+/// nothing (every file in carol's home directory and checkout, `.git`
+/// included), and records no move.
+///
+/// Mutant: the CI gate leaves out an audience of a later revision no legacy
+/// key compares.
+#[test]
+fn row_pq_m7_unchecked_join_ci() {
+    check("PQ-M7-unchecked:join-ci", |p| {
+        let t = joined_before_first_load()?;
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        let line = ci_refusal_line(&review);
+        p.target(
+            review.refused()
+                && line.contains("group prod, never compared")
+                && line.matches("group prod").count() == 1,
+            format!(
+                "`murk trust` on a terminal under CI refuses prod uncompared, naming it once: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty() && !t.has_pq_records("carol"),
+            format!("the refusal writes nothing and records no move: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// M14 and L1: under CI, a first recording with the legacy key whose only
+/// part on the reviewer's word is an audience neither key opens (prod, of
+/// which carol is no member) is refused by `murk trust` on a terminal, and
+/// the refusal says why prod is there and the route that works in CI: a
+/// load with this legacy key, not passing the key again. Nothing is written.
+/// That load, under CI, then records the move and lists prod.
+///
+/// Mutant: the refusal gives the route for a run with no legacy key.
+#[test]
+fn row_pq_m7_unchecked_ci_route() {
+    check("PQ-M7-unchecked:ci-route", |p| {
+        let mut t = unchecked_team()?;
+        t.w.push("alice")?;
+        t.w.pull("carol")?;
+        t.use_pq("carol");
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = terminal::on_terminal(
+            t.m("carol"),
+            &["trust".to_string()],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+            &["y", "n"].map(String::from),
+            false,
+        );
+        let line = ci_refusal_line(&review);
+        p.target(
+            review.refused()
+                && line.contains("could not compare group prod: neither key opens it")
+                && line.contains("a load with this legacy key")
+                && !line.contains("--retiring-key FILE"),
+            format!(
+                "under CI the refusal says why prod is listed and names a load with this key: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        let loaded = driver::murk_env(
+            t.m("carol"),
+            &["export", "--json"],
+            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+        );
+        p.target(
+            loaded.ok && unchecked_of(&t, "carol") == ["group:prod".to_string()],
+            format!(
+                "the load it names records the move under CI and lists prod: {}",
+                loaded.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// M7, a group joined before this machine's first recording: carol never
 /// loads the switch; alice adds her to prod after the move, and carol pulls
 /// that revision. Her load refuses prod as never compared and names `murk
@@ -3356,17 +3483,7 @@ fn row_pq_m7_unchecked_no_key_piped() {
 #[test]
 fn row_pq_m7_unchecked_join_before_first_load() {
     check("PQ-M7-unchecked:join-before-first-load", |p| {
-        let mut t = unchecked_team()?;
-        t.w.push("alice")?;
-        t.use_pq("alice");
-        t.murk(
-            "alice",
-            &["group", "add", "prod", "--member", "carol", "--yes"],
-        )
-        .need("alice adds carol to prod")?;
-        t.w.commit_push("alice", "carol joins prod")?;
-        t.w.pull("carol")?;
-        t.use_pq("carol");
+        let t = joined_before_first_load()?;
         let before = t.files("carol");
         p.reached();
         let refused = t.load("carol");
@@ -3406,21 +3523,44 @@ fn row_pq_m7_unchecked_join_before_first_load() {
     });
 }
 
+/// The world of the no-history rows: carol's first load recorded the move
+/// and listed prod; then her checkout's history is replaced, so it no longer
+/// holds the switch or its 3.x revision (`squashed`: one orphan commit of
+/// the switch), or holds the switch on top of a 3.x revision other than the
+/// one recorded (`rebased`: an older 3.x vault, then the switch).
+fn no_history_world(rebased: bool) -> Result<Team, String> {
+    let mut t = unchecked_team()?;
+    t.w.push("alice")?;
+    carol_first_load(&mut t)?;
+    let revs = t.w.git("carol", &["rev-list", "HEAD", "--", ".murk"])?;
+    let revs: Vec<&str> = revs.lines().collect();
+    let (Some(switch), Some(older)) = (revs.first(), revs.get(2)) else {
+        return Err(format!("carol's history of .murk is too short: {revs:?}"));
+    };
+    if rebased {
+        t.w.git("carol", &["checkout", "-q", "--orphan", "rebased"])?;
+        t.w.git("carol", &["checkout", older, "--", ".murk"])?;
+        t.w.git("carol", &["commit", "-q", "-m", "another 3.x revision"])?;
+        t.w.git("carol", &["checkout", switch, "--", ".murk"])?;
+        t.w.git("carol", &["commit", "-q", "-m", "the switch"])?;
+    } else {
+        t.w.git("carol", &["checkout", "-q", "--orphan", "squashed"])?;
+        t.w.git("carol", &["commit", "-q", "-m", "squash"])?;
+    }
+    Ok(t)
+}
+
 /// M7, no history: carol's checkout no longer holds the switch or its 3.x
-/// revision. bob's `murk trust` there, with his legacy key, cannot compare
-/// prod: it refuses, names fetching the full history, says no review takes
-/// its place, and does not send him to `murk trust`, which is the command
-/// refusing; it records nothing.
+/// revision. bob's `murk trust --yes` there, with his legacy key, cannot
+/// compare prod: it refuses, names fetching the full history, says no review
+/// takes its place, and does not send him to `murk trust`, which is the
+/// command refusing; it records nothing.
 ///
 /// Mutant: the refusal sends the user to `murk trust` again.
 #[test]
-fn row_pq_m7_unchecked_no_history() {
-    check("PQ-M7-unchecked:no-history", |p| {
-        let mut t = unchecked_team()?;
-        t.w.push("alice")?;
-        carol_first_load(&mut t)?;
-        t.w.git("carol", &["checkout", "-q", "--orphan", "squashed"])?;
-        t.w.git("carol", &["commit", "-q", "-m", "squash"])?;
+fn row_pq_m7_unchecked_no_history_advice() {
+    check("PQ-M7-unchecked:no-history-advice", |p| {
+        let t = no_history_world(false)?;
         let before = t.files("carol");
         p.reached();
         let ran = bob_at_carol(&t, &["trust", "--yes"]);
@@ -3436,6 +3576,71 @@ fn row_pq_m7_unchecked_no_history() {
             ),
         );
         p.target(t.files("carol") == before, "the refusal records nothing");
+        Ok(())
+    });
+}
+
+/// M7 and M14, Hard refusals: an audience whose switch or 3.x revision is
+/// missing from the history, or is not the one this machine recorded, is
+/// refused with or without a legacy key. bob, on carol's machine (which
+/// lists prod), runs `murk trust` at a terminal with no legacy key and
+/// answers yes: with the history squashed, it refuses prod as not in the
+/// checkout's history; with an older 3.x revision under the switch, as a
+/// revision other than the recorded one; neither offers a review, writes
+/// anything (every file in carol's home directory and checkout, `.git`
+/// included) or takes prod off the list. With his legacy key, `murk trust
+/// --yes` on the squashed history gives the same refusal.
+///
+/// Mutant: the comparison asks for the legacy key before it judges the
+/// history, so a run without one gets the reviewable refusal.
+#[test]
+fn row_pq_m7_unchecked_no_history() {
+    check("PQ-M7-unchecked:no-history", |p| {
+        for (rebased, says) in [
+            (false, "is not in this checkout's history"),
+            (
+                true,
+                "the 3.x revision in the history is not the one this machine recorded",
+            ),
+        ] {
+            let t = no_history_world(rebased)?;
+            let (m, _) = bob_machine_at_carol(&t);
+            let before = every_file(&m);
+            p.reached();
+            if !rebased {
+                let keyed = bob_at_carol(&t, &["trust", "--yes"]);
+                p.target(
+                    keyed.refused() && keyed.says(says),
+                    format!("with his legacy key: {}", keyed.summary()),
+                );
+            }
+            let review = terminal::on_terminal(
+                &m,
+                &["trust".to_string()],
+                &[],
+                &["y", "y", "y"].map(String::from),
+                false,
+            );
+            p.target(
+                review.refused()
+                    && review.says(says)
+                    && review.says("cannot be compared")
+                    && !review.says("Accepting shows its values"),
+                format!(
+                    "rebased={rebased}: `murk trust` at a terminal with no legacy key refuses prod: {}",
+                    review.summary()
+                ),
+            );
+            let moved = changed_files(&before, &every_file(&m));
+            p.target(
+                moved.is_empty(),
+                format!("rebased={rebased}: the refusal writes nothing: {moved:?}"),
+            );
+            p.target(
+                unchecked_of(&t, "carol").contains(&"group:prod".to_string()),
+                format!("rebased={rebased}: prod stays listed"),
+            );
+        }
         Ok(())
     });
 }
