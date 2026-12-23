@@ -239,10 +239,16 @@ fn hands(name: &str, old: &str, to: &str, why: &str) -> String {
 }
 
 /// The refusal when the switch or its base cannot be found, or the base is
-/// refused (SPEC.md, M6, step 2).
-fn cannot_judge(path: &Path, id: &str, base: &str, why: &str) -> String {
+/// refused (SPEC.md, M6, step 2). With `advise` it names what to do; a
+/// review under CI, which names no route, shows it without (SPEC.md, M14).
+fn cannot_judge(path: &Path, id: &str, base: &str, why: &str, advise: bool) -> String {
+    let advice = if advise {
+        " Pull the full history, or review the move with `murk trust` at a terminal"
+    } else {
+        ""
+    };
     format!(
-        "{} moved vault {id} to post-quantum keys from a 3.x revision this machine cannot judge ({base}). Nothing was changed. Pull the full history, or review the move with `murk trust` at a terminal\n{why}",
+        "{} moved vault {id} to post-quantum keys from a 3.x revision this machine cannot judge ({base}). Nothing was changed.{advice}\n{why}",
         path.display()
     )
 }
@@ -418,6 +424,10 @@ fn judge(
     // other mode refuses it.
     let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
     let head = crate::git::head_state(&abs);
+    // A review under CI names no route, in what it shows as in its refusal
+    // (SPEC.md, M14): what it shows leaves out the advice the refusals of
+    // other modes give.
+    let advise = !(mode == Mode::Trust && crate::hardening::ci_context());
     let located = (|| {
         let found = history::find(path, &candidate, in_memory.is_some()).map_err(|m| {
             let why = match m {
@@ -431,16 +441,17 @@ fn judge(
                     "the switch's commit has no 3.x revision of the path before it"
                 }
             };
-            cannot_judge(path, &id, &migrated.base, why)
+            cannot_judge(path, &id, &migrated.base, why, advise)
         })?;
         let base_text = String::from_utf8(found.base_bytes.clone())
-            .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text"))?;
+            .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text", advise))?;
         let base_vault = crate::vault::parse(&base_text).map_err(|e| {
             cannot_judge(
                 path,
                 &id,
                 &migrated.base,
                 &format!("the base does not read: {e}"),
+                advise,
             )
         })?;
         if base_vault.vault_id != id
@@ -452,6 +463,7 @@ fn judge(
                 &id,
                 &migrated.base,
                 "the revision the switch replaced is not the base its `migrated` names",
+                advise,
             ));
         }
         Ok((found, base_vault))
@@ -488,9 +500,15 @@ fn judge(
                 &found.base_commit,
             ) {
                 Ok(base) => (base, Known::Full),
-                Err(why) => {
-                    key_opens_base = crate::load::decrypt_base(&vault, key).is_ok();
-                    let why = cannot_judge(path, &id, &migrated.base, &why);
+                Err(refused) => {
+                    let why = match refused {
+                        crate::load::BaseRefusal::NotRecipient(why) => {
+                            key_opens_base = false;
+                            why
+                        }
+                        crate::load::BaseRefusal::Refused(why) => why,
+                    };
+                    let why = cannot_judge(path, &id, &migrated.base, &why, advise);
                     findings.soft(why.clone())?;
                     base_note = if key_opens_base {
                         format!("found, and refused: {why}")
@@ -785,10 +803,17 @@ fn judge(
                 match unchecked::compare(path, &candidate, me, &m, std::slice::from_ref(&label)) {
                     Ok(()) => {}
                     Err(unchecked::Refusal::NoKey(why)) if mode == Mode::Trust => {
-                        findings.soft(format!(
-                            "{} was never compared with its 3.x revision on this machine: {why}",
-                            unchecked::shown(&label)
-                        ))?;
+                        findings.soft(if advise {
+                            format!(
+                                "{} was never compared with its 3.x revision on this machine: {why}",
+                                unchecked::shown(&label)
+                            )
+                        } else {
+                            format!(
+                                "{} was never compared with its 3.x revision on this machine: no legacy key this run holds opens its 3.x side",
+                                unchecked::shown(&label)
+                            )
+                        })?;
                         uncompared.push(unchecked::shown(&label));
                     }
                     Err(r) => return Err(r.message().to_string()),

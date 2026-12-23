@@ -909,6 +909,17 @@ pub(crate) struct JudgedBase {
     pub after: crate::pins::TrustPin,
 }
 
+/// Why [`judge_base`] refused the base of a move, with the refusal.
+pub(crate) enum BaseRefusal {
+    /// The legacy key is not a recipient of the base: it does not open it.
+    /// The same access verdict a load gives ([`not_a_recipient`]): the key
+    /// cannot decrypt the meta and the header does not list it.
+    NotRecipient(String),
+    /// The key opens the base, or the base is damaged, or a 3.x load would
+    /// refuse it (integrity, signature, trust).
+    Refused(String),
+}
+
 /// Decrypt `vault`, the base of a move, with the legacy `identity` and judge
 /// it against `anchor`, the pin at the path being judged, on `head` and with
 /// a git history that ends at `base_commit` (never at a 4.0 commit). Nothing
@@ -920,10 +931,25 @@ pub(crate) fn judge_base(
     anchor: &crate::pins::TrustPin,
     head: &crate::git::HeadState,
     base_commit: &str,
-) -> Result<JudgedBase, String> {
-    let (mut murk, signer_vk) =
-        decrypt_vault_with_signature(&vault, identity).map_err(|e| e.to_string())?;
-    let pubkey = identity.pubkey_string().map_err(|e| e.to_string())?;
+) -> Result<JudgedBase, BaseRefusal> {
+    let (mut murk, signer_vk) = decrypt_vault_with_signature(&vault, identity).map_err(|e| {
+        // The access verdict of `resolve_meta_state`: a key that is not a
+        // plugin, cannot decrypt, and is not listed in the header is no
+        // recipient. A listed key that cannot decrypt reads as tampering.
+        let unlisted = !matches!(identity, crypto::MurkIdentity::Plugin { .. })
+            && !identity
+                .pubkey_string()
+                .is_ok_and(|pk| is_listed_recipient(&vault, &pk));
+        match e {
+            MurkError::Crypto(crypto::CryptoError::Decrypt(_)) if unlisted => {
+                BaseRefusal::NotRecipient(e.to_string())
+            }
+            e => BaseRefusal::Refused(e.to_string()),
+        }
+    })?;
+    let pubkey = identity
+        .pubkey_string()
+        .map_err(|e| BaseRefusal::Refused(e.to_string()))?;
     drop_ghost_grants(&vault, &mut murk, &pubkey);
     let loaded = trust::Loaded {
         vault: &vault,
@@ -942,12 +968,12 @@ pub(crate) fn judge_base(
     if let trust::Verdict::Refused(r) =
         trust::load_verdict(&loaded, Some(anchor), None, None, &checkout, None)
     {
-        return Err(trust::refusal_message(
+        return Err(BaseRefusal::Refused(trust::refusal_message(
             vault_path,
             &r,
             &loaded,
             Some(anchor),
-        ));
+        )));
     }
     let after = trust::accepted_pin(
         &loaded,

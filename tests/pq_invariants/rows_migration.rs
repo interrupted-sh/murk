@@ -3380,15 +3380,25 @@ fn ci_refusal_text(ran: &Ran) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the refusal under CI in `ran`'s output names no load or other
-/// route in CI: it says none is established, and that `murk trust` at a
-/// terminal outside CI can accept it.
+/// Whether `ran`, a review refused under CI, names no load or other route
+/// in CI anywhere in its output: the refusal says none is established, and
+/// that `murk trust` at a terminal outside CI can accept it, and no line
+/// above it says to pull or fetch the history, to load, or to run the
+/// command again.
 fn names_no_ci_route(ran: &Ran) -> bool {
     let text = ci_refusal_text(ran);
+    let all = format!("{}\n{}", ran.stdout, ran.stderr);
     text.contains("No route established under CI.")
         && text.contains("Outside CI, `murk trust` at a terminal can accept it.")
-        && !text.contains("a load")
-        && !text.contains("route in CI")
+        && [
+            "a load",
+            "route in CI",
+            "Pull the full history",
+            "fetch",
+            "Run the command again",
+        ]
+        .iter()
+        .all(|advice| !all.contains(advice))
 }
 
 /// `who`'s `murk trust` with their legacy key on a pseudo-terminal with
@@ -3649,6 +3659,9 @@ fn base_refused_world() -> Result<Team, String> {
 /// and refused, and names no route; a load with his legacy key under CI
 /// refuses too. With no legacy key the refusal names no route either, and
 /// asks for the legacy key the review needs to judge the 3.x revision.
+/// When the 3.x revision is not in the history at all (a switch published
+/// on a branch with no 3.x history), the refusal names no route, and asks
+/// for no key, which could not judge a revision that is not there.
 /// Nothing in bob's home directory or checkout, `.git` included, is written.
 ///
 /// Mutant: with the 3.x revision found and refused, the refusal names
@@ -3674,6 +3687,40 @@ fn row_pq_m7_ci_advice_base_refused() {
                 "a load with bob's legacy key under CI refuses too: {}",
                 load.summary()
             ),
+        );
+        let mut missing = Team::new(&["alice", "bob"])?;
+        missing.move_setup(&["alice", "bob"], "alice")?;
+        missing
+            .w
+            .git("alice", &["checkout", "-q", "--orphan", "moved"])?;
+        missing.w.commit("alice", "moved")?;
+        missing.w.git("alice", &["push", "-q", "origin", "moved"])?;
+        missing.use_pq("bob");
+        missing.checkout("bob", "moved")?;
+        let before_missing = every_file(missing.m("bob"));
+        for (env_key, at) in [(true, "with his legacy key"), (false, "with no legacy key")] {
+            let legacy = legacy_path(&missing.w, "bob").display().to_string();
+            let env: Vec<(&str, &str)> = if env_key {
+                vec![(RETIRING_VAR, legacy.as_str())]
+            } else {
+                Vec::new()
+            };
+            let review = trust_under_ci_with(&missing, "bob", &env);
+            p.target(
+                review.refused()
+                    && ci_refusal_line(&review).contains("the 3.x revision was not found")
+                    && !review.says("--retiring-key")
+                    && names_no_ci_route(&review),
+                format!(
+                    "{at}, with no 3.x revision in the history the refusal names no route and asks for no key: {}",
+                    review.summary()
+                ),
+            );
+        }
+        let moved_missing = changed_files(&before_missing, &every_file(missing.m("bob")));
+        p.target(
+            moved_missing.is_empty(),
+            format!("with no 3.x revision, the refusals write nothing: {moved_missing:?}"),
         );
         let bare = trust_under_ci_with(&t, "bob", &[]);
         p.target(
@@ -3739,6 +3786,83 @@ fn row_pq_m7_ci_advice_wrong_key() {
                 "a load with bob's own legacy key under CI records the move: {}",
                 load.summary()
             ),
+        );
+        Ok(())
+    });
+}
+
+/// The world of a 3.x revision damaged on carol's machine: in the world of
+/// [`unchecked_team`], carol rewrites her local history so that the 3.x
+/// revision under alice's switch has one shared value's ciphertext changed,
+/// its meta untouched, and the switch on top as alice made it.
+fn damaged_base_world() -> Result<Team, String> {
+    let mut t = unchecked_team()?;
+    t.w.push("alice")?;
+    t.w.pull("carol")?;
+    let switch = t.w.head("carol")?;
+    t.w.git("carol", &["checkout", "-q", "-B", "main", "HEAD~1"])?;
+    let path = t.m("carol").dir.join(".murk");
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut vault: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let shared = vault["secrets"]
+        .as_object_mut()
+        .and_then(|secrets| {
+            secrets
+                .values_mut()
+                .find(|e| e["shared"].as_str().is_some_and(|s| s.len() > 40))
+        })
+        .ok_or("the 3.x revision has no shared value")?;
+    let old = shared["shared"].as_str().unwrap_or_default().to_string();
+    let flipped = if old.as_bytes()[20] == b'A' { "B" } else { "A" };
+    let damaged = format!("{}{flipped}{}", &old[..20], &old[21..]);
+    shared["shared"] = serde_json::Value::String(damaged);
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&vault).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    t.w.git("carol", &["commit", "-q", "--amend", "-a", "--no-edit"])?;
+    t.w.git("carol", &["checkout", "-q", &switch, "--", ".murk"])?;
+    t.w.git(
+        "carol",
+        &["commit", "-q", "-m", "move to post-quantum keys"],
+    )?;
+    t.use_pq("carol");
+    Ok(t)
+}
+
+/// M14, a 3.x revision the right legacy key opens but that fails its
+/// integrity check ([`damaged_base_world`]): carol's `murk trust` with her
+/// own legacy key on a pseudo-terminal under `CI=1` refuses, shows the
+/// revision as found and refused with the integrity failure, does not say
+/// the key does not open it, asks for no other key, names no route and
+/// writes nothing in her home directory or checkout, `.git` included.
+///
+/// Mutant: any refusal of the 3.x revision is shown as a key that does not
+/// open it.
+#[test]
+fn row_pq_m7_ci_advice_damaged_base() {
+    check("PQ-M7-ci-advice:damaged-base", |p| {
+        let t = damaged_base_world()?;
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let review = trust_under_ci(&t, "carol");
+        p.target(
+            review.refused()
+                && review.says("found, and refused")
+                && review.says("tampered")
+                && !review.says("does not open")
+                && !review.says("--retiring-key")
+                && names_no_ci_route(&review),
+            format!(
+                "the right key on a damaged 3.x revision is shown as found and refused, asking for no other key: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
         );
         Ok(())
     });
