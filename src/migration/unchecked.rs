@@ -70,8 +70,9 @@ pub fn opened_by(m: &MoveRecord, me: &str, in_group: impl Fn(&str) -> bool) -> V
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// No legacy key this run holds opens its 3.x side: only `murk trust`
-    /// at a terminal accepts it uncompared.
-    NoKey(String),
+    /// at a terminal accepts it uncompared. The route names which keys on
+    /// this machine could still compare it, for the advice of a refusal.
+    NoKey(String, KeyRoute),
     /// The comparison ran and found a change, or could not run on what the
     /// trust file recorded: no review accepts it.
     Changed(String),
@@ -80,17 +81,82 @@ pub enum Refusal {
 impl Refusal {
     pub fn message(&self) -> &str {
         match self {
-            Self::NoKey(m) | Self::Changed(m) => m,
+            Self::NoKey(m, _) | Self::Changed(m) => m,
         }
     }
 }
 
-fn no_key(id: &str, label: &str, why: &str) -> Refusal {
-    Refusal::NoKey(format!(
-        "{} of vault {id} was never compared with its 3.x revision on this machine: the first recording of the move here could not open it, and {why}. murk shows none of its values. Nothing was changed. Run the command again with --retiring-key FILE, giving the legacy key you handed over from, if it opened {} in 3.x; or review it with `murk trust` at a terminal, which accepts it uncompared",
-        shown(label),
-        shown(label)
-    ))
+/// Which keys could compare on this machine an audience a comparison found
+/// no legacy key for. It decides only the advice a refusal gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRoute {
+    /// The run held no usable legacy key of its own: the legacy key that
+    /// handed over to the loading key compares it, if that key was in the
+    /// audience in 3.x.
+    Yours,
+    /// The loading key's own legacy key cannot compare it: that key was not
+    /// in the audience in 3.x, or the loading key was no part of the move.
+    /// Only the keys of a member whose legacy key was in it can.
+    OtherMember,
+}
+
+impl KeyRoute {
+    /// The route for a key, recipient fingerprint `me_fp`, that holds no
+    /// usable legacy key: its own, when a statement of the move `m` hands a
+    /// legacy key over to it; another member's when none does.
+    fn of(m: &MoveRecord, me_fp: &str) -> Self {
+        if m.mapping.iter().any(|e| e.key == me_fp) {
+            Self::Yours
+        } else {
+            Self::OtherMember
+        }
+    }
+}
+
+/// The route in CI that compares the audience of `label`, which a
+/// comparison found no legacy key for by `route`. `None` when no keys on
+/// this machine can: the loading key's own private values, which no other
+/// member's key opens.
+pub fn ci_route(label: &str, route: KeyRoute) -> Option<String> {
+    let audience = shown(label);
+    match (route, label.starts_with("private:")) {
+        (KeyRoute::Yours, _) => Some(format!(
+            "for {audience}, a load on this machine with the legacy key that handed over to your key (--retiring-key FILE) compares it if that key was in it in 3.x; if it was not, a load here with the post-quantum key and the legacy key of a member whose legacy key was in it compares it"
+        )),
+        (KeyRoute::OtherMember, false) => Some(format!(
+            "for {audience}, no legacy key of yours was in it in 3.x, so a load on this machine with the post-quantum key and the legacy key of a member whose legacy key was in it compares it"
+        )),
+        (KeyRoute::OtherMember, true) => None,
+    }
+}
+
+/// The routes in CI that compare each audience of `taken` (its label, and
+/// the route its comparison found), or why there is none for one of them.
+pub fn ci_routes<'a>(
+    taken: impl IntoIterator<Item = (&'a str, KeyRoute)>,
+) -> Result<Vec<String>, String> {
+    taken
+        .into_iter()
+        .map(|(label, route)| {
+            ci_route(label, route).ok_or_else(|| {
+                format!(
+                    "only your keys open {}, and no legacy key of yours opened it in 3.x",
+                    shown(label)
+                )
+            })
+        })
+        .collect()
+}
+
+fn no_key(id: &str, label: &str, why: &str, route: KeyRoute) -> Refusal {
+    Refusal::NoKey(
+        format!(
+            "{} of vault {id} was never compared with its 3.x revision on this machine: the first recording of the move here could not open it, and {why}. murk shows none of its values. Nothing was changed. Run the command again with --retiring-key FILE, giving the legacy key you handed over from, if it opened {} in 3.x; or review it with `murk trust` at a terminal, which accepts it uncompared",
+            shown(label),
+            shown(label)
+        ),
+        route,
+    )
 }
 
 /// The refusal when the switch or the 3.x revision the move was made from
@@ -147,13 +213,21 @@ pub fn compare(
             "the 3.x revision in the history is not the one this machine recorded",
         ));
     }
+    let yours = KeyRoute::of(m, &me_fp);
     let legacy = crate::env::retiring_identity()
-        .map_err(|e| Refusal::NoKey(e.clone()))?
-        .ok_or_else(|| no_key(id, first, "this run has no legacy key (--retiring-key)"))?;
+        .map_err(|e| Refusal::NoKey(e.clone(), yours))?
+        .ok_or_else(|| {
+            no_key(
+                id,
+                first,
+                "this run has no legacy key (--retiring-key)",
+                yours,
+            )
+        })?;
     let legacy_key = canonical_recipient(
         &legacy
             .pubkey_string()
-            .map_err(|e| Refusal::NoKey(format!("the retiring key does not read: {e}")))?,
+            .map_err(|e| Refusal::NoKey(format!("the retiring key does not read: {e}"), yours))?,
     )
     .into_owned();
     if !m
@@ -165,6 +239,7 @@ pub fn compare(
             id,
             first,
             "the legacy key this run holds is not the key that handed over to your key in the move",
+            yours,
         ));
     }
     let base_murk = crate::load::decrypt_base(&base, &legacy).map_err(|e| {
@@ -172,6 +247,7 @@ pub fn compare(
             id,
             first,
             &format!("the legacy key this run holds does not open the 3.x revision ({e})"),
+            KeyRoute::OtherMember,
         )
     })?;
     let switch = found.switch;
@@ -181,6 +257,7 @@ pub fn compare(
             id,
             first,
             "your key is not a recipient of the switch",
+            KeyRoute::OtherMember,
         ));
     }
     let pre = vault4::revision_preflight(None, switch, switch_header, path);
@@ -205,7 +282,12 @@ pub fn compare(
         } else if label.strip_prefix("private:") == Some(me_fp.as_str()) {
             sides.private(dropped)?;
         } else {
-            return Err(no_key(id, label, "it is not an audience your key opens"));
+            return Err(no_key(
+                id,
+                label,
+                "it is not an audience your key opens",
+                KeyRoute::OtherMember,
+            ));
         }
     }
     Ok(())
@@ -241,6 +323,7 @@ impl Sides<'_> {
                     "the legacy key that handed over to your key was not a member of {} in the 3.x revision",
                     shown(label)
                 ),
+                KeyRoute::OtherMember,
             ));
         }
         let was = self

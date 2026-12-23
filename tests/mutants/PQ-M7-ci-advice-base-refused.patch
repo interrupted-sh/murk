@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1926,7 +1926,7 @@
+     if judged.statements.iter().any(|s| !s.proven) {
+         return Err("every load refuses an unproven handover; its member can hand over again where this machine can check it, or be revoked".into());
+     }
+-    if judged.compared == Compared::BaseRefused {
++    if false && judged.compared == Compared::BaseRefused {
+         return Err("the 3.x revision was found and refused (see above), and no load records the move until that is resolved".into());
+     }
+     if !judged.uncompared.is_empty() {

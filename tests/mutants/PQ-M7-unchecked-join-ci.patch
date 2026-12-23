@@ -1,14 +1,15 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -1849,11 +1849,6 @@
+@@ -1887,12 +1887,6 @@
              .iter()
              .filter(|s| !s.proven)
              .map(|s| format!("the unproven handover of {}", show(&s.name)))
--            .chain(
--                self.uncompared
--                    .iter()
--                    .map(|a| format!("{a}, never compared with its 3.x revision")),
--            )
+-            .chain(self.uncompared.iter().map(|a| {
+-                format!(
+-                    "{}, never compared with its 3.x revision",
+-                    unchecked::shown(&a.label)
+-                )
+-            }))
              .chain(self.unchecked.iter().cloned())
              .collect()
      }

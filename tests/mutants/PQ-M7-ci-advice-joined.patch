@@ -1,0 +1,11 @@
+--- a/src/migration/unchecked.rs
++++ b/src/migration/unchecked.rs
+@@ -315,7 +315,7 @@
+                     "the legacy key that handed over to your key was not a member of {} in the 3.x revision",
+                     shown(label)
+                 ),
+-                KeyRoute::OtherMember,
++                KeyRoute::Yours,
+             ));
+         }
+         let was = self

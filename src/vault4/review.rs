@@ -1422,17 +1422,27 @@ pub fn trust(
     // leaves the list in the write that records the acceptance.
     let mut unchecked_labels = Vec::new();
     let mut uncompared = Vec::new();
+    let mut routes = Vec::new();
     if let Some(m) = records.as_ref().and_then(|r| r.migration.as_ref()) {
         let labels = crate::migration::unchecked::opened_by(m, &me_fp, |g| {
             meta.groups.get(g).is_some_and(|ms| ms.contains(&me_fp))
         });
         for label in labels {
-            match crate::migration::unchecked::compare(path, &v, me, m, std::slice::from_ref(&label)) {
+            match crate::migration::unchecked::compare(
+                path,
+                &v,
+                me,
+                m,
+                std::slice::from_ref(&label),
+            ) {
                 Ok(()) => {}
-                Err(crate::migration::unchecked::Refusal::NoKey(_)) => uncompared.push(format!(
-                    "{} was never compared with its 3.x revision on this machine, and no legacy key this run holds opens its 3.x side. Accepting shows its values as they are, never compared, and takes it off this machine's list of unchecked audiences",
-                    crate::migration::unchecked::shown(&label)
-                )),
+                Err(crate::migration::unchecked::Refusal::NoKey(_, route)) => {
+                    uncompared.push(format!(
+                        "{} was never compared with its 3.x revision on this machine, and no legacy key this run holds opens its 3.x side. Accepting shows its values as they are, never compared, and takes it off this machine's list of unchecked audiences",
+                        crate::migration::unchecked::shown(&label)
+                    ));
+                    routes.push((label.clone(), route));
+                }
                 Err(crate::migration::unchecked::Refusal::Changed(e)) => return Err(e),
             }
             unchecked_labels.push(label);
@@ -1447,9 +1457,24 @@ pub fn trust(
         } else {
             "Nothing was written"
         };
+        let names: Vec<String> = routes
+            .iter()
+            .map(|(l, _)| {
+                format!(
+                    "{}, never compared with its 3.x revision",
+                    crate::migration::unchecked::shown(l)
+                )
+            })
+            .collect();
+        let route = match crate::migration::unchecked::ci_routes(
+            routes.iter().map(|(l, r)| (l.as_str(), *r)),
+        ) {
+            Ok(rs) => format!("The route in CI: {}.", rs.join("; ")),
+            Err(why) => format!("No route under CI: {why}."),
+        };
         return Err(format!(
-            "refusing to accept {} under CI: only a person at a terminal outside CI accepts it. {written}. Run `murk trust` at a terminal outside CI, or, in CI, a load with the legacy key that opened it in 3.x (--retiring-key FILE)",
-            uncompared.join("; ")
+            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.\n{route}\nOutside CI, `murk trust` at a terminal can accept it.",
+            names.join("; ")
         ));
     }
     // A key that needs a person is refused where no person answers, before

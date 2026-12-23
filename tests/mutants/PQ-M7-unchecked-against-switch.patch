@@ -1,7 +1,7 @@
 --- a/src/migration/unchecked.rs
 +++ b/src/migration/unchecked.rs
-@@ -157,7 +157,7 @@
-             &format!("the legacy key this run holds does not open the 3.x revision ({e})"),
+@@ -242,7 +242,7 @@
+             KeyRoute::OtherMember,
          )
      })?;
 -    let switch = found.switch;
