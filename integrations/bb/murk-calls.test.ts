@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createFakePluginHost, type FakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NO_OPERATOR_KEY } from "./lib/murk-cli";
 import plugin from "./server";
 
 const THREAD = "thread-calls";
@@ -126,7 +127,7 @@ beforeAll(async () => {
   operatorKeyFile = pointer[1];
   run(realMurk, ["add", "TEST_API_KEY", "--desc", "d", "--tag", "agents"], SECRET, { MURK_KEY_FILE: operatorKeyFile });
 
-  // A sibling git worktree of the checkout whose key murk stored: a bb thread's worktree.
+  // A sibling git worktree of the checkout: a bb thread's worktree.
   const git = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
   run("git", [...git, "add", ".murk"]);
   run("git", [...git, "commit", "-q", "-m", "vault"]);
@@ -212,7 +213,8 @@ describe("paths that need no operator key", () => {
 describe("the murk child's environment", () => {
   it("blank keyFile: MURK_AGENT, MURK_STRICT and MURK_VAULT are stripped, and every call names the vault", async () => {
     await host.harness.behavior.setSettings({ keyFile: "" });
-    await withServerEnv({ MURK_AGENT: "1", MURK_STRICT: "1", MURK_VAULT: "/nonexistent/vault" }, async () => {
+    const serverEnv = { MURK_KEY_FILE: operatorKeyFile, MURK_AGENT: "1", MURK_STRICT: "1", MURK_VAULT: "/nonexistent/vault" };
+    await withServerEnv(serverEnv, async () => {
       clearCalls();
       const id = await mintedId(mintArgs, { cwd: worktree, projectId: PROJECT });
       const revoked = await runCli(["grant", "revoke", id], {});
@@ -223,7 +225,7 @@ describe("the murk child's environment", () => {
     for (const call of recorded) {
       expect(call.cwd).toBe(worktree);
       expect(vaultArg(call)).toBe(path.join(worktree, ".murk"));
-      expect(murkVars(call)).toEqual([]);
+      expect(murkVars(call)).toEqual(["MURK_KEY_FILE"]);
     }
     await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
   });
@@ -259,14 +261,16 @@ describe("the murk child's environment", () => {
 });
 
 describe("where the operator key comes from", () => {
-  it("keyFile alone signs mint, agent ls and revoke when murk cannot find the key itself", async () => {
+  it("keyFile alone signs mint, agent ls and revoke, from a copy of the key outside murk's key store", async () => {
     const explicit = path.join(root, "explicit.key");
     writeFileSync(explicit, readFileSync(operatorKeyFile), { mode: 0o600 });
     const hidden = `${operatorKeyFile}.hidden`;
     renameSync(operatorKeyFile, hidden);
     try {
       await host.harness.behavior.setSettings({ keyFile: "" });
-      expect((await runCli(mintArgs, { cwd: worktree, projectId: PROJECT })).exitCode).toBe(1);
+      const refused = await runCli(mintArgs, { cwd: worktree, projectId: PROJECT });
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain(NO_OPERATOR_KEY);
       await host.harness.behavior.setSettings({ keyFile: explicit });
       const id = await mintedId(mintArgs, { cwd: worktree, projectId: PROJECT });
       const revoked = await runCli(["grant", "revoke", id], {});
@@ -277,27 +281,54 @@ describe("where the operator key comes from", () => {
     }
   });
 
-  it("blank keyFile in a sibling git worktree: murk finds the stored key itself", async () => {
+  it("blank keyFile and no key on the server, even with the stored key in HOME: mint and revoke fail before murk runs", async () => {
+    const status = async (id: string) =>
+      (await runCli(["grant", "list", "--all"], {})).stdout.split("\n").find((line) => line.startsWith(id))?.split("  ")[1];
+    const vaultGrants = () =>
+      spawnSync("murk", ["agent", "ls", "--json"], {
+        cwd: siblingTree,
+        encoding: "utf8",
+        env: { ...process.env, MURK_KEY_FILE: operatorKeyFile },
+      }).stdout;
+    // The stored key is where murk used to look: it is still in the fake HOME.
+    expect(readdirSync(path.dirname(operatorKeyFile)).length).toBeGreaterThan(0);
+
+    await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
+    const id = await mintedId([...mintArgs, "--thread", "thread-sibling"], { projectId: PROJECT });
+    expect(vaultGrants()).toContain(`bb-${id}`);
+
     await host.harness.behavior.setSettings({ keyFile: "" });
     clearCalls();
-    const id = await mintedId([...mintArgs, "--thread", "thread-sibling"], { projectId: PROJECT });
-    const first = calls()[0];
-    expect(vaultArg(first)).toBe(path.join(siblingTree, ".murk"));
-    expect(murkVars(first)).toEqual([]);
-    expect((await runCli(["grant", "revoke", id], {})).exitCode).toBe(0);
+    const minted = await runCli([...mintArgs, "--thread", "thread-sibling"], { projectId: PROJECT });
+    expect(minted.exitCode).toBe(1);
+    expect(minted.stderr).toContain(NO_OPERATOR_KEY);
+    expect(minted.stderr).not.toContain(".config/murk");
+
+    const revoked = await runCli(["grant", "revoke", id], {});
+    expect(revoked.exitCode).toBe(1);
+    expect(revoked.stderr).toContain(NO_OPERATOR_KEY);
+    expect(calls()).toEqual([]);
+    // The revoke removed nothing from the vault: the grant is pending, not revoked.
+    expect(await status(id)).toBe("REVOKE-PENDING");
+    expect(vaultGrants()).toContain(`bb-${id}`);
+
+    // With the key configured again, the retry removes it.
     await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
+    expect((await runCli(["grant", "revoke", id], {})).exitCode).toBe(0);
+    expect(await status(id)).toBe("revoked");
+    expect(vaultGrants()).not.toContain(`bb-${id}`);
   });
 });
 
 describe("key file paths in errors", () => {
   it("the operator's own bb murk grant output keeps murk's full key path", async () => {
-    await host.harness.behavior.setSettings({ keyFile: "" });
+    await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
     const stored = readdirSync(path.dirname(operatorKeyFile)).map((name) => path.join(path.dirname(operatorKeyFile), name));
     for (const file of stored) chmodSync(file, 0o644);
     try {
       const minted = await runCli(mintArgs, { cwd: worktree, projectId: PROJECT });
       expect(minted.exitCode).toBe(1);
-      expect(minted.stderr).toContain(path.dirname(operatorKeyFile));
+      expect(minted.stderr).toContain(operatorKeyFile);
     } finally {
       for (const file of stored) chmodSync(file, 0o600);
     }
@@ -646,14 +677,21 @@ describe("a revoke that fails at the vault step", () => {
     mkdirSync(spaced);
     expect(spawnSync("git", ["init", "-q"], { cwd: spaced }).status).toBe(0);
     expect(spawnSync("murk", ["init"], { cwd: spaced, input: "spaced\n", encoding: "utf8" }).status).toBe(0);
-    expect(spawnSync("murk", ["add", "TEST_API_KEY"], { cwd: spaced, input: "x\n", encoding: "utf8" }).status).toBe(0);
-    await host.harness.behavior.setSettings({ keyFile: "" });
+    const spacedKey = readFileSync(path.join(spaced, ".env"), "utf8").match(/^export MURK_KEY_FILE='([^']+)'$/m)![1];
+    const added = spawnSync("murk", ["add", "TEST_API_KEY"], {
+      cwd: spaced,
+      input: "x\n",
+      encoding: "utf8",
+      env: { ...process.env, MURK_KEY_FILE: spacedKey },
+    });
+    expect(added.status, added.stderr).toBe(0);
+    await host.harness.behavior.setSettings({ keyFile: spacedKey });
     const id = await mintedId(mintArgs, { cwd: spaced, projectId: PROJECT });
     await host.harness.behavior.setSettings({ keyFile: path.join(root, "moved-away.key") });
     const failed = await runCli(["grant", "revoke", id], {});
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr).toContain(`murk agent revoke bb-${id} --vault '${path.join(spaced, ".murk")}'`);
-    await host.harness.behavior.setSettings({ keyFile: "" });
+    await host.harness.behavior.setSettings({ keyFile: spacedKey });
     expect((await runCli(["grant", "revoke", id], {})).exitCode).toBe(0);
     await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
   });

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { redactKeyPaths, resolveOperatorKey, shellQuote } from "./murk-cli";
+import { NO_OPERATOR_KEY, redactKeyPaths, resolveOperatorKey, shellQuote } from "./murk-cli";
 
 describe("redactKeyPaths", () => {
   it("redacts a key file whose path has spaces, doubled spaces and regex characters", () => {
@@ -49,6 +49,45 @@ describe("redactKeyPaths", () => {
     expect(redactKeyPaths("cannot read /private/tmp/k/op.key", { files: ["/tmp/k/op.key"], dirs: [] })).toBe(
       "cannot read <key file>",
     );
+  });
+});
+
+describe("resolveOperatorKey with no key configured", () => {
+  const unset: Array<[string, string, NodeJS.ProcessEnv]> = [
+    ["an empty environment", "", {}],
+    ["a whitespace-only setting", "  \t", {}],
+    ["empty MURK_KEY and MURK_KEY_FILE", "", { MURK_KEY: "", MURK_KEY_FILE: "" }],
+    ["unrelated variables only", "", { HOME: "/home/someone", MURK_VAULT: "/srv/.murk", MURK_AGENT: "1" }],
+  ];
+
+  it("throws before any murk call when the setting is blank and the server has no key", () => {
+    for (const [label, setting, env] of unset) {
+      expect(() => resolveOperatorKey(setting, env), label).toThrow(NO_OPERATOR_KEY);
+    }
+  });
+
+  it("names no key store path, so the message sends the operator to the setting", () => {
+    let message = "";
+    try {
+      resolveOperatorKey("", {});
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("keyFile setting");
+    expect(message).not.toContain(".config/murk");
+  });
+
+  it("still returns null for a key in the server's environment, and the setting still wins", () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "murk-resolve-")));
+    try {
+      const file = path.join(root, "op.key");
+      writeFileSync(file, "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\n", { mode: 0o600 });
+      expect(resolveOperatorKey("", { MURK_KEY_FILE: file })).toBeNull();
+      expect(resolveOperatorKey("", { MURK_KEY: "AGE-SECRET-KEY-1QQQQ" })).toBeNull();
+      expect(resolveOperatorKey(` ${file} `, {})).toBe(file);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

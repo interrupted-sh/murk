@@ -115,14 +115,14 @@ Do not read secrets by running `murk` yourself, and that includes
 Every thread starts as a murk agent context: `MURK_AGENT=1`, `MURK_KEY` blank,
 and `MURK_KEY_FILE` set to a path that cannot exist. Grant identities live
 only as 0600 files in the plugin's data directory, so this thread holds no
-key. murk in an agent context never uses the user's personal key in
-`~/.config/murk/keys`.
+key. murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. It never
+looks in `~/.config/murk/keys` by itself.
 
 So any `murk` command that needs a key fails closed. The error is
 `cannot read MURK_KEY_FILE`, or `MURK_KEY and MURK_KEY_FILE are both set` if
 something filled in `MURK_KEY`. `--allow-operator-key` does not change that.
-It only lets `agent exec` use a personal key that murk has already found, and
-murk finds none here.
+It only lets `agent exec` use a full recipient's key that `MURK_KEY` or
+`MURK_KEY_FILE` names, and this thread has none.
 
 That is by design. Do not unset or change those variables. Never point
 `MURK_KEY_FILE` at anything under `~/.config/murk`. That decision belongs to
