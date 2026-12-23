@@ -3799,9 +3799,34 @@ fn damaged_base_world() -> Result<Team, String> {
     let mut t = unchecked_team()?;
     t.w.push("alice")?;
     t.w.pull("carol")?;
-    let switch = t.w.head("carol")?;
-    t.w.git("carol", &["checkout", "-q", "-B", "main", "HEAD~1"])?;
-    let path = t.m("carol").dir.join(".murk");
+    damage_base_under_switch(&t, "carol")?;
+    t.use_pq("carol");
+    Ok(t)
+}
+
+/// opus's world of a 3.x revision damaged through history: after an honest
+/// move by alice and bob, alice rewrites the history so that the 3.x
+/// revision under her switch has one shared value's ciphertext changed (its
+/// signature, and so the fingerprint `migrated` names, unchanged), commits
+/// the same switch on top and force-pushes. bob fetches it.
+fn tampered_history_world() -> Result<Team, String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    t.move_setup(&["alice", "bob"], "alice")?;
+    damage_base_under_switch(&t, "alice")?;
+    t.w.git("alice", &["push", "-q", "-f", "origin", "HEAD:main"])?;
+    t.w.fetch("bob")?;
+    t.w.git("bob", &["reset", "-q", "--hard", "origin/main"])?;
+    t.use_pq("bob");
+    Ok(t)
+}
+
+/// `who` rewrites their local history so that the 3.x revision under the
+/// switch at HEAD has one shared value's ciphertext changed, its meta
+/// untouched, and the switch on top as it was.
+fn damage_base_under_switch(t: &Team, who: &str) -> Result<(), String> {
+    let switch = t.w.head(who)?;
+    t.w.git(who, &["checkout", "-q", "-B", "main", "HEAD~1"])?;
+    let path = t.m(who).dir.join(".murk");
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut vault: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let shared = vault["secrets"]
@@ -3821,49 +3846,68 @@ fn damaged_base_world() -> Result<Team, String> {
         serde_json::to_string_pretty(&vault).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    t.w.git("carol", &["commit", "-q", "--amend", "-a", "--no-edit"])?;
-    t.w.git("carol", &["checkout", "-q", &switch, "--", ".murk"])?;
-    t.w.git(
-        "carol",
-        &["commit", "-q", "-m", "move to post-quantum keys"],
-    )?;
-    t.use_pq("carol");
-    Ok(t)
+    t.w.git(who, &["commit", "-q", "--amend", "-a", "--no-edit"])?;
+    t.w.git(who, &["checkout", "-q", &switch, "--", ".murk"])?;
+    t.w.git(who, &["commit", "-q", "-m", "move to post-quantum keys"])?;
+    Ok(())
 }
 
-/// M14, a 3.x revision the right legacy key opens but that fails its
-/// integrity check ([`damaged_base_world`]): carol's `murk trust` with her
-/// own legacy key on a pseudo-terminal under `CI=1` refuses, shows the
-/// revision as found and refused with the integrity failure, does not say
+/// M14, a 3.x revision the right legacy key reaches but refuses: only a key
+/// that is not a recipient is shown as not opening it. With the right
+/// legacy key, on a pseudo-terminal under `CI=1`, `murk trust` refuses,
+/// shows the revision as found and refused with its failure, does not say
 /// the key does not open it, asks for no other key, names no route and
-/// writes nothing in her home directory or checkout, `.git` included.
+/// writes nothing in the home directory or checkout, `.git` included, for:
+/// a revision damaged in carol's local history ([`damaged_base_world`]) and
+/// one damaged through force-pushed history on bob's machine
+/// ([`tampered_history_world`]), both failing their integrity check; and,
+/// a failure that is neither integrity nor access, a revision a 3.x load
+/// refuses as rolled back ([`base_refused_world`]).
 ///
 /// Mutant: any refusal of the 3.x revision is shown as a key that does not
 /// open it.
 #[test]
 fn row_pq_m7_ci_advice_damaged_base() {
     check("PQ-M7-ci-advice:damaged-base", |p| {
-        let t = damaged_base_world()?;
-        let before = every_file(t.m("carol"));
+        let local = damaged_base_world()?;
+        let history = tampered_history_world()?;
+        let rolled = base_refused_world()?;
         p.reached();
-        let review = trust_under_ci(&t, "carol");
-        p.target(
-            review.refused()
-                && review.says("found, and refused")
-                && review.says("tampered")
-                && !review.says("does not open")
-                && !review.says("--retiring-key")
-                && names_no_ci_route(&review),
-            format!(
-                "the right key on a damaged 3.x revision is shown as found and refused, asking for no other key: {}",
-                review.summary()
+        for (t, who, at, failure) in [
+            (
+                &local,
+                "carol",
+                "damaged in carol's local history",
+                "tampered",
             ),
-        );
-        let moved = changed_files(&before, &every_file(t.m("carol")));
-        p.target(
-            moved.is_empty(),
-            format!("the refusal writes nothing: {moved:?}"),
-        );
+            (
+                &history,
+                "bob",
+                "damaged through force-pushed history",
+                "tampered",
+            ),
+            (&rolled, "bob", "refused as rolled back", "rolled back"),
+        ] {
+            let before = every_file(t.m(who));
+            let review = trust_under_ci(t, who);
+            p.target(
+                review.refused()
+                    && review.says("found, and refused")
+                    && review.says(failure)
+                    && !review.says("does not open")
+                    && !review.says("--retiring-key")
+                    && names_no_ci_route(&review),
+                format!(
+                    "a 3.x revision {at}, with the right key, is shown as found and refused, asking for no other key: {}",
+                    review.summary()
+                ),
+            );
+            let moved = changed_files(&before, &every_file(t.m(who)));
+            p.target(
+                moved.is_empty(),
+                format!("{at}, the refusal writes nothing: {moved:?}"),
+            );
+        }
         Ok(())
     });
 }
