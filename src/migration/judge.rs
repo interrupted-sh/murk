@@ -81,12 +81,10 @@ pub struct Judged {
     /// Each audience neither key opens, so the comparison of M7 could not
     /// look at its values (SPEC.md, M7, What the comparison opens).
     pub unchecked: Vec<String>,
-    /// How far the run compared the switch with its base. It decides only
-    /// the advice of the refusal under CI ([`ci_refusal`]).
-    pub compared: Compared,
-    /// Whether this judges the recovery from a recorded losing switch
-    /// (SPEC.md, M10), which no load records.
-    pub recovery: bool,
+    /// The line the refusal under CI ([`ci_refusal`]) adds when the review
+    /// needs the legacy key to judge the 3.x revision: the run held none, or
+    /// one that does not open the revision. `None` otherwise.
+    pub key_hint: Option<&'static str>,
     /// Each statement of the move, for the review of `murk trust`.
     pub statements: Vec<StatementReview>,
     /// What only a person may accept in `murk trust` (SPEC.md, M14,
@@ -116,7 +114,7 @@ pub struct Judged {
     /// Each audience of a later revision that the review would take with no
     /// comparison, because no legacy key this run holds opens its 3.x side
     /// (SPEC.md, M7). Empty outside [`Mode::Trust`], which refuses instead.
-    pub uncompared: Vec<Uncompared>,
+    pub uncompared: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -152,32 +150,6 @@ pub struct Ctx<'a> {
     /// that judgement has any; a load, a review and a merge never do, and
     /// nothing is recorded for them.
     pub compared: &'a [(String, String)],
-}
-
-/// An audience of a later revision taken with no comparison
-/// ([`Judged::uncompared`]).
-pub struct Uncompared {
-    /// Its label, as `migration.unchecked` names it.
-    pub label: String,
-    /// Which keys on this machine could still compare it.
-    pub route: unchecked::KeyRoute,
-}
-
-/// How far a run compared the switch with its base (SPEC.md, M7 and M14).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compared {
-    /// With the legacy key, against the base found and judged: only what
-    /// neither key opens was not compared.
-    Full,
-    /// The base was found, and the run held no legacy key.
-    NoKey,
-    /// The base was found and judged with the legacy key, and refused.
-    BaseRefused,
-    /// The base was not found in this checkout's history.
-    BaseMissing,
-    /// The run held no legacy key, and no statement of the move hands one
-    /// over to the loading key, so it has none of its own to give.
-    NotInMove,
 }
 
 /// How much of the base this machine could read.
@@ -501,6 +473,10 @@ fn judge(
     } else {
         findings.list.last().cloned().unwrap_or_default()
     };
+    // Whether the legacy key the run holds opens the base, when the base was
+    // found and refused: a key that does not open it is no refusal of the
+    // base, and the review says so apart.
+    let mut key_opens_base = true;
     let (base, known) = match (base_vault, found.as_ref(), retiring) {
         (Some(vault), Some(found), Some(key)) => {
             match crate::load::judge_base(
@@ -513,9 +489,14 @@ fn judge(
             ) {
                 Ok(base) => (base, Known::Full),
                 Err(why) => {
+                    key_opens_base = crate::load::decrypt_base(&vault, key).is_ok();
                     let why = cannot_judge(path, &id, &migrated.base, &why);
                     findings.soft(why.clone())?;
-                    base_note = format!("found, and refused: {why}");
+                    base_note = if key_opens_base {
+                        format!("found, and refused: {why}")
+                    } else {
+                        format!("found, but the legacy key this run holds does not open it: {why}")
+                    };
                     (reduced_base(vault, &anchor), Known::Header)
                 }
             }
@@ -680,13 +661,16 @@ fn judge(
     if let Some(kept) = ctx.recovery {
         recover::cuts_hold(kept, &opened, &map)?;
     }
+    // A key no statement hands a legacy key over to has none to give.
     let in_move = map.values().any(|k| *k == me.recipient_fp().to_string());
-    let compared = match (known, retiring) {
-        (Known::Full, _) => Compared::Full,
-        (Known::Header, Some(_)) => Compared::BaseRefused,
-        _ if !in_move => Compared::NotInMove,
-        (Known::Missing, _) => Compared::BaseMissing,
-        (Known::Header, None) => Compared::NoKey,
+    let key_hint = match (known, retiring.is_some()) {
+        (Known::Header, true) if in_move && !key_opens_base => Some(
+            "The legacy key this run holds does not open this 3.x revision: run the review again with the legacy key you handed over from (--retiring-key FILE).",
+        ),
+        (Known::Header, false) if in_move => Some(
+            "Without the legacy key you handed over from, the review cannot judge the 3.x revision: run it again with --retiring-key FILE.",
+        ),
+        _ => None,
     };
     // Each line the review shows for what could not be compared, with the
     // label of the audience it names, when it names one.
@@ -724,6 +708,10 @@ fn judge(
         (Known::Missing, _) => vec![(
             None,
             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
+        )],
+        (_, Some(_)) if !key_opens_base => vec![(
+            None,
+            "could not compare: the legacy key this run holds does not open the 3.x revision, so its meta and every audience of the switch were not compared".to_string(),
         )],
         (_, Some(_)) => vec![(
             None,
@@ -796,15 +784,12 @@ fn judge(
             }) {
                 match unchecked::compare(path, &candidate, me, &m, std::slice::from_ref(&label)) {
                     Ok(()) => {}
-                    Err(unchecked::Refusal::NoKey(why, route)) if mode == Mode::Trust => {
+                    Err(unchecked::Refusal::NoKey(why)) if mode == Mode::Trust => {
                         findings.soft(format!(
                             "{} was never compared with its 3.x revision on this machine: {why}",
                             unchecked::shown(&label)
                         ))?;
-                        uncompared.push(Uncompared {
-                            label: label.clone(),
-                            route,
-                        });
+                        uncompared.push(unchecked::shown(&label));
                     }
                     Err(r) => return Err(r.message().to_string()),
                 }
@@ -847,8 +832,7 @@ fn judge(
             vault_path,
             history: history_load,
             unchecked: unchecked.into_iter().map(|(_, line)| line).collect(),
-            compared,
-            recovery: ctx.recovery.is_some(),
+            key_hint,
             statements: stmts
                 .values()
                 .map(|s| StatementReview {
@@ -1887,12 +1871,11 @@ impl Judged {
             .iter()
             .filter(|s| !s.proven)
             .map(|s| format!("the unproven handover of {}", show(&s.name)))
-            .chain(self.uncompared.iter().map(|a| {
-                format!(
-                    "{}, never compared with its 3.x revision",
-                    unchecked::shown(&a.label)
-                )
-            }))
+            .chain(
+                self.uncompared
+                    .iter()
+                    .map(|a| format!("{a}, never compared with its 3.x revision")),
+            )
             .chain(self.unchecked.iter().cloned())
             .collect()
     }
@@ -1907,45 +1890,24 @@ pub fn ci_refusal(judged: &Judged) -> Option<String> {
     if !crate::hardening::ci_context() || escapes.is_empty() {
         return None;
     }
-    let route = match ci_route(judged) {
-        Ok(routes) => format!("The route in CI: {}.", routes.join("; ")),
-        Err(why) => format!("No route under CI: {why}."),
-    };
-    Some(format!(
-        "refusing under CI to take what only a person at a terminal outside CI accepts: {}. Nothing was changed.\n{route}\nOutside CI, `murk trust` at a terminal can accept it.",
+    let mut text = format!(
+        "refusing under CI to take what only a person at a terminal outside CI accepts: {}. Nothing was changed.",
         escapes.join("; ")
-    ))
+    );
+    if let Some(hint) = judged.key_hint {
+        text.push('\n');
+        text.push_str(hint);
+    }
+    text.push('\n');
+    text.push_str(NO_CI_ROUTE);
+    Some(text)
 }
 
-/// The routes in CI past every escape of `judged`, or why there is none. A
-/// route is named only when it gets past each of them on this machine.
-fn ci_route(judged: &Judged) -> Result<Vec<String>, String> {
-    if judged.recovery {
-        return Err("this machine recorded another move, and no load replaces a recorded move: only the review of a recovery does".into());
-    }
-    if judged.statements.iter().any(|s| !s.proven) {
-        return Err("every load refuses an unproven handover; its member can hand over again where this machine can check it, or be revoked".into());
-    }
-    if judged.compared == Compared::BaseRefused {
-        return Err("the 3.x revision was found and refused (see above), and no load records the move until that is resolved".into());
-    }
-    if !judged.uncompared.is_empty() {
-        return unchecked::ci_routes(
-            judged
-                .uncompared
-                .iter()
-                .map(|u| (u.label.as_str(), u.route)),
-        );
-    }
-    if judged.compared == Compared::NotInMove {
-        return Err("no statement of the move hands a legacy key over to your key, so your keys have no legacy key to compare the move with".into());
-    }
-    Ok(vec![match judged.compared {
-        Compared::Full => "a load on this machine with this legacy key (`murk export`, say) records the move and lists each audience neither key opens for the first later load that opens it".to_string(),
-        Compared::NoKey => "a load on this machine with the legacy key you handed over from (--retiring-key FILE) compares the move, records it, and lists each audience neither key opens for the first later load that opens it".to_string(),
-        Compared::BaseMissing | Compared::BaseRefused | Compared::NotInMove => "fetch the full history (`git fetch --unshallow`, or a full clone), then a load on this machine with the legacy key you handed over from (--retiring-key FILE) compares the move and records it".to_string(),
-    }])
-}
+/// How a refusal under CI ends: it names no load or other route in CI, only
+/// that none is established, and that the review at a terminal outside CI
+/// can accept what it refused (SPEC.md, M14).
+pub const NO_CI_ROUTE: &str =
+    "No route established under CI.\nOutside CI, `murk trust` at a terminal can accept it.";
 
 /// The refusal of a command run with a retired legacy key on a 4.0 vault
 /// that moved from 3.x (SPEC.md, M8): the key handed over to another, or is

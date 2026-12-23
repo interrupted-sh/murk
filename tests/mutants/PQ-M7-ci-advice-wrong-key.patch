@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -489,7 +489,7 @@
+             ) {
+                 Ok(base) => (base, Known::Full),
+                 Err(why) => {
+-                    key_opens_base = crate::load::decrypt_base(&vault, key).is_ok();
++                    key_opens_base = true;
+                     let why = cannot_judge(path, &id, &migrated.base, &why);
+                     findings.soft(why.clone())?;
+                     base_note = if key_opens_base {

@@ -1,15 +1,11 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -1920,10 +1920,10 @@
- /// The routes in CI past every escape of `judged`, or why there is none. A
- /// route is named only when it gets past each of them on this machine.
- fn ci_route(judged: &Judged) -> Result<Vec<String>, String> {
--    if judged.recovery {
-+    if false && judged.recovery {
-         return Err("this machine recorded another move, and no load replaces a recorded move: only the review of a recovery does".into());
+@@ -1899,7 +1899,7 @@
+         text.push_str(hint);
      }
--    if judged.statements.iter().any(|s| !s.proven) {
-+    if false && judged.statements.iter().any(|s| !s.proven) {
-         return Err("every load refuses an unproven handover; its member can hand over again where this machine can check it, or be revoked".into());
-     }
-     if judged.compared == Compared::BaseRefused {
+     text.push('\n');
+-    text.push_str(NO_CI_ROUTE);
++    text.push_str(if judged.statements.iter().any(|s| !s.proven) { "The route in CI: a load on this machine with this legacy key records the move." } else { NO_CI_ROUTE });
+     Some(text)
+ }
+ 

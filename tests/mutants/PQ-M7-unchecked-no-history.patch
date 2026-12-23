@@ -1,6 +1,6 @@
 --- a/src/migration/unchecked.rs
 +++ b/src/migration/unchecked.rs
-@@ -197,22 +197,6 @@
+@@ -131,22 +131,6 @@
      let id = current.body.vault_id.as_str();
      let first = labels.first().map_or("", String::as_str);
      let me_fp = me.recipient_fp().to_string();
@@ -20,11 +20,11 @@
 -            "the 3.x revision in the history is not the one this machine recorded",
 -        ));
 -    }
-     let yours = KeyRoute::of(m, &me_fp);
      let legacy = crate::env::retiring_identity()
-         .map_err(|e| Refusal::NoKey(e.clone(), yours))?
-@@ -242,6 +226,22 @@
-             yours,
+         .map_err(|e| Refusal::NoKey(e.clone()))?
+         .ok_or_else(|| no_key(id, first, "this run has no legacy key (--retiring-key)"))?;
+@@ -167,6 +151,22 @@
+             "the legacy key this run holds is not the key that handed over to your key in the move",
          ));
      }
 +    let cannot = |why: &str| cannot_compare(id, first, why);

@@ -1,9 +1,9 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -1893,7 +1893,6 @@
-                     unchecked::shown(&a.label)
-                 )
-             }))
+@@ -1876,7 +1876,6 @@
+                     .iter()
+                     .map(|a| format!("{a}, never compared with its 3.x revision")),
+             )
 -            .chain(self.unchecked.iter().cloned())
              .collect()
      }

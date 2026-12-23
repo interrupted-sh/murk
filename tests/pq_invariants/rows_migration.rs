@@ -3380,14 +3380,33 @@ fn ci_refusal_text(ran: &Ran) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the refusal under CI in `ran`'s output names no load or other
+/// route in CI: it says none is established, and that `murk trust` at a
+/// terminal outside CI can accept it.
+fn names_no_ci_route(ran: &Ran) -> bool {
+    let text = ci_refusal_text(ran);
+    text.contains("No route established under CI.")
+        && text.contains("Outside CI, `murk trust` at a terminal can accept it.")
+        && !text.contains("a load")
+        && !text.contains("route in CI")
+}
+
 /// `who`'s `murk trust` with their legacy key on a pseudo-terminal with
 /// `CI=1`, answering yes.
 fn trust_under_ci(t: &Team, who: &str) -> Ran {
     let legacy = legacy_path(&t.w, who).display().to_string();
+    trust_under_ci_with(t, who, &[(RETIRING_VAR, legacy.as_str())])
+}
+
+/// `who`'s `murk trust` on a pseudo-terminal with `CI=1` and `env`,
+/// answering yes.
+fn trust_under_ci_with(t: &Team, who: &str, env: &[(&str, &str)]) -> Ran {
+    let mut env = env.to_vec();
+    env.push(("CI", "1"));
     terminal::on_terminal(
         t.m(who),
         &["trust".to_string()],
-        &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
+        &env,
         &["y", "n"].map(String::from),
         false,
     )
@@ -3403,19 +3422,18 @@ fn load_under_ci(t: &Team, who: &str) -> Ran {
     )
 }
 
-/// M14, the advice of a refusal under CI with more than one blocker: a
-/// route is named only when it gets past every one. Where a statement is
-/// unproven (the world of PQ-M6-unproven, where bob adds his own K, so the
-/// review also holds an audience neither of carol's keys opens), carol's
-/// `murk trust` with her legacy key on a pseudo-terminal under `CI=1`
-/// refuses, says there is no route under CI and why, and names no load: a
-/// load with her legacy key under CI refuses too. In a recovery
-/// ([`unproven_recovery_world`]) the refusal says that no load replaces a
-/// recorded move, and names no load either. Neither refusal writes a file in
-/// carol's home directory or checkout, `.git` included.
+/// M14: a refusal under CI with more than one blocker names no route.
+/// Where a statement is unproven (the world of PQ-M6-unproven, where bob
+/// adds his own K, so the review also holds an audience neither of carol's
+/// keys opens), carol's `murk trust` with her legacy key on a pseudo-terminal
+/// under `CI=1` refuses, names the unproven handover and no route; a load
+/// with her legacy key under CI refuses too. In a recovery
+/// ([`unproven_recovery_world`]) the refusal names no route either. Neither
+/// refusal writes a file in carol's home directory or checkout, `.git`
+/// included.
 ///
-/// Mutant: the routes leave out the unproven handover and the recovery, and
-/// name a load with this legacy key.
+/// Mutant: with an unproven handover the refusal names a load with this
+/// legacy key as the route in CI.
 #[test]
 fn row_pq_m7_ci_advice_blockers() {
     check("PQ-M7-ci-advice:blockers", |p| {
@@ -3432,14 +3450,12 @@ fn row_pq_m7_ci_advice_blockers() {
         let before_recovery = every_file(recovery.m("carol"));
         p.reached();
         let review = trust_under_ci(&t, "carol");
-        let text = ci_refusal_text(&review);
         p.target(
             review.refused()
-                && text.contains("unproven handover of bob")
-                && text.contains("No route under CI: every load refuses an unproven handover")
-                && !text.contains("a load on this machine"),
+                && ci_refusal_line(&review).contains("unproven handover of bob")
+                && names_no_ci_route(&review),
             format!(
-                "with bob's handover unproven, the refusal under CI says there is no route and names no load: {}",
+                "with bob's handover unproven, the refusal under CI names no route: {}",
                 review.summary()
             ),
         );
@@ -3452,22 +3468,13 @@ fn row_pq_m7_ci_advice_blockers() {
             ),
         );
         let review = trust_under_ci(&recovery, "carol");
-        let text = ci_refusal_text(&review);
         p.target(
             review.refused()
-                && text.contains("No route under CI: this machine recorded another move, and no load replaces a recorded move")
-                && !text.contains("a load on this machine"),
+                && review.says("another move than the one this machine recorded")
+                && names_no_ci_route(&review),
             format!(
-                "in a recovery, the refusal under CI says no load replaces the recorded move and names none: {}",
+                "in a recovery, the refusal under CI names no route: {}",
                 review.summary()
-            ),
-        );
-        let load = load_under_ci(&recovery, "carol");
-        p.target(
-            load.refused(),
-            format!(
-                "a load with carol's legacy key under CI does not replace the recorded move: {}",
-                load.summary()
             ),
         );
         let moved = changed_files(&before, &every_file(t.m("carol")));
@@ -3480,38 +3487,104 @@ fn row_pq_m7_ci_advice_blockers() {
     });
 }
 
-/// M7, the advice under CI for an audience carol joined after the move:
-/// her legacy key was never in prod, so no load with her keys compares it.
-/// At her first recording ([`joined_before_first_load`]) and on a move
-/// already recorded ([`carol_joins_prod`]), her `murk trust` with her legacy
-/// key on a pseudo-terminal under `CI=1` refuses, says her keys have no
-/// route, and names a load on her machine with the keys of a member whose
-/// legacy key was in prod; it names no load with her own legacy key, and a
-/// load with it under CI refuses. The route it names works: bob's load on
-/// carol's machine under CI, with his legacy key, passes, and carol's next
-/// `murk trust` under CI no longer refuses prod as never compared.
+/// sol's world of two audiences: in 3.x alice alone is in prod and bob
+/// alone in ops, each with a value; carol is in neither. After the move
+/// carol's first load lists both. alice adds bob to prod, and carol loads
+/// it; bob takes prod uncompared at a terminal on his own machine, then adds
+/// carol to both groups and alice to ops. carol pulls. No one member's
+/// legacy key was in both groups in 3.x.
+fn two_groups_world() -> Result<Team, String> {
+    let mut t = Team::new(&["alice", "bob", "carol"])?;
+    t.settle("alice")?;
+    driver::murk(t.m("alice"), &["group", "create", "prod"]).need("alice creates prod")?;
+    driver::add(t.m("alice"), "P1", UNCHECKED_P1, Some("prod")).need("alice adds P1")?;
+    t.w.commit_push("alice", "prod")?;
+    t.settle("bob")?;
+    driver::murk(t.m("bob"), &["group", "create", "ops"]).need("bob creates ops")?;
+    driver::add(t.m("bob"), "O1", "ops-one-value", Some("ops")).need("bob adds O1")?;
+    t.w.commit_push("bob", "ops")?;
+    for who in ["alice", "carol"] {
+        t.settle(who)?;
+    }
+    t.prepare_setup(&["alice", "bob", "carol"])?;
+    t.switch_setup("alice")?;
+    t.w.push("alice")?;
+    carol_first_load(&mut t)?;
+    let listed = unchecked_of(&t, "carol");
+    if !listed.contains(&"group:prod".to_string()) || !listed.contains(&"group:ops".to_string()) {
+        return Err(format!(
+            "carol's first load did not list prod and ops: {listed:?}"
+        ));
+    }
+    t.use_pq("alice");
+    t.murk(
+        "alice",
+        &["group", "add", "prod", "--member", "bob", "--yes"],
+    )
+    .need("alice adds bob to prod")?;
+    t.w.commit_push("alice", "bob joins prod")?;
+    t.w.pull("carol")?;
+    t.load("carol").need("carol loads bob's membership")?;
+    t.w.pull("bob")?;
+    t.use_pq("bob");
+    let legacy = legacy_path(&t.w, "bob").display().to_string();
+    terminal::on_terminal(
+        t.m("bob"),
+        &["trust".to_string()],
+        &[(RETIRING_VAR, legacy.as_str())],
+        &["y", "y", "n"].map(String::from),
+        false,
+    )
+    .need("bob takes prod uncompared at a terminal")?;
+    for args in [
+        &["group", "add", "prod", "--member", "carol", "--yes"][..],
+        &["group", "add", "ops", "--member", "carol", "--yes"],
+        &["group", "add", "ops", "--member", "alice", "--yes"],
+    ] {
+        t.murk("bob", args).need(&format!("bob: {args:?}"))?;
+    }
+    t.w.commit_push("bob", "carol joins prod and ops, alice joins ops")?;
+    t.w.pull("carol")?;
+    Ok(t)
+}
+
+/// M7, an audience carol joined after the move, under CI: her legacy key
+/// was never in it, and the refusal names no route. With her legacy key, at
+/// her first recording ([`joined_before_first_load`]), on the move already
+/// recorded ([`carol_joins_prod`]), and with two such audiences that no one
+/// member's legacy key was in ([`two_groups_world`]), her `murk trust` on a
+/// pseudo-terminal under `CI=1` refuses each audience as never compared and
+/// names no route; a load with her legacy key under CI refuses too. With no
+/// legacy key at her first recording the refusal names no route either, and
+/// asks for the legacy key the review needs to judge the 3.x revision.
+/// Nothing in carol's home directory or checkout, `.git` included, is
+/// written.
 ///
-/// Mutant: the comparison takes carol's legacy key, never in prod, as one
-/// that could compare it, and the refusal names a load with it.
+/// Mutant: the refusal names a load with the keys of a member whose legacy
+/// key was in the audience as the route in CI.
 #[test]
 fn row_pq_m7_ci_advice_joined() {
     check("PQ-M7-ci-advice:joined", |p| {
         let first = joined_before_first_load()?;
         let recorded = carol_joins_prod()?;
+        let two = two_groups_world()?;
         p.reached();
-        for (t, at) in [
-            (&first, "at her first recording"),
-            (&recorded, "on the recorded move"),
+        for (t, at, audiences) in [
+            (&first, "at her first recording", &["group prod"][..]),
+            (&recorded, "on the recorded move", &["group prod"][..]),
+            (&two, "with two audiences", &["group prod", "group ops"][..]),
         ] {
+            let before = every_file(t.m("carol"));
             let review = trust_under_ci(t, "carol");
-            let text = ci_refusal_text(&review);
+            let line = ci_refusal_line(&review);
             p.target(
                 review.refused()
-                    && text.contains("for group prod, no legacy key of yours was in it in 3.x")
-                    && text.contains("a member whose legacy key was in it compares it")
-                    && !text.contains("handed over to your key (--retiring-key FILE)"),
+                    && audiences
+                        .iter()
+                        .all(|a| line.contains(&format!("{a}, never compared")))
+                    && names_no_ci_route(&review),
                 format!(
-                    "{at}, the refusal under CI names no load with carol's keys and names a member's: {}",
+                    "{at}, the refusal under CI names each audience and no route: {}",
                     review.summary()
                 ),
             );
@@ -3523,28 +3596,28 @@ fn row_pq_m7_ci_advice_joined() {
                     own.summary()
                 ),
             );
-            let (m, legacy) = bob_machine_at_carol(t);
-            let bob = driver::murk_env(
-                &m,
-                &["export", "--json"],
-                &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
-            );
+            let moved = changed_files(&before, &every_file(t.m("carol")));
             p.target(
-                bob.ok,
-                format!(
-                    "{at}, the route it names runs: bob's load on carol's machine under CI: {}",
-                    bob.summary()
-                ),
-            );
-            let again = trust_under_ci(t, "carol");
-            p.target(
-                !ci_refusal_line(&again).contains("never compared"),
-                format!(
-                    "{at}, carol's `murk trust` under CI then gets past the refusal of prod: {}",
-                    again.summary()
-                ),
+                moved.is_empty(),
+                format!("{at}, the refusal writes nothing: {moved:?}"),
             );
         }
+        let before = every_file(first.m("carol"));
+        let review = trust_under_ci_with(&first, "carol", &[]);
+        p.target(
+            review.refused()
+                && ci_refusal_text(&review).contains("Without the legacy key you handed over from, the review cannot judge the 3.x revision: run it again with --retiring-key FILE.")
+                && names_no_ci_route(&review),
+            format!(
+                "with no legacy key at her first recording, the refusal asks for it and names no route: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(first.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("with no legacy key, the refusal writes nothing: {moved:?}"),
+        );
         Ok(())
     });
 }
@@ -3570,16 +3643,16 @@ fn base_refused_world() -> Result<Team, String> {
     Ok(t)
 }
 
-/// M14, the advice under CI when the 3.x revision was found and refused
+/// M14, the refusal under CI when the 3.x revision was found and refused
 /// ([`base_refused_world`]): bob's `murk trust` with his legacy key on a
-/// pseudo-terminal under `CI=1` refuses, says there is no route under CI
-/// because no load records the move until the refusal of the 3.x revision
-/// is resolved, and names no load: a load with his legacy key under CI
-/// refuses too. Nothing in bob's home directory or checkout, `.git`
-/// included, is written.
+/// pseudo-terminal under `CI=1` refuses, shows the 3.x revision as found
+/// and refused, and names no route; a load with his legacy key under CI
+/// refuses too. With no legacy key the refusal names no route either, and
+/// asks for the legacy key the review needs to judge the 3.x revision.
+/// Nothing in bob's home directory or checkout, `.git` included, is written.
 ///
-/// Mutant: the routes leave out the refused 3.x revision and name a load
-/// with the legacy key and the full history.
+/// Mutant: with the 3.x revision found and refused, the refusal names
+/// fetching the full history and a load with the legacy key as the route.
 #[test]
 fn row_pq_m7_ci_advice_base_refused() {
     check("PQ-M7-ci-advice:base-refused", |p| {
@@ -3587,14 +3660,10 @@ fn row_pq_m7_ci_advice_base_refused() {
         let before = every_file(t.m("bob"));
         p.reached();
         let review = trust_under_ci(&t, "bob");
-        let text = ci_refusal_text(&review);
         p.target(
-            review.refused()
-                && review.says("found, and refused")
-                && text.contains("No route under CI: the 3.x revision was found and refused")
-                && !text.contains("a load on this machine"),
+            review.refused() && review.says("found, and refused") && names_no_ci_route(&review),
             format!(
-                "the refusal under CI says the refused 3.x revision leaves no route and names no load: {}",
+                "the refusal under CI shows the refused 3.x revision and names no route: {}",
                 review.summary()
             ),
         );
@@ -3606,10 +3675,70 @@ fn row_pq_m7_ci_advice_base_refused() {
                 load.summary()
             ),
         );
+        let bare = trust_under_ci_with(&t, "bob", &[]);
+        p.target(
+            bare.refused()
+                && ci_refusal_text(&bare).contains("Without the legacy key you handed over from, the review cannot judge the 3.x revision: run it again with --retiring-key FILE.")
+                && names_no_ci_route(&bare),
+            format!(
+                "with no legacy key, the refusal asks for it and names no route: {}",
+                bare.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("bob")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusals write nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// M14, a legacy key that does not open the 3.x revision: in an honest
+/// move, bob's `murk trust` on a pseudo-terminal under `CI=1` with an
+/// unrelated legacy key (one no recipient of the 3.x revision holds) refuses,
+/// says that key does not open the revision and asks for the one he handed
+/// over from, and does not show the revision as refused; it names no route
+/// and writes nothing. A load with his own legacy key under CI then records
+/// the move.
+///
+/// Mutant: a key that does not open the 3.x revision is shown as a
+/// revision found and refused.
+#[test]
+fn row_pq_m7_ci_advice_wrong_key() {
+    check("PQ-M7-ci-advice:wrong-key", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        t.move_setup(&["alice", "bob"], "alice")?;
+        t.w.pull("bob")?;
+        t.use_pq("bob");
+        let unrelated = t.w.root.path().join("unrelated.key");
+        write_key(&unrelated, &Legacy::generate().secret)?;
+        let unrelated = unrelated.display().to_string();
+        let before = every_file(t.m("bob"));
+        p.reached();
+        let review = trust_under_ci_with(&t, "bob", &[(RETIRING_VAR, unrelated.as_str())]);
+        p.target(
+            review.refused()
+                && ci_refusal_text(&review).contains("The legacy key this run holds does not open this 3.x revision: run the review again with the legacy key you handed over from (--retiring-key FILE).")
+                && !review.says("found, and refused")
+                && names_no_ci_route(&review),
+            format!(
+                "the refusal says the key does not open the 3.x revision, apart from a refused one: {}",
+                review.summary()
+            ),
+        );
         let moved = changed_files(&before, &every_file(t.m("bob")));
         p.target(
             moved.is_empty(),
             format!("the refusal writes nothing: {moved:?}"),
+        );
+        let load = load_under_ci(&t, "bob");
+        p.target(
+            load.ok && t.has_pq_records("bob"),
+            format!(
+                "a load with bob's own legacy key under CI records the move: {}",
+                load.summary()
+            ),
         );
         Ok(())
     });
@@ -3660,12 +3789,13 @@ fn row_pq_m7_unchecked_join_ci() {
 
 /// M14 and L1: under CI, a first recording with the legacy key whose only
 /// part on the reviewer's word is an audience neither key opens (prod, of
-/// which carol is no member) is refused by `murk trust` on a terminal, and
-/// the refusal says why prod is there and the route that works in CI: a
-/// load with this legacy key, not passing the key again. Nothing is written.
-/// That load, under CI, then records the move and lists prod.
+/// which carol is no member) is refused by `murk trust` on a terminal. The
+/// refusal says why prod is there, names no load or other route in CI, says
+/// none is established and that `murk trust` at a terminal outside CI can
+/// accept it. Nothing in carol's home directory or checkout, `.git`
+/// included, is written.
 ///
-/// Mutant: the refusal gives the route for a run with no legacy key.
+/// Mutant: the refusal names a load with this legacy key as the route in CI.
 #[test]
 fn row_pq_m7_unchecked_ci_route() {
     check("PQ-M7-unchecked:ci-route", |p| {
@@ -3673,25 +3803,16 @@ fn row_pq_m7_unchecked_ci_route() {
         t.w.push("alice")?;
         t.w.pull("carol")?;
         t.use_pq("carol");
-        let legacy = legacy_path(&t.w, "carol").display().to_string();
         let before = every_file(t.m("carol"));
         p.reached();
-        let review = terminal::on_terminal(
-            t.m("carol"),
-            &["trust".to_string()],
-            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
-            &["y", "n"].map(String::from),
-            false,
-        );
+        let review = trust_under_ci(&t, "carol");
         let line = ci_refusal_line(&review);
-        let text = ci_refusal_text(&review);
         p.target(
             review.refused()
                 && line.contains("could not compare group prod: neither key opens it")
-                && text.contains("a load on this machine with this legacy key")
-                && !text.contains("--retiring-key FILE"),
+                && names_no_ci_route(&review),
             format!(
-                "under CI the refusal says why prod is listed and names a load with this key: {}",
+                "under CI the refusal says why prod is listed and names no route: {}",
                 review.summary()
             ),
         );
@@ -3699,18 +3820,6 @@ fn row_pq_m7_unchecked_ci_route() {
         p.target(
             moved.is_empty(),
             format!("the refusal writes nothing: {moved:?}"),
-        );
-        let loaded = driver::murk_env(
-            t.m("carol"),
-            &["export", "--json"],
-            &[(RETIRING_VAR, legacy.as_str()), ("CI", "1")],
-        );
-        p.target(
-            loaded.ok && unchecked_of(&t, "carol") == ["group:prod".to_string()],
-            format!(
-                "the load it names records the move under CI and lists prod: {}",
-                loaded.summary()
-            ),
         );
         Ok(())
     });

@@ -1,11 +1,11 @@
 --- a/src/migration/judge.rs
 +++ b/src/migration/judge.rs
-@@ -1926,7 +1926,7 @@
-     if judged.statements.iter().any(|s| !s.proven) {
-         return Err("every load refuses an unproven handover; its member can hand over again where this machine can check it, or be revoked".into());
+@@ -1899,7 +1899,7 @@
+         text.push_str(hint);
      }
--    if judged.compared == Compared::BaseRefused {
-+    if false && judged.compared == Compared::BaseRefused {
-         return Err("the 3.x revision was found and refused (see above), and no load records the move until that is resolved".into());
-     }
-     if !judged.uncompared.is_empty() {
+     text.push('\n');
+-    text.push_str(NO_CI_ROUTE);
++    text.push_str(if judged.base_note.starts_with("found, and refused") { "The route in CI: fetch the full history, then a load on this machine with the legacy key you handed over from (--retiring-key FILE) records the move." } else { NO_CI_ROUTE });
+     Some(text)
+ }
+ 
