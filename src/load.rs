@@ -828,7 +828,7 @@ impl InspectedVault {
 /// Resolve the key from the environment, read and decrypt the vault, and
 /// assess it against this machine's trust state without enforcing the verdict.
 pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
-    let secret_key = env::resolve_key_for_vault(vault_path).map_err(MurkError::Key)?;
+    let secret_key = env::resolve_key().map_err(MurkError::Key)?;
     let identity = parse_load_identity(secret_key.expose_secret())?;
     let vault = read_vault(vault_path)?;
     inspect_read(vault_path, vault, identity, secret_key.expose_secret())

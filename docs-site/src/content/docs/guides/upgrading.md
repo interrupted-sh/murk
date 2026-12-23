@@ -43,6 +43,20 @@ Do these steps on each machine that uses murk.
 
 ## Behavior changes to check
 
+- **murk uses only a key you configure.** murk 0.15 and earlier found your
+  stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
+  `MURK_KEY_FILE` were unset. murk now takes its key only from those two
+  variables. A shell, script, CI job or merge that relied on the stored key
+  stops with `no key configured`. Load the `.env` pointer that `murk init`
+  wrote: `source .env`, or direnv (`murk env`, then `direnv allow`; an
+  existing `.envrc` with a `murk export` line needs `dotenv_if_exists` above
+  it). Or export `MURK_KEY_FILE` in your shell profile or the job. In a
+  checkout with no `.env` (a fresh clone or git worktree), run `murk init`:
+  it writes `.env` with the path of your stored key and stops until you load
+  it. A vault with its own key needs `MURK_KEY_FILE` set to that key. The bb
+  plugin needs its `keyFile` setting or a key in the bb server's
+  environment. See [Git worktrees](/guides/worktrees/) and
+  [Environments](/guides/environments/).
 - **`MURK_NO_SIGNER_PIN` no longer hides an existing pin.** murk 0.15.2
   stopped reading the pin when the variable was set. Now murk reads a pin
   that already exists and applies every rule against it. The variable only

@@ -51,38 +51,37 @@ setup-merge-driver` again to add the second line, and commit
 
 ## Create the vaults
 
-Create the development vault first, then one vault for each other
-environment:
+Create the development vault first and load its key, then make one vault
+for each other environment:
 
 ```bash
 murk init
+source .env
 murk init --vault .murk.staging
 murk init --vault .murk.prod
 ```
 
-When you create the second vault, murk already has a key for `.murk` on this
-machine. So `murk init` asks once:
+murk uses only the key that `MURK_KEY` or `MURK_KEY_FILE` names. With the
+key of `.murk` loaded, `murk init` uses that key for the new vault too. You
+are its first recipient with the same public key. `.env` does not change,
+and murk stores no second copy of the key.
 
-```text
-another vault in this directory has a key stored on this machine
-  1) use the key of .murk for .murk.staging too (default)
-  2) make a separate key for .murk.staging
-choose [1]:
+To give the new vault a key of its own, pass `--separate-key`. murk makes a
+new key, shows its recovery words and prints where it saved the key. `.env`
+does not change and still names the key of `.murk`:
+
+```bash
+murk init --vault .murk.prod --separate-key
 ```
 
-- **Use the same key** (the default): murk stores your key for the new vault
-  too. `.env` does not change. You are the first recipient of the new vault
-  with the same public key.
-- **Make a separate key**: murk makes a new key for the new vault and shows
-  its recovery words. `.env` does not change and still names the key of
-  `.murk`.
+If no key is loaded and `.murk` already has a key stored on this machine,
+`murk init` does not read that key. It names `.murk`, says how to load its
+key, and stops. Load it (`source .env` or direnv) and run `murk init` again,
+or pass `--separate-key`. murk looks only for vaults in the same directory as
+the new vault, in this checkout and in the other git worktrees of the
+repository.
 
-murk looks only for vaults in the same directory as the new vault, in this
-checkout and in the other git worktrees of the repository.
-
-After either choice, every command finds the key of the new vault from
-`--vault` or `MURK_VAULT`. You need no other setup. This also works in a new
-git worktree, as for `.murk` (see [Git worktrees](/guides/worktrees/)).
+With one key, every command reads every vault once the key is loaded:
 
 ```bash
 murk add DATABASE_URL --vault .murk.prod
@@ -92,21 +91,15 @@ MURK_VAULT=.murk.staging murk ls
 
 ### Scripts and agents
 
-Without a terminal, `murk init` does not ask. It stops and names the two
-flags. `--reuse-key` uses the stored key, and `--separate-key` makes a new
-one:
+`murk init` asks nothing about keys. `--reuse-key` uses the loaded key and
+stops instead of making a new one when no key is loaded:
 
 ```bash
 murk init --vault .murk.staging --reuse-key
 ```
 
-If the vaults in the directory use different keys, `--reuse-key` does not
-choose between them. Run `murk init` in a terminal to choose.
-
-Under `MURK_AGENT` or `MURK_STRICT`, `murk init` never uses a stored key,
-even with `--reuse-key`, and never prints where your keys are stored. Create
-the vault in your own terminal. An agent can still make a vault with
-`--separate-key`.
+Under `MURK_AGENT` or `MURK_STRICT`, `murk init` never prints where your keys
+are stored. An agent can still make a vault with `--separate-key`.
 
 ## Different recipients for each environment
 
@@ -144,14 +137,14 @@ One key is simpler for most people. Use a separate key when production needs
 more protection than your daily key has. For example, keep the production
 key on a hardware key.
 
-murk finds a separate key from `--vault` or `MURK_VAULT`. A key in the
-environment comes first: if `MURK_KEY` or `MURK_KEY_FILE` is set, murk uses
-that key for every vault. `.env` sets `MURK_KEY_FILE` to the key of `.murk`
-when your shell loads it (`source .env`, or a `dotenv` line in `.envrc`).
-Unset the variable before you use a vault that has a separate key:
+murk does not pick a key by vault. It uses the key that `MURK_KEY` or
+`MURK_KEY_FILE` names, for every vault. `.env` sets `MURK_KEY_FILE` to the
+key of `.murk` when your shell loads it (`source .env`, or a `dotenv` line in
+`.envrc`). For a vault that has a separate key, point `MURK_KEY_FILE` at that
+key, the path that `murk init --separate-key` printed:
 
 ```bash
-env -u MURK_KEY_FILE murk get DATABASE_URL --vault .murk.prod
+MURK_KEY_FILE=~/.config/murk/keys/<hash> murk get DATABASE_URL --vault .murk.prod
 ```
 
 ## direnv for each environment

@@ -11,37 +11,36 @@ This page states what each command does beyond its help text. The [CLI reference
 
 Interactive setup. Prompts for a display name. Then:
 
-1. Finds your key. It looks at `MURK_KEY` or `MURK_KEY_FILE` from the environment first. Then it looks at the key stored at `~/.config/murk/keys/<vault-hash>` for this checkout or for the same vault in a sibling worktree (the lookup under [Discovery](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#discovery)). Then it looks for keys stored for other vaults in the same directory (see [Several vaults in one directory](#several-vaults-in-one-directory)). Only when none of these exists does it generate an age keypair via BIP39 (a 24-word mnemonic encodes the key directly) and write the secret key to `~/.config/murk/keys/<vault-hash>` with mode 0600. The key file is created exclusively, so init never overwrites one.
+1. Finds your key. If `MURK_KEY` or `MURK_KEY_FILE` is set, init uses that key. With neither set, init runs the locate step under [Discovery](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#discovery): it checks whether a key is already stored at `~/.config/murk/keys/<vault-hash>` for this checkout or for the same vault in a sibling worktree, and whether another vault in the same directory has a stored key (see [Several vaults in one directory](#several-vaults-in-one-directory)). Either stops init, which does not read the stored key. Only when none is stored does init generate an age keypair via BIP39 (a 24-word mnemonic encodes the key directly) and write the secret key to `~/.config/murk/keys/<vault-hash>` with mode 0600. The key file is created exclusively, so init never overwrites one.
 2. For a newly generated key, prints the BIP39 24-word recovery phrase to stderr. A reused key prints none (use `murk recover`).
 3. Writes `export MURK_KEY_FILE='<path>'` to `.env` (creates it if missing). It never writes an inline `MURK_KEY`, and in strict or agent mode it never writes `.env` at all and prints no key-store path (not even the `MURK_KEY_FILE` it uses). If `.env` already has a `MURK_KEY` or `MURK_KEY_FILE` line, a reused key leaves that line as it is. If init must generate a new key, it asks before replacing that line and aborts unless you answer yes. A key for a second vault in the same directory never touches `.env`.
 4. Creates the `.murk` vault with your pubkey as the first recipient, a fresh `vault_id` and `generation` 1, signed by your key when that key can sign, and records it in the local trust pin with the creator as its trusted signer.
 
 To use a non-default vault name, add `export MURK_VAULT=prod.murk` to `.env` or your shell yourself. `murk init` does not write it.
 
-If the vault already exists, init does not change it. It uses the same key lookup and writes `.env` by the same rules. Then it reports whether the key is a recipient:
+If the vault already exists, init does not change it. It finds the key the same way and writes `.env` by the same rules. Then it reports whether the key is a recipient:
 
 - A recipient is told to run `murk trust` once per machine if this machine has no trust pin for the vault yet.
 - A key that is not a recipient prints its public key and, for an age or ssh-ed25519 key, its signing-key fingerprint, to send to someone who can authorize it.
 
-init never replaces a stored key file. To get a new identity, move the key file away first. In strict or agent mode, init neither uses nor replaces a stored key. With no key in the environment and a stored key present (here or in a sibling worktree), it refuses without printing where the key is stored.
+init never replaces a stored key file. To get a new identity, move the key file away first. With no key set and a key stored for this vault (here or in a sibling worktree), init does not read that key and does not generate a new one. It exits with status 1 and the error `your key for this vault is stored, but it is not loaded`. In a plain shell, init first writes the `.env` reference if `.env` has no key line. Otherwise it says `.env already has a key line; check that it names this key`. It also prints `export MURK_KEY_FILE='<path>'` and tells you to load the key with `source .env`, direnv or that export line. In strict or agent mode, init prints no path and no export line and writes nothing. It fails with `a key for this vault is stored on this machine, but it is not loaded` and says the user must load it (`source .env` or direnv). A key path that murk cannot stat stops init the same way, because it may hold a key.
 
 ### Several vaults in one directory
 
-A repository can hold one vault for each environment (`.murk`, `staging.murk`, `prod.murk`). When the vault has no stored key of its own, init looks for keys stored for the other vaults in its directory: a regular file (not a symlink) of that name in this checkout, or at the same relative directory of a sibling worktree, for which the Discovery lookup finds a key. It reads no vault file. Keys with the same public key count as one offer.
+A repository can hold one vault for each environment (`.murk`, `staging.murk`, `prod.murk`). init checks whether the other vaults in its directory have a stored key: a regular file (not a symlink) of that name in this checkout, or at the same relative directory of a sibling worktree, whose key path the locate step finds. It reads no vault file and no key.
 
-- On a terminal, with no flag, init asks once: reuse one of the offered keys (the default vault's key first, and it is the default answer), or make a separate key.
-- `--reuse-key` reuses the offered key without asking. It refuses when the offered keys differ, and when there is nothing to reuse (it never generates a key instead).
-- `--separate-key` generates a new key without asking.
-- Without a terminal and without a flag, init refuses and names the two flags.
-- In strict or agent mode init never reads an offered key and never asks. With no flag or with `--reuse-key` it refuses, and it prints no key-store path. `--separate-key` still generates a new key.
+- With a key loaded (`MURK_KEY` or `MURK_KEY_FILE`, for example the first vault's `.env` pointer), init uses that key for the new vault. No copy is stored. `--reuse-key` does the same.
+- With no key loaded, init stops when another vault here has a stored key. It names that vault, says how to load its key (`source .env` or direnv), and names `--separate-key`. `--reuse-key` stops the same way, and it never generates a key instead.
+- `--separate-key` generates a new key for the new vault, also when a key is loaded. Strict and agent mode allow it.
+- In strict or agent mode the refusal prints no key-store path.
 
-Reuse stores the same secret key for the new vault, with the same exclusive 0600 write as a generated key. Both choices leave `.env` unchanged, and both print how commands find the key (`--vault` or `MURK_VAULT`). A `MURK_KEY` or `MURK_KEY_FILE` in the environment whose key is one of the offered keys (for example from the first vault's `.env`) narrows the offer to that key. It does not decide for the new vault, so the new vault still gets a stored key of its own.
+A separate key leaves `.env` unchanged, so `.env` still names the first vault's key. murk uses the separate key only when `MURK_KEY_FILE` names it: `murk init` prints its path (outside strict mode) on the `key saved to` line.
 
 The recipients, trust pin, grants and policy of each vault stay separate.
 
 ## `murk recover`
 
-An SSH key or a plugin identity makes the command exit 1 without printing a recovery phrase.
+Prints the recovery phrase for the key in `MURK_KEY` or `MURK_KEY_FILE`. It needs one of them, like every key command. An SSH key or a plugin identity makes the command exit 1 without printing a recovery phrase.
 
 ## `murk restore`
 
@@ -153,12 +152,17 @@ Prints all secrets as `export KEY=VALUE` statements to stdout. Scoped values ove
 
 When `MURK_STRICT` is set, `export` refuses to run if stdout is a regular file (e.g. `murk export > .env`), since that persists plaintext secrets to disk. Piping to a process (the direnv flow) and printing to a terminal are still allowed. `get` and `diff --show-values` are guarded the same way. This is a guardrail against accidental redirects, not an airtight control: an explicit `murk export | tee .env` still writes the file.
 
-Primary usage via direnv:
+Primary usage via direnv. `dotenv_if_exists` loads `.env`, which carries the `MURK_KEY_FILE` reference. murk takes its key only from the environment (see [Discovery](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#discovery)):
 
 ```bash
 # .envrc
+dotenv_if_exists
 eval "$(murk export)"
 ```
+
+## `murk env`
+
+Writes a `.envrc` for direnv integration in two lines: `dotenv_if_exists`, then `eval "$(murk export --vault .murk)"`. direnv loads `.env` first, which carries the `MURK_KEY_FILE` reference, and then `murk export` runs. Creates the file if missing. If the `.envrc` already has a `murk export` line, `murk env` changes nothing. If that `.envrc` does not load `.env` before that line, `murk env` prints a hint to add `dotenv_if_exists` above the murk export line. Only a non-comment `dotenv` or `dotenv_if_exists` line with no argument or `.env` counts. If the `.envrc` has no `murk export` line, `murk env` appends both lines, or only the export line when the file already loads `.env`.
 
 ## `murk import`
 
@@ -196,7 +200,7 @@ Emits schema-only context safe to paste into an AI agent prompt: key names, desc
 
 `murk exec` with strict agent-safe defaults: clears the inherited environment, strips `MURK_KEY` so the child process cannot read the vault, and requires explicit `--only` keys (repeatable). Agent mode fails closed: there is no inject-everything path.
 
-The key must be an agent grant key, handed over through `MURK_KEY` or `MURK_KEY_FILE`. An auto-discovered key from `~/.config/murk/keys` is refused before the vault is loaded. Any other key that is a full recipient of the vault, including your own key set through `MURK_KEY` or `MURK_KEY_FILE`, is refused once the vault is open and before any secret is resolved. `--allow-operator-key` lifts both refusals. It prints a warning on every run that decrypts with a non-grant key. A grant key never triggers it.
+The key must be an agent grant key, handed over through `MURK_KEY` or `MURK_KEY_FILE`. murk uses no other key. Any other key that is a full recipient of the vault, including your own key set through `MURK_KEY` or `MURK_KEY_FILE`, is refused once the vault is open and before any secret is resolved. `--allow-operator-key` lifts that refusal. It prints a warning on every run that decrypts with a non-grant key. A grant key never triggers it.
 
 The child runs supervised, not `exec`-ed: its stdout and stderr are pipes, and every injected value of 4 bytes or more is replaced with `***NAME***` (the secret's name) before it is written out. murk forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to it by another process, and exits with the child's code or re-raises its terminating signal. Reserved names (see [`murk export`](#murk-export)) are refused unless `--allow-reserved` is passed. See [AI agents & MCP](/guides/ai-agents-mcp/).
 
@@ -208,7 +212,7 @@ Mints a fresh ephemeral age identity and gives it read access to exactly the `--
 
 The agent key is written to murk's own slot for the grant, `~/.config/murk/agent-keys/<vault-hash>-NAME` (or `--out PATH`, or `--out -` to stream it to stdout). It is always owner-only (`0600`). murk writes it to a temporary file beside the destination and renames it into place only after the vault is saved, so a failed save leaves an existing key file untouched. `--out PATH` refuses a file that already exists (it may be the operator's own key) unless `--force` is passed, and it refuses before the vault changes. The default path is replaced on renewal. The key file is headed by `# murk-trusted-signer:` lines (see [The key file and its anchor](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#the-key-file-and-its-anchor)).
 
-Run the agent with `MURK_KEY_FILE` pointing at that key and `MURK_AGENT=1`. `MURK_AGENT=1` forces strict mode, so the process cannot fall back to the operator's stored key.
+Run the agent with `MURK_KEY_FILE` pointing at that key and `MURK_AGENT=1`. murk takes its key only from the environment, so a process that has no key variable set has no key, unless it loads the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. The boundary is OS isolation: a separate OS user, a container or a sandbox that cannot read `~/.config/murk/keys` or `.env`. Run [`murk agent check`](#murk-agent-check) in the agent's environment to see whether the operator key is reachable from there.
 
 ## `murk agent init`
 
@@ -217,6 +221,21 @@ One-step onboarding. With `--allow-tag`, it first sets the agent allow-list, as 
 ## `murk agent ls`
 
 Lists active grants: name, truncated pubkey, scope, and TTL status (time remaining, or how long expired). Works offline. `--json` outputs structured data including an `expired` flag.
+
+## `murk agent check`
+
+Reports which credentials this process can reach, so an isolation recipe (a container, a CI step or a separate user) can fail when the operator key is in reach. It is read-only: it creates and changes nothing on disk. It only stats and lists, so it never opens a stored key file. It never prints key material, and it names no path in the key store. When `MURK_KEY_FILE` points into the key store, the key line reads `MURK_KEY_FILE (a path inside ~/.config/murk/keys)` instead of the path, and murk does not open that file: the identity line reads `unknown: not read: MURK_KEY_FILE points into the key store`. The containment check resolves symlinks in the deepest part of the path that exists, so a file that does not exist yet under a symlinked HOME still counts. A key file outside the key store is read to tell a grant from a full recipient. When the check cannot run (no HOME, or a working directory that no longer exists), the stored-key line says `not checked:` and the cause, and the command exits 1. It prints:
+
+- the key source (`MURK_KEY` or `MURK_KEY_FILE`),
+- whether that key is an agent grant (by name) or a full recipient,
+- whether a candidate key path for this vault exists in this HOME's `~/.config/murk/keys`, found by the locate step under [Discovery](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#discovery) (`a candidate key path exists; its contents were not inspected`, `no candidate key path for this vault exists`, or `could not determine whether a candidate key path exists`). It only stats the path, so it cannot tell a key file from a FIFO, a dangling symlink or a directory, and treats any of them as a possible key,
+- whether that directory exists or can be listed, and how many files it holds,
+- whether `MURK_AGENT` and strict mode are on, and
+- whether `MURK_KEY_FILE` points into `~/.config/murk/keys`.
+
+It exits 1 with `the operator key is reachable by this OS user; a grant is not isolation here` when it finds a candidate key path for this vault, when the key directory holds files, when the configured key is a full recipient, or when `MURK_KEY_FILE` points into the key store. It exits 1 with `murk could not check the key store, so it cannot confirm the operator key is out of reach` when it cannot read the key store (`exists but cannot be read`) or cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`), or when `HOME` is unset or empty. It exits 1 with `murk could not confirm that the configured key is a grant` when it cannot tell what the configured key is. It exits 0 when it finds no operator key, either with the note `checked only $HOME/.config/murk/keys and the configured key; isolation is not verified` after a configured grant, or with `no key configured, and no operator key found in this HOME's key store`.
+
+A pass is not proof of isolation. The command checks only those locations. A key copied elsewhere, or another HOME the same user can read, is not found.
 
 ## `murk agent revoke`
 
@@ -240,7 +259,7 @@ Removes murk's server entry from an AI client's MCP config. Without `CLIENT`, it
 
 ## `murk mcp`
 
-Runs an in-process MCP (Model Context Protocol) stdio server so AI-agent harnesses can read murk secrets on the capability-not-credential model. It calls the murk-cli library directly, with no subprocess and no Node. It fails closed unless the loaded identity is a scoped agent grant with `MURK_AGENT=1`. It refuses to start with the operator's stored key, a plain recipient, or no grant. stdout is the JSON-RPC channel (never written to otherwise). All logs go to stderr.
+Runs an in-process MCP (Model Context Protocol) stdio server so AI-agent harnesses can read murk secrets on the capability-not-credential model. It calls the murk-cli library directly, with no subprocess and no Node. It fails closed unless the loaded identity is a scoped agent grant with `MURK_AGENT=1`. It refuses to start with a plain recipient's key or no grant. stdout is the JSON-RPC channel (never written to otherwise). All logs go to stderr.
 
 Before every tool call the server hashes the vault file (BLAKE3). When the bytes changed, it first verifies their signature against the signers in the grant's key file (and `MURK_TRUSTED_SIGNERS`). The server keeps a floor: the highest `generation` it has seen with a valid signature, and that vault's signature (signer canonicalised), even when the grant could not load that vault (a revoke). It refuses a vault with another `vault_id`, a lower `generation`, or the floor's `generation` with another signature (a fork). Otherwise it loads those bytes again through the full load path with the grant key it started with, and uses the new state only if that load passes. Any failure fails the call, and until a load passes the cached state is not served again, even for the bytes it came from. A revoke, a policy change or a tampered file therefore applies to the next call, and an older or forked copy written back after a call has seen the newer vault is refused. Every call also re-checks the grant's expiry, so an expired grant fails every tool, `murk_plan` included.
 
@@ -327,7 +346,7 @@ So verify reports the commit as ok only when git verified the signature and the 
 
 verify runs git with `gpg.ssh.allowedSignersFile` set to a temporary file listing the trusted ssh-ed25519 signers, so the result does not depend on the user's own allowed-signers list. Without one git cannot check an ssh signature and reports a signed commit as unsigned.
 
-**Signature only.** `murk verify --signature-only` checks the vault signature without a key, for a pull-request check in CI that holds no secret. murk does not resolve or read a key (`MURK_KEY`, `MURK_KEY_FILE` or a stored key), does not read the trust pin, and decrypts nothing. Only the flag selects this check. Without it, `murk verify` with no key fails as before.
+**Signature only.** `murk verify --signature-only` checks the vault signature without a key, for a pull-request check in CI that holds no secret. murk does not resolve or read a key (`MURK_KEY` or `MURK_KEY_FILE`), does not read the trust pin, and decrypts nothing. Only the flag selects this check. Without it, `murk verify` with no key fails as before.
 
 The check reads and validates the vault, reads the trusted signers from `MURK_TRUSTED_SIGNERS`, and verifies the top-level (view 2) signature against the trusted key for its signer only, as an agent grant load does. The signature covers the vault's content: every vault field except the signature itself, the ciphertexts included. A text merge of two changed vaults (GitHub's conflict editor, `git merge -X ours` or `-X theirs`) makes a vault that neither side signed, so the check fails it. A union merge makes a file that does not parse.
 

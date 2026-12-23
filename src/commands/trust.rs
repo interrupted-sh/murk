@@ -783,9 +783,9 @@ fn clear_removal_records(
 /// signing-key fingerprint. Teammates compare the fingerprint with what their
 /// `murk trust` shows for your first write; CI sets the entry in
 /// `MURK_TRUSTED_SIGNERS`. Both are public.
-pub(crate) fn cmd_trust_print_key(vault_path: &str) {
+pub(crate) fn cmd_trust_print_key() {
     use age::secrecy::ExposeSecret;
-    let secret = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+    let secret = try_or_die(murk_cli::resolve_key());
     let identity = try_or_die(murk_cli::crypto::parse_identity(secret.expose_secret()));
     let pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
     let Some(sk) = identity.signing_key() else {

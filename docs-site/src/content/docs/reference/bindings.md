@@ -26,18 +26,18 @@ Writing from either binding (`add`, `describe`) is experimental: the write API i
 The bindings work on a vault the CLI made, so first you need:
 
 1. The [murk CLI](/install/).
-2. A `.murk` vault: run `murk init`, then `murk add KEY` for each secret.
-3. A key the bindings can find. They look in this order:
+2. A `.murk` vault: run `murk init`, then `source .env` to load the key it
+   points at, then `murk add KEY` for each secret.
+3. A key in the environment. The bindings take it from one of these
+   variables:
    - `MURK_KEY` (your age secret key) or `MURK_KEY_FILE` (a key file path).
      Set one, not both: murk refuses to load when both are set.
-   - The key file `murk init` stored under `~/.config/murk/keys/`. murk finds
-     it by the vault's path, so a key stored for `.murk` does not open a vault
-     at another path.
 
-`murk init` also writes a `.env` that points `MURK_KEY_FILE` at that file. On
-the machine where you ran it, you do not need to source it. Set the variable
-yourself in CI, in containers and whenever `MURK_STRICT` or `MURK_AGENT` is
-set, because both turn off the stored-key lookup. See
+The bindings never look in `~/.config/murk/keys/` and never read `.env`.
+`murk init` writes a `.env` that points `MURK_KEY_FILE` at your key file.
+Load it in the shell that starts your program: run `source .env`, or use
+direnv. Set the variable yourself in CI and in containers. `MURK_STRICT` and
+`MURK_AGENT` do not change where the key comes from. See
 [Environment variables](/concepts/env-vars/).
 
 Both packages ship prebuilt native binaries with release provenance. See
@@ -56,7 +56,7 @@ The package is `murk-secrets`. You import it as `murk`.
 ```python
 import murk
 
-# Load the vault (finds your key as described above)
+# Load the vault (uses the key from MURK_KEY or MURK_KEY_FILE)
 vault = murk.load()
 
 db_url = vault.get("DATABASE_URL")   # str | None
@@ -99,7 +99,7 @@ toolchain.
 | `murk.get(key, vault_path=".murk")` | `str \| None` | One-liner: load, then read one secret |
 | `murk.export_all(vault_path=".murk")` | `dict[str, str]` | One-liner: load, then export everything |
 | `murk.add(key, value, vault_path=".murk", *, tier=None, desc=None, tags=None)` | `None` | One-liner: load, then store a secret |
-| `murk.has_identity()` | `bool` | `True` if murk can find a key for `./.murk` (`MURK_KEY`, `MURK_KEY_FILE` or the stored key file). It does not read the vault, so it does not guarantee that `load` succeeds |
+| `murk.has_identity()` | `bool` | `True` if `MURK_KEY` is set, or `MURK_KEY_FILE` names a readable file. A key stored under your home directory, or a `.env` next to the vault, does not count. It does not read the vault, so it does not guarantee that `load` succeeds |
 
 #### The `Vault` object
 
@@ -127,7 +127,7 @@ npm install @interrupted/murk-secrets
 ```typescript
 import { load, get, exportAll, add } from "@interrupted/murk-secrets";
 
-// Load the vault (finds your key as described above)
+// Load the vault (uses the key from MURK_KEY or MURK_KEY_FILE)
 const vault = load();
 
 const dbUrl = vault.get("DATABASE_URL");   // string | null
@@ -171,7 +171,7 @@ Prebuilt addons cover these platforms:
 | `get(key, vaultPath?)` | `string \| null` | One-liner: load, then read one secret |
 | `exportAll(vaultPath?)` | `Record<string, string>` | One-liner: load, then export everything |
 | `add(key, value, options?: AddOptions, vaultPath?)` | `void` | One-liner: load, then store a secret |
-| `hasIdentity()` | `boolean` | `true` if murk can find a key for `./.murk` (`MURK_KEY`, `MURK_KEY_FILE` or the stored key file). It does not read the vault, so it does not guarantee that `load` succeeds |
+| `hasIdentity()` | `boolean` | `true` if `MURK_KEY` is set, or `MURK_KEY_FILE` names a readable file. A key stored under your home directory, or a `.env` next to the vault, does not count. It does not read the vault, so it does not guarantee that `load` succeeds |
 
 #### The `Vault` object
 
@@ -376,7 +376,8 @@ A handle loaded earlier fails on `get()` and `export()`.
 
 The other causes are:
 
-- No key is found. See [Prerequisites](#prerequisites).
+- No key is configured: neither `MURK_KEY` nor `MURK_KEY_FILE` is set. The
+  message starts with "no key configured". See [Prerequisites](#prerequisites).
 - Both `MURK_KEY` and `MURK_KEY_FILE` are set.
 - The vault file is missing or invalid. The bindings read `.murk` unless you
   pass a path. They ignore `MURK_VAULT`, so pass the path for any other file.

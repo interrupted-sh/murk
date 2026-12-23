@@ -56,8 +56,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;init'= {
             cand --vault 'Vault filename'
-            cand --reuse-key 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
-            cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
+            cand --reuse-key 'Use the key that MURK_KEY or MURK_KEY_FILE names for this vault. With neither set, stop instead of making a new key'
+            cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, even when a key is loaded'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -189,6 +189,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -206,7 +207,7 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;exec'= {
             cand --only 'Inject only these secrets (repeatable, required)'
             cand --vault 'Vault filename'
-            cand --allow-operator-key 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key'
+            cand --allow-operator-key 'Decrypt with a key that is not an agent grant: a full recipient''s MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key'
             cand --allow-reserved 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -239,6 +240,11 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'murk;agent;check'= {
+            cand --vault 'Vault filename'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
+        }
         &'murk;agent;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
             cand --vault 'Vault filename'
@@ -269,6 +275,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -283,6 +290,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;help;init'= {
         }
         &'murk;agent;help;ls'= {
+        }
+        &'murk;agent;help;check'= {
         }
         &'murk;agent;help;revoke'= {
         }
@@ -582,6 +591,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -595,6 +605,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;agent;init'= {
         }
         &'murk;help;agent;ls'= {
+        }
+        &'murk;help;agent;check'= {
         }
         &'murk;help;agent;revoke'= {
         }

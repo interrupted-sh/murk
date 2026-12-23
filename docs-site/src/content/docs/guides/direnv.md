@@ -19,10 +19,27 @@ murk env
 direnv allow
 ```
 
-`murk env` writes a `.envrc` that runs `murk export` for your vault.
-`direnv allow` tells direnv that it can run that `.envrc`. direnv needs this
-opt-in for each directory, so that a repository you do not trust cannot set
-environment variables when you `cd` into it.
+`murk env` writes a `.envrc` with two lines:
+
+```bash
+dotenv_if_exists
+eval "$(murk export --vault .murk)"
+```
+
+The first line loads `.env`, which holds the pointer to your key. The second
+line runs `murk export`, which needs that key. `direnv allow` tells direnv
+that it can run this `.envrc`. direnv needs this opt-in for each directory,
+so that a repository you do not trust cannot set environment variables when
+you `cd` into it.
+
+If `.envrc` already has a `murk export` line, `murk env` changes nothing. If
+that file does not load `.env` before that line, `murk env` prints a hint.
+Only a `dotenv` or `dotenv_if_exists` line for `.env` counts. A comment or a
+loader for another file, such as `dotenv .env.local`, does not. Add
+`dotenv_if_exists` above the `murk export` line yourself. Without it, direnv
+does not load the key, and `murk export` fails with "no key configured". If
+`.envrc` exists but has no `murk export` line, `murk env` adds the lines to
+the end. It adds `dotenv_if_exists` too, unless the file already loads `.env`.
 
 After that, direnv exports every secret you can read when you enter the
 project. That includes shared secrets, group secrets and your own `me`
@@ -57,20 +74,24 @@ for the list and for `--allow-reserved`.
 ## Where the key lives
 
 murk keeps your private key in `~/.config/murk/keys/`, outside the
-repository, with restricted permissions. The CLI finds it from the absolute
-path of the vault. So under direnv, the repository holds nothing about the
-key, and the `.envrc` only runs `murk export`.
+repository, with restricted permissions. murk does not look there by itself.
+It takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. Under direnv, the
+`dotenv_if_exists` line loads `.env`, and `.env` holds the `MURK_KEY_FILE`
+pointer. So the repository holds nothing about the key. The `.envrc` only
+loads the pointer and runs `murk export`.
 
-`murk init` also writes a `.env` for shells that do not use direnv. It holds
-a `MURK_KEY_FILE` line with the path to your key file, never the key itself,
-so `source .env` works too. That path is specific to your machine, so keep
-`.env` in `.gitignore`. `murk doctor` warns when git does not ignore `.env`.
+`murk init` writes that `.env`. It holds a `MURK_KEY_FILE` line with the path
+to your key file, never the key itself, so `source .env` works too in
+shells that do not use direnv. That path is specific to your machine, so
+keep `.env` in `.gitignore`. `murk doctor` warns when git does not ignore
+`.env`.
 
 :::caution
 Never put `MURK_TRUSTED_SIGNERS` in `.env` or in any other file in the
 repository. The variable decides which signers this machine trusts. The murk
 CLI does not read `.env` itself. But `source .env`, a `dotenv` line in
-`.envrc`, or an app's dotenv loader puts the file's variables into the
+`.envrc` (such as the `dotenv_if_exists` line that `murk env` writes), or an
+app's dotenv loader puts the file's variables into the
 environment that murk and the murk bindings read. Then whoever can change the
 file chooses the signers.
 :::
@@ -84,8 +105,10 @@ single command, without secrets in your shell environment:
 murk exec -- ./deploy.sh    # runs with all secrets in the environment
 ```
 
-Use this pattern also where no shell session exists for direnv to hook
-into, such as CI (see [CI/CD](/guides/cicd/)).
+Without direnv, load the key pointer yourself first (`source .env`), because
+`murk exec` needs your key too. Use this pattern also where no shell session
+exists for direnv to hook into, such as CI (see [CI/CD](/guides/cicd/)). In
+CI, set `MURK_KEY` from a CI secret.
 
 ## Related
 

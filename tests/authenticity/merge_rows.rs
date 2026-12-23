@@ -68,8 +68,9 @@ impl Laptop {
     }
 }
 
-/// `git <args>` in `repo` as `who` (their HOME, their stored key, no murk
-/// context variables), with the murk driver configured: (success, stderr).
+/// `git <args>` in `repo` as `who` (their HOME, their key loaded in
+/// `MURK_KEY_FILE` as in their shell, no other murk context variables), with
+/// the murk driver configured: (success, stderr).
 fn git_as(who: &Machine, repo: &Path, args: &[&str]) -> (bool, String) {
     let mut cmd = std::process::Command::new("git");
     cmd.args(["-c", "commit.gpgsign=false"])
@@ -84,6 +85,9 @@ fn git_as(who: &Machine, repo: &Path, args: &[&str]) -> (bool, String) {
         .env("GIT_COMMITTER_EMAIL", "t@t");
     for var in common::MURK_CONTEXT_VARS {
         cmd.env_remove(var);
+    }
+    if let Some(key) = who.stored_key_file() {
+        cmd.env("MURK_KEY_FILE", key);
     }
     let out = cmd.output().unwrap();
     (

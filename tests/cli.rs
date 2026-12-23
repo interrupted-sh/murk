@@ -154,33 +154,44 @@ fn stored_key_path(home: &std::path::Path) -> std::path::PathBuf {
     keys.into_iter().next().unwrap()
 }
 
-/// A vault with one secret, readable through the stored key alone.
+/// A vault with one secret whose key `murk init` stored. murk never finds the
+/// key itself: only `MURK_KEY_FILE` naming it (what `source .env` does) loads it.
 fn vault_with_stored_key(dir: &TempDir) -> (std::path::PathBuf, Vec<u8>) {
     init_vault(dir);
+    let key_path = stored_key_path(dir.path());
     murk_bin(dir.path())
         .args(["add", "FOO", "--vault", "test.murk"])
         .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_path)
         .write_stdin("bar\n")
         .assert()
         .success();
-    let key_path = stored_key_path(dir.path());
     let bytes = fs::read(&key_path).unwrap();
     (key_path, bytes)
 }
 
-fn assert_get_still_works(dir: &TempDir) {
+/// `get` works once the pointer is loaded, and only then.
+fn assert_get_works_with_the_pointer(dir: &TempDir, key_path: &std::path::Path) {
     murk_bin(dir.path())
         .args(["get", "FOO", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
+        .failure()
+        .stdout("");
+    murk_bin(dir.path())
+        .args(["get", "FOO", "--vault", "test.murk"])
+        .current_dir(dir.path())
+        .env("MURK_KEY_FILE", key_path)
+        .assert()
         .success()
-        .stdout(predicate::str::contains("bar"));
+        .stdout("bar\n");
 }
 
 #[test]
-fn init_reuses_stored_key_when_dotenv_is_missing() {
-    // A fresh clone or a deleted .env: the stored key must survive a second
-    // init, and .env gets its reference back.
+fn init_with_a_stored_key_and_no_dotenv_restores_the_pointer_and_stops() {
+    // A fresh clone or a deleted .env: init must neither replace the stored
+    // key nor read it. It points .env back at the key, prints the export
+    // line, and exits 1 until the user loads it.
     let dir = TempDir::new().unwrap();
     let (key_path, before) = vault_with_stored_key(&dir);
     fs::remove_file(dir.path().join(".env")).unwrap();
@@ -189,27 +200,41 @@ fn init_reuses_stored_key_when_dotenv_is_missing() {
         .args(["init", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
-        .success()
+        .failure()
         .stderr(
-            predicate::str::contains("using existing key")
-                .and(predicate::str::contains(
-                    "added MURK_KEY_FILE reference to .env",
-                ))
-                .and(predicate::str::contains("authorized"))
-                .and(predicate::str::contains("not authorized").not())
+            predicate::str::contains("added MURK_KEY_FILE reference to .env")
+                .and(predicate::str::contains(format!(
+                    "{LOAD_LINE}{}'",
+                    key_path.display()
+                )))
+                .and(predicate::str::contains("then run murk init again"))
+                .and(predicate::str::contains("authorized").not())
                 .and(predicate::str::contains("generating keypair").not()),
         );
 
     assert_eq!(fs::read(&key_path).unwrap(), before, "key file replaced");
     let env = fs::read_to_string(dir.path().join(".env")).unwrap();
     assert!(env.contains(key_path.to_str().unwrap()), ".env: {env}");
-    assert_get_still_works(&dir);
+
+    // Loaded, init finishes as before.
+    murk_bin(dir.path())
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_path)
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("using existing key")
+                .and(predicate::str::contains("authorized"))
+                .and(predicate::str::contains("not authorized").not()),
+        );
+    assert_get_works_with_the_pointer(&dir, &key_path);
 }
 
 #[test]
-fn init_reuses_stored_key_without_touching_dotenv() {
-    // .env already references the key but direnv has not exported it: init
-    // reuses the key without prompting and leaves .env alone.
+fn init_with_an_unloaded_dotenv_pointer_leaves_dotenv_alone() {
+    // .env already references the key but nobody loaded it: init stops
+    // without prompting and changes neither .env nor the key.
     let dir = TempDir::new().unwrap();
     let (key_path, before) = vault_with_stored_key(&dir);
     let env_before = fs::read(dir.path().join(".env")).unwrap();
@@ -218,16 +243,17 @@ fn init_reuses_stored_key_without_touching_dotenv() {
         .args(["init", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
-        .success()
+        .failure()
         .stderr(
-            predicate::str::contains("using existing key")
+            predicate::str::contains(".env already has a key line")
                 .and(predicate::str::contains("y/N").not())
-                .and(predicate::str::contains("added MURK_KEY_FILE").not()),
+                .and(predicate::str::contains("added MURK_KEY_FILE").not())
+                .and(predicate::str::contains("authorized").not()),
         );
 
     assert_eq!(fs::read(&key_path).unwrap(), before, "key file replaced");
     assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
-    assert_get_still_works(&dir);
+    assert_get_works_with_the_pointer(&dir, &key_path);
 }
 
 #[test]
@@ -296,33 +322,13 @@ fn init_shows_recovery_words_even_when_dotenv_write_fails() {
 }
 
 #[test]
-fn init_with_a_corrupt_stored_key_says_how_to_get_out() {
-    let dir = TempDir::new().unwrap();
-    let (key_path, _) = vault_with_stored_key(&dir);
-    fs::write(&key_path, "hello\n").unwrap();
-
-    murk_bin(dir.path())
-        .args(["init", "--vault", "test.murk"])
-        .current_dir(dir.path())
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "move it aside and run murk init again",
-        ));
-    assert_eq!(fs::read(&key_path).unwrap(), b"hello\n");
-}
-
-#[test]
-fn init_new_vault_reuses_stored_key_at_the_same_path() {
-    // Deleting the vault file must not cost the key stored for its path.
+fn init_new_vault_never_shadows_a_stored_key_at_the_same_path() {
+    // Deleting the vault file must not cost the key stored for its path, and
+    // init must not adopt it unasked: it stops before the name prompt, and
+    // the loaded key then becomes the new vault's recipient.
     let dir = TempDir::new().unwrap();
     let (key_path, before) = vault_with_stored_key(&dir);
-    let identity: age::x25519::Identity = fs::read_to_string(&key_path)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let pubkey = identity.to_public().to_string();
+    let pubkey = pubkey_of(&String::from_utf8(before.clone()).unwrap());
     fs::remove_file(dir.path().join("test.murk")).unwrap();
     fs::remove_file(dir.path().join(".env")).unwrap();
 
@@ -331,12 +337,26 @@ fn init_new_vault_reuses_stored_key_at_the_same_path() {
         .current_dir(dir.path())
         .write_stdin("alice\n")
         .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("stored, but it is not loaded")
+                .and(predicate::str::contains("Enter your name").not())
+                .and(predicate::str::contains("RECOVERY WORDS").not()),
+        );
+    assert!(!dir.path().join("test.murk").exists(), "vault created");
+    assert_eq!(fs::read(&key_path).unwrap(), before, "key file replaced");
+
+    murk_bin(dir.path())
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_path)
+        .write_stdin("alice\n")
+        .assert()
         .success()
         .stderr(
             predicate::str::contains("using existing key")
                 .and(predicate::str::contains("RECOVERY WORDS").not()),
         );
-
     assert_eq!(fs::read(&key_path).unwrap(), before, "key file replaced");
     let vault = fs::read_to_string(dir.path().join("test.murk")).unwrap();
     assert!(
@@ -490,21 +510,30 @@ fn init_new_vault_uses_murk_key_from_the_environment() {
 }
 
 #[test]
-fn init_in_strict_mode_neither_uses_nor_replaces_a_stored_key() {
+fn init_in_strict_mode_neither_uses_nor_names_a_stored_key() {
+    // Under MURK_AGENT or MURK_STRICT, loading the operator's key is the
+    // user's step: init names no key path, prints no export line, writes no
+    // .env and exits 1.
     let dir = TempDir::new().unwrap();
     let (key_path, before) = vault_with_stored_key(&dir);
     fs::remove_file(dir.path().join(".env")).unwrap();
+    let hash = key_path.file_name().unwrap().to_str().unwrap().to_string();
 
     for var in ["MURK_AGENT", "MURK_STRICT"] {
-        let out = murk_bin(dir.path())
+        murk_bin(dir.path())
             .args(["init", "--vault", "test.murk"])
             .current_dir(dir.path())
             .env(var, "1")
             .assert()
             .failure()
-            .stderr(predicate::str::contains("already stored on this machine"));
-        let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
-        assert_no_key_store_path(&stderr, dir.path());
+            .stderr(
+                predicate::str::contains("stored on this machine, but it is not loaded")
+                    .and(predicate::str::contains("the user must load it"))
+                    .and(predicate::str::contains(".config/murk/keys").not())
+                    .and(predicate::str::contains(hash.as_str()).not())
+                    .and(predicate::str::contains("export MURK_KEY_FILE").not())
+                    .and(predicate::str::contains("authorized").not()),
+            );
         assert_eq!(fs::read(&key_path).unwrap(), before, "{var}: key replaced");
         assert!(!dir.path().join(".env").exists(), "{var}: .env written");
     }
@@ -539,10 +568,18 @@ fn init_second(dir: &TempDir, vault: &str, args: &[&str]) -> assert_cmd::Command
     cmd
 }
 
-fn get_ok(home: &std::path::Path, cwd: &std::path::Path, vault: &str, key: &str, value: &str) {
+fn get_ok(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    vault: &str,
+    key: &str,
+    value: &str,
+    key_file: &std::path::Path,
+) {
     murk_bin(home)
         .args(["get", key, "--vault", vault])
         .current_dir(cwd)
+        .env("MURK_KEY_FILE", key_file)
         .assert()
         .success()
         .stdout(format!("{value}\n"));
@@ -561,33 +598,42 @@ fn two_vaults_with_different_recipients_are_each_read_with_their_own_keys() {
     // its owner as recipient. Each key reads its own vault and nothing else.
     let dir = TempDir::new().unwrap();
     let (dev_key, _) = init_vault(&dir);
+    let dev_path = stored_key_path(dir.path());
     init_second(&dir, "prod.murk", &["--separate-key"])
         .assert()
         .success();
     let keys = stored_keys(dir.path());
     assert_eq!(keys.len(), 2);
-    let prod_key = keys
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap().trim().to_string())
-        .find(|k| *k != dev_key)
-        .unwrap();
+    let prod_path = keys.iter().find(|p| **p != dev_path).unwrap().clone();
+    let prod_key = fs::read_to_string(&prod_path).unwrap().trim().to_string();
 
     let bob = TempDir::new().unwrap();
     let (bob_key, bob_pubkey) = init_vault(&bob);
     murk_bin(dir.path())
         .args(["circle", "authorize", &bob_pubkey, "--vault", "test.murk"])
         .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &dev_path)
         .assert()
         .success();
-    for (vault, value) in [("test.murk", "dev-db"), ("prod.murk", "prod-db")] {
+    for (vault, key_file, value) in [
+        ("test.murk", &dev_path, "dev-db"),
+        ("prod.murk", &prod_path, "prod-db"),
+    ] {
         murk_bin(dir.path())
             .args(["add", "DB", "--vault", vault])
             .current_dir(dir.path())
+            .env("MURK_KEY_FILE", key_file)
             .write_stdin(format!("{value}\n"))
             .assert()
             .success();
-        // No key in the environment: each vault finds its own stored key.
-        get_ok(dir.path(), dir.path(), vault, "DB", value);
+        get_ok(dir.path(), dir.path(), vault, "DB", value, key_file);
+        // No key in the environment: murk does not pick a stored key.
+        murk_bin(dir.path())
+            .args(["get", "DB", "--vault", vault])
+            .current_dir(dir.path())
+            .assert()
+            .failure()
+            .stdout("");
     }
     let prod = fs::read_to_string(dir.path().join("prod.murk")).unwrap();
     assert!(prod.contains(&pubkey_of(&prod_key)));
@@ -627,132 +673,123 @@ fn two_vaults_with_different_recipients_are_each_read_with_their_own_keys() {
 }
 
 #[test]
-fn second_vault_reuses_the_stored_key_and_leaves_dotenv_alone() {
-    let dir = TempDir::new().unwrap();
-    let (key_path, before) = vault_with_stored_key(&dir);
-    let env_before = fs::read(dir.path().join(".env")).unwrap();
+fn second_vault_uses_the_loaded_key_and_leaves_dotenv_alone() {
+    // direnv exported the first vault's MURK_KEY_FILE: the new vault takes
+    // that key, with or without --reuse-key. No copy is stored for it, and
+    // the vault works wherever the pointer is loaded.
+    for flags in [&[][..], &["--reuse-key"][..]] {
+        let dir = TempDir::new().unwrap();
+        let (key_path, before) = vault_with_stored_key(&dir);
+        let env_before = fs::read(dir.path().join(".env")).unwrap();
 
-    init_second(&dir, "prod.murk", &["--reuse-key"])
-        .assert()
-        .success()
-        .stderr(
-            predicate::str::contains("using the key of test.murk for prod.murk too")
-                .and(predicate::str::contains(
-                    "--vault prod.murk or MURK_VAULT=prod.murk",
-                ))
-                .and(predicate::str::contains("RECOVERY WORDS").not()),
-        );
+        init_second(&dir, "prod.murk", flags)
+            .env("MURK_KEY_FILE", &key_path)
+            .assert()
+            .success()
+            .stderr(
+                predicate::str::contains("using existing key")
+                    .and(predicate::str::contains("RECOVERY WORDS").not()),
+            );
 
-    assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
-    assert_eq!(fs::read(&key_path).unwrap(), before, "first key changed");
-    let keys = stored_keys(dir.path());
-    assert_eq!(keys.len(), 2);
-    for key in &keys {
-        assert_eq!(
-            fs::read_to_string(key).unwrap().trim(),
-            String::from_utf8_lossy(&before).trim(),
-            "the reused key is a different identity"
-        );
-        #[cfg(unix)]
-        assert_owner_only(key);
+        assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
+        assert_eq!(fs::read(&key_path).unwrap(), before, "first key changed");
+        assert_eq!(stored_keys(dir.path()), vec![key_path.clone()], "{flags:?}");
+        let prod = fs::read_to_string(dir.path().join("prod.murk")).unwrap();
+        assert!(prod.contains(&pubkey_of(&String::from_utf8(before).unwrap())));
+
+        murk_bin(dir.path())
+            .args(["add", "P", "--vault", "prod.murk"])
+            .current_dir(dir.path())
+            .env("MURK_KEY_FILE", &key_path)
+            .write_stdin("p\n")
+            .assert()
+            .success();
+        get_ok(dir.path(), dir.path(), "prod.murk", "P", "p", &key_path);
+        murk_bin(dir.path())
+            .args(["get", "P"])
+            .env("MURK_VAULT", "prod.murk")
+            .env("MURK_KEY_FILE", &key_path)
+            .current_dir(dir.path())
+            .assert()
+            .success()
+            .stdout("p\n");
+        murk_bin(dir.path())
+            .args(["get", "P", "--vault", "prod.murk"])
+            .current_dir(dir.path())
+            .assert()
+            .failure()
+            .stdout("");
+        assert_get_works_with_the_pointer(&dir, &key_path);
     }
-
-    murk_bin(dir.path())
-        .args(["add", "P", "--vault", "prod.murk"])
-        .current_dir(dir.path())
-        .write_stdin("p\n")
-        .assert()
-        .success();
-    get_ok(dir.path(), dir.path(), "prod.murk", "P", "p");
-    murk_bin(dir.path())
-        .args(["get", "P"])
-        .env("MURK_VAULT", "prod.murk")
-        .current_dir(dir.path())
-        .assert()
-        .success()
-        .stdout("p\n");
-    assert_get_still_works(&dir);
-}
-
-#[test]
-fn second_vault_reuse_stores_the_key_direnv_loaded_for_the_new_vault() {
-    // direnv exported the first vault's MURK_KEY_FILE: the new vault still
-    // gets a stored key of its own, so it works where .env is not loaded.
-    let dir = TempDir::new().unwrap();
-    let (key_path, before) = vault_with_stored_key(&dir);
-    let env_before = fs::read(dir.path().join(".env")).unwrap();
-
-    init_second(&dir, "prod.murk", &["--reuse-key"])
-        .env("MURK_KEY_FILE", &key_path)
-        .assert()
-        .success()
-        .stderr(predicate::str::contains(
-            "using the key of test.murk for prod.murk too",
-        ));
-
-    assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
-    assert_eq!(fs::read(&key_path).unwrap(), before);
-    assert_eq!(stored_keys(dir.path()).len(), 2);
-    murk_bin(dir.path())
-        .args(["ls", "--vault", "prod.murk"])
-        .current_dir(dir.path())
-        .assert()
-        .success();
 }
 
 #[test]
 fn second_vault_separate_key_leaves_dotenv_and_the_first_key_alone() {
-    let dir = TempDir::new().unwrap();
-    let (key_path, before) = vault_with_stored_key(&dir);
-    let env_before = fs::read(dir.path().join(".env")).unwrap();
+    // With no key loaded, and with the first vault's key loaded.
+    for loaded in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let (key_path, before) = vault_with_stored_key(&dir);
+        let env_before = fs::read(dir.path().join(".env")).unwrap();
 
-    init_second(&dir, "prod.murk", &["--separate-key"])
-        .assert()
-        .success()
-        .stderr(
+        let mut cmd = init_second(&dir, "prod.murk", &["--separate-key"]);
+        if loaded {
+            cmd.env("MURK_KEY_FILE", &key_path);
+        }
+        cmd.assert().success().stderr(
             predicate::str::contains("RECOVERY WORDS")
                 .and(predicate::str::contains(
-                    "--vault prod.murk or MURK_VAULT=prod.murk",
+                    "murk uses this key only when MURK_KEY_FILE names it",
                 ))
                 .and(predicate::str::contains("y/N").not()),
         );
 
-    assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
-    assert_eq!(fs::read(&key_path).unwrap(), before, "first key changed");
-    let keys = stored_keys(dir.path());
-    assert_eq!(keys.len(), 2);
-    let new_key = keys.iter().find(|k| **k != key_path).unwrap();
-    #[cfg(unix)]
-    assert_owner_only(new_key);
-    let prod = fs::read_to_string(dir.path().join("prod.murk")).unwrap();
-    assert!(prod.contains(&pubkey_of(&fs::read_to_string(new_key).unwrap())));
-    assert!(!prod.contains(&pubkey_of(&String::from_utf8(before).unwrap())));
-    murk_bin(dir.path())
-        .args(["ls", "--vault", "prod.murk"])
-        .current_dir(dir.path())
-        .assert()
-        .success();
-    assert_get_still_works(&dir);
+        assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
+        assert_eq!(fs::read(&key_path).unwrap(), before, "first key changed");
+        let keys = stored_keys(dir.path());
+        assert_eq!(keys.len(), 2, "loaded={loaded}");
+        let new_key = keys.iter().find(|k| **k != key_path).unwrap();
+        #[cfg(unix)]
+        assert_owner_only(new_key);
+        let prod = fs::read_to_string(dir.path().join("prod.murk")).unwrap();
+        assert!(prod.contains(&pubkey_of(&fs::read_to_string(new_key).unwrap())));
+        assert!(!prod.contains(&pubkey_of(&String::from_utf8(before).unwrap())));
+        murk_bin(dir.path())
+            .args(["ls", "--vault", "prod.murk"])
+            .current_dir(dir.path())
+            .assert()
+            .success();
+        assert_get_works_with_the_pointer(&dir, &key_path);
+    }
 }
 
 #[test]
-fn second_vault_init_without_a_terminal_needs_a_flag() {
+fn second_vault_init_with_no_key_loaded_names_the_flags_and_reads_no_key() {
+    // The first vault's key is stored but not loaded: init does not read it.
+    // It says how to load it, or to make a separate key, and writes nothing.
     let dir = TempDir::new().unwrap();
-    vault_with_stored_key(&dir);
+    let (key_path, before) = vault_with_stored_key(&dir);
     let env_before = fs::read(dir.path().join(".env")).unwrap();
 
-    init_second(&dir, "prod.murk", &[])
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("--reuse-key")
-                .and(predicate::str::contains("--separate-key"))
-                .and(predicate::str::contains("choose").not()),
-        );
-
-    assert!(!dir.path().join("prod.murk").exists());
-    assert_eq!(stored_keys(dir.path()).len(), 1);
-    assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
+    for flags in [&[][..], &["--reuse-key"][..]] {
+        init_second(&dir, "prod.murk", flags)
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("another vault in this directory (test.murk)")
+                    .and(predicate::str::contains("init never reads a stored key"))
+                    .and(predicate::str::contains(if cfg!(windows) {
+                        "$env:MURK_KEY_FILE"
+                    } else {
+                        "source .env"
+                    }))
+                    .and(predicate::str::contains("--separate-key"))
+                    .and(predicate::str::contains("choose").not()),
+            );
+        assert!(!dir.path().join("prod.murk").exists(), "{flags:?}");
+        assert_eq!(stored_keys(dir.path()), vec![key_path.clone()]);
+        assert_eq!(fs::read(&key_path).unwrap(), before);
+        assert_eq!(fs::read(dir.path().join(".env")).unwrap(), env_before);
+    }
 }
 
 #[test]
@@ -767,7 +804,10 @@ fn second_vault_init_in_strict_mode_never_reuses_and_prints_no_key_path() {
                 .env(var, "1")
                 .assert()
                 .failure()
-                .stderr(predicate::str::contains("strict mode"));
+                .stderr(
+                    predicate::str::contains("init never reads a stored key")
+                        .and(predicate::str::contains("the user must load it")),
+                );
             assert_no_key_store_path(
                 &String::from_utf8_lossy(&out.get_output().stderr),
                 dir.path(),
@@ -794,8 +834,9 @@ fn second_vault_init_in_strict_mode_never_reuses_and_prints_no_key_path() {
 
 #[test]
 fn second_vault_init_never_replaces_a_key_stored_for_it() {
-    // prod.murk already has its own stored key (another identity): init uses
-    // it, whatever the flag, and a broken one is reported, never replaced.
+    // prod.murk already has its own stored key (another identity). Whatever
+    // the flag, init neither reads nor replaces it: with no key loaded it
+    // stops, and with that key loaded it uses it.
     let dir = TempDir::new().unwrap();
     let (test_key, _) = vault_with_stored_key(&dir);
     init_second(&dir, "prod.murk", &["--separate-key"])
@@ -812,10 +853,26 @@ fn second_vault_init_never_replaces_a_key_stored_for_it() {
     };
     let keys_before = snapshot();
     assert_eq!(keys_before.len(), 2);
+    let prod_path = keys_before
+        .iter()
+        .map(|(k, _)| k.clone())
+        .find(|k| *k != test_key)
+        .unwrap();
 
     for flags in [&["--reuse-key"][..], &["--separate-key"][..], &[][..]] {
         fs::remove_file(dir.path().join("prod.murk")).unwrap();
         init_second(&dir, "prod.murk", flags)
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("your key for this vault is stored, but it is not loaded")
+                    .and(predicate::str::contains("RECOVERY WORDS").not()),
+            );
+        assert!(!dir.path().join("prod.murk").exists(), "{flags:?}");
+        assert_eq!(snapshot(), keys_before, "{flags:?}: a stored key changed");
+
+        init_second(&dir, "prod.murk", flags)
+            .env("MURK_KEY_FILE", &prod_path)
             .assert()
             .success()
             .stderr(
@@ -824,37 +881,6 @@ fn second_vault_init_never_replaces_a_key_stored_for_it() {
             );
         assert_eq!(snapshot(), keys_before, "{flags:?}: a stored key changed");
     }
-
-    // A broken key stored for prod.murk stops init; nothing replaces it.
-    let prod_path = keys_before
-        .iter()
-        .map(|(k, _)| k.clone())
-        .find(|k| *k != test_key)
-        .unwrap();
-    fs::write(&prod_path, "hello\n").unwrap();
-    fs::remove_file(dir.path().join("prod.murk")).unwrap();
-    init_second(&dir, "prod.murk", &["--reuse-key"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("move it aside"));
-    assert_eq!(fs::read(&prod_path).unwrap(), b"hello\n");
-    assert!(!dir.path().join("prod.murk").exists());
-}
-
-#[test]
-fn reuse_key_refuses_to_choose_between_different_keys() {
-    let dir = TempDir::new().unwrap();
-    vault_with_stored_key(&dir);
-    init_second(&dir, "staging.murk", &["--separate-key"])
-        .assert()
-        .success();
-
-    init_second(&dir, "prod.murk", &["--reuse-key"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("cannot choose"));
-    assert!(!dir.path().join("prod.murk").exists());
-    assert_eq!(stored_keys(dir.path()).len(), 2);
 }
 
 #[test]
@@ -915,11 +941,12 @@ fn strict_separate_key_over_a_symlink_prints_no_key_store_path() {
     fs::remove_file(dir.path().join("staging.murk")).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &key_path).unwrap();
 
+    // Something is at the key path: init stops there, without following it.
     let out = init_second(&dir, "staging.murk", &["--separate-key"])
         .env("MURK_AGENT", "1")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("symlink"));
+        .stderr(predicate::str::contains("stored on this machine"));
     assert_no_key_store_path(
         &String::from_utf8_lossy(&out.get_output().stderr),
         dir.path(),
@@ -1902,7 +1929,7 @@ fn recover_without_key_fails() {
         .current_dir(dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 // ── circle ──
@@ -2224,52 +2251,46 @@ fn revoke_marks_keys_for_rotation_until_rotated() {
 
 // ── no MURK_KEY scenarios ──
 
+/// With the key stored by `murk init` but neither key variable set, every
+/// command that needs a key fails closed, whatever the stored key could do.
 #[test]
 fn add_without_key_fails() {
     let dir = TempDir::new().unwrap();
     init_vault(&dir);
 
-    // Remove .env and redirect HOME so key file lookup also fails.
-    fs::remove_file(dir.path().join(".env")).ok();
-    let fake_home = TempDir::new().unwrap();
-
-    murk_bin(fake_home.path())
+    murk_bin(dir.path())
         .args(["add", "X", "--vault", "test.murk"])
         .write_stdin("Y\n")
         .current_dir(dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 #[test]
 fn get_without_key_fails() {
     let dir = TempDir::new().unwrap();
     init_vault(&dir);
-    fs::remove_file(dir.path().join(".env")).ok();
-    let fake_home = TempDir::new().unwrap();
 
-    murk_bin(fake_home.path())
+    murk_bin(dir.path())
         .args(["get", "X", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 #[test]
 fn export_without_key_fails() {
     let dir = TempDir::new().unwrap();
     init_vault(&dir);
-    fs::remove_file(dir.path().join(".env")).ok();
-    let fake_home = TempDir::new().unwrap();
 
-    murk_bin(fake_home.path())
+    murk_bin(dir.path())
         .args(["export", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 /// Assert a fatal error renders as one short summary line plus `hint` lines,
@@ -2309,17 +2330,43 @@ fn assert_narrow_error(stderr: &str, summary: &str) {
 fn key_not_set_error_fits_a_narrow_terminal() {
     let dir = TempDir::new().unwrap();
     init_vault(&dir);
-    fs::remove_file(dir.path().join(".env")).ok();
-    let fake_home = TempDir::new().unwrap();
 
-    let assertion = murk_bin(fake_home.path())
+    let assertion = murk_bin(dir.path())
         .args(["get", "X", "--vault", "test.murk"])
         .current_dir(dir.path())
         .assert()
         .failure();
     let stderr = String::from_utf8(assertion.get_output().stderr.clone()).unwrap();
 
-    assert_narrow_error(&stderr, "MURK_KEY not set");
+    assert_narrow_error(&stderr, "no key configured");
+}
+
+/// The line `murk init` prints to load a stored key in this shell.
+const LOAD_LINE: &str = if cfg!(windows) {
+    "$env:MURK_KEY_FILE = '"
+} else {
+    "export MURK_KEY_FILE='"
+};
+
+#[test]
+fn init_stops_at_an_unloaded_key_in_narrow_lines() {
+    let dir = TempDir::new().unwrap();
+    init_vault(&dir);
+    fs::remove_file(dir.path().join(".env")).unwrap();
+
+    for strict in [false, true] {
+        let mut cmd = murk_bin(dir.path());
+        cmd.args(["init", "--vault", "test.murk"])
+            .current_dir(dir.path());
+        if strict {
+            cmd.env("MURK_STRICT", "1");
+        }
+        let stderr = String::from_utf8(cmd.assert().failure().get_output().stderr.clone()).unwrap();
+        // In a plain shell init first restores .env and prints the export
+        // line; the error itself is the last block.
+        let error = &stderr[stderr.find('✕').unwrap()..];
+        assert_narrow_error(error, "is stored");
+    }
 }
 
 #[test]
@@ -3519,7 +3566,7 @@ fn git_ok(dir: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// An original checkout holding a vault with a discovered key, plus a fresh
+/// An original checkout holding a vault with its stored key, plus a fresh
 /// linked worktree of it that carries only the committed vault — no `.env`,
 /// no key env, exactly what an agent harness hands you.
 ///
@@ -3541,11 +3588,10 @@ fn worktree_fixture(
         .assert()
         .success();
 
-    // No MURK_KEY here either: the original checkout also relies on the stored
-    // key, so this asserts single-checkout discovery still works.
     murk_bin(&home)
         .args(["add", "API_KEY", "--vault", "test.murk"])
         .current_dir(&repo)
+        .env("MURK_KEY_FILE", stored_key_path(&home))
         .write_stdin("s3cret\n")
         .assert()
         .success();
@@ -3567,76 +3613,185 @@ fn worktree_fixture(
     (home, repo, worktree)
 }
 
+/// Every command that can use a key, as `(label, args, stdin)`. They run with
+/// `MURK_VAULT=test.murk`.
+const KEYED_COMMANDS: &[(&str, &[&str], &str)] = &[
+    ("get", &["get", "API_KEY"], ""),
+    ("export", &["export"], ""),
+    ("exec", &["exec", "--", "true"], ""),
+    ("edit", &["edit"], ""),
+    ("add", &["add", "NEW_KEY"], "v\n"),
+    ("rm", &["rm", "API_KEY"], ""),
+    ("recover", &["recover"], ""),
+    (
+        "agent exec",
+        &["agent", "exec", "--only", "API_KEY", "--", "true"],
+        "",
+    ),
+    (
+        "agent grant",
+        &[
+            "agent", "grant", "--name", "g", "--only", "API_KEY", "--out", "-",
+        ],
+        "",
+    ),
+    ("mcp", &["mcp"], ""),
+];
+
+/// The stored-key fallback of murk 0.15 and earlier, closed: murk uses only
+/// `MURK_KEY` and `MURK_KEY_FILE`. The operator's valid stored key sits where
+/// murk 0.15 found it by itself (for this checkout and, through it, for a
+/// sibling worktree). With neither key variable set, every command that can
+/// use a key fails closed with the
+/// no-key hint — in the vault's own directory, in the worktree, and in a
+/// shell that carries an agent harness's own marker — never prints the
+/// secret, and never names the stored key's path. Header-only commands run
+/// unverified. With the pointer `murk init` wrote exported, all of it works.
 #[test]
-fn worktree_reads_the_original_checkouts_key() {
+fn no_key_source_but_the_environment_is_ever_used() {
     let base = TempDir::new().unwrap();
-    let (home, _repo, worktree) = worktree_fixture(base.path());
+    let (home, repo, worktree) = worktree_fixture(base.path());
+    let stored = stored_key_path(&home);
+    let hash = stored.file_name().unwrap().to_str().unwrap().to_string();
+    let vault_before = fs::read(repo.join("test.murk")).unwrap();
+    let run = |dir: &std::path::Path, args: &[&str], stdin: &str, env: &[(&str, &str)]| {
+        let mut cmd = murk_bin(&home);
+        cmd.current_dir(dir)
+            .args(args)
+            .env("MURK_VAULT", "test.murk")
+            .env("EDITOR", "true")
+            .write_stdin(stdin);
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
+        cmd.output().unwrap()
+    };
 
-    murk_bin(&home)
-        .args(["get", "API_KEY", "--vault", "test.murk"])
-        .current_dir(&worktree)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("s3cret"));
+    let contexts: &[&[(&str, &str)]] = &[
+        &[],
+        &[("BB_THREAD_ID", "1")],
+        &[("CLAUDECODE", "1")],
+        &[("OMPCODE", "1")],
+    ];
+    for dir in [&repo, &worktree] {
+        for context in contexts {
+            for (label, args, stdin) in KEYED_COMMANDS {
+                let mut env = context.to_vec();
+                if *label == "mcp" {
+                    // murk mcp refuses to start outside agent context.
+                    env.push(("MURK_AGENT", "1"));
+                }
+                let out = run(dir, args, stdin, &env);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let at = format!("{label} in {} with {context:?}", dir.display());
+                assert!(!out.status.success(), "{at}: succeeded\n{stderr}");
+                assert!(!stdout.contains("s3cret"), "{at}: printed the secret");
+                assert!(!stdout.contains("AGE-SECRET-KEY"), "{at}: printed a key");
+                assert!(stderr.contains("no key configured"), "{at}: {stderr}");
+                assert!(
+                    !stderr.contains(".config/murk/keys") && !stderr.contains(&hash),
+                    "{at}: named the stored key\n{stderr}"
+                );
+            }
+            for args in [&["ls"][..], &["info"], &["doctor"]] {
+                let out = run(dir, args, "", context);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains("unverified header"),
+                    "{args:?} in {} with {context:?} used a key: {stderr}",
+                    dir.display()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        fs::read(repo.join("test.murk")).unwrap(),
+        vault_before,
+        "a keyless command wrote the vault"
+    );
 
-    murk_bin(&home)
-        .args(["export", "--vault", "test.murk"])
-        .current_dir(&worktree)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("API_KEY"));
-}
-
-#[test]
-fn worktree_key_discovery_still_fails_closed_for_agents() {
-    let base = TempDir::new().unwrap();
-    let (home, _repo, worktree) = worktree_fixture(base.path());
-
-    for var in ["MURK_AGENT", "MURK_STRICT"] {
-        murk_bin(&home)
-            .args(["get", "API_KEY", "--vault", "test.murk"])
-            .current_dir(&worktree)
-            .env(var, "1")
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("MURK_KEY not set"));
+    // The pointer `murk init` wrote, exported: everything works as before.
+    let pointer = stored.to_str().unwrap();
+    for dir in [&repo, &worktree] {
+        for context in contexts {
+            let mut env = context.to_vec();
+            env.push(("MURK_KEY_FILE", pointer));
+            let out = run(dir, &["get", "API_KEY"], "", &env);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "s3cret\n",
+                "get in {} with {context:?}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let env = [("MURK_KEY_FILE", pointer)];
+        let export = run(dir, &["export"], "", &env);
+        assert!(String::from_utf8_lossy(&export.stdout).contains("API_KEY"));
+        let exec = run(dir, &["exec", "--", "printenv", "API_KEY"], "", &env);
+        assert_eq!(String::from_utf8_lossy(&exec.stdout), "s3cret\n");
+        let agent_exec = run(
+            dir,
+            &[
+                "agent",
+                "exec",
+                "--allow-operator-key",
+                "--only",
+                "API_KEY",
+                "--",
+                "printenv",
+                "API_KEY",
+            ],
+            "",
+            &env,
+        );
+        assert!(agent_exec.status.success(), "{agent_exec:?}");
+        let info = run(dir, &["info"], "", &env);
+        assert!(
+            !String::from_utf8_lossy(&info.stderr).contains("unverified header"),
+            "{info:?}"
+        );
     }
 }
 
 /// A restricting flag murk does not recognise turns the restriction on: a typo
-/// or an `on` must not leave strict mode silently off.
+/// or an `on` must not leave strict mode silently off. Seen through `murk
+/// init` over an unloaded stored key, which names the key's path only outside
+/// strict mode.
 #[test]
 fn unrecognised_strict_values_fail_closed() {
     let dir = TempDir::new().unwrap();
     init_vault(&dir);
-    let get = || {
+    fs::remove_file(dir.path().join(".env")).unwrap();
+    // The stored key's file name: a path-free hint never contains it.
+    let key_path = stored_key_path(dir.path());
+    let hash = key_path.file_name().unwrap().to_str().unwrap().to_string();
+    let init = || {
         let mut cmd = murk_bin(dir.path());
         cmd.current_dir(dir.path())
-            .args(["get", "NOPE", "--vault", "test.murk"]);
+            .args(["init", "--vault", "test.murk"]);
         cmd
     };
-    // Auto-discovery finds the stored key; `NOPE` is simply absent.
-    get()
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("key not found"));
     for (var, value) in [
         ("MURK_STRICT", "on"),
         ("MURK_STRICT", "enabled"),
         ("MURK_STRICT", "ture"),
         ("MURK_AGENT", "y"),
     ] {
-        get()
-            .env(var, value)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("MURK_KEY not set"));
+        init().env(var, value).assert().failure().stderr(
+            predicate::str::contains("the user must load it")
+                .and(predicate::str::contains(hash.as_str()).not()),
+        );
     }
-    get()
+    init()
         .env("MURK_STRICT", "off")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("key not found"));
+        .stderr(predicate::str::contains(format!(
+            "{LOAD_LINE}{}'",
+            key_path.display()
+        )));
 }
 
 /// A same-user process cannot read a running murk's environment (where
@@ -3677,29 +3832,48 @@ fn murk_process_is_not_readable_through_proc() {
 
 #[test]
 fn unrelated_repo_does_not_borrow_a_vaults_key() {
-    // Discovery widens to sibling worktrees of the *same* repository. A second
-    // repo that merely holds a copy of the vault at the same relative path is
-    // not one, and must still fail closed.
+    // init's lookup widens to sibling worktrees of the *same* repository. A
+    // second repo that merely holds a copy of the vault at the same relative
+    // path is not one: init there treats you as a newcomer and never points
+    // .env at the original key.
     let base = TempDir::new().unwrap();
     let (home, repo, _worktree) = worktree_fixture(base.path());
+    let victim_key = stored_key_path(&home);
 
     let other = real_path(base.path()).join("other");
     fs::create_dir_all(&other).unwrap();
     fs::copy(repo.join("test.murk"), other.join("test.murk")).unwrap();
     git_ok(&other, &["init"]);
 
-    murk_bin(&home)
-        .args(["get", "API_KEY", "--vault", "test.murk"])
-        .current_dir(&other)
+    assert_init_does_not_borrow(&home, &other, &victim_key);
+}
+
+/// `murk init` in `dir` finds no key for the vault there: it generates its
+/// own, and `.env` never names `victim_key`.
+fn assert_init_does_not_borrow(
+    home: &std::path::Path,
+    dir: &std::path::Path,
+    victim_key: &std::path::Path,
+) {
+    murk_bin(home)
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(dir)
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .success()
+        .stderr(
+            predicate::str::contains("generating keypair")
+                .and(predicate::str::contains("is stored").not())
+                .and(predicate::str::contains("not authorized")),
+        );
+    let env = fs::read_to_string(dir.join(".env")).unwrap();
+    assert!(!env.contains(victim_key.to_str().unwrap()), ".env: {env}");
 }
 
 #[test]
-fn init_in_a_new_worktree_reuses_the_original_checkouts_key() {
-    // A new worktree has the vault but no .env. init must reuse the key the
-    // runtime would find, not generate a second identity for the operator.
+fn init_in_a_new_worktree_points_dotenv_at_the_original_checkouts_key() {
+    // A new worktree has the vault but no .env. init must not generate a
+    // second identity for the operator, and must not read the key either: it
+    // points .env at the original checkout's key and stops until it is loaded.
     let base = TempDir::new().unwrap();
     let (home, _repo, worktree) = worktree_fixture(base.path());
     let key_path = stored_key_path(&home);
@@ -3709,11 +3883,11 @@ fn init_in_a_new_worktree_reuses_the_original_checkouts_key() {
         .args(["init", "--vault", "test.murk"])
         .current_dir(&worktree)
         .assert()
-        .success()
+        .failure()
         .stderr(
-            predicate::str::contains("using existing key")
+            predicate::str::contains("added MURK_KEY_FILE reference to .env")
                 .and(predicate::str::contains("generating keypair").not())
-                .and(predicate::str::contains("not authorized").not()),
+                .and(predicate::str::contains("authorized").not()),
         );
 
     assert_eq!(fs::read(&key_path).unwrap(), before, "key file replaced");
@@ -3724,13 +3898,14 @@ fn init_in_a_new_worktree_reuses_the_original_checkouts_key() {
     murk_bin(&home)
         .args(["get", "API_KEY", "--vault", "test.murk"])
         .current_dir(&worktree)
+        .env("MURK_KEY_FILE", &key_path)
         .assert()
         .success()
-        .stdout(predicate::str::contains("s3cret"));
+        .stdout("s3cret\n");
 }
 
 #[test]
-fn init_new_vault_in_a_worktree_reuses_the_sibling_checkouts_key() {
+fn init_new_vault_in_a_worktree_never_shadows_the_sibling_checkouts_key() {
     // The sibling checkout has an uncommitted vault and its key; the worktree
     // creates the same vault path from scratch. A fresh key stored for the
     // worktree's path would shadow the sibling's key there, leaving the
@@ -3752,9 +3927,9 @@ fn init_new_vault_in_a_worktree_reuses_the_sibling_checkouts_key() {
         .current_dir(&worktree)
         .write_stdin("testuser\n")
         .assert()
-        .success()
+        .failure()
         .stderr(
-            predicate::str::contains("using existing key")
+            predicate::str::contains("stored, but it is not loaded")
                 .and(predicate::str::contains("generating keypair").not()),
         );
 
@@ -3763,23 +3938,28 @@ fn init_new_vault_in_a_worktree_reuses_the_sibling_checkouts_key() {
         2,
         "init stored a second key for the worktree"
     );
+    assert!(!worktree.join("other.murk").exists(), "vault created");
 }
 
 #[test]
-fn second_vault_with_a_reused_key_is_found_in_a_fresh_worktree() {
-    // prod.murk created next to test.murk with the reused key, then
-    // committed: a worktree made afterwards reads it with no setup at all.
+fn second_vault_with_a_reused_key_reads_in_a_fresh_worktree_with_the_pointer() {
+    // prod.murk created next to test.murk with the loaded key, then
+    // committed: a worktree made afterwards reads both vaults once that key
+    // is loaded, and neither without it.
     let base = TempDir::new().unwrap();
     let (home, repo, _worktree) = worktree_fixture(base.path());
+    let key_path = stored_key_path(&home);
     murk_bin(&home)
         .args(["init", "--vault", "prod.murk", "--reuse-key"])
         .current_dir(&repo)
+        .env("MURK_KEY_FILE", &key_path)
         .write_stdin("testuser\n")
         .assert()
         .success();
     murk_bin(&home)
         .args(["add", "PROD", "--vault", "prod.murk"])
         .current_dir(&repo)
+        .env("MURK_KEY_FILE", &key_path)
         .write_stdin("p\n")
         .assert()
         .success();
@@ -3791,17 +3971,28 @@ fn second_vault_with_a_reused_key_is_found_in_a_fresh_worktree() {
         &["worktree", "add", "--detach", fresh.to_str().unwrap()],
     );
 
-    get_ok(&home, &fresh, "prod.murk", "PROD", "p");
-    get_ok(&home, &fresh, "test.murk", "API_KEY", "s3cret");
+    for (vault, key, value) in [
+        ("prod.murk", "PROD", "p"),
+        ("test.murk", "API_KEY", "s3cret"),
+    ] {
+        get_ok(&home, &fresh, vault, key, value, &key_path);
+        murk_bin(&home)
+            .args(["get", key, "--vault", vault])
+            .current_dir(&fresh)
+            .assert()
+            .failure()
+            .stdout("");
+    }
 }
 
 #[test]
-fn init_in_a_worktree_offers_the_key_of_a_vault_stored_in_a_sibling() {
+fn init_in_a_worktree_names_a_vault_whose_key_is_stored_in_a_sibling() {
     // The worktree has test.murk but its key is stored only for the original
-    // checkout's path. A new vault there is still offered that key, and the
-    // copy is stored for the worktree's own path.
+    // checkout's path. A new vault there stops on that key without reading
+    // it, and takes it once it is loaded.
     let base = TempDir::new().unwrap();
     let (home, _repo, worktree) = worktree_fixture(base.path());
+    let key_path = stored_key_path(&home);
 
     murk_bin(&home)
         .args(["init", "--vault", "staging.murk"])
@@ -3810,19 +4001,20 @@ fn init_in_a_worktree_offers_the_key_of_a_vault_stored_in_a_sibling() {
         .assert()
         .failure()
         .stderr(
-            predicate::str::contains("(test.murk)").and(predicate::str::contains("--reuse-key")),
+            predicate::str::contains("(test.murk)")
+                .and(predicate::str::contains("init never reads a stored key")),
         );
+    assert!(!worktree.join("staging.murk").exists());
 
     murk_bin(&home)
         .args(["init", "--vault", "staging.murk", "--reuse-key"])
         .current_dir(&worktree)
+        .env("MURK_KEY_FILE", &key_path)
         .write_stdin("testuser\n")
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "using the key of test.murk for staging.murk too",
-        ));
-    assert!(!worktree.join(".env").exists(), "init wrote .env");
+        .stderr(predicate::str::contains("using existing key"));
+    assert_eq!(stored_keys(&home), vec![key_path.clone()]);
     murk_bin(&home)
         .args(["ls", "--vault", "staging.murk"])
         .current_dir(&worktree)
@@ -3834,21 +4026,17 @@ fn init_in_a_worktree_offers_the_key_of_a_vault_stored_in_a_sibling() {
 fn planted_worktree_pointer_does_not_borrow_a_vaults_key() {
     // The sharper version of the same attack: a copied vault in a directory
     // that claims, via a hand-written `.git` file, to be a worktree of the
-    // victim's repo. Only checkouts git itself records may borrow a key.
+    // victim's repo. Only checkouts git itself records count as siblings.
     let base = TempDir::new().unwrap();
     let (home, repo, worktree) = worktree_fixture(base.path());
+    let victim_key = stored_key_path(&home);
 
     let evil = real_path(base.path()).join("evil");
     fs::create_dir_all(&evil).unwrap();
     fs::copy(repo.join("test.murk"), evil.join("test.murk")).unwrap();
     fs::copy(worktree.join(".git"), evil.join(".git")).unwrap();
 
-    murk_bin(&home)
-        .args(["get", "API_KEY", "--vault", "test.murk"])
-        .current_dir(&evil)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+    assert_init_does_not_borrow(&home, &evil, &victim_key);
 }
 
 // ── merge-driver ──
@@ -4186,10 +4374,18 @@ fn repo_with_merge_driver(repo: &std::path::Path) {
 /// `git merge <branch>` in `repo` with `home` as HOME and no murk variables,
 /// as a user's shell runs it. Returns whether the merge succeeded, and its
 /// stderr (which carries the driver's).
-fn git_merge_as(home: &std::path::Path, repo: &std::path::Path, branch: &str) -> (bool, String) {
+fn git_merge_as(
+    home: &std::path::Path,
+    repo: &std::path::Path,
+    branch: &str,
+    key_file: Option<&std::path::Path>,
+) -> (bool, String) {
     let mut cmd = std::process::Command::new("git");
     for var in MURK_CONTEXT_VARS {
         cmd.env_remove(var);
+    }
+    if let Some(key_file) = key_file {
+        cmd.env("MURK_KEY_FILE", key_file);
     }
     let out = cmd
         .args(["merge", "--no-edit", branch])
@@ -4229,7 +4425,7 @@ fn merge_driver_merges_a_non_vault_file_as_text() {
     fs::write(repo.join(".murk.orig"), "ONE\ntwo\nthree\nfour\nfive\n").unwrap();
     git_ok(&repo, &["commit", "-qam", "ours"]);
 
-    let (merged, stderr) = git_merge_as(dir.path(), &repo, "theirs");
+    let (merged, stderr) = git_merge_as(dir.path(), &repo, "theirs", None);
     assert!(!merged, "merge succeeded");
     assert!(
         stderr.contains(".murk.bak is not a murk vault: merged as text, with conflict markers"),
@@ -4384,15 +4580,17 @@ fn merge_driver_damaged_vault_side_ends_in_a_git_conflict() {
     fs::write(repo.join(".murk"), [&b"\xef\xbb\xbf"[..], &vault].concat()).unwrap();
     git_ok(&repo, &["commit", "-qam", "bom"]);
     git_ok(&repo, &["checkout", "-q", "main"]);
+    let key_file = stored_key_path(&home);
     murk_bin(&home)
         .args(["add", "OURS"])
         .current_dir(&repo)
+        .env("MURK_KEY_FILE", &key_file)
         .write_stdin("v\n")
         .assert()
         .success();
     git_ok(&repo, &["commit", "-qam", "ours"]);
 
-    let (merged, stderr) = git_merge_as(&home, &repo, "theirs");
+    let (merged, stderr) = git_merge_as(&home, &repo, "theirs", Some(&key_file));
     assert!(!merged, "merge succeeded: {stderr}");
     assert!(
         stderr.contains("murk never merges a vault as text"),
@@ -4437,16 +4635,25 @@ fn merge_driver_add_add_of_a_vault_shows_both_sides_and_what_to_redo() {
     repo_with_merge_driver(&repo);
     git_ok(&repo, &["add", ".gitattributes"]);
     git_ok(&repo, &["commit", "-qm", "attrs"]);
+    // The first init stores alice's key; the second, on the other branch,
+    // creates another vault with that key loaded.
+    let key_file = std::cell::RefCell::new(None::<std::path::PathBuf>);
     let create = |secret: &str| {
-        murk_bin(&home)
-            .args(["init", "--vault", ".murk.staging"])
+        let mut init = murk_bin(&home);
+        init.args(["init", "--vault", ".murk.staging"])
             .current_dir(&repo)
-            .write_stdin("alice\n")
-            .assert()
-            .success();
+            .write_stdin("alice\n");
+        if let Some(key) = key_file.borrow().as_ref() {
+            init.env("MURK_KEY_FILE", key);
+        }
+        let out = init.assert().success();
+        if key_file.borrow().is_none() {
+            *key_file.borrow_mut() = Some(saved_key_path(&out.get_output().stderr));
+        }
         murk_bin(&home)
             .args(["add", secret, "--vault", ".murk.staging"])
             .current_dir(&repo)
+            .env("MURK_KEY_FILE", key_file.borrow().as_ref().unwrap())
             .write_stdin("v\n")
             .assert()
             .success();
@@ -4459,7 +4666,7 @@ fn merge_driver_add_add_of_a_vault_shows_both_sides_and_what_to_redo() {
     create("OURS_ONLY");
     let ours = working_tree_text(&repo.join(".murk.staging"));
 
-    let (merged, stderr) = git_merge_as(&home, &repo, "theirs");
+    let (merged, stderr) = git_merge_as(&home, &repo, "theirs", key_file.borrow().as_deref());
     assert!(!merged, "merge succeeded");
     let keep_ours = stderr
         .lines()
@@ -4485,56 +4692,10 @@ fn merge_driver_add_add_of_a_vault_shows_both_sides_and_what_to_redo() {
 }
 
 #[test]
-fn merge_driver_uses_the_key_of_the_vault_it_merges() {
-    // .murk.prod has its own key, and no key is in the environment: the
-    // driver finds that vault's key, as every other command does.
-    let dir = TempDir::new().unwrap();
-    let base = real_path(dir.path());
-    let (home, repo) = (base.join("home"), base.join("repo"));
-    fs::create_dir_all(&home).unwrap();
-    fs::create_dir_all(&repo).unwrap();
-    repo_with_merge_driver(&repo);
-    for args in [
-        &["init"][..],
-        &["init", "--vault", ".murk.prod", "--separate-key"][..],
-    ] {
-        murk_bin(&home)
-            .args(args)
-            .current_dir(&repo)
-            .write_stdin("alice\n")
-            .assert()
-            .success();
-    }
-    let add = |key: &str| {
-        murk_bin(&home)
-            .args(["add", key, "--vault", ".murk.prod"])
-            .current_dir(&repo)
-            .write_stdin("v\n")
-            .assert()
-            .success();
-    };
-    git_ok(&repo, &["add", ".gitattributes", ".murk", ".murk.prod"]);
-    git_ok(&repo, &["commit", "-qm", "vaults"]);
-    git_ok(&repo, &["checkout", "-qb", "theirs"]);
-    add("THEIRS");
-    git_ok(&repo, &["commit", "-qam", "theirs"]);
-    git_ok(&repo, &["checkout", "-q", "main"]);
-    add("OURS");
-    git_ok(&repo, &["commit", "-qam", "ours"]);
-
-    let (merged, stderr) = git_merge_as(&home, &repo, "theirs");
-    assert!(merged, "merge failed: {stderr}");
-    for key in ["OURS", "THEIRS"] {
-        get_ok(&home, &repo, ".murk.prod", key, "v");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn merge_driver_refuses_when_the_merged_vaults_own_key_is_a_grant() {
-    // .murk.prod's stored key is a grant key, .murk's is the operator's: the
-    // grant check uses the key of the vault being merged, so it refuses.
-    use std::os::unix::fs::PermissionsExt;
+fn merge_driver_uses_the_key_murk_key_file_names() {
+    // .murk.prod has its own key. The driver takes the key from git's
+    // environment, as every other command does: with no key it cannot merge,
+    // with .murk.prod's key loaded it does.
     let dir = TempDir::new().unwrap();
     let base = real_path(dir.path());
     let (home, repo) = (base.join("home"), base.join("repo"));
@@ -4554,17 +4715,67 @@ fn merge_driver_refuses_when_the_merged_vaults_own_key_is_a_grant() {
         .assert()
         .success();
     let prod_key = saved_key_path(&out.get_output().stderr);
-    let add = |key: &str, key_file: Option<&std::path::Path>| {
-        let mut cmd = murk_bin(&home);
-        cmd.args(["add", key, "--vault", ".murk.prod"])
+    let add = |key: &str| {
+        murk_bin(&home)
+            .args(["add", key, "--vault", ".murk.prod"])
             .current_dir(&repo)
-            .write_stdin("v\n");
-        if let Some(f) = key_file {
-            cmd.env("MURK_KEY_FILE", f);
-        }
-        cmd.assert().success();
+            .env("MURK_KEY_FILE", &prod_key)
+            .write_stdin("v\n")
+            .assert()
+            .success();
     };
-    add("X", None);
+    git_ok(&repo, &["add", ".gitattributes", ".murk", ".murk.prod"]);
+    git_ok(&repo, &["commit", "-qm", "vaults"]);
+    git_ok(&repo, &["checkout", "-qb", "theirs"]);
+    add("THEIRS");
+    git_ok(&repo, &["commit", "-qam", "theirs"]);
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    add("OURS");
+    git_ok(&repo, &["commit", "-qam", "ours"]);
+
+    let (merged, stderr) = git_merge_as(&home, &repo, "theirs", None);
+    assert!(!merged, "merged with no key: {stderr}");
+    git_ok(&repo, &["merge", "--abort"]);
+    let (merged, stderr) = git_merge_as(&home, &repo, "theirs", Some(&prod_key));
+    assert!(merged, "merge failed: {stderr}");
+    for key in ["OURS", "THEIRS"] {
+        get_ok(&home, &repo, ".murk.prod", key, "v", &prod_key);
+    }
+}
+
+#[test]
+fn merge_driver_refuses_when_the_loaded_key_is_a_grant() {
+    // .murk.prod's writes are by its owner; the merge runs with a grant key
+    // for .murk.prod loaded, so it refuses.
+    let dir = TempDir::new().unwrap();
+    let base = real_path(dir.path());
+    let (home, repo) = (base.join("home"), base.join("repo"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    repo_with_merge_driver(&repo);
+    murk_bin(&home)
+        .args(["init"])
+        .current_dir(&repo)
+        .write_stdin("alice\n")
+        .assert()
+        .success();
+    let out = murk_bin(&home)
+        .args(["init", "--vault", ".murk.prod", "--separate-key"])
+        .current_dir(&repo)
+        .write_stdin("alice\n")
+        .assert()
+        .success();
+    let prod_key = saved_key_path(&out.get_output().stderr);
+    let add = |key: &str| {
+        murk_bin(&home)
+            .args(["add", key, "--vault", ".murk.prod"])
+            .current_dir(&repo)
+            .env("MURK_KEY_FILE", &prod_key)
+            .write_stdin("v\n")
+            .assert()
+            .success();
+    };
+    add("X");
     let grant = base.join("grant.key");
     murk_bin(&home)
         .args([
@@ -4580,25 +4791,20 @@ fn merge_driver_refuses_when_the_merged_vaults_own_key_is_a_grant() {
         ])
         .arg(&grant)
         .current_dir(&repo)
+        .env("MURK_KEY_FILE", &prod_key)
         .assert()
         .success();
-    let operator = base.join("operator.key");
-    fs::copy(&prod_key, &operator).unwrap();
-    fs::copy(&grant, &prod_key).unwrap();
-    for f in [&operator, &prod_key] {
-        fs::set_permissions(f, fs::Permissions::from_mode(0o600)).unwrap();
-    }
 
     git_ok(&repo, &["add", ".gitattributes", ".murk", ".murk.prod"]);
     git_ok(&repo, &["commit", "-qm", "vaults"]);
     git_ok(&repo, &["checkout", "-qb", "theirs"]);
-    add("THEIRS", Some(&operator));
+    add("THEIRS");
     git_ok(&repo, &["commit", "-qam", "theirs"]);
     git_ok(&repo, &["checkout", "-q", "main"]);
-    add("OURS", Some(&operator));
+    add("OURS");
     git_ok(&repo, &["commit", "-qam", "ours"]);
 
-    let (merged, stderr) = git_merge_as(&home, &repo, "theirs");
+    let (merged, stderr) = git_merge_as(&home, &repo, "theirs", Some(&grant));
     assert!(!merged, "merge succeeded");
     assert!(stderr.contains("read-only"), "{stderr}");
 }
@@ -6160,26 +6366,6 @@ fn doctor_flags_both_key_variables_set() {
         .stderr(predicate::str::contains("unset one of them"));
 }
 
-// The auto-discovered key is looked up for the vault the user selected, not
-// `.murk`. HOME is the repo here, so the stored key sits inside the tree.
-#[test]
-fn doctor_checks_auto_discovered_key_for_selected_vault() {
-    let dir = TempDir::new().unwrap();
-    murk_bin(dir.path())
-        .current_dir(dir.path())
-        .args(["init", "--vault", "other.murk"])
-        .write_stdin("testuser\n")
-        .assert()
-        .success();
-
-    murk_bin(dir.path())
-        .current_dir(dir.path())
-        .args(["doctor", "--vault", "other.murk"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("is inside the working tree"));
-}
-
 #[test]
 fn describe_sets_rotation_metadata_and_doctor_flags_drift() {
     let dir = TempDir::new().unwrap();
@@ -6625,8 +6811,7 @@ fn agent_exec_sets_murk_agent_for_child() {
         .success();
 
     // agent exec marks the child as an agent context so a nested
-    // `murk` invocation defaults to strict and cannot auto-discover the
-    // operator's stored key via the preserved HOME.
+    // `murk` invocation defaults to strict.
     let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
     assert!(stdout.contains("MURK_AGENT=1"));
 }
@@ -6688,8 +6873,7 @@ fn agent_exec_unknown_key_fails_closed() {
 
 /// A murk command as an agent shell would run it: `HOME` holds the operator's
 /// stored key (written by `init_vault`), and no `MURK_*` or `CI` variable is
-/// set (`murk_bin` strips them), so key resolution falls through to
-/// auto-discovery.
+/// set (`murk_bin` strips them), so no key is configured until a test sets one.
 fn operator_shell(dir: &TempDir) -> assert_cmd::Command {
     let mut cmd = murk_bin(dir.path());
     cmd.current_dir(dir.path());
@@ -6725,7 +6909,7 @@ fn spawn_agent_exec_sh(dir: &TempDir, script: &str) -> std::process::Command {
     cmd
 }
 
-/// The operator's auto-discovered key file under `<dir>/.config/murk/keys`.
+/// The operator's stored key file under `<dir>/.config/murk/keys`.
 fn stored_key_file(dir: &TempDir) -> std::path::PathBuf {
     fs::read_dir(dir.path().join(".config").join("murk").join("keys"))
         .unwrap()
@@ -6772,41 +6956,11 @@ fn exec_grant_key(dir: &TempDir) -> String {
 }
 
 #[test]
-fn agent_exec_refuses_auto_discovered_operator_key() {
-    let dir = agent_exec_vault();
-
-    let assertion = operator_shell(&dir)
-        .args([
-            "agent",
-            "exec",
-            "--only",
-            "DB_URL",
-            "--vault",
-            "test.murk",
-            "--",
-            "echo",
-            "ran",
-        ])
-        .assert()
-        .failure()
-        .stdout("");
-    let stderr = String::from_utf8(assertion.get_output().stderr.clone()).unwrap();
-
-    // It says why and names both ways forward, and fails before the run starts.
-    assert_narrow_error(&stderr, "agent exec refuses your personal key");
-    assert!(stderr.contains("MURK_KEY_FILE"), "{stderr}");
-    assert!(stderr.contains("--allow-operator-key"), "{stderr}");
-    assert!(!stderr.contains("injecting"), "{stderr}");
-}
-
-#[test]
 fn agent_exec_allow_operator_key_runs_and_always_warns() {
     let dir = agent_exec_vault();
 
-    // CI is set to show the warning is not CI-gated, and that it replaces the
-    // CI personal-key hint instead of stacking a second notice on top.
     let assertion = operator_shell(&dir)
-        .env("CI", "true")
+        .env("MURK_KEY_FILE", stored_key_file(&dir))
         .args([
             "agent",
             "exec",
@@ -6829,7 +6983,6 @@ fn agent_exec_allow_operator_key_runs_and_always_warns() {
         stderr.contains("warn agent exec is decrypting with your personal key"),
         "{stderr}"
     );
-    assert!(!stderr.contains("CI is decrypting"), "{stderr}");
 }
 
 #[test]
@@ -6886,6 +7039,452 @@ fn agent_exec_runs_with_a_grant_key_file() {
         .success()
         .stdout("injected-ok\n")
         .stderr(predicate::str::contains("personal key").not());
+}
+
+/// `murk agent check` in `dir` with `HOME=home` and `env`; returns
+/// `(exit ok, stdout)`, after asserting the output carries no key material.
+fn agent_check(
+    dir: &TempDir,
+    home: &std::path::Path,
+    env: &[(&str, &std::path::Path)],
+) -> (bool, String) {
+    let mut cmd = murk_bin(home);
+    cmd.current_dir(dir.path())
+        .args(["agent", "check", "--vault", "test.murk"]);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
+    let out = cmd.output().unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let keys = [
+        fs::read_to_string(stored_key_file(dir)).unwrap(),
+        exec_grant_key(dir),
+    ];
+    for key in keys {
+        assert!(!all.contains(key.trim()), "printed key material:\n{all}");
+    }
+    assert!(
+        !all.contains("AGE-SECRET-KEY"),
+        "printed key material:\n{all}"
+    );
+    (out.status.success(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn agent_check_reports_a_reachable_operator_key() {
+    // The operator's HOME: their stored key sits next to the grant.
+    let dir = agent_exec_vault();
+    let grant = dir.path().join("exec.key");
+
+    let (ok, out) = agent_check(&dir, dir.path(), &[("MURK_KEY_FILE", &grant)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("agent grant `exec`"), "{out}");
+    assert!(
+        out.contains("a candidate key path exists; its contents were not inspected"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "the operator key is reachable by this OS user; a grant is not isolation here"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("cannot prove isolation"), "{out}");
+
+    // The operator's own stored key, configured explicitly: reachable by
+    // where it lives, and not opened to find out what it is.
+    let stored = stored_key_file(&dir);
+    let (ok, out) = agent_check(&dir, dir.path(), &[("MURK_KEY_FILE", &stored)]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("not read: MURK_KEY_FILE points into the key store"),
+        "{out}"
+    );
+    assert!(out.contains("points into ~/.config/murk/keys"), "{out}");
+}
+
+#[test]
+fn agent_check_passes_when_the_checked_store_holds_no_operator_key() {
+    // A HOME with no key directory and only the grant key handed in. This
+    // test process could still read the operator's key under the original
+    // HOME, which is exactly why the verdict must claim only what it checked.
+    // The check changes nothing on disk.
+    let dir = agent_exec_vault();
+    let grant = dir.path().join("exec.key");
+    let sandbox = TempDir::new().unwrap();
+
+    let (ok, out) = agent_check(&dir, sandbox.path(), &[("MURK_KEY_FILE", &grant)]);
+    assert!(ok, "{out}");
+    assert!(out.contains("agent grant `exec`"), "{out}");
+    assert!(out.contains("~/.config/murk/keys does not exist"), "{out}");
+    assert!(
+        out.contains(
+            "no operator key found in this HOME's key store; the configured key is a grant"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("isolation is not verified"), "{out}");
+    assert!(!out.contains("only the grant key is reachable"), "{out}");
+    assert!(
+        !sandbox.path().join(".config").exists(),
+        "agent check created ~/.config"
+    );
+
+    // No key at all.
+    let (ok, out) = agent_check(&dir, sandbox.path(), &[]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("no key configured, and no operator key found"),
+        "{out}"
+    );
+
+    #[cfg(unix)]
+    {
+        // An empty, listable key directory with a loose mode: still isolated,
+        // and the mode is left as it was.
+        use std::os::unix::fs::PermissionsExt;
+        let keys = sandbox.path().join(".config/murk/keys");
+        fs::create_dir_all(&keys).unwrap();
+        fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
+        let (ok, out) = agent_check(&dir, sandbox.path(), &[("MURK_KEY_FILE", &grant)]);
+        assert!(ok, "{out}");
+        assert!(out.contains("listable and empty"), "{out}");
+        let mode = fs::metadata(&keys).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "agent check changed the key directory's mode");
+    }
+}
+
+/// The mode bits of `path` (Unix).
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn agent_check_fails_when_it_finds_or_cannot_rule_out_another_key() {
+    // Every way to land outside "only a grant, and a key store confirmed
+    // empty" exits 1, whatever else is clean.
+    let dir = agent_exec_vault();
+    let grant = dir.path().join("exec.key");
+    let sandbox = TempDir::new().unwrap();
+
+    // The operator's own key, copied outside the key store: a full recipient.
+    let copied = sandbox.path().join("operator.key");
+    fs::copy(stored_key_file(&dir), &copied).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copied, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (ok, out) = agent_check(&dir, sandbox.path(), &[("MURK_KEY_FILE", &copied)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("not an agent grant"), "{out}");
+    assert!(out.contains("the operator key is reachable"), "{out}");
+
+    // A key that does not open this vault: not confirmed as a grant.
+    let stranger = sandbox.path().join("stranger.key");
+    let stranger_dir = TempDir::new().unwrap();
+    let (stranger_key, _) = init_vault(&stranger_dir);
+    fs::write(&stranger, stranger_key).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&stranger, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (ok, out) = agent_check(&dir, sandbox.path(), &[("MURK_KEY_FILE", &stranger)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("unknown:"), "{out}");
+    assert!(
+        out.contains("could not confirm that the configured key is a grant"),
+        "{out}"
+    );
+
+    // Both key variables set: unusable, so not confirmed.
+    let (ok, out) = agent_check(
+        &dir,
+        sandbox.path(),
+        &[
+            ("MURK_KEY_FILE", &grant),
+            ("MURK_KEY", std::path::Path::new("AGE-SECRET-KEY-1X")),
+        ],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("unusable"), "{out}");
+
+    // Another vault's key in the store: still the operator's key.
+    let keys = sandbox.path().join(".config/murk/keys");
+    fs::create_dir_all(&keys).unwrap();
+    fs::write(keys.join("0123456789abcdef"), "other vault").unwrap();
+    let (ok, out) = agent_check(&dir, sandbox.path(), &[("MURK_KEY_FILE", &grant)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("holds 1 key file"), "{out}");
+
+    // HOME empty: nothing could be checked.
+    let (ok, out) = agent_check(
+        &dir,
+        sandbox.path(),
+        &[
+            ("MURK_KEY_FILE", &grant),
+            ("HOME", std::path::Path::new("")),
+            // murk falls back to USERPROFILE; empty it too, or a Windows
+            // runner's real profile would be checked.
+            ("USERPROFILE", std::path::Path::new("")),
+        ],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("HOME is unset or empty"), "{out}");
+}
+
+/// A `MURK_KEY_FILE` inside the key store is reported as such, without its
+/// path and without opening it: a loose-mode key file there would otherwise
+/// put the path in a `chmod` hint, and a file that does not exist under a
+/// symlinked HOME would fail the containment check and be printed.
+#[cfg(unix)]
+#[test]
+fn agent_check_never_prints_a_key_store_path_from_murk_key_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = agent_exec_vault();
+    let real_home = dir.path().join("real-home");
+    fs::create_dir_all(real_home.join(".config/murk/keys")).unwrap();
+    let linked_home = dir.path().join("linked-home");
+    std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
+
+    // A loose-mode key file in the store, named by its real path.
+    let loose = real_home.join(".config/murk/keys/looseloose0644");
+    fs::copy(stored_key_file(&dir), &loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).unwrap();
+    // A file that does not exist, under the symlinked HOME's real path.
+    let missing = real_home.join(".config/murk/keys/missingmissing");
+
+    for key_file in [&loose, &missing] {
+        let out = murk_bin(&linked_home)
+            .current_dir(dir.path())
+            .args(["agent", "check", "--vault", "test.murk"])
+            .env("MURK_KEY_FILE", key_file)
+            .output()
+            .unwrap();
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{all}");
+        assert!(all.contains("points into ~/.config/murk/keys"), "{all}");
+        let name = key_file.file_name().unwrap().to_str().unwrap();
+        assert!(!all.contains(name), "printed the key-store path:\n{all}");
+    }
+}
+
+/// A `find_stored_key_path` failure is reported by its cause, not as an
+/// unset HOME: here the working directory vanished. Still exit 1.
+#[cfg(unix)]
+#[test]
+fn agent_check_names_why_it_could_not_check() {
+    let home = TempDir::new().unwrap();
+    let gone = home.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    let mut cmd = std::process::Command::new("sh");
+    for var in MURK_CONTEXT_VARS {
+        cmd.env_remove(var);
+    }
+    let out = cmd
+        .arg("-c")
+        .arg("cd \"$1\" && rmdir \"$1\" && exec \"$2\" agent check")
+        .arg("sh")
+        .arg(&gone)
+        .arg(assert_cmd::cargo::cargo_bin("murk"))
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("not checked: cannot resolve vault path"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("HOME is unset or empty"), "{stdout}");
+}
+
+/// `agent check` cannot look into a locked key store: that is not a pass,
+/// because the same user can unlock it. The lock is left as it was.
+#[cfg(unix)]
+#[test]
+fn agent_check_does_not_pass_a_key_store_it_cannot_read() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads through any mode
+    }
+    let dir = agent_exec_vault();
+    let grant = dir.path().join("exec.key");
+    let config = dir.path().join(".config/murk");
+    let keys = config.join("keys");
+
+    for locked in [&keys, &config] {
+        let _guard = ModeGuard::set(locked, 0o000);
+        let out = murk_bin(dir.path())
+            .current_dir(dir.path())
+            .args(["agent", "check", "--vault", "test.murk"])
+            .env("MURK_KEY_FILE", &grant)
+            .output()
+            .unwrap();
+        let (ok, out) = (out.status.success(), String::from_utf8(out.stdout).unwrap());
+        assert!(!out.contains("AGE-SECRET-KEY"), "{out}");
+        let mode = mode_of(locked);
+        drop(_guard);
+        assert!(!ok, "{locked:?} locked: {out}");
+        assert!(out.contains("exists but cannot be read"), "{out}");
+        assert!(
+            out.contains("could not determine whether a candidate key path exists"),
+            "{out}"
+        );
+        assert!(!out.contains("candidate key path exists;"), "{out}");
+        assert!(!out.contains("does not exist"), "{out}");
+        assert_eq!(mode, 0, "agent check changed the mode of {locked:?}");
+    }
+
+    // A FIFO where the key file goes: reported as present, never opened.
+    let stored = stored_key_file(&dir);
+    fs::remove_file(&stored).unwrap();
+    let path = std::ffi::CString::new(stored.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let mut cmd = murk_bin(dir.path());
+    cmd.current_dir(dir.path())
+        .args(["agent", "check", "--vault", "test.murk"])
+        .env("MURK_KEY_FILE", &grant)
+        .timeout(std::time::Duration::from_secs(20))
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "a candidate key path exists; its contents were not inspected",
+        ));
+}
+
+/// `murk init` with a stored key it cannot stat (a locked key store, a
+/// dangling symlink): it must not take that for "no key", generate, and chmod
+/// the store open. Under MURK_AGENT/MURK_STRICT it names no path, in every
+/// branch. In a plain shell it stops without writing anything.
+#[cfg(unix)]
+#[test]
+fn init_never_mistakes_an_unreadable_key_store_for_an_empty_one() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let (key_path, before) = vault_with_stored_key(&dir);
+    fs::remove_file(dir.path().join(".env")).unwrap();
+    let keys = key_path.parent().unwrap().to_path_buf();
+    let config = keys.parent().unwrap().to_path_buf();
+    let hash = key_path.file_name().unwrap().to_str().unwrap().to_string();
+    let init = |var: Option<&str>| {
+        let mut cmd = murk_bin(dir.path());
+        cmd.args(["init", "--vault", "test.murk"])
+            .current_dir(dir.path())
+            .write_stdin("alice\n");
+        if let Some(var) = var {
+            cmd.env(var, "1");
+        }
+        cmd.output().unwrap()
+    };
+
+    for locked in [&keys, &config] {
+        for var in [Some("MURK_AGENT"), Some("MURK_STRICT"), None] {
+            let guard = ModeGuard::set(locked, 0o000);
+            let out = init(var);
+            let mode = mode_of(locked);
+            drop(guard);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let at = format!("{locked:?} locked, {var:?}");
+            assert!(!out.status.success(), "{at}: {stderr}");
+            assert_eq!(mode, 0, "{at}: init changed the lock");
+            assert!(!stderr.contains("generating keypair"), "{at}: {stderr}");
+            assert!(!dir.path().join(".env").exists(), "{at}: .env written");
+            if var.is_some() {
+                assert!(
+                    !stderr.contains(".config/murk") && !stderr.contains(&hash),
+                    "{at}: named a key path\n{stderr}"
+                );
+                // It could not look, so it must not claim a key is there.
+                assert!(
+                    stderr.contains("could not check whether a key is stored")
+                        && !stderr.contains("is stored on this machine"),
+                    "{at}: {stderr}"
+                );
+            } else {
+                assert!(
+                    stderr.contains("could not check whether a key is stored"),
+                    "{at}: {stderr}"
+                );
+            }
+        }
+    }
+    assert_eq!(fs::read(&key_path).unwrap(), before, "key file changed");
+
+    // A dangling symlink where the key goes is something, not nothing.
+    fs::rename(&key_path, dir.path().join("moved.key")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone.key"), &key_path).unwrap();
+    let out = init(Some("MURK_AGENT"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("the user must load it"), "{stderr}");
+    assert!(!stderr.contains(&hash), "{stderr}");
+    assert!(
+        fs::symlink_metadata(&key_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn init_reusing_an_env_key_keeps_an_existing_dotenv_key_line() {
+    // .env already names a key: init reuses the loaded one and leaves the
+    // user's line alone.
+    let dir = TempDir::new().unwrap();
+    let (key_path, _) = vault_with_stored_key(&dir);
+    fs::write(
+        dir.path().join(".env"),
+        "export MURK_KEY_FILE='/somewhere/else'\n",
+    )
+    .unwrap();
+
+    murk_bin(dir.path())
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_path)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("added MURK_KEY_FILE").not());
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".env")).unwrap(),
+        "export MURK_KEY_FILE='/somewhere/else'\n"
+    );
+}
+
+/// Restores a directory's mode on drop, so a test that locks one out still
+/// lets `TempDir` clean up after a failed assertion.
+#[cfg(unix)]
+struct ModeGuard(std::path::PathBuf, u32);
+
+#[cfg(unix)]
+impl ModeGuard {
+    fn set(path: &std::path::Path, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let before = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        ModeGuard(path.to_path_buf(), before)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
 }
 
 #[test]
@@ -9540,34 +10139,7 @@ fn agent_grant_tracks_rotation_of_granted_key() {
         .stdout(predicate::str::contains("sk_live_v2"));
 }
 
-#[test]
-fn strict_mode_disables_key_auto_discovery() {
-    let dir = TempDir::new().unwrap();
-    let (key, _) = init_vault(&dir);
-    murk(&dir, &key)
-        .args(["add", "STRIPE_KEY", "--vault", "test.murk"])
-        .write_stdin("sk_live_secret\n")
-        .assert()
-        .success();
-
-    // With no key in the environment, auto-discovery normally finds the stored
-    // key. Under MURK_STRICT it must fail closed instead of falling back.
-    murk_bin(dir.path())
-        .args(["get", "STRIPE_KEY", "--vault", "test.murk"])
-        .current_dir(dir.path())
-        .env("MURK_STRICT", "1")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
-
-    // Without strict mode, auto-discovery still works (sanity check).
-    murk_bin(dir.path())
-        .args(["get", "STRIPE_KEY", "--vault", "test.murk"])
-        .current_dir(dir.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("sk_live_secret"));
-}
+// ── agent access policy ──
 
 // ── agent access policy ──
 

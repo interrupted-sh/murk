@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: murk contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Worktree demo — a fresh worktree needs no .env.
+# Worktree demo — a fresh worktree carries the vault but not the key pointer.
 # The vault is committed, so it arrives with the checkout. The key was never
-# in the repo: murk resolves it from a sibling checkout of the same repo,
-# verified against git's worktree metadata. Discovery is off in agent context.
+# in the repo, and murk uses only MURK_KEY or MURK_KEY_FILE: `murk init`
+# points the worktree's .env at the key, and you load it.
 
 Output demo/worktree.gif
 
@@ -56,11 +56,7 @@ Type "ls -a"
 Enter
 Sleep 2500ms
 
-Type "# The vault came with the checkout. No .env, nothing to provision."
-Enter
-Sleep 1500ms
-
-Type "# The key was never in the repo. murk finds it in a sibling checkout:"
+Type "# The vault came with the checkout. The key pointer did not:"
 Enter
 Sleep 1500ms
 
@@ -68,14 +64,18 @@ Type "murk get DATABASE_URL"
 Enter
 Sleep 3s
 
-Type "# Agents get no free ride. Discovery is off in agent context:"
+Type "# murk never looks for your key. init points .env at it:"
 Enter
 Sleep 1500ms
 
-Type "MURK_AGENT=1 murk get DATABASE_URL"
+Type "murk init"
 Enter
 Sleep 3s
 
-Type "# An agent in a worktree presents its own grant, or fails closed."
+Type "source .env && murk get DATABASE_URL"
+Enter
+Sleep 3s
+
+Type "# An agent shell that never loads it gets nothing, and fails closed."
 Enter
 Sleep 2500ms

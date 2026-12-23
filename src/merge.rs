@@ -953,11 +953,11 @@ pub fn run_merge_driver(
     let ours_vault = vault::parse(ours).map_err(|e| format!("parsing ours: {e}"))?;
     let theirs_vault = vault::parse(theirs).map_err(|e| format!("parsing theirs: {e}"))?;
 
-    if merge_key_is_grant(&[&base_vault, &ours_vault, &theirs_vault], vault_path) {
+    if merge_key_is_grant(&[&base_vault, &ours_vault, &theirs_vault]) {
         return Err("agent grants are read-only; ask the operator to make this change".into());
     }
 
-    let (mut result, meta_regenerated) = match merge_identity(vault_path) {
+    let (mut result, meta_regenerated) = match merge_identity() {
         Some(identity) => merge_keyed(
             &base_vault,
             &ours_vault,
@@ -1077,13 +1077,13 @@ pub fn run_merge_driver_into(
 
 /// Group membership in the meta: group name → member pubkeys.
 type Groups = BTreeMap<String, Vec<String>>;
-/// Whether the key for `vault_path` (see [`crate::resolve_key_for_vault`]) is
-/// an agent grant on any of `sides`, per that side's decrypted meta. No key,
-/// or a key that can't read a side's meta, is not a grant there.
-fn merge_key_is_grant(sides: &[&Vault], vault_path: &str) -> bool {
+/// Whether the merging key (see [`crate::resolve_key`]) is an agent grant on
+/// any of `sides`, per that side's decrypted meta. No key, or a key that
+/// can't read a side's meta, is not a grant there.
+fn merge_key_is_grant(sides: &[&Vault]) -> bool {
     use age::secrecy::ExposeSecret;
 
-    let Ok(secret_key) = crate::resolve_key_for_vault(vault_path) else {
+    let Ok(secret_key) = crate::resolve_key() else {
         return false;
     };
     let Ok(identity) = crate::crypto::parse_identity(secret_key.expose_secret()) else {
@@ -1105,12 +1105,12 @@ fn merge_key_is_grant(sides: &[&Vault], vault_path: &str) -> bool {
     })
 }
 
-/// The merging key for `vault_path`, found like every other command finds it
-/// (`.murk.prod` with its own key merges with that key), or `None`.
-fn merge_identity(vault_path: &str) -> Option<crate::crypto::MurkIdentity> {
+/// The merging key, from `MURK_KEY` or `MURK_KEY_FILE` like every other
+/// command takes it, or `None`.
+fn merge_identity() -> Option<crate::crypto::MurkIdentity> {
     use age::secrecy::ExposeSecret;
 
-    let secret_key = crate::resolve_key_for_vault(vault_path).ok()?;
+    let secret_key = crate::resolve_key().ok()?;
     crate::crypto::parse_identity(secret_key.expose_secret()).ok()
 }
 
@@ -3767,7 +3767,7 @@ mod tests {
     /// A keyed merge as the driver runs it, with the key from MURK_KEY:
     /// the merge result and whether it was sealed. Caller holds ENV_LOCK.
     fn keyed(base: &Vault, ours: &Vault, theirs: &Vault, vault_path: &str) -> (MergeResult, bool) {
-        let identity = merge_identity(vault_path).expect("MURK_KEY is set");
+        let identity = merge_identity().expect("MURK_KEY is set");
         merge_keyed(base, ours, theirs, vault_path, &identity).unwrap()
     }
 
@@ -4030,9 +4030,9 @@ mod tests {
         side.agents = crate::agents::blobs_for(&meta.grants, &[]).unwrap();
 
         unsafe { std::env::set_var("MURK_KEY", &op_sk) };
-        let operator_refused = merge_key_is_grant(&[&side], ".murk");
+        let operator_refused = merge_key_is_grant(&[&side]);
         unsafe { std::env::set_var("MURK_KEY", &agent_sk) };
-        let grant_refused = merge_key_is_grant(&[&side], ".murk");
+        let grant_refused = merge_key_is_grant(&[&side]);
         unsafe { std::env::remove_var("MURK_KEY") };
 
         assert!(

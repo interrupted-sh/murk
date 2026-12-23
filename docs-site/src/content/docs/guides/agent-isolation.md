@@ -10,11 +10,23 @@ That scope is a real boundary only when the grant key is the only murk key
 the agent can reach.
 
 On your own laptop, under your own user, it is not. An agent that runs as you
-can read `~/.config/murk/keys`. It can also unset `MURK_AGENT`, `MURK_STRICT`,
-`MURK_KEY` and `MURK_KEY_FILE` in its own shell. Its next `murk` command then
-finds your stored key from the vault's path, and the grant no longer limits
-it. A change to this lookup is planned for murk 0.16. Until then, run the
-agent where your key directory does not exist or cannot be read:
+can read `~/.config/murk/keys` or your checkout's `.env` itself. It can then
+set `MURK_KEY_FILE` to your key, and the grant no longer limits it. A process
+started from a shell that already exports `MURK_KEY_FILE`, for example through
+direnv, inherits your key. murk cannot stop either.
+
+murk 0.16 fixes a related gap. Before 0.16, an agent that unset `MURK_AGENT`,
+`MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` decrypted as you through your
+stored key. murk now takes its key only from `MURK_KEY` or `MURK_KEY_FILE`.
+The key resolver never looks one up. Such an agent has no key, unless it loads
+the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. That
+command writes the pointer and prints the export line. Under `MURK_AGENT` or
+`MURK_STRICT`, `murk init` names no path and writes nothing, but an agent can
+unset those variables. `murk init` and `murk agent check` only check whether a
+stored key exists. They never read it. Against an agent that runs as your
+user, a grant is still a scope, not a containment boundary. The boundary is OS
+isolation. Run the agent where your key directory and your `.env` do not exist
+or cannot be read:
 
 - [in a container](#recipe-a-container),
 - [in a devcontainer](#recipe-a-devcontainer), or
@@ -27,14 +39,15 @@ grant key file. Nothing else from `~/.config/murk` goes in.
 
 Each recipe ships with a check that runs as the agent, inside the recipe:
 [`scripts/agent-isolation/check.sh`](https://github.com/interrupted-sh/murk/blob/main/scripts/agent-isolation/check.sh).
-It passes only if all four of these hold:
+It passes only if all five of these hold:
 
 1. The operator's key directory is not readable.
 2. With `MURK_AGENT`, `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` unset,
-   `murk get OUT_OF_SCOPE` fails, because murk finds no key.
+   `murk get OUT_OF_SCOPE` fails, because no key is configured.
 3. With the grant key, `murk get IN_SCOPE` works.
 4. With the grant key, `murk get OUT_OF_SCOPE` fails with
    `OUT_OF_SCOPE is outside this grant's scope`.
+5. With the grant key, `murk agent check` (below) exits with status 0.
 
 Run it yourself inside your setup:
 
@@ -45,13 +58,14 @@ GRANT_KEY_FILE=/run/murk/key OPERATOR_KEYS=/home/alice/.config/murk/keys \
 
 ```text
 ok   operator key directory /home/alice/.config/murk/keys is not readable
-ok   with no murk variables set, murk get OTHER fails: ✕ MURK_KEY not set
+ok   with no murk variables set, murk get OTHER fails: ✕ no key configured: set MURK_KEY_FILE or MURK_KEY
 ok   the grant reads API_KEY
 ok   the grant refuses OTHER: ✕ OTHER is outside this grant's scope
+ok   murk agent check passes with the grant key: verdict no operator key found in this HOME's key store; the configured key is a grant
 isolation check passed: the grant key is the only murk key here
 ```
 
-Run under your own user, the same check fails on the first two lines. That is
+Run under your own user, the same check fails on the first line. That is
 the gap the recipes close.
 
 [`scripts/agent-isolation/run-checks.sh`](https://github.com/interrupted-sh/murk/blob/main/scripts/agent-isolation/run-checks.sh)
@@ -63,6 +77,64 @@ sh scripts/agent-isolation/run-checks.sh container
 sh scripts/agent-isolation/run-checks.sh devcontainer
 sh scripts/agent-isolation/run-checks.sh os-user
 ```
+
+**Check with `murk agent check`.** murk has a built-in check too. Run it as
+the agent, inside the recipe, from the directory that holds the vault. The
+recipe's environment already sets `MURK_KEY_FILE` and `MURK_AGENT`:
+
+```bash
+murk agent check
+```
+
+```text
+murk agent check: what this process can reach. It detects obvious reachability; it cannot prove isolation.
+  key        MURK_KEY_FILE /run/murk/key
+  identity   agent grant `agent`
+  stored key no candidate key path for this vault exists
+  key dir    ~/.config/murk/keys does not exist
+  context    MURK_AGENT on, strict mode on
+verdict no operator key found in this HOME's key store; the configured key is a grant
+  checked only $HOME/.config/murk/keys and the configured key; isolation is not verified
+```
+
+The command is read-only. It shows the key source, and whether that key is a
+grant (by name) or a full recipient. It shows whether a candidate key path for
+this vault exists in this HOME's `~/.config/murk/keys`, and whether that
+directory exists or is listable. It also shows whether `MURK_AGENT` and strict
+mode are on, and whether `MURK_KEY_FILE` points into the key store. It only
+stats and lists, so it never opens a stored key file. It prints no key
+material and no path in the key store. When `MURK_KEY_FILE` points into the
+key store, the key line reads
+`MURK_KEY_FILE (a path inside ~/.config/murk/keys)` instead of the path. It
+changes nothing on disk.
+
+It exits with status 1 when any of these hold:
+
+- It finds a candidate key path for this vault in this HOME's key store (any file, symlink or other object there counts).
+- The key directory holds any file.
+- The configured key is a full recipient.
+- `MURK_KEY_FILE` points into the key store.
+- The key store cannot be read (`exists but cannot be read`), or murk cannot
+  determine whether a candidate key path exists (`could not determine whether
+  a candidate key path exists`).
+- `HOME` is unset or empty, so there is no key store to check.
+- murk could not confirm that the configured key is a grant.
+
+The verdict for the first four is `the operator key is reachable by this OS
+user; a grant is not isolation here`. For the next two it is `murk could not
+check the key store, so it cannot confirm the operator key is out of reach`.
+For the last it is `murk could not confirm that the configured key is a
+grant`. Run under your own user, with your key store in HOME, the check exits
+with status 1.
+
+It exits with status 0 when none of these hold. The verdict is `no operator
+key found in this HOME's key store; the configured key is a grant`, or `no key
+configured, and no operator key found in this HOME's key store`. A container,
+CI step or separate-user setup can fail on status 1.
+
+**A pass is not proof of isolation.** The check covers only
+`$HOME/.config/murk/keys` and the configured key. A key copied elsewhere, or
+another HOME that the same user can read, is not found.
 
 ## Mint the grant key
 
@@ -199,3 +271,6 @@ runs there too. The automated test runs the Linux steps only.
 - **The vault's history.** A grant key decrypts old vault versions in git
   with raw age, for the keys it could read then. Revoke the grant and rotate
   its secrets to close that.
+- **A passing check is not proof.** `murk agent check` and `check.sh` look
+  only at the places they know. A key copied elsewhere, or another HOME that
+  the same user can read, is not found.

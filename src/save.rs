@@ -221,11 +221,8 @@ fn resync_grant_private(
 
 /// The key this save is made with: it must exist and be one of the vault's
 /// recipients, or the write would encrypt secrets the saver can't read back.
-fn saving_identity(
-    vault_path: &str,
-    vault: &types::Vault,
-) -> Result<crypto::MurkIdentity, MurkError> {
-    let saver = signing_identity(vault_path).ok_or_else(|| {
+fn saving_identity(vault: &types::Vault) -> Result<crypto::MurkIdentity, MurkError> {
+    let saver = signing_identity().ok_or_else(|| {
         MurkError::Key(
             "refusing to save: no usable key to save with. Set MURK_KEY or MURK_KEY_FILE".into(),
         )
@@ -750,7 +747,7 @@ fn prepare_save(
     )
     .map_err(|e| MurkError::Secret(format!("refusing to write {e}")))?;
 
-    let saver = saving_identity(vault_path, vault)?;
+    let saver = saving_identity(vault)?;
     // This build MACs and signs in the 3.x format, so the header says so.
     types::VAULT_VERSION.clone_into(&mut vault.version);
     canonicalise_recipients(vault);

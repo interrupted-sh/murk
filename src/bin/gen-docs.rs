@@ -112,11 +112,11 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "MURK_KEY",
-                summary: "Your raw age private key (`AGE-SECRET-KEY-1...`), inline. murk rejects a hardware plugin identity string (`AGE-PLUGIN-...`) here, so use `MURK_KEY_FILE` for those. Set `MURK_KEY` or `MURK_KEY_FILE`, not both. murk refuses to run when both are non-empty. An empty value counts as unset.",
+                summary: "Your raw age private key (`AGE-SECRET-KEY-1...`), inline. murk rejects a hardware plugin identity string (`AGE-PLUGIN-...`) here, so use `MURK_KEY_FILE` for those. Set `MURK_KEY` or `MURK_KEY_FILE`, not both. murk refuses to run when both are non-empty. An empty value counts as unset. murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`.",
             },
             EnvVar {
                 name: "MURK_KEY_FILE",
-                summary: "Path to a key file. murk accepts an age key file, an unencrypted OpenSSH private key, or an age plugin identity file. It refuses an encrypted SSH key. It also refuses a symlink and, on Unix, a file with any group or other permission bits, so use mode 600. An unreadable or refused file is an error: murk does not fall back to the stored key. An empty value counts as unset. `murk init` writes this reference into `.env`.",
+                summary: "Path to a key file. murk accepts an age key file, an unencrypted OpenSSH private key, or an age plugin identity file. It refuses an encrypted SSH key. It also refuses a symlink and, on Unix, a file with any group or other permission bits, so use mode 600. An unreadable or refused file is an error. An empty value counts as unset. `murk init` writes this reference into `.env`. murk does not read `.env`, so load it with `source .env` or direnv. With neither key variable set, commands that need a key fail: murk does not look for the key it stored under `~/.config/murk/keys`.",
             },
             EnvVar {
                 name: "MURK_VAULT",
@@ -129,7 +129,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "MURK_STRICT",
-                summary: "Experimental. Any value except unset, empty, `0`, `false`, `no` and `off` turns it on, in any letter case, so a typo turns it on. It is a short list of checks, not a guarantee that no plaintext reaches disk. murk skips the stored-key lookup under `~/.config/murk/keys`. `murk edit` needs a RAM-backed scratch file. `get`, `export` and `diff --show-values` refuse to write to a regular file. murk refuses a result that no key checked, such as `rotate --list` without a key. `murk diff` refuses most revisions it could only show with a warning. One exception: with a key that cannot sign (a hardware or ssh-rsa key) and no `MURK_TRUSTED_SIGNERS`, `murk diff` still shows an unsigned revision with a warning. It does not stop a process from writing values elsewhere.",
+                summary: "Experimental. Any value except unset, empty, `0`, `false`, `no` and `off` turns it on, in any letter case, so a typo turns it on. It is a short list of checks, not a guarantee that no plaintext reaches disk. `murk edit` needs a RAM-backed scratch file. `get`, `export` and `diff --show-values` refuse to write to a regular file. murk refuses a result that no key checked, such as `rotate --list` without a key. `murk diff` refuses most revisions it could only show with a warning. One exception: with a key that cannot sign (a hardware or ssh-rsa key) and no `MURK_TRUSTED_SIGNERS`, `murk diff` still shows an unsigned revision with a warning. `murk init` does not name the path of a stored key it finds. It does not stop a process from writing values elsewhere.",
             },
             EnvVar {
                 name: "MURK_AGENT",
@@ -157,10 +157,6 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         "Also honored",
         &[
             EnvVar {
-                name: "CI",
-                summary: "Truthy (`1`, `true` or `yes`). When murk decrypts with the key it finds itself under `~/.config/murk/keys`, it prints a hint toward a scoped grant key. The hint does not change behavior. It stays quiet with an explicit `MURK_KEY` or `MURK_KEY_FILE`, in agent context and in strict mode.",
-            },
-            EnvVar {
                 name: "EDITOR, VISUAL",
                 summary: "Editor launched by `murk edit`, checking `EDITOR` then `VISUAL`, falling back to `vi`. On Unix it runs through `sh`, as with git, so it may include arguments (`code --wait`). `MURK_KEY` and `MURK_KEY_FILE` are removed from its environment.",
             },
@@ -183,9 +179,7 @@ fn env_reference() -> (PathBuf, String) {
          The environment variables murk reads. Only `MURK_VAULT` has a matching \
          flag, `--vault`. This page is the short reference. For the order in \
          which murk resolves them and how they interact, see \
-         [Environment variables](https://murk.interrupted.sh/concepts/env-vars/).\n\n\
-         A variable marked \"truthy\" is on when set to `1`, `true` or `yes` \
-         (any case). Other values, including `0`, mean off.\n",
+         [Environment variables](https://murk.interrupted.sh/concepts/env-vars/).\n",
     );
     for (group, vars) in ENV_GROUPS {
         body.push_str(&format!(

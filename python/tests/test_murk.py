@@ -35,7 +35,7 @@ class TestLoad:
             pass
 
     def test_load_missing_key_raises(self, tmp_path):
-        # Use a clean dir with no .murk or .env to avoid key auto-discovery.
+        # A clean dir with no vault; no key variable is set.
         os.chdir(tmp_path)
         os.environ.pop("MURK_KEY", None)
         os.environ.pop("MURK_KEY_FILE", None)
@@ -211,6 +211,18 @@ class TestHasIdentity:
     def test_has_identity_false(self, tmp_path):
         os.environ.pop("MURK_KEY", None)
         os.environ.pop("MURK_KEY_FILE", None)
-        # Use a clean dir with no .murk or .env to avoid auto-discovery.
         os.chdir(tmp_path)
         assert murk.has_identity() is False
+
+    def test_has_identity_ignores_the_stored_key(self, vault_dir):
+        # murk init stored the key under HOME and wrote .env next to the vault,
+        # but murk uses only MURK_KEY / MURK_KEY_FILE: nothing loads it.
+        os.environ.pop("MURK_KEY", None)
+        os.environ.pop("MURK_KEY_FILE", None)
+        os.chdir(vault_dir["path"])
+        assert murk.has_identity() is False
+        try:
+            murk.load()
+            assert False, "Expected RuntimeError"
+        except RuntimeError as e:
+            assert "no key configured" in str(e)

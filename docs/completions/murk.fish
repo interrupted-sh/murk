@@ -59,8 +59,8 @@ complete -c murk -n "__fish_murk_needs_command" -f -a "merge-driver" -d 'Git mer
 complete -c murk -n "__fish_murk_needs_command" -f -a "completion" -d 'Generate or install shell completions'
 complete -c murk -n "__fish_murk_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand init" -l vault -d 'Vault filename' -r
-complete -c murk -n "__fish_murk_using_subcommand init" -l reuse-key -d 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
-complete -c murk -n "__fish_murk_using_subcommand init" -l separate-key -d 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
+complete -c murk -n "__fish_murk_using_subcommand init" -l reuse-key -d 'Use the key that MURK_KEY or MURK_KEY_FILE names for this vault. With neither set, stop instead of making a new key'
+complete -c murk -n "__fish_murk_using_subcommand init" -l separate-key -d 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, even when a key is loaded'
 complete -c murk -n "__fish_murk_using_subcommand init" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand env" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand env" -s h -l help -d 'Print help (see more with \'--help\')'
@@ -133,16 +133,17 @@ complete -c murk -n "__fish_murk_using_subcommand exec" -l vault -d 'Vault filen
 complete -c murk -n "__fish_murk_using_subcommand exec" -l clean-env -d 'Start the command with only the injected secrets plus PATH, HOME and TERM on Unix'
 complete -c murk -n "__fish_murk_using_subcommand exec" -l allow-reserved -d 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
 complete -c murk -n "__fish_murk_using_subcommand exec" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "plan" -d 'Emit schema-only context safe to paste into an AI agent prompt (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "exec" -d 'Run a command with strict agent-safe defaults (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "grant" -d 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "init" -d 'Mint a scoped grant and print how to run the agent safely (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "ls" -d 'List active agent grants and their TTLs (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "revoke" -d 'Revoke an agent grant (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "connect" -d 'Add `murk mcp` to an AI client\'s MCP config and mint a scoped grant for it (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "disconnect" -d 'Remove murk\'s entry from an AI editor\'s MCP config (experimental)'
-complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls revoke connect disconnect help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "plan" -d 'Emit schema-only context safe to paste into an AI agent prompt (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "exec" -d 'Run a command with strict agent-safe defaults (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "grant" -d 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "init" -d 'Mint a scoped grant and print how to run the agent safely (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "ls" -d 'List active agent grants and their TTLs (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "check" -d 'Report which credentials this process can reach, without printing key material (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "revoke" -d 'Revoke an agent grant (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "connect" -d 'Add `murk mcp` to an AI client\'s MCP config and mint a scoped grant for it (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "disconnect" -d 'Remove murk\'s entry from an AI editor\'s MCP config (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and not __fish_seen_subcommand_from plan exec grant init ls check revoke connect disconnect help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from plan" -l tag -d 'Filter by tag (repeatable)' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from plan" -s o -l output -d 'New output file. murk refuses a path that already exists. Without this option, murk prints to stdout' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from plan" -l vault -d 'Vault filename' -r
@@ -150,7 +151,7 @@ complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from plan" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -l only -d 'Inject only these secrets (repeatable, required)' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -l vault -d 'Vault filename' -r
-complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -l allow-operator-key -d 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient\'s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key'
+complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -l allow-operator-key -d 'Decrypt with a key that is not an agent grant: a full recipient\'s MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -l allow-reserved -d 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from exec" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from grant" -l name -d 'Grant name (used to revoke it later)' -r
@@ -172,6 +173,8 @@ complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from ls" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from ls" -l json -d 'Output as JSON'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from ls" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from check" -l vault -d 'Vault filename' -r
+complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from revoke" -l values-from -d 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from revoke" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from revoke" -l rotate -d 'Rotate the secrets the grant could read, in the same run. murk stores a new value for each. It does not rotate them at the provider'
@@ -192,6 +195,7 @@ complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "grant" -d 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "init" -d 'Mint a scoped grant and print how to run the agent safely (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "ls" -d 'List active agent grants and their TTLs (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "check" -d 'Report which credentials this process can reach, without printing key material (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "revoke" -d 'Revoke an agent grant (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "connect" -d 'Add `murk mcp` to an AI client\'s MCP config and mint a scoped grant for it (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand agent; and __fish_seen_subcommand_from help" -f -a "disconnect" -d 'Remove murk\'s entry from an AI editor\'s MCP config (experimental)'
@@ -336,6 +340,7 @@ complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcomma
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "grant" -d 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "init" -d 'Mint a scoped grant and print how to run the agent safely (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "ls" -d 'List active agent grants and their TTLs (experimental)'
+complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "check" -d 'Report which credentials this process can reach, without printing key material (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "revoke" -d 'Revoke an agent grant (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "connect" -d 'Add `murk mcp` to an AI client\'s MCP config and mint a scoped grant for it (experimental)'
 complete -c murk -n "__fish_murk_using_subcommand help; and __fish_seen_subcommand_from agent" -f -a "disconnect" -d 'Remove murk\'s entry from an AI editor\'s MCP config (experimental)'
