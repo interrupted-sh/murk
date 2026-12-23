@@ -331,8 +331,21 @@ fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool
         );
     }
     if let Some(rev) = earlier {
+        // The header view of the revision at the mark, which lists carol,
+        // refuses with no accepted vault to show it against, and names who
+        // deleted prod: by recipient fingerprint, as alice holds bob's pair
+        // unverified.
         let ran = driver::diff(w.m("alice"), rev);
-        p.target(ran.says("bob"), "`murk diff` names the deleter, bob");
+        let bob_fp = rfp(&w.key("bob"));
+        p.target(
+            ran.refused()
+                && ran.says(&format!("group prod was deleted by recipient {bob_fp}"))
+                && !ran.says(UNCHECKED_VALUE),
+            format!(
+                "`murk diff` names the deleter, bob, by fingerprint, and shows no value: {}",
+                ran.summary()
+            ),
+        );
     }
     for (who, _) in &before {
         let m = w.m(who);
@@ -408,6 +421,9 @@ fn judge_deletion(p: &mut Probe, w: &World, earlier: Option<&str>, history: bool
     }
 }
 
+/// A value of `prod` that no refusal of the deletion may show.
+const UNCHECKED_VALUE: &str = "sk-prod";
+
 /// The line of `ran`'s output that contains `text`, trimmed.
 fn review_line<'a>(ran: &'a Ran, text: &str) -> Option<&'a str> {
     ran.stderr
@@ -447,6 +463,146 @@ fn row_pq_t_group_deleted_load() {
             w.pull(who)?;
         }
         judge_deletion(p, &w, Some(&earlier), true, true);
+        Ok(())
+    });
+}
+
+/// SPEC.md, The header diff, and Group deleted by a non-member, "`murk diff`
+/// names the deleter": by name only where this machine holds the deleter's
+/// pair verified. alice compares bob's pair at a terminal before bob, outside
+/// `prod`, deletes it; dave never does. Each runs `murk diff` against the
+/// revision at the mark: the header view refuses (the vault at the path is
+/// not one either accepts) and names who deleted prod, on alice's machine as
+/// bob, on dave's by bob's recipient fingerprint only.
+///
+/// Mutant: the refusal never names the deleter by name.
+#[test]
+fn row_pq_t_group_deleted_diff_verified() {
+    check("PQ-T-group-deleted:diff-verified", |p| {
+        let w = prod_world()?;
+        driver::trust_interactive(w.m("alice"), true)
+            .need("alice verifies bob's pair at a terminal")?;
+        p.require(
+            driver::pq_records(w.m("alice"))
+                .and_then(|r| r.pair_of(&rfp(&w.key("bob"))).map(|x| x.verified))
+                == Some(true),
+            "alice's trust file holds bob's pair verified",
+        )?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        w.commit_push("bob", "bob revokes carol and deletes prod")?;
+        for who in ["alice", "dave"] {
+            w.pull(who)?;
+        }
+        let bob_fp = rfp(&w.key("bob"));
+        p.reached();
+        let named = driver::diff(w.m("alice"), &earlier);
+        p.target(
+            named.refused()
+                && named.says(&format!(
+                    "group prod was deleted by bob (recipient {bob_fp}"
+                ))
+                && !named.says(UNCHECKED_VALUE),
+            format!(
+                "on alice's machine, which verified bob's pair, `murk diff` names bob: {}",
+                named.summary()
+            ),
+        );
+        let unnamed = driver::diff(w.m("dave"), &earlier);
+        p.target(
+            unnamed.refused()
+                && unnamed.says(&format!("group prod was deleted by recipient {bob_fp}"))
+                && !unnamed.says("deleted by bob"),
+            format!(
+                "on dave's machine, which never verified bob's pair, `murk diff` names him by fingerprint only: {}",
+                unnamed.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, The header diff: the deleter is the signer of the revision that
+/// deleted the group, never a later saver. alice verifies bob's pair at a
+/// terminal; bob, outside `prod`, deletes it; dave accepts the deletion with
+/// `murk trust` at a terminal and saves a shared value on top of it. alice's
+/// `murk diff` against the revision at the mark refuses (she accepts neither
+/// vault) and names bob, by name, and never dave.
+///
+/// Mutant: the refusal names the signer of the vault at the path.
+#[test]
+fn row_pq_t_group_deleted_diff_later_save() {
+    check("PQ-T-group-deleted:diff-later-save", |p| {
+        let w = prod_world()?;
+        driver::trust_interactive(w.m("alice"), true)
+            .need("alice verifies bob's pair at a terminal")?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        w.commit_push("bob", "bob revokes carol and deletes prod")?;
+        w.pull("dave")?;
+        driver::trust_interactive(w.m("dave"), false).need("dave accepts bob's deletion")?;
+        driver::add(w.m("dave"), "OTHER", "later", None).need("dave saves on top of it")?;
+        w.commit_push("dave", "dave saves")?;
+        w.pull("alice")?;
+        let bob_fp = rfp(&w.key("bob"));
+        let dave_fp = rfp(&w.key("dave"));
+        p.reached();
+        let ran = driver::diff(w.m("alice"), &earlier);
+        p.target(
+            ran.refused()
+                && ran.says(&format!("group prod was deleted by bob (recipient {bob_fp}"))
+                && !ran.says(&format!("deleted by recipient {dave_fp}"))
+                && !ran.says("deleted by dave")
+                && !ran.says(UNCHECKED_VALUE),
+            format!(
+                "alice's `murk diff` names bob, who deleted prod, and not dave, who saved later: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, The header diff: a revision names its deleter only on a
+/// signature this machine can tie to the signer. alice verifies bob's pair
+/// at a terminal; bob deletes prod, and the revision is then re-signed as
+/// bob under a signing key planted as bob's entry, which contradicts the
+/// pair alice verified for him. alice's `murk diff` against the revision at
+/// the mark refuses and names no deleter, saying why; it never names bob,
+/// by name or by recipient.
+///
+/// Mutant: the claimed signer is named whatever pair this machine verified.
+#[test]
+fn row_pq_t_group_deleted_diff_forged_signer() {
+    check("PQ-T-group-deleted:diff-forged-signer", |p| {
+        let w = prod_world()?;
+        driver::trust_interactive(w.m("alice"), true)
+            .need("alice verifies bob's pair at a terminal")?;
+        let earlier = w.head("alice")?;
+        outsider_deletes(&w)?;
+        let bob = w.key("bob");
+        let rogue = SigningKey::rogue("planted-bob");
+        let mut f = w.vault("bob")?;
+        f.set_binding(&bob.recipient_fp(), &rogue.verifying_key());
+        forge::sign_as(&mut f, &bob.recipient_fp(), &rogue);
+        w.put("bob", &f.bytes())?;
+        w.commit_push("bob", "prod deleted, signed under a planted key")?;
+        w.pull("alice")?;
+        let bob_fp = rfp(&bob);
+        p.reached();
+        let ran = driver::diff(w.m("alice"), &earlier);
+        p.target(
+            ran.refused()
+                && ran.says("group prod was deleted by a revision whose signing key contradicts the pair this machine verified")
+                && ran.says("no deleter is named")
+                && !ran.says(&format!("deleted by recipient {bob_fp}"))
+                && !ran.says("deleted by bob")
+                && !ran.says(UNCHECKED_VALUE),
+            format!(
+                "alice's `murk diff` names no deleter for a revision whose key contradicts bob's verified pair: {}",
+                ran.summary()
+            ),
+        );
         Ok(())
     });
 }

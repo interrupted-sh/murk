@@ -1,0 +1,14 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -506,7 +506,10 @@
+                             key_opens_base = false;
+                             why
+                         }
+-                        crate::load::BaseRefusal::Refused(why) => why,
++                        crate::load::BaseRefusal::Refused(why) => {
++                            key_opens_base = false;
++                            why
++                        }
+                     };
+                     let why = cannot_judge(path, &id, &migrated.base, &why, advise);
+                     findings.soft(why.clone())?;

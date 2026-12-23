@@ -1,6 +1,6 @@
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -1961,6 +1961,10 @@
+@@ -3085,6 +3085,10 @@
              };
              verdict = Some(judged.clone());
              judged?;
@@ -8,6 +8,6 @@
 +                txn.commit_pending();
 +                return Ok(());
 +            }
-             if !records_something
-                 || !txn.pending_removals.is_empty()
-                 || !txn.pending_group_removals.is_empty()
+             // The audiences this load compared with their 3.x side leave
+             // the list of unchecked ones (SPEC.md, M7), in this write.
+             let cleared = env.is_none()

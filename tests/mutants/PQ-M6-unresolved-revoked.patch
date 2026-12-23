@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1177,7 +1177,7 @@
+ ) -> Result<(), String> {
+     let unresolved: Vec<String> = held
+         .iter()
+-        .filter(|(k, _)| !has_statement(k) && records.removed_at(k).is_none())
++        .filter(|(k, _)| !has_statement(k))
+         .map(|(k, at)| {
+             let name = names.and_then(|names| {
+                 names

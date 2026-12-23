@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -503,7 +503,7 @@
+                 Err(refused) => {
+                     let why = match refused {
+                         crate::load::BaseRefusal::NotRecipient(why) => {
+-                            key_opens_base = false;
++                            key_opens_base = true;
+                             why
+                         }
+                         crate::load::BaseRefusal::Refused(why) => why,

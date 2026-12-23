@@ -35,7 +35,7 @@ use crate::handover::{self, Handover, Judge, Statement, Unproven};
 use crate::load::JudgedBase;
 use crate::migration::records::MoveRecords;
 use crate::migration::recover::{self, Kept};
-use crate::migration::{compare, history, stage};
+use crate::migration::{compare, history, stage, unchecked};
 use crate::pins::TrustPin;
 use crate::pqtrust::{self, LegacyCopy, LegacyCut, LegacyPin, Mapped, MoveRecord, PqTrust, Txn};
 use crate::recipients::{canonical_recipient, same_recipient, truncate_pubkey};
@@ -81,6 +81,10 @@ pub struct Judged {
     /// Each audience neither key opens, so the comparison of M7 could not
     /// look at its values (SPEC.md, M7, What the comparison opens).
     pub unchecked: Vec<String>,
+    /// The line the refusal under CI ([`ci_refusal`]) adds when the review
+    /// needs the legacy key to judge the 3.x revision: the run held none, or
+    /// one that does not open the revision. `None` otherwise.
+    pub key_hint: Option<&'static str>,
     /// Each statement of the move, for the review of `murk trust`.
     pub statements: Vec<StatementReview>,
     /// What only a person may accept in `murk trust` (SPEC.md, M14,
@@ -107,6 +111,10 @@ pub struct Judged {
     /// comparison, so a switch stopped before it is recorded needs a review
     /// here for each of them (SPEC.md, M13, Each stop).
     pub compared_owners: Vec<String>,
+    /// Each audience of a later revision that the review would take with no
+    /// comparison, because no legacy key this run holds opens its 3.x side
+    /// (SPEC.md, M7). Empty outside [`Mode::Trust`], which refuses instead.
+    pub uncompared: Vec<String>,
     /// The 3.x pins as they were when read: a recording refuses when they
     /// are not so under its lock.
     states: handover::PinStates,
@@ -231,10 +239,16 @@ fn hands(name: &str, old: &str, to: &str, why: &str) -> String {
 }
 
 /// The refusal when the switch or its base cannot be found, or the base is
-/// refused (SPEC.md, M6, step 2).
-fn cannot_judge(path: &Path, id: &str, base: &str, why: &str) -> String {
+/// refused (SPEC.md, M6, step 2). With `advise` it names what to do; a
+/// review under CI, which names no route, shows it without (SPEC.md, M14).
+fn cannot_judge(path: &Path, id: &str, base: &str, why: &str, advise: bool) -> String {
+    let advice = if advise {
+        " Pull the full history, or review the move with `murk trust` at a terminal"
+    } else {
+        ""
+    };
     format!(
-        "{} moved vault {id} to post-quantum keys from a 3.x revision this machine cannot judge ({base}). Nothing was changed. Pull the full history, or review the move with `murk trust` at a terminal\n{why}",
+        "{} moved vault {id} to post-quantum keys from a 3.x revision this machine cannot judge ({base}). Nothing was changed.{advice}\n{why}",
         path.display()
     )
 }
@@ -410,6 +424,10 @@ fn judge(
     // other mode refuses it.
     let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
     let head = crate::git::head_state(&abs);
+    // A review under CI names no route, in what it shows as in its refusal
+    // (SPEC.md, M14): what it shows leaves out the advice the refusals of
+    // other modes give.
+    let advise = !(mode == Mode::Trust && crate::hardening::ci_context());
     let located = (|| {
         let found = history::find(path, &candidate, in_memory.is_some()).map_err(|m| {
             let why = match m {
@@ -423,16 +441,17 @@ fn judge(
                     "the switch's commit has no 3.x revision of the path before it"
                 }
             };
-            cannot_judge(path, &id, &migrated.base, why)
+            cannot_judge(path, &id, &migrated.base, why, advise)
         })?;
         let base_text = String::from_utf8(found.base_bytes.clone())
-            .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text"))?;
+            .map_err(|_| cannot_judge(path, &id, &migrated.base, "the base is not text", advise))?;
         let base_vault = crate::vault::parse(&base_text).map_err(|e| {
             cannot_judge(
                 path,
                 &id,
                 &migrated.base,
                 &format!("the base does not read: {e}"),
+                advise,
             )
         })?;
         if base_vault.vault_id != id
@@ -444,6 +463,7 @@ fn judge(
                 &id,
                 &migrated.base,
                 "the revision the switch replaced is not the base its `migrated` names",
+                advise,
             ));
         }
         Ok((found, base_vault))
@@ -465,6 +485,10 @@ fn judge(
     } else {
         findings.list.last().cloned().unwrap_or_default()
     };
+    // Whether the legacy key the run holds opens the base, when the base was
+    // found and refused: a key that does not open it is no refusal of the
+    // base, and the review says so apart.
+    let mut key_opens_base = true;
     let (base, known) = match (base_vault, found.as_ref(), retiring) {
         (Some(vault), Some(found), Some(key)) => {
             match crate::load::judge_base(
@@ -476,10 +500,21 @@ fn judge(
                 &found.base_commit,
             ) {
                 Ok(base) => (base, Known::Full),
-                Err(why) => {
-                    let why = cannot_judge(path, &id, &migrated.base, &why);
+                Err(refused) => {
+                    let why = match refused {
+                        crate::load::BaseRefusal::NotRecipient(why) => {
+                            key_opens_base = false;
+                            why
+                        }
+                        crate::load::BaseRefusal::Refused(why) => why,
+                    };
+                    let why = cannot_judge(path, &id, &migrated.base, &why, advise);
                     findings.soft(why.clone())?;
-                    base_note = format!("found, and refused: {why}");
+                    base_note = if key_opens_base {
+                        format!("found, and refused: {why}")
+                    } else {
+                        format!("found, but the legacy key this run holds does not open it: {why}")
+                    };
                     (reduced_base(vault, &anchor), Known::Header)
                 }
             }
@@ -527,6 +562,17 @@ fn judge(
     for s in stmts.values() {
         cuts_in_groups(&switch_meta.groups, &records, s)?;
     }
+    // Every legacy key this machine's 3.x records hold has a statement in
+    // the move or a removal recorded here (M6, step 4): a key with neither
+    // would leave a group or a deleted-group standing with a member the
+    // trust file cannot name. No review accepts that (M14, hard refusals).
+    let held = held_keys(
+        (known != Known::Missing).then(|| base_members(&base)),
+        &base.after,
+        &records,
+    );
+    let names = (known == Known::Full).then_some(&base.murk.recipients);
+    no_statement(&held, names, &records, |k| stmts.contains_key(k))?;
     let map: BTreeMap<String, String> = stmts
         .values()
         .map(|s| (s.old.clone(), s.new_fp.clone()))
@@ -575,17 +621,16 @@ fn judge(
             s.standing
         ))?;
     }
-    // An unproven statement is shown to the reviewer, whatever the groups
-    // say: accepting gives its pair standing only on the signer's word, which
-    // is asked for and never taken under `--yes` (M14, M6 step 4).
-    if mode == Mode::Trust {
-        for s in stmts.values().filter(|s| !s.proven()) {
-            findings.soft(format!(
-                "{}'s handover is not proven on this machine ({})",
-                show(&s.name),
-                s.standing
-            ))?;
-        }
+    // A statement this machine cannot prove leaves its legacy key unresolved
+    // here, and the move is refused (M6, step 4). Only a person at a
+    // terminal accepts it, on the signer's word, which is never taken under
+    // `--yes` (M14); the switcher's own run counts a pair it compared (M6,
+    // step 6).
+    for s in stmts
+        .values()
+        .filter(|s| !s.proven() && !s.compared(ctx.compared))
+    {
+        findings.soft(unproven_refusal(s, mode))?;
     }
     let on_word = if mode == Mode::Trust
         && (stmts.values().any(|s| !s.proven()) || !made.unmade.is_empty() || !made.signer_counts)
@@ -634,7 +679,20 @@ fn judge(
     if let Some(kept) = ctx.recovery {
         recover::cuts_hold(kept, &opened, &map)?;
     }
-    let unchecked = match (known, retiring) {
+    // A key no statement hands a legacy key over to has none to give.
+    let in_move = map.values().any(|k| *k == me.recipient_fp().to_string());
+    let key_hint = match (known, retiring.is_some()) {
+        (Known::Header, true) if in_move && !key_opens_base => Some(
+            "The legacy key this run holds does not open this 3.x revision: run the review again with the legacy key you handed over from (--retiring-key FILE).",
+        ),
+        (Known::Header, false) if in_move => Some(
+            "Without the legacy key you handed over from, the review cannot judge the 3.x revision: run it again with --retiring-key FILE.",
+        ),
+        _ => None,
+    };
+    // Each line the review shows for what could not be compared, with the
+    // label of the audience it names, when it names one.
+    let mut unchecked: Vec<(Option<String>, String)> = match (known, retiring) {
         (Known::Full, Some(legacy)) => {
             let inputs = compare::Inputs {
                 opened: &opened,
@@ -647,18 +705,42 @@ fn judge(
             };
             compare::key_is_yours(&inputs)?;
             // A difference the comparison finds is no review's to accept:
-            // only what it could not compare is (M14, Hard refusals).
-            compare::keys_only(&inputs)?
+            // only what it could not compare is (M14, Hard refusals). What
+            // neither key opens is recorded, and compared by the first later
+            // load that opens it (M7, What the comparison opens).
+            let found = compare::keys_only(&inputs)?;
+            if let Some(m) = seeded.migration.as_mut() {
+                m.unchecked = found.iter().map(|u| u.label.clone()).collect();
+            }
+            found
+                .into_iter()
+                .map(|u| {
+                    let line = format!(
+                        "could not compare {}: neither key opens it, so it is listed for the first later load that opens it",
+                        u.shown
+                    );
+                    (Some(u.label), line)
+                })
+                .collect()
         }
-        (Known::Missing, _) => vec![
+        (Known::Missing, _) => vec![(
+            None,
             "could not compare: the 3.x revision was not found, so its meta, its recipients, its groups and every audience of the switch were not compared (no base)".to_string(),
-        ],
-        (_, Some(_)) => vec![
+        )],
+        (_, Some(_)) if !key_opens_base => vec![(
+            None,
+            "could not compare: the legacy key this run holds does not open the 3.x revision, so its meta and every audience of the switch were not compared".to_string(),
+        )],
+        (_, Some(_)) => vec![(
+            None,
             "could not compare: the 3.x revision was found but not judged (see above), so its meta and every audience of the switch were not compared".to_string(),
-        ],
+        )],
         _ => vec![
-            could_not_compare(&opened),
-            "could not compare: whether each statement in `migrated` is the one in the 3.x revision's meta (no legacy key)".to_string(),
+            (None, could_not_compare(&opened)),
+            (
+                None,
+                "could not compare: whether each statement in `migrated` is the one in the 3.x revision's meta (no legacy key)".to_string(),
+            ),
         ],
     };
     // Without the base, the groups of the switch are shown against what this
@@ -700,7 +782,48 @@ fn judge(
     let recording = SwitchRecording::of(path, &opened, me);
     // A later revision loads as a 4.0 load of the records this recording
     // leaves (SPEC.md, M6, step 2).
+    let mut uncompared = Vec::new();
     let opened = if later {
+        // An audience the comparison of the switch could not open, which the
+        // key opens in the later revision (a group it joined after the
+        // move), is compared first. With no legacy key that opens its 3.x
+        // side, only a person at a terminal takes it, uncompared (SPEC.md,
+        // M7). Either way it is not listed: this first recording settles it.
+        if let Some(m) = seeded.migration.clone()
+            && !m.unchecked.is_empty()
+        {
+            let later_meta = vault4::open_meta(&candidate, &header, me)?;
+            let me_fp = me.recipient_fp().to_string();
+            for label in unchecked::opened_by(&m, &me_fp, |g| {
+                later_meta
+                    .groups
+                    .get(g)
+                    .is_some_and(|ms| ms.contains(&me_fp))
+            }) {
+                match unchecked::compare(path, &candidate, me, &m, std::slice::from_ref(&label)) {
+                    Ok(()) => {}
+                    Err(unchecked::Refusal::NoKey(why)) if mode == Mode::Trust => {
+                        findings.soft(if advise {
+                            format!(
+                                "{} was never compared with its 3.x revision on this machine: {why}",
+                                unchecked::shown(&label)
+                            )
+                        } else {
+                            format!(
+                                "{} was never compared with its 3.x revision on this machine: no legacy key this run holds opens its 3.x side",
+                                unchecked::shown(&label)
+                            )
+                        })?;
+                        uncompared.push(unchecked::shown(&label));
+                    }
+                    Err(r) => return Err(r.message().to_string()),
+                }
+                if let Some(m) = seeded.migration.as_mut() {
+                    m.unchecked.retain(|l| *l != label);
+                }
+                unchecked.retain(|(l, _)| l.as_deref() != Some(label.as_str()));
+            }
+        }
         let mut after = seeded.clone();
         vault4::record_switch(&mut after, &recording)?;
         let pre = vault4::Preflight::seeded(candidate, header, after, path, BTreeMap::new());
@@ -733,7 +856,8 @@ fn judge(
             base_fork: migrated.base.clone(),
             vault_path,
             history: history_load,
-            unchecked,
+            unchecked: unchecked.into_iter().map(|(_, line)| line).collect(),
+            key_hint,
             statements: stmts
                 .values()
                 .map(|s| StatementReview {
@@ -749,6 +873,7 @@ fn judge(
             base_note,
             makers: made.lines,
             compared_owners: made.compared_owners,
+            uncompared,
             on_word,
             grants_dropped: base
                 .vault
@@ -1084,6 +1209,133 @@ fn statements(
     Ok(out)
 }
 
+/// The members of a deleted-group standing that keep it: each key not
+/// recorded leaving the group, and each whose only recorded leave is the
+/// deletion itself (the standing is who the group had when it went).
+fn standing_members(
+    records: &MoveRecords,
+    g: &str,
+    members: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    members
+        .iter()
+        .filter(|l| records.left_at(g, l).is_none() || deletion_leave(records, g, l))
+        .cloned()
+        .collect()
+}
+
+/// A leave that only the deletion of the group recorded: every place that
+/// records `l` leaving `g` holds `g` as deleted with `l` among its members
+/// when it went.
+fn deletion_leave(records: &MoveRecords, g: &str, l: &str) -> bool {
+    records.left_at(g, l).is_some_and(|left| {
+        left.iter().all(|at| {
+            records
+                .deleted_groups
+                .get(g)
+                .is_some_and(|ds| ds.iter().any(|d| d.place == *at && d.members.contains(l)))
+        })
+    })
+}
+
+/// Every legacy key the move must resolve on this machine, with where the
+/// 3.x records hold it (SPEC.md, M6, step 4): `members`, the non-grant
+/// members of the base when this machine knows them, and each key of a
+/// group that `anchor` holds, or of a deleted-group standing of any place,
+/// after the cuts.
+pub(crate) fn held_keys(
+    members: Option<BTreeSet<String>>,
+    anchor: &TrustPin,
+    records: &MoveRecords,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for k in members.into_iter().flatten() {
+        held.entry(k).or_default().insert("the vault".into());
+    }
+    for (g, members) in &anchor.groups {
+        for k in members {
+            held.entry(k.clone())
+                .or_default()
+                .insert(format!("group {}", show(g)));
+        }
+    }
+    let deleted = anchor.sidecar.deleted_groups.iter().chain(
+        records
+            .deleted_groups
+            .iter()
+            .flat_map(|(g, ds)| ds.iter().map(move |d| (g, &d.members))),
+    );
+    for (g, members) in deleted {
+        for k in standing_members(records, g, members) {
+            held.entry(k)
+                .or_default()
+                .insert(format!("the deleted group {}", show(g)));
+        }
+    }
+    held
+}
+
+/// The refusal of a legacy key this machine's 3.x records hold (`held`) that
+/// has no statement in the move (`has_statement`) and no removal recorded
+/// here (SPEC.md, M6, step 4). A hard refusal: no review accepts it (M14).
+/// `names` are the display names of a base this machine opened and judged:
+/// a key they do not name is shown by its recipient.
+pub(crate) fn no_statement(
+    held: &BTreeMap<String, BTreeSet<String>>,
+    names: Option<&std::collections::HashMap<String, String>>,
+    records: &MoveRecords,
+    has_statement: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let unresolved: Vec<String> = held
+        .iter()
+        .filter(|(k, _)| !has_statement(k) && records.removed_at(k).is_none())
+        .map(|(k, at)| {
+            let name = names.and_then(|names| {
+                names
+                    .iter()
+                    .find(|(r, _)| same_recipient(r, k))
+                    .map(|(_, n)| n.clone())
+                    .filter(|n| !n.is_empty())
+            });
+            let who = match name {
+                Some(n) => format!("{} (recipient {})", show(&n), show_key(k)),
+                None => format!("recipient {}", show_key(k)),
+            };
+            format!(
+                "{who}, held in {}",
+                at.iter().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })
+        .collect();
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the move leaves legacy keys this machine's 3.x records hold with no handover statement and no removal recorded here: {}. Nothing was changed. Each of them hands over (`murk circle migrate`, as a member of the 3.x revision that moves), or is revoked with `murk circle revoke` and the values they could read rotated; then move again",
+        unresolved.join("; ")
+    ))
+}
+
+/// The refusal of a statement this machine cannot prove (SPEC.md, M6, step
+/// 4), and in `murk trust` what accepting it does (M14).
+fn unproven_refusal(s: &Stmt, mode: Mode) -> String {
+    let who = s.who();
+    if mode == Mode::Trust {
+        return format!(
+            "{who}'s handover to recipient {} is UNPROVEN: it is not proven on this machine ({}). Accepting puts that key in {}'s place on the word of the switch's signer: it gets their groups, marks and deleted-group standings here, and every cut this machine recorded on their legacy key applies to it",
+            s.new_fp,
+            s.standing,
+            show(&s.name)
+        );
+    }
+    format!(
+        "the move hands {who} over to recipient {}, but that handover is not proven on this machine ({}), so it leaves their legacy key unresolved here. Nothing was changed. {} hands over again where this machine can check it, or is revoked with `murk circle revoke` and the values they could read rotated; or review the move with `murk trust` at a terminal",
+        s.new_fp,
+        s.standing,
+        show(&s.name)
+    )
+}
+
 /// Step 3, last sentence: a switch whose group G holds P is refused when the
 /// 3.x records hold L leaving G with no later return.
 fn cuts_in_groups(
@@ -1190,19 +1442,9 @@ fn seed(
             .insert(b.clone(), pqtrust::NO_HEAD.to_string());
     }
     s.generation = after.generation;
-    // A leave that only the deletion of the group recorded: every place that
-    // records `l` leaving `g` holds `g` as deleted with `l` among its members
-    // when it went. The standing of that deletion keeps `l`.
-    let deletion_leave = |g: &str, l: &str| -> bool {
-        records.left_at(g, l).is_some_and(|left| {
-            left.iter().all(|at| {
-                records
-                    .deleted_groups
-                    .get(g)
-                    .is_some_and(|ds| ds.iter().any(|d| d.place == *at && d.members.contains(l)))
-            })
-        })
-    };
+    // A leave that only the deletion of the group recorded keeps `l` in the
+    // standing of that deletion.
+    let deletion_leave = |g: &str, l: &str| deletion_leave(records, g, l);
     // The cuts: a key that left a group stays out of it, as its new key.
     let mut legacy_cuts = Vec::new();
     for (g, left) in &records.left {
@@ -1215,10 +1457,10 @@ fn seed(
                 .map(|seen| seen.at)
                 .max()
                 .unwrap_or(0);
-            // An unproven key erases no restriction: it is not cut from any
-            // group, mark or deleted group (SPEC.md, M6). Its cut is only
-            // noted, until a proven statement or a review resolves it.
-            if let (Some(p), true) = (map.get(l), stmts.get(l).is_some_and(Stmt::proven))
+            // Every key the move maps is resolved by now (a proven
+            // statement, a pair the switcher's run compared, or a review's
+            // word): its cut applies to its new key (SPEC.md, M6, step 4).
+            if let Some(p) = map.get(l)
                 && !deletion_leave(g, l)
             {
                 s.record_group_removal(g, p, at);
@@ -1257,13 +1499,7 @@ fn seed(
     // own: a key a place recorded leaving a group stays in the standing of
     // the place that deleted the group when its deletion is what recorded
     // the leave (the standing is who the group had when it went).
-    let cut_standing = |g: &str, members: &BTreeSet<String>| -> BTreeSet<String> {
-        members
-            .iter()
-            .filter(|l| records.left_at(g, l).is_none() || deletion_leave(g, l))
-            .cloned()
-            .collect()
-    };
+    let cut_standing = |g: &str, members: &BTreeSet<String>| standing_members(records, g, members);
     for (g, members) in &after.sidecar.deleted_groups {
         let m = translate(&cut_standing(g, members));
         if !m.is_empty() {
@@ -1327,6 +1563,7 @@ fn seed(
             })
             .collect(),
         legacy_cuts,
+        unchecked: Vec::new(),
     });
     Ok(s)
 }
@@ -1647,6 +1884,55 @@ fn on_reviewer_word(
     }
     Ok(said)
 }
+
+impl Judged {
+    /// What only a person at a terminal outside CI may accept in this move's
+    /// review (SPEC.md, M6 step 4, M7 and M14, Reviewable): each statement
+    /// this machine does not prove, each audience of a later revision no
+    /// legacy key compares, and what the comparison of the switch could not
+    /// look at. Empty when the review holds none of them.
+    pub fn escapes(&self) -> Vec<String> {
+        self.statements
+            .iter()
+            .filter(|s| !s.proven)
+            .map(|s| format!("the unproven handover of {}", show(&s.name)))
+            .chain(
+                self.uncompared
+                    .iter()
+                    .map(|a| format!("{a}, never compared with its 3.x revision")),
+            )
+            .chain(self.unchecked.iter().cloned())
+            .collect()
+    }
+}
+
+/// The refusal under CI of a review that would take what [`Judged::escapes`]
+/// lists, before anything is written: CI runs no person's review, even
+/// with a terminal attached (SPEC.md, M6, M7 and M14). `None` outside CI or
+/// with nothing to refuse.
+pub fn ci_refusal(judged: &Judged) -> Option<String> {
+    let escapes = judged.escapes();
+    if !crate::hardening::ci_context() || escapes.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "refusing under CI to take what only a person at a terminal outside CI accepts: {}. Nothing was changed.",
+        escapes.join("; ")
+    );
+    if let Some(hint) = judged.key_hint {
+        text.push('\n');
+        text.push_str(hint);
+    }
+    text.push('\n');
+    text.push_str(NO_CI_ROUTE);
+    Some(text)
+}
+
+/// How a refusal under CI ends: it names no load or other route in CI, only
+/// that none is established, and that the review at a terminal outside CI
+/// can accept what it refused (SPEC.md, M14).
+pub const NO_CI_ROUTE: &str =
+    "No route established under CI.\nOutside CI, `murk trust` at a terminal can accept it.";
 
 /// The refusal of a command run with a retired legacy key on a 4.0 vault
 /// that moved from 3.x (SPEC.md, M8): the key handed over to another, or is

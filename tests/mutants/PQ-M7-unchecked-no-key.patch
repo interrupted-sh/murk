@@ -1,0 +1,15 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -1604,8 +1604,10 @@
+                 groups.get(g).is_some_and(|ms| ms.contains(&me.fp))
+             });
+             if !labels.is_empty() {
+-                crate::migration::unchecked::compare(path, &v, me, m, &labels)
+-                    .map_err(|r| r.message().to_string())?;
++                crate::migration::unchecked::compare(path, &v, me, m, &labels).or_else(|r| match r {
++                    crate::migration::unchecked::Refusal::NoKey(_) => Ok(()),
++                    r => Err(r.message().to_string()),
++                })?;
+             }
+             labels
+         }

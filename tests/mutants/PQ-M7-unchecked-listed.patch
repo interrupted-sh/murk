@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -674,7 +674,7 @@
+             // load that opens it (M7, What the comparison opens).
+             let found = compare::keys_only(&inputs)?;
+             if let Some(m) = seeded.migration.as_mut() {
+-                m.unchecked = found.iter().map(|u| u.label.clone()).collect();
++                m.unchecked = Vec::new();
+             }
+             found
+                 .into_iter()

@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1899,7 +1899,7 @@
+         text.push_str(hint);
+     }
+     text.push('\n');
+-    text.push_str(NO_CI_ROUTE);
++    text.push_str(if judged.statements.iter().any(|s| !s.proven) { "The route in CI: a load on this machine with this legacy key records the move." } else { NO_CI_ROUTE });
+     Some(text)
+ }
+ 

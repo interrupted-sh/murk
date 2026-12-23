@@ -1,0 +1,11 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1730,7 +1730,7 @@
+ /// (SPEC.md, M7): compared, or accepted uncompared at a terminal.
+ fn take_unchecked(txn: &mut pqtrust::PqTrust, labels: &[String]) {
+     if let Some(m) = txn.migration.as_mut() {
+-        m.unchecked.retain(|l| !labels.contains(l));
++        let _ = (m, labels);
+     }
+ }
+ 

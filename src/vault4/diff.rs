@@ -175,9 +175,10 @@ pub fn revision(
 
     if let Some(why) = &current.untrusted {
         return Err(format!(
-            "{git_ref} lists a key this machine counts as removed from this vault or from a group, so murk diff opens no value of it, and the vault at {} is not one this machine accepts ({}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
+            "{git_ref} lists a key this machine counts as removed from this vault or from a group, so murk diff opens no value of it, and the vault at {} is not one this machine accepts ({}{}): there is nothing to show it against. To read its values, use `murk salvage {git_ref}`",
             path.display(),
-            why.lines().next().unwrap_or_default()
+            why.lines().next().unwrap_or_default(),
+            deleted_by(path, here, me, records)
         ));
     }
 
@@ -223,6 +224,117 @@ pub fn revision(
         slots: slot_changes(&file, &here.file),
         names,
     })))
+}
+
+/// Who deleted the groups this machine holds that the working vault `here`
+/// no longer has (SPEC.md, The header diff; rule 9, A group deleted by a
+/// non-member), as the header view's refusal names them. The groups held
+/// are those of this branch's mark, else the recorded ones. The deleter is
+/// the signer of the revision that dropped the group, found in the vault's
+/// git history ([`deleter_of`]), never a later saver: named by the name that
+/// revision gives its signer when this machine holds the signer's pair
+/// verified, otherwise by recipient fingerprint, and named not at all when
+/// that revision cannot be found or verified. Empty when the vault deletes no
+/// group this machine holds.
+fn deleted_by(path: &Path, here: &Opened, me: &Member, records: &PqTrust) -> String {
+    let branch = super::branch_of(path);
+    let held = branch
+        .as_ref()
+        .and_then(|b| records.groups_at_mark.get(b))
+        .unwrap_or(&records.groups);
+    let mut said = Vec::new();
+    for g in held.keys().filter(|g| !here.meta.groups.contains_key(*g)) {
+        let who = match deleter_of(path, here, me, g) {
+            // A revision signed under a key that contradicts the pair this
+            // machine verified for its claimed signer is that signer only on
+            // its own word: it names no one.
+            Some(d)
+                if records
+                    .pair_of(&d.recipient)
+                    .is_some_and(|p| p.verified && p.signer != d.signer) =>
+            {
+                "was deleted by a revision whose signing key contradicts the pair this machine verified for the recipient it claims to be signed by, so no deleter is named".to_string()
+            }
+            Some(d) => {
+                let signer = d.recipient;
+                let verified = records
+                    .pair_of(&signer)
+                    .is_some_and(|p| p.verified && p.signer == d.signer);
+                match d.names.get(&signer).filter(|_| verified) {
+                    Some(name) => format!(
+                        "was deleted by {} (recipient {signer}, whose pair is verified on this machine)",
+                        crate::validate::terminal_text(name, false)
+                    ),
+                    None => format!(
+                        "was deleted by recipient {signer} (its pair is not verified on this machine, so it is not named)"
+                    ),
+                }
+            }
+            None => "was deleted by a revision murk cannot find or verify in this checkout's history, so no deleter is named".to_string(),
+        };
+        said.push(format!("group {} {who}", show(g)));
+    }
+    if said.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", said.join("; "))
+    }
+}
+
+/// The signer of a revision, with the names its meta gives.
+struct Signed {
+    /// The signer's recipient fingerprint.
+    recipient: String,
+    /// The signer fingerprint of the key it signed with.
+    signer: String,
+    names: BTreeMap<String, String>,
+}
+
+impl Signed {
+    fn of(h: &check::Header, meta: &format::Meta4) -> Self {
+        Self {
+            recipient: fp_text(&h.signer),
+            signer: h.signer_key.fingerprint().to_string(),
+            names: meta.recipients.clone(),
+        }
+    }
+}
+
+/// The revision that deleted group `g`, by its signer: walking from the
+/// working vault `here` back through the history of the vault's path (as
+/// the lineage check walks it), the newest revision without `g` whose
+/// predecessor holds `g`. Every revision on the way must read, open with
+/// `me`'s key and verify under the key its own `bindings` declare for its
+/// signer. `None` when that does not hold or no revision with `g` is found.
+fn deleter_of(path: &Path, here: &Opened, me: &Member, g: &str) -> Option<Signed> {
+    let abs = std::path::absolute(path).ok()?;
+    let mut newer = Some(Signed::of(&here.header, &here.meta));
+    let mut found = None;
+    crate::git::lineage_walk_commits(
+        &abs,
+        super::places::LINEAGE_REVISIONS,
+        super::places::LINEAGE_BYTES,
+        |_, bytes| {
+            let read = (|| {
+                let v = format::parse(bytes).ok()?;
+                let h = check::header(&v).ok()?;
+                check::signature(&v, &h).ok()?;
+                let meta = super::open_meta(&v, &h, me).ok()?;
+                Some((meta.groups.contains_key(g), Signed::of(&h, &meta)))
+            })();
+            let Some((holds, signed)) = read else {
+                newer = None;
+                return true;
+            };
+            if holds {
+                found = newer.take();
+                return true;
+            }
+            newer = Some(signed);
+            false
+        },
+    );
+    found
 }
 
 /// Each group whose key the revision `file` gives a key `records` hold as

@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -537,7 +537,7 @@
+         &records,
+     );
+     let names = (known == Known::Full).then_some(&base.murk.recipients);
+-    no_statement(&held, names, &records, |k| stmts.contains_key(k))?;
++    let _ = (&held, names);
+     let map: BTreeMap<String, String> = stmts
+         .values()
+         .map(|s| (s.old.clone(), s.new_fp.clone()))

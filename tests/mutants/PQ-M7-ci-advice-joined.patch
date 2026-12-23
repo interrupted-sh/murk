@@ -1,0 +1,22 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1899,7 +1899,7 @@
+         text.push_str(hint);
+     }
+     text.push('\n');
+-    text.push_str(NO_CI_ROUTE);
++    text.push_str(if judged.uncompared.is_empty() { NO_CI_ROUTE } else { "The route in CI: a load on this machine with the keys of a member whose legacy key was in it in 3.x compares it." });
+     Some(text)
+ }
+ 
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1463,7 +1463,7 @@
+         return Err(format!(
+             "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.\n{}",
+             never_compared.join("; "),
+-            crate::migration::judge::NO_CI_ROUTE
++            "The route in CI: a load on this machine with the keys of a member whose legacy key was in it in 3.x compares it."
+         ));
+     }
+     // A key that needs a person is refused where no person answers, before

@@ -226,6 +226,11 @@ pub(crate) fn trust_recovery(yes: bool, re_add: &[String], vault_path: &str) -> 
             "accepting rests on your word for each line above in yellow: what is shown as not compared or not accepted is taken as it is"
                 .yellow()
         );
+        // An unproven handover and an audience never compared are taken
+        // only at a terminal outside CI (SPEC.md, M6, M7 and M14).
+        if let Some(refusal) = murk_cli::migration::judge::ci_refusal(&judged) {
+            die(&refusal, 1);
+        }
     }
     let question = match (on_word, lifts.any) {
         (true, true) => {

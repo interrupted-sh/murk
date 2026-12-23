@@ -1,0 +1,11 @@
+--- a/src/vault4/copy.rs
++++ b/src/vault4/copy.rs
+@@ -193,7 +193,7 @@
+         let labels = crate::migration::unchecked::opened_by(m, &mine, |g| {
+             groups.get(g).is_some_and(|ms| ms.contains(&me.fp))
+         });
+-        if !labels.is_empty() {
++        if false && !labels.is_empty() {
+             crate::migration::unchecked::compare(path, &v, me, m, &labels)
+                 .map_err(|r| r.message().to_string())?;
+         }

@@ -29,6 +29,7 @@ pub mod resume;
 pub mod review;
 pub mod stage;
 pub mod switch;
+pub mod unchecked;
 
 /// The statements a stager may wrap to on this machine (SPEC.md, M4): each
 /// member's statement that verifies and is current here, and each that is

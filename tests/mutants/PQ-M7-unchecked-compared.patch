@@ -1,0 +1,11 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -3094,7 +3094,7 @@
+                     .migration
+                     .as_ref()
+                     .is_some_and(|m| m.unchecked.iter().any(|l| o.compared_unchecked.contains(l)));
+-            if cleared && let Some(m) = txn.migration.as_mut() {
++            if false && cleared && let Some(m) = txn.migration.as_mut() {
+                 m.unchecked.retain(|l| !o.compared_unchecked.contains(l));
+             }
+             if !records_something

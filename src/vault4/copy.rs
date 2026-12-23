@@ -184,6 +184,20 @@ pub fn from_copy(
             closed.join(", ")
         ));
     }
+    // An audience the move's first recording on this machine could not
+    // compare is compared with its 3.x side first, as a load compares it
+    // (SPEC.md, M7): the copy would carry its values under a new vault id,
+    // where nothing lists it any more. A change, and an audience no legacy
+    // key this run holds opens, refuse with the load's words.
+    if let Some(m) = records.as_ref().and_then(|r| r.migration.as_ref()) {
+        let labels = crate::migration::unchecked::opened_by(m, &mine, |g| {
+            groups.get(g).is_some_and(|ms| ms.contains(&me.fp))
+        });
+        if !labels.is_empty() {
+            crate::migration::unchecked::compare(path, &v, me, m, &labels)
+                .map_err(|r| r.message().to_string())?;
+        }
+    }
 
     let name_of = |k: &str| meta.recipients.get(k).cloned();
     let listed: Vec<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();

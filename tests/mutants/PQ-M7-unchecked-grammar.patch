@@ -1,0 +1,14 @@
+--- a/src/pqtrust.rs
++++ b/src/pqtrust.rs
+@@ -1038,10 +1038,7 @@
+         |c| (c.legacy.clone(), c.scope.clone()),
+         "migration.legacy_cuts",
+     )?;
+-    for label in &m.unchecked {
+-        unchecked_label(label)?;
+-    }
+-    sorted_unique(&m.unchecked, Clone::clone, "migration.unchecked")
++    Ok(())
+ }
+ 
+ /// One label of `migration.unchecked`: `group:<name>` (a group name holds no

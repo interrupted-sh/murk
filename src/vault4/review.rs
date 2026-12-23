@@ -251,6 +251,11 @@ pub struct Review {
     /// the revision accepted at the mark, or that no earlier list is
     /// available.
     pub deleted_groups: Vec<String>,
+    /// Each audience this key opens that the move's first recording on this
+    /// machine could not compare, and that no legacy key this run holds
+    /// compares now (SPEC.md, M7): accepting shows its values uncompared and
+    /// takes it off the list. Only a person at a terminal accepts one.
+    pub uncompared: Vec<String>,
 }
 
 /// A revision of the vault in git history that this machine accepted at a
@@ -1410,15 +1415,67 @@ pub fn trust(
     // A vault this machine's own records already accept still needs the
     // old id's judgement and seeding when its path's pin names another id.
     let already = already && replaces.is_none();
+    // The audiences this key opens that the move's first recording here
+    // could not compare (SPEC.md, M7): each is compared now when this run
+    // holds the legacy key that opens its 3.x side, and a change refuses;
+    // the others only a person at a terminal accepts, uncompared. Every one
+    // leaves the list in the write that records the acceptance.
+    let mut unchecked_labels = Vec::new();
+    let mut uncompared = Vec::new();
+    let mut never_compared = Vec::new();
+    if let Some(m) = records.as_ref().and_then(|r| r.migration.as_ref()) {
+        let labels = crate::migration::unchecked::opened_by(m, &me_fp, |g| {
+            meta.groups.get(g).is_some_and(|ms| ms.contains(&me_fp))
+        });
+        for label in labels {
+            match crate::migration::unchecked::compare(
+                path,
+                &v,
+                me,
+                m,
+                std::slice::from_ref(&label),
+            ) {
+                Ok(()) => {}
+                Err(crate::migration::unchecked::Refusal::NoKey(_)) => {
+                    uncompared.push(format!(
+                        "{} was never compared with its 3.x revision on this machine, and no legacy key this run holds opens its 3.x side. Accepting shows its values as they are, never compared, and takes it off this machine's list of unchecked audiences",
+                        crate::migration::unchecked::shown(&label)
+                    ));
+                    never_compared.push(format!(
+                        "{}, never compared with its 3.x revision",
+                        crate::migration::unchecked::shown(&label)
+                    ));
+                }
+                Err(crate::migration::unchecked::Refusal::Changed(e)) => return Err(e),
+            }
+            unchecked_labels.push(label);
+        }
+    }
+    // An audience never compared is taken only at a terminal outside CI,
+    // whatever else the review holds (SPEC.md, M7); a review of anything
+    // else runs under CI as before.
+    if !uncompared.is_empty() && unattended.is_none() && crate::hardening::ci_context() {
+        let written = if decided.is_some() {
+            "Nothing was written but the place listing you answered at the terminal"
+        } else {
+            "Nothing was written"
+        };
+        return Err(format!(
+            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.\n{}",
+            never_compared.join("; "),
+            crate::migration::judge::NO_CI_ROUTE
+        ));
+    }
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written. (A change of vault id
     // at a pinned path was refused above: it needs a terminal whatever its
-    // keys are.)
+    // keys are.) So is an audience no legacy key compares.
     if let Some(cause) = unattended {
         let refused: Vec<String> = new_keys
             .iter()
             .filter(|k| k.needs_person())
             .map(NewKey::refusal)
+            .chain(uncompared.iter().cloned())
             .collect();
         if !refused.is_empty() {
             let written = if decided.is_some() {
@@ -1498,11 +1555,12 @@ pub fn trust(
             .as_ref()
             .and_then(|r| places::changes_reach(r, &info.place)),
         deleted_groups,
+        uncompared,
     };
     // The stop point of the trust file's replace: `--re-add`'s or a trust
     // decision's.
     let point = if readd.is_empty() { "trust" } else { "re-add" };
-    if (!already || !readd.is_empty()) && !confirm(&review) {
+    if (!already || !readd.is_empty() || !review.uncompared.is_empty()) && !confirm(&review) {
         return Ok(Trusted::Declined);
     }
     let verified = if review.own { None } else { verify(&review) };
@@ -1513,7 +1571,7 @@ pub fn trust(
                 .as_ref()
                 .and_then(|r| r.pair_of(&signer))
                 .is_some_and(|p| p.signer == signer_fp && !p.verified);
-        if flag || !readd.is_empty() {
+        if flag || !readd.is_empty() || !unchecked_labels.is_empty() {
             // The verified flag is known only after the review.
             if decided.is_none() && info.is_new() {
                 decided = Some(ask("recording the pair as verified changes its records")?);
@@ -1529,6 +1587,7 @@ pub fn trust(
                 if flag {
                     registry::set_verified(txn, &signer, &signer_fp, true);
                 }
+                take_unchecked(txn, &unchecked_labels);
                 Ok(())
             })?;
         }
@@ -1654,6 +1713,7 @@ pub fn trust(
         if verified == Some(true) {
             registry::set_verified(txn, &signer, &signer_fp, true);
         }
+        take_unchecked(txn, &unchecked_labels);
         // `murk trust` of an earlier revision lowers the branch's mark (or,
         // outside git, the overall mark), and no other.
         match &place {
@@ -1692,6 +1752,14 @@ pub fn trust(
         )?;
     }
     Ok(Trusted::Recorded)
+}
+
+/// Take the audiences `labels` names off the list of unchecked audiences
+/// (SPEC.md, M7): compared, or accepted uncompared at a terminal.
+fn take_unchecked(txn: &mut pqtrust::PqTrust, labels: &[String]) {
+    if let Some(m) = txn.migration.as_mut() {
+        m.unchecked.retain(|l| !labels.contains(l));
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,11 @@
+--- a/src/migration/unchecked.rs
++++ b/src/migration/unchecked.rs
+@@ -58,7 +58,7 @@
+         .filter(
+             |l| match (l.strip_prefix("group:"), l.strip_prefix("private:")) {
+                 (Some(g), _) => in_group(g),
+-                (_, Some(fp)) => fp == me,
++                (_, Some(fp)) => false && fp == me,
+                 _ => false,
+             },
+         )

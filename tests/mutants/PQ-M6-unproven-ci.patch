@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1803,7 +1803,7 @@
+         );
+         // An unproven handover and an audience never compared are taken
+         // only at a terminal outside CI (SPEC.md, M6, M7 and M14).
+-        if let Some(refusal) = murk_cli::migration::judge::ci_refusal(judged) {
++        if let Some(refusal) = murk_cli::migration::judge::ci_refusal(judged).filter(|_| false) {
+             die(&refusal, 1);
+         }
+         if let Some(cause) = cannot_ask(yes) {

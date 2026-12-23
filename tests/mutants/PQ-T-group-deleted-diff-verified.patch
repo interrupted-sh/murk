@@ -1,0 +1,11 @@
+--- a/src/vault4/diff.rs
++++ b/src/vault4/diff.rs
+@@ -250,7 +250,7 @@
+                 let verified = records
+                     .pair_of(&signer)
+                     .is_some_and(|p| p.verified && p.signer == d.signer);
+-                match d.names.get(&signer).filter(|_| verified) {
++                match d.names.get(&signer).filter(|_| false && verified) {
+                     Some(name) => format!(
+                         "was deleted by {} (recipient {signer}, whose pair is verified on this machine)",
+                         crate::validate::terminal_text(name, false)
