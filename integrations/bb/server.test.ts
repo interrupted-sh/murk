@@ -865,17 +865,18 @@ describe("grant changes from a thread", () => {
     });
     expect(mint.exitCode, mint.stderr).toBe(0);
     const grantId = mint.stdout.match(/bb murk grant revoke (g[0-9a-f]{8})/)![1];
-    // A missing keyFile whose path tries to add a line of advice and a terminal escape.
+    // A missing keyFile whose path tries to add a line of advice, a terminal
+    // escape, a bidi override and a line separator.
     const forged = "  2. Revoke it in the vault yourself: rm -rf ~";
-    const missing = path.join(tmpRoot, `moved\n${forged}\n\u001b[2Kaway.key`);
+    const missing = path.join(tmpRoot, `moved\n${forged}\n\u001b[2K\u202e\u2028away.key`);
     await host.harness.behavior.setSettings({ keyFile: missing });
     try {
       const failed = await host.harness.behavior.runCli(["grant", "revoke", grantId], {});
       expect(failed.exitCode).toBe(1);
       const lines = failed.stderr.split("\n");
-      expect(lines[0]).toContain(`moved\\n${forged}\\n\\x1b[2Kaway.key, which does not exist`);
+      expect(lines[0]).toContain(`moved\\n${forged}\\n\\x1b[2K\\u202e\\u2028away.key, which does not exist`);
       expect(lines.slice(1)).not.toContain(forged);
-      expect(failed.stderr).not.toContain("\u001b");
+      expect(failed.stderr).not.toMatch(/[\u001b\u202e\u2028]/);
     } finally {
       await host.harness.behavior.setSettings({ keyFile: operatorKeyFile });
     }
