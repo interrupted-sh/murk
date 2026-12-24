@@ -605,30 +605,8 @@ async fn run_command_within(
     let mut cmd = TokioCommand::new(&command[0]);
     cmd.args(&command[1..]);
     cmd.env_clear();
-    // Preserve the minimum a subprocess needs, matching `murk exec --clean-env`.
-    #[cfg(windows)]
-    let preserve: &[&str] = &[
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "SystemDrive",
-        "ComSpec",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "USERPROFILE",
-        "HOMEDRIVE",
-        "HOMEPATH",
-    ];
-    #[cfg(not(windows))]
-    let preserve: &[&str] = &["PATH", "HOME", "TERM"];
-    for var in preserve {
-        if let Ok(val) = std::env::var(var) {
-            cmd.env(var, val);
-        }
-    }
+    // Preserve the minimum a subprocess needs, as `murk exec --clean-env` does.
+    cmd.envs(murk_cli::hardening::preserved_env());
     // Mark the child as a strict agent context so a nested `murk` won't fall back
     // to a stored key. A safe default, not a sandbox (see docs/ai-agents.md).
     cmd.env("MURK_AGENT", "1");
