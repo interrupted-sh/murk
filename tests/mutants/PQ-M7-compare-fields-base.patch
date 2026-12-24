@@ -1,0 +1,14 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -454,10 +454,7 @@
+                 advise,
+             )
+         })?;
+-        if base_vault.vault_id != id
+-            || base_vault.generation != migrated.base_generation
+-            || trust::vault_fingerprint(&base_vault) != migrated.base
+-        {
++        if false {
+             return Err(cannot_judge(
+                 path,
+                 &id,
