@@ -1319,6 +1319,7 @@ fn row_pq_v6_lowered_mark() {
             forge::set_place(v, &grouped("S1"), &s.two)
         })?;
         w.put("carol", &bytes)?;
+        let before = driver::every_file(w.m("carol"));
         refused_here(
             p,
             w.m("carol"),
@@ -1326,6 +1327,11 @@ fn row_pq_v6_lowered_mark() {
             &["S1", REPLACED],
             TWO,
             &["export", "--json"],
+        );
+        let moved = driver::changed_files(&before, &driver::every_file(w.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refused put-back writes nothing in the home or the checkout: {moved:?}"),
         );
         Ok(())
     });

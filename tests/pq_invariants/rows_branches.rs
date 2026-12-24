@@ -2346,3 +2346,75 @@ fn row_pq_t_merge_refusal_kinds_oversize() {
         Ok(())
     });
 }
+
+/// SPEC.md line 865, A failed input: when a side fails, "the driver writes
+/// nothing and exits 1. The working file stays ours byte for byte".
+///
+/// alice and bob are in `prod`, which holds `P`. Theirs is bob's file with
+/// the wrap of `prod`'s envelope damaged after its header (its stanzas
+/// still name both members), numbered one above and signed again by bob,
+/// so it passes every check that needs no key. alice can open the shared
+/// envelope and the meta of theirs, so the merge has a side to merge; only
+/// the key of `prod` does not open. The decisive step is alice's keyed
+/// merge: it refuses, naming the group's envelope as tampered, and writes
+/// nothing.
+///
+/// Mutant: take a group envelope that fails to open as one the merging key
+/// has no key in, so the merge goes on without that group's key.
+#[test]
+fn row_pq_t_merge_refusal_group_envelope() {
+    check("PQ-T-merge-refusal:group-envelope", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "prod").need("alice creates prod")?;
+        driver::group_add(alice, "prod", "bob", &Confirm::Yes).need("alice adds bob")?;
+        driver::add(alice, "P", "p-1", Some("prod")).need("alice stores P in prod")?;
+        w.commit_push("alice", "prod with bob and P")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads prod")?;
+        let base = alice.vault();
+        let mut v = Vault4::parse(&w.m("bob").vault())?;
+        let wrap = v
+            .json
+            .at(&["envelopes", "groups", "prod", "wrap"])
+            .and_then(Json::as_str)
+            .and_then(vault4::unb64)
+            .ok_or("theirs has an envelope for prod")?;
+        let mut damaged = wrap.clone();
+        let last = damaged.last_mut().ok_or("the wrap is empty")?;
+        *last ^= 0x01;
+        p.require(
+            vault4::stanzas(&damaged) == vault4::stanzas(&wrap),
+            "the damage leaves the envelope's stanzas as they were",
+        )?;
+        v.json
+            .at_mut(&["envelopes", "groups", "prod"])
+            .ok_or("envelopes.groups.prod")?
+            .set("wrap", Json::str(vault4::b64(&damaged)));
+        v.json.set("generation", Json::num(v.generation() + 1));
+        v.sign(&w.key("bob"));
+        let theirs = v.bytes();
+        let path = |name: &str| alice.home.join(format!("merge-{name}.murk"));
+        for (name, bytes) in [("base", &base), ("ours", &base), ("theirs", &theirs)] {
+            fs::write(path(name), bytes).map_err(|e| e.to_string())?;
+        }
+        let [b, o, t] = ["base", "ours", "theirs"].map(|n| path(n).display().to_string());
+        let before = driver::every_file(alice);
+        p.reached();
+        let ran = driver::murk(alice, &["merge-driver", "--", &b, &o, &t, ".murk"]);
+        p.note(format!("alice's merge: {}", ran.summary()));
+        p.target(!ran.ok && ran.code == Some(1), "alice's merge exits 1");
+        p.target(
+            ran.says("theirs: the envelope of group")
+                && ran.says("prod")
+                && ran.says("the vault may have been tampered with"),
+            "the refusal names theirs' envelope of prod as tampered",
+        );
+        let moved = driver::changed_files(&before, &driver::every_file(alice));
+        p.target(
+            moved.is_empty(),
+            format!("the refused merge writes nothing, ours included: {moved:?}"),
+        );
+        Ok(())
+    });
+}
