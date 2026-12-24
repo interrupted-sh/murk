@@ -1,0 +1,24 @@
+--- a/src/commands/pq_recover.rs
++++ b/src/commands/pq_recover.rs
+@@ -151,21 +151,6 @@
+         murk_cli::terminal_text(&judged.base_note, false)
+     );
+     eprintln!("  statements");
+-    for s in &judged.statements {
+-        eprintln!(
+-            "    {}\n      from      {}\n      standing  {}\n      recipient {}\n      signer    {}\n      {}",
+-            murk_cli::terminal_text(&s.name, false),
+-            murk_cli::terminal_text(&s.old, false),
+-            murk_cli::terminal_text(&s.standing, false),
+-            s.recipient,
+-            s.signer,
+-            if s.proven {
+-                "proven on this machine, and current"
+-            } else {
+-                "not proven on this machine, and current: it gets no standing here"
+-            }
+-        );
+-    }
+     if !judged.makers.is_empty() {
+         eprintln!("  new audience keys");
+         for line in &judged.makers {

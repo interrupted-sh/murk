@@ -1,0 +1,11 @@
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -94,7 +94,7 @@
+     }
+     for (k, entry) in &file.secrets {
+         for p in entry.private.keys() {
+-            if !r.migrated.private.get(p).is_some_and(|m| m.contains_key(k)) {
++            if false && !r.migrated.private.get(p).is_some_and(|m| m.contains_key(k)) {
+                 return Err(refuse(show(k)));
+             }
+         }

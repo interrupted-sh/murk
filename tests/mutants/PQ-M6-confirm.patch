@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1811,7 +1811,7 @@
+         }
+     }
+     if !yes {
+-        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
++        if false {
+             die(
+                 &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
+                 1,

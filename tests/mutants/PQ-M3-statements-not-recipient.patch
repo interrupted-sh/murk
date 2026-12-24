@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1069,7 +1069,7 @@
+                 "it is an agent grant, which takes no part",
+             ));
+         }
+-        if !missing && !members.contains(&old) {
++        if false && !missing && !members.contains(&old) {
+             return Err(hands(
+                 &name,
+                 &old,

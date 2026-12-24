@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 use age::secrecy::ExposeSecret;
 
-use super::driver::{self, Ran};
+use super::driver::{self, Ran, changed_files, every_file};
 use super::forge::{self, Build};
 use super::json::Json;
 use super::keys;
@@ -1683,37 +1683,6 @@ fn row_pq_m6_tombstone() {
         );
         Ok(())
     });
-}
-
-/// Every file in `m`'s home directory and its checkout, `.git` included,
-/// with its bytes: what "writes nothing" is checked against.
-fn every_file(m: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    for root in [&m.home, &m.dir] {
-        for e in walkdir::WalkDir::new(root).into_iter().flatten() {
-            if e.file_type().is_file()
-                && let Ok(bytes) = std::fs::read(e.path())
-            {
-                out.insert(e.path().to_path_buf(), bytes);
-            }
-        }
-    }
-    out
-}
-
-/// The paths where `after` differs from `before`.
-fn changed_files(
-    before: &BTreeMap<PathBuf, Vec<u8>>,
-    after: &BTreeMap<PathBuf, Vec<u8>>,
-) -> Vec<PathBuf> {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|k| before.get(*k) != after.get(*k))
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 /// The team of the PQ-M6-unresolved rows: alice, bob and carol, carol with
@@ -4832,29 +4801,7 @@ fn row_pq_t_salvage_retiring_key() {
 fn row_pq_m10_recover() {
     check("PQ-M10-recover", |p| {
         let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
-        t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
-        t.w.pull("alice")?;
-        t.w.pull("bob")?;
-        t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
-        t.finish("bob", &[]).need("bob switches `other`")?;
-        t.w.commit("bob", "switch other")?;
-        t.w.git("bob", &["push", "-q", "origin", "other"])?;
-        t.use_pq("carol");
-        t.take("carol", "other")?
-            .need("carol's machine records `other`'s switch")?;
-        t.use_pq("bob");
-        t.murk("bob", &["circle", "revoke", "dave"])
-            .need("bob revokes dave on `other`")?;
-        t.w.commit("bob", "revoke dave")?;
-        t.w.git("bob", &["push", "-q", "origin", "other"])?;
-        let (removal, _) = t.judge("carol", "other")?;
-        removal.need("carol's machine records dave's removal")?;
-        let dave_fp = t.pq("dave").recipient_fp().to_string();
-        driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
-            .need("alice revokes dave in 3.x")?;
-        t.w.commit_push("alice", "revoke dave")?;
-        t.switch_setup("alice")?;
-        t.w.push("alice")?;
+        let dave_fp = trust_reviews::kept_switch(&mut t)?;
         p.reached();
         let (twice, same) = t.judge("carol", "main")?;
         p.target(
@@ -9519,6 +9466,10 @@ mod switch_judgement;
 #[path = "recorded_moves.rs"]
 mod recorded_moves;
 
+// What `murk trust` shows and asks before it records a move.
+#[path = "trust_reviews.rs"]
+mod trust_reviews;
+
 /// A member who left before the move (SPEC.md, M10): alice, bob and dave
 /// share a 3.x vault with `ops` (alice and dave) and `prod` (alice and bob),
 /// a shared value, a value in each group and a private value of alice's and
@@ -10139,4 +10090,747 @@ fn hashed(roots: &[&std::path::Path]) -> BTreeMap<String, Option<String>> {
         walk(root, &mut out);
     }
     out
+}
+
+// ── The fields a switch must keep, and the base it names (M7, M6 step 2) ──
+
+/// The world of the PQ-M7-compare-fields rows: alice and bob, with a shared
+/// DB, both hand over and alice switches, committed and not pushed. From
+/// here on bob runs with his post-quantum key.
+fn fields_world() -> Result<Team, String> {
+    let mut t = Team::new(&["alice", "bob"])?;
+    driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+    t.w.commit_push("alice", "DB")?;
+    t.settle("bob")?;
+    t.prepare_setup(&["alice", "bob"])?;
+    t.switch_setup("alice")?;
+    t.use_pq("bob");
+    Ok(t)
+}
+
+/// `murk trust` at a terminal on `name`'s machine, with `env`, answering yes
+/// to every question it asks.
+fn trust_answering_yes(t: &Team, name: &str, env: &[(&str, &str)]) -> Ran {
+    let args = vec!["trust".to_string()];
+    let answers = ["y", "y", "y", "y"].map(String::from);
+    terminal::on_terminal(t.m(name), &args, env, &answers, false)
+}
+
+/// Publish `forged`, a variant of alice's switch, on branch `forged` and
+/// alice's honest switch on `main`, then judge the variant on bob's machine:
+/// his load with the legacy key, and `murk trust` at a terminal with and
+/// without it, answering yes to every question. Each must refuse it and name
+/// `what` as a change of the move (a difference the comparison finds is no
+/// review's to accept, also with no legacy key: SPEC.md, M7 and M14), and
+/// none may write a file in bob's home directory or checkout. The honest
+/// switch then loads.
+fn refuses_change(p: &mut Probe, t: &Team, forged: &Vault4, what: &str) -> Result<(), String> {
+    t.publish_variant("alice", "forged", &forged.bytes())?;
+    t.w.push("alice")?;
+    t.checkout("bob", "forged")?;
+    let before = every_file(t.m("bob"));
+    let says = format!("changes {what} against its 3.x revision");
+    p.reached();
+    let load = t.load("bob");
+    p.target(
+        load.refused() && load.says(&says),
+        format!(
+            "bob's load with his legacy key refuses the switch that changes {what}: {}",
+            load.summary()
+        ),
+    );
+    let legacy = legacy_path(&t.w, "bob").display().to_string();
+    let with_key = [(RETIRING_VAR, legacy.as_str())];
+    for (how, env) in [("with", &with_key[..]), ("without", &[][..])] {
+        let review = trust_answering_yes(t, "bob", env);
+        p.target(
+            review.refused() && review.says(&says),
+            format!(
+                "`murk trust` at a terminal {how} the legacy key refuses the switch that changes {what}, answered yes to everything: {}",
+                review.summary()
+            ),
+        );
+    }
+    let moved = changed_files(&before, &every_file(t.m("bob")));
+    p.target(
+        moved.is_empty(),
+        format!("the refusals write nothing: {moved:?}"),
+    );
+    let (honest, _) = t.judge("bob", "main")?;
+    p.target(
+        honest.ok,
+        format!(
+            "alice's honest switch loads on bob's machine: {}",
+            honest.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// M7, the recipients: a switch that lists a key no statement hands over to
+/// (mallory's, wrapped into `shared` and named in the meta by the switcher)
+/// is refused, with and without the legacy key.
+///
+/// Mutant: the check that the recipients are exactly the statements' new
+/// keys, in the comparison that needs no legacy key, passes every list.
+#[test]
+fn row_pq_m7_compare_fields_recipients() {
+    check("PQ-M7-compare-fields:recipients", |p| {
+        let t = fields_world()?;
+        let alice = t.pq("alice");
+        let mallory = keys::Member::new("mallory-compare-fields");
+        let mut v = t.vault("alice")?;
+        let id = v.vault_id().ok_or("the switch has an id")?;
+        let mallory_fp = mallory.recipient_fp().to_string();
+        forge::edit_meta(&mut v, &alice, |meta| {
+            meta["recipients"][mallory_fp.as_str()] = serde_json::Value::String("mallory".into());
+        })?;
+        let key = v
+            .audience_key(&Aud::Shared, &alice)
+            .ok_or("alice opens shared")?;
+        let (epoch, _) = v.envelope(&Aud::Shared).ok_or("the switch has shared")?;
+        let to: Vec<age::pq::Recipient> = [&alice, &t.pq("bob"), &mallory]
+            .iter()
+            .map(|m| m.recipient())
+            .collect();
+        forge::set_place(
+            &mut v,
+            &Place::Wrap(Aud::Shared),
+            &vault4::wrap(&to, &id, &Aud::Shared, &epoch, &key),
+        )?;
+        if let Some(Json::Arr(list)) = v.json.get_mut("recipients") {
+            list.push(Json::str(mallory.recipient_str()));
+        }
+        v.sign(&alice);
+        refuses_change(p, &t, &v, "the recipients")
+    });
+}
+
+/// M7, the repository: a switch whose `repo` is not its base's is refused,
+/// with and without the legacy key.
+///
+/// Mutant: the comparison of `repo` with the base's passes every value.
+#[test]
+fn row_pq_m7_compare_fields_repo() {
+    check("PQ-M7-compare-fields:repo", |p| {
+        let t = fields_world()?;
+        let mut v = t.vault("alice")?;
+        v.json
+            .set("repo", Json::str("https://example.com/mallory/vault"));
+        v.sign(&t.pq("alice"));
+        refuses_change(p, &t, &v, "the repository")
+    });
+}
+
+/// M7, the creation time: a switch whose `created` is not its base's is
+/// refused, with and without the legacy key.
+///
+/// Mutant: the comparison of `created` with the base's passes every value.
+#[test]
+fn row_pq_m7_compare_fields_created() {
+    check("PQ-M7-compare-fields:created", |p| {
+        let t = fields_world()?;
+        let mut v = t.vault("alice")?;
+        v.json.set("created", Json::str("2001-01-01T00:00:00Z"));
+        v.sign(&t.pq("alice"));
+        refuses_change(p, &t, &v, "the creation time")
+    });
+}
+
+/// M7, a group's staging: a switch that holds a group `ops` its base never
+/// had, with an envelope the switcher made and no staging in `migrated`, is
+/// refused, with and without the legacy key.
+///
+/// Mutant: the check that every group of the switch has a staging in
+/// `migrated`, and nothing else has one, passes every switch.
+#[test]
+fn row_pq_m7_compare_fields_group_staging() {
+    check("PQ-M7-compare-fields:group-staging", |p| {
+        let t = fields_world()?;
+        let alice = t.pq("alice");
+        let mut v = t.vault("alice")?;
+        let id = v.vault_id().ok_or("the switch has an id")?;
+        let alice_fp = alice.recipient_fp().to_string();
+        forge::edit_meta(&mut v, &alice, |meta| {
+            meta["groups"] = serde_json::json!({ "ops": [alice_fp] });
+        })?;
+        let aud = Aud::Group("ops".into());
+        let (key, epoch): ([u8; 32], [u8; 16]) = (rand::random(), rand::random());
+        let mut envelope = Json::obj();
+        envelope.set("epoch", Json::str(vault4::to_hex(&epoch)));
+        envelope.set(
+            "wrap",
+            Json::str(vault4::b64(&vault4::wrap(
+                &[alice.recipient()],
+                &id,
+                &aud,
+                &epoch,
+                &key,
+            ))),
+        );
+        let mut groups = Json::obj();
+        groups.set("ops", envelope);
+        v.json
+            .get_mut("envelopes")
+            .ok_or("the switch has envelopes")?
+            .set("groups", groups);
+        v.sign(&alice);
+        refuses_change(p, &t, &v, "the members of group ops")
+    });
+}
+
+/// M7, a private value: a switch that carries a private value of alice's,
+/// sealed by her own code, that no staging in `migrated` signed, is
+/// refused, with and without the legacy key.
+///
+/// Mutant: the check that every private value of the switch has its
+/// owner's staging passes every value.
+#[test]
+fn row_pq_m7_compare_fields_private() {
+    check("PQ-M7-compare-fields:private", |p| {
+        let t = fields_world()?;
+        let alice = t.pq("alice");
+        let mut v = t.vault("alice")?;
+        let id = v.vault_id().ok_or("the switch has an id")?;
+        let binding = vault4::binding(
+            vault4::FORMAT_DIRECT,
+            &id,
+            &Aud::Private(alice.recipient_fp()),
+            None,
+            &Slot::Own("MINE".into()),
+        );
+        let blob = vault4::own_seal(&alice, &binding, b"unstaged");
+        let mut scoped = Json::obj();
+        scoped.set(
+            &alice.recipient_fp().to_string(),
+            Json::str(vault4::b64(&blob)),
+        );
+        let mut entry = Json::obj();
+        entry.set("shared", Json::str(""));
+        entry.set("scoped", scoped);
+        v.json
+            .get_mut("secrets")
+            .ok_or("the switch has secrets")?
+            .set("MINE", entry);
+        v.sign(&alice);
+        refuses_change(p, &t, &v, "MINE")
+    });
+}
+
+/// M6 step 2: the base is the revision the switch's commit replaced, and
+/// its fork fingerprint must be `migrated.base`. alice's honest switch,
+/// committed over an earlier 3.x revision than the one it names, is refused
+/// by bob's load with the legacy key and by `murk trust --yes`, both naming
+/// the base that is not the one `migrated` names; the review at a terminal
+/// shows that too, and answered no, refuses. None writes a file.
+///
+/// The earlier revision carries the vault's id, so the row tests the base's
+/// generation and fork fingerprint, which both differ from what `migrated`
+/// names; the id comparison is not exercised here.
+///
+/// Mutant: the check that the revision found is the base `migrated` names
+/// compares only the vault id, not the generation or fork fingerprint.
+#[test]
+fn row_pq_m7_compare_fields_base() {
+    check("PQ-M7-compare-fields:base", |p| {
+        let t = fields_world()?;
+        let honest = t.m("alice").vault();
+        t.w.git("alice", &["checkout", "-q", "-B", "rebased", "HEAD~2"])?;
+        t.w.put("alice", &honest)?;
+        t.w.commit("alice", "the switch over an earlier revision")?;
+        t.w.git("alice", &["push", "-q", "-f", "origin", "rebased"])?;
+        t.w.git("alice", &["checkout", "-q", "main"])?;
+        t.w.push("alice")?;
+        t.checkout("bob", "rebased")?;
+        let before = every_file(t.m("bob"));
+        let says = "the revision the switch replaced is not the base its `migrated` names";
+        p.reached();
+        let load = t.load("bob");
+        p.target(
+            load.refused() && load.says(says),
+            format!(
+                "bob's load names the base that is not the one `migrated` names: {}",
+                load.summary()
+            ),
+        );
+        let yes = t.murk("bob", &["trust", "--yes"]);
+        p.target(
+            yes.refused() && yes.says(says),
+            format!(
+                "`murk trust --yes` refuses it, naming the base: {}",
+                yes.summary()
+            ),
+        );
+        let legacy = legacy_path(&t.w, "bob").display().to_string();
+        let args = vec!["trust".to_string()];
+        let answers = ["n", "n", "n", "n"].map(String::from);
+        let review = terminal::on_terminal(
+            t.m("bob"),
+            &args,
+            &[(RETIRING_VAR, legacy.as_str())],
+            &answers,
+            false,
+        );
+        p.target(
+            review.refused() && review.says(says),
+            format!(
+                "the review at a terminal shows the base that is not the one `migrated` names, and answered no, refuses: {}",
+                review.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("bob")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusals write nothing: {moved:?}"),
+        );
+        let (ran, _) = t.judge("bob", "main")?;
+        p.target(
+            ran.ok,
+            format!("the switch over the base it names loads: {}", ran.summary()),
+        );
+        Ok(())
+    });
+}
+
+// ── The refusals of a handover statement (M3, M6 step 3) ──
+
+/// A handover statement (M3) for vault `id`, from the legacy recipient `old`
+/// to `new_recipient` and the post-quantum signing key `new_key`, dated
+/// `generation`: its legacy signature by `legacy` and its post-quantum one by
+/// `new_key`, so both verify under the keys the statement names. Returns its
+/// entry of `migrated.handovers`.
+fn signed_statement(
+    id: [u8; 16],
+    old: &str,
+    legacy: &Legacy,
+    new_recipient: &str,
+    new_key: &keys::SigningKey,
+    generation: u64,
+) -> Result<Json, String> {
+    let identity = murk_cli::crypto::parse_identity(&legacy.secret).map_err(|e| e.to_string())?;
+    let signer = identity.signing_key().ok_or("the legacy key signs")?;
+    let old_vk: [u8; 32] = vault4::unb64(&signer.verifying_key())
+        .and_then(|b| b.try_into().ok())
+        .ok_or("a 32-byte legacy verifying key")?;
+    let bytes = murk_cli::handover::Statement {
+        vault_id: id,
+        old_recipient: old.to_string(),
+        old_vk,
+        new_recipient: new_recipient.to_string(),
+        new_vk: new_key.verifying_key(),
+        generation,
+    }
+    .encode();
+    let mut entry = Json::obj();
+    entry.set("statement", Json::str(vault4::b64(&bytes)));
+    entry.set("old_sig", Json::str(signer.sign(&bytes)));
+    entry.set(
+        "new_sig",
+        Json::str(vault4::b64(&new_key.sign(HANDOVER, &bytes))),
+    );
+    Ok(entry)
+}
+
+/// The legacy recipient a `migrated.handovers` entry hands over.
+fn statement_old(entry: &Json) -> Option<String> {
+    entry
+        .get("statement")
+        .and_then(|s| s.as_str())
+        .and_then(vault4::unb64)
+        .and_then(|s| parse_statement(&s))
+        .map(|s| s.old_recipient)
+}
+
+/// Put `entry` in `migrated.handovers` of `v`, in place of the statement for
+/// its legacy key, or in its sorted place when there is none.
+fn put_statement(v: &mut Vault4, entry: Json) -> Result<(), String> {
+    let old = statement_old(&entry).ok_or("the statement parses")?;
+    let Some(Json::Arr(list)) = v.json.at_mut(&["migrated", "handovers"]) else {
+        return Err("the switch has `migrated.handovers`".into());
+    };
+    list.retain(|e| statement_old(e).as_deref() != Some(old.as_str()));
+    list.push(entry);
+    list.sort_by_key(statement_old);
+    Ok(())
+}
+
+/// The id and `base_generation` of a switch: what a statement it carries
+/// names, and the latest generation it may be dated.
+fn move_of(v: &Vault4) -> Result<([u8; 16], u64), String> {
+    let id = v.vault_id().ok_or("the switch has an id")?;
+    let base = v
+        .json
+        .at(&["migrated", "base_generation"])
+        .and_then(Json::as_u64)
+        .ok_or("the switch has `migrated.base_generation`")?;
+    Ok((id, base))
+}
+
+/// The world of the PQ-M3-statements rows: alice, bob and carol hand over
+/// in that order, so each of alice's and bob's statements is dated below the
+/// base, and alice switches, committed and not pushed. carol's machine
+/// confirmed alice's legacy key and holds bob's on alice's word; from here on
+/// carol runs with her post-quantum key.
+fn statements_world() -> Result<Team, String> {
+    let mut t = Team::new(&["alice", "bob", "carol"])?;
+    t.prepare_setup(&["alice", "bob", "carol"])?;
+    t.switch_setup("alice")?;
+    t.use_pq("carol");
+    Ok(t)
+}
+
+/// Publish `forged`, a variant of the switch `by` committed, signed by
+/// `by`'s new key, on branch `forged`, and judge it on carol's machine with
+/// no legacy key, where nothing compares the statements with the base's
+/// meta: `murk trust --yes`, and `murk trust` at a terminal answering yes to
+/// every question. Each must refuse it, saying `says` (a hard refusal of
+/// M14, which no review accepts), and neither may write a file in carol's
+/// home directory or checkout.
+fn refuses_statement(
+    p: &mut Probe,
+    t: &Team,
+    by: &str,
+    mut forged: Vault4,
+    says: &[&str],
+) -> Result<(), String> {
+    forged.sign(&t.pq(by));
+    t.publish_variant(by, "forged", &forged.bytes())?;
+    t.checkout("carol", "forged")?;
+    let before = every_file(t.m("carol"));
+    p.reached();
+    let yes = driver::murk(t.m("carol"), &["trust", "--yes"]);
+    p.target(
+        yes.refused() && says.iter().all(|s| yes.says(s)),
+        format!(
+            "`murk trust --yes` refuses the statement: {}",
+            yes.summary()
+        ),
+    );
+    let review = trust_answering_yes(t, "carol", &[]);
+    p.target(
+        review.refused() && says.iter().all(|s| review.says(s)),
+        format!(
+            "`murk trust` at a terminal refuses the statement, answered yes to everything: {}",
+            review.summary()
+        ),
+    );
+    let moved = changed_files(&before, &every_file(t.m("carol")));
+    p.target(
+        moved.is_empty(),
+        format!("the refusals write nothing: {moved:?}"),
+    );
+    Ok(())
+}
+
+/// The honest switch alice committed loads on carol's machine with her
+/// legacy key: the control of a PQ-M3-statements row.
+fn honest_switch_loads(p: &mut Probe, t: &Team) -> Result<(), String> {
+    t.w.push("alice")?;
+    let (ran, _) = t.judge("carol", "main")?;
+    p.target(
+        ran.ok,
+        format!(
+            "alice's honest switch loads on carol's machine: {}",
+            ran.summary()
+        ),
+    );
+    Ok(())
+}
+
+/// M3 and M6 step 3: a statement whose old key is an agent grant of the
+/// base is refused. alice minted a 3.x grant before the move; her switch
+/// carries a statement, signed with the grant's key, that hands the grant
+/// over to a post-quantum key.
+///
+/// Mutant: the refusal of a statement for an agent grant is gone.
+#[test]
+fn row_pq_m3_statements_grant() {
+    check("PQ-M3-statements:grant", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol"])?;
+        driver::add(t.m("alice"), "DB", "postgres://one", None).need("alice adds DB")?;
+        let grant_file = t.w.root.path().join("keys").join("ci-grant.key");
+        driver::grant(t.m("alice"), "ci", &["DB"], &grant_file, false)
+            .need("alice grants ci DB")?;
+        t.w.commit_push("alice", "DB and a grant")?;
+        for who in ["bob", "carol"] {
+            t.settle(who)?;
+        }
+        t.prepare_setup(&["alice", "bob", "carol"])?;
+        t.switch_setup("alice")?;
+        t.use_pq("carol");
+        let text = std::fs::read_to_string(&grant_file).map_err(|e| e.to_string())?;
+        let secret = text
+            .lines()
+            .find(|l| l.starts_with("AGE-SECRET-KEY-"))
+            .ok_or("the grant file holds a key")?
+            .to_string();
+        let identity = murk_cli::crypto::parse_identity(&secret).map_err(|e| e.to_string())?;
+        let grant = Legacy {
+            pubkey: identity.pubkey_string().map_err(|e| e.to_string())?,
+            secret,
+        };
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let new = keys::Member::new("ci-new-key");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &grant.pubkey,
+                &grant,
+                &new.recipient_str(),
+                &new.signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["it is an agent grant, which takes no part"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
+}
+
+/// M3 and M6 step 3: a statement whose old key is not a recipient of the
+/// base is refused: mallory, who was never a member, hands her own legacy
+/// key over in alice's switch.
+///
+/// Mutant: the refusal of a statement whose old key is not a recipient of
+/// the base is gone.
+#[test]
+fn row_pq_m3_statements_not_recipient() {
+    check("PQ-M3-statements:not-recipient", |p| {
+        let t = statements_world()?;
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let mallory = Legacy::generate();
+        let new = keys::Member::new("mallory-new-key");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &mallory.pubkey,
+                &mallory,
+                &new.recipient_str(),
+                &new.signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["it is not a recipient of the 3.x revision the move was made from"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
+}
+
+/// M3 and M6 step 3: a statement whose old key this machine recorded as
+/// removed, with no re-add, is refused, also when the statement is dated
+/// after the removal (so the handover record does not show it stale). carol
+/// saved twice on branch R, so R's counter is above main's revoke of dave,
+/// which carol's machine records; her 3.x load of R still passes (rule 8).
+/// bob, who never pulled the revoke, switches R, and his switch carries a
+/// statement of dave's dated at the base, above the removal.
+///
+/// Mutant: the refusal of a statement whose old key this machine recorded
+/// as removed is gone.
+#[test]
+fn row_pq_m3_statements_removed() {
+    check("PQ-M3-statements:removed", |p| {
+        let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
+        t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
+        t.w.pull("bob")?;
+        t.w.pull("carol")?;
+        t.w.git("carol", &["checkout", "-q", "-B", "R"])?;
+        for key in ["ON_R1", "ON_R2"] {
+            driver::add(t.m("carol"), key, "r", None).need("carol saves on R")?;
+            t.w.commit("carol", key)?;
+        }
+        t.w.git("carol", &["push", "-q", "origin", "R"])?;
+        t.w.pull("alice")?;
+        driver::murk(t.m("alice"), &["circle", "revoke", "dave"]).need("alice revokes dave")?;
+        t.w.commit_push("alice", "revoke dave")?;
+        t.w.git("carol", &["checkout", "-q", "main"])?;
+        t.settle("carol")?;
+        t.w.git("carol", &["checkout", "-q", "R"])?;
+        driver::load(t.m("carol")).need("carol's machine still loads R in 3.x")?;
+        t.w.fetch("bob")?;
+        t.w.git("bob", &["checkout", "-q", "-B", "R", "origin/R"])?;
+        t.finish("bob", &[]).need("bob switches R")?;
+        t.w.commit("bob", "switch R")?;
+        t.use_pq("carol");
+        let mut v = t.vault("bob")?;
+        let (id, base) = move_of(&v)?;
+        let dave = t.legacy["dave"].clone();
+        let new = t.pq("dave");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &dave.pubkey,
+                &dave,
+                &new.recipient_str(),
+                &new.signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(p, &t, "bob", v, &["dave", "as removed from the vault"])
+    });
+}
+
+/// M3 and M6 step 3: a statement whose new key breaks rule 3 against a
+/// trust file on this machine is refused. carol's machine pins her own pair
+/// for another 4.0 vault; alice's switch carries a statement of bob's that
+/// hands his legacy key over to carol's post-quantum recipient under another
+/// signing key.
+///
+/// Mutant: the check of a statement's new pair against this machine's trust
+/// files is gone.
+#[test]
+fn row_pq_m3_statements_pair_conflict() {
+    check("PQ-M3-statements:pair-conflict", |p| {
+        let t = statements_world()?;
+        let mut other = t.m("carol").clone();
+        other.dir = t.w.root.path().join("carol-other-vault");
+        std::fs::create_dir_all(&other.dir).map_err(|e| e.to_string())?;
+        driver::init_pq(&other).need("carol makes another post-quantum vault")?;
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let bob = t.legacy["bob"].clone();
+        let rogue = keys::Member::new("mallory-pair-conflict");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &bob.pubkey,
+                &bob,
+                &t.pq("carol").recipient_str(),
+                &rogue.signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["is paired with another signer on this machine. A pinned pair is never replaced"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
+}
+
+/// M3 and M6 step 3: the old signature is checked under the verifying key
+/// this machine holds for the old key. alice's switch carries a statement
+/// for bob's legacy recipient and his own new key whose legacy signature is
+/// made, and verifies, under another Ed25519 key that the statement names.
+///
+/// Mutant: a statement whose legacy key is not the one this machine holds
+/// for its old key is taken as unproven instead of refused.
+#[test]
+fn row_pq_m3_statements_old_sig() {
+    check("PQ-M3-statements:old-sig", |p| {
+        let t = statements_world()?;
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let bob = t.legacy["bob"].pubkey.clone();
+        let other = Legacy::generate();
+        let new = t.pq("bob");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &bob,
+                &other,
+                &new.recipient_str(),
+                &new.signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["its legacy signature does not verify under the key this machine holds for it"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
+}
+
+/// M3 and M6 step 3: one post-quantum key takes over one legacy key.
+/// alice's switch carries her own statement, signed by both her keys, that
+/// hands her legacy key over to bob's post-quantum recipient.
+///
+/// Mutant: the refusal of two statements with one new recipient is gone.
+#[test]
+fn row_pq_m3_statements_one_key() {
+    check("PQ-M3-statements:one-key", |p| {
+        let t = statements_world()?;
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let alice = t.legacy["alice"].clone();
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &alice.pubkey,
+                &alice,
+                &t.pq("bob").recipient_str(),
+                &t.pq("alice").signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["One post-quantum key takes over one legacy key"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
+}
+
+/// M3 and M6 step 3: one signing key never speaks for two recipients.
+/// alice, holding bob's legacy key, puts in her switch a statement of bob's
+/// to a fresh recipient under her own post-quantum signing key, which her
+/// own statement names too.
+///
+/// Mutant: the refusal of two statements with one new verifying key is
+/// gone.
+#[test]
+fn row_pq_m3_statements_one_signer() {
+    check("PQ-M3-statements:one-signer", |p| {
+        let t = statements_world()?;
+        let mut v = t.vault("alice")?;
+        let (id, base) = move_of(&v)?;
+        let bob = t.legacy["bob"].clone();
+        let fresh = keys::Member::new("bob-fresh-recipient");
+        put_statement(
+            &mut v,
+            signed_statement(
+                id,
+                &bob.pubkey,
+                &bob,
+                &fresh.recipient_str(),
+                &t.pq("alice").signing_key(),
+                base,
+            )?,
+        )?;
+        refuses_statement(
+            p,
+            &t,
+            "alice",
+            v,
+            &["in this move. One signing key never speaks for two recipients"],
+        )?;
+        honest_switch_loads(p, &t)
+    });
 }

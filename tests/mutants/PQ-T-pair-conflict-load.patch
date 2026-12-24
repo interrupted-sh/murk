@@ -1,0 +1,17 @@
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
+@@ -458,14 +458,6 @@
+     if let Some(r) = records {
+         if r.is_removed(&signer) {
+             return Err(signed_by_removed(path, &signer));
+-        }
+-        if let Some(other) = r.pair_with_signer(&signer_fp)
+-            && other.recipient != signer
+-        {
+-            return Err(format!(
+-                "signer {signer_fp} is paired with another recipient on this machine: {}",
+-                check::TAMPERED
+-            ));
+         }
+         for (k, vk) in &v.body.bindings {
+             let s = crate::pq::signer_fingerprint(&b64d(vk)).to_string();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
@@ -221,20 +221,11 @@ pub fn stage(path: &Path, vault: &Vault) -> Result<Staged, VaultError> {
         return Err(oversized());
     }
 
+    // Not `fsutil::dir_of`: for a bare name such as `.murk` this is the
+    // empty path, which `sync_dir` below cannot open (see there).
     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-
-    // Restrict temp file permissions before writing plaintext JSON.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-
-    tmp.write_all(json.as_bytes())?;
-    tmp.write_all(b"\n")?;
-    tmp.as_file().sync_all()?;
+    // Mode 0600 before the plaintext JSON is written.
+    let tmp = crate::fsutil::stage_0600(&dir, &[json.as_bytes(), b"\n"])?;
     Ok(Staged { tmp, dir })
 }
 
@@ -259,11 +250,13 @@ impl Staged {
 }
 
 /// Fsync the directory `dir` so a rename in it is durable across power loss.
+///
+/// Not intended: for the default relative vault path `.murk`, `dir` is the
+/// empty path, the open fails, the error is swallowed, and no directory fsync
+/// happens. Kept as is here; it is fixed on its own.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
+    crate::fsutil::sync_dir(dir);
     #[cfg(not(unix))]
     let _ = dir;
 }

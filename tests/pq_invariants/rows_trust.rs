@@ -4163,3 +4163,586 @@ fn row_pq_t_trust_new_keys_mark_only_seeded() {
         Ok(())
     });
 }
+
+// ── Pinned pairs and the trust records ──
+//
+// The refusals of a pinned pair on a load, on `murk trust` and on the
+// commands that confirm a pair, and the checks `murk trust` makes against
+// this machine's records before it accepts anything. Each row's decisive
+// step is one command on alice's machine, which authorized every pair
+// herself, so she holds each one as confirmed.
+
+/// alice, bob, carol and dave; alice revokes dave on `main` and pushes. Her
+/// machine keeps dave's pair, as the pair of a removed member stays
+/// recorded (SPEC.md line 1955, property 4).
+fn dave_removed() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol", "dave"])?;
+    driver::revoke(w.m("alice"), "dave", &Revoke::default()).need("alice revokes dave")?;
+    w.commit_push("alice", "alice removes dave")?;
+    let dave = w.key("dave");
+    if pair_for(w.m("alice"), &dave).is_none_or(|r| r.signer != dave.signer_fp().to_string()) {
+        return Err("alice's machine keeps dave's pair after his removal".into());
+    }
+    Ok(w)
+}
+
+/// alice's vault, one generation on, with carol's `bindings` entry set to
+/// dave's verifying key: a member's own code planting a pair. Signed as
+/// carol under dave's signing key when `as_carol`, else by bob with his own.
+fn carol_under_daves_key(w: &World, as_carol: bool) -> Result<Vec<u8>, String> {
+    let (carol, dave) = (w.key("carol"), w.key("dave"));
+    let mut v = w.vault("alice")?;
+    bump_generation(&mut v);
+    v.set_binding(&carol.recipient_fp(), &dave.verifying_key());
+    if as_carol {
+        forge::sign_as(&mut v, &carol.recipient_fp(), &dave.signing_key());
+    } else {
+        v.sign(&w.key("bob"));
+    }
+    if !v.signature_verifies() {
+        return Err("the forged vault verifies under its own bindings entry".into());
+    }
+    Ok(v.bytes())
+}
+
+/// `ran` refused naming `cause`, and every file of `m`'s home and checkout
+/// is as `before` holds it: the command wrote nothing.
+fn refused_naming(
+    p: &mut Probe,
+    what: &str,
+    ran: &Ran,
+    m: &Machine,
+    before: &EveryFile,
+    cause: &str,
+) {
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(ran.refused(), format!("{what} is refused"));
+    p.target(
+        ran.says(cause),
+        format!("{what} names the cause, {cause:?}"),
+    );
+    let moved = driver::changed_files(before, &driver::every_file(m));
+    p.target(
+        moved.is_empty(),
+        format!("{what} writes nothing in the home or the checkout: {moved:?}"),
+    );
+}
+
+/// Every file of a machine's home and checkout, with its bytes.
+type EveryFile = BTreeMap<std::path::PathBuf, Vec<u8>>;
+
+/// SPEC.md, Trust in a 4.0 vault, rule 3 (line 1348): "A vault whose entry
+/// pairs a signer fingerprint that this machine pins for another recipient,
+/// a removed one included, is refused as tampering"; property 4 (line
+/// 1955): "a signer fingerprint never [counts] with two recipients".
+///
+/// The scene is `dave_removed`. bob's code writes alice's vault again signed
+/// as carol under dave's signing key, with carol's entry set to it. No murk
+/// command signs as one member with another's key. The decisive step is
+/// alice's load: the signer's key is the one her machine pins for dave.
+///
+/// Mutant: drop the load's refusal of a signer key paired with another
+/// recipient on this machine.
+#[test]
+fn row_pq_t_pair_conflict_load() {
+    check("PQ-T-pair-conflict:load", |p| {
+        let w = dave_removed()?;
+        let alice = w.m("alice");
+        w.put("alice", &carol_under_daves_key(&w, true)?)?;
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let load = driver::load(alice);
+        refused_naming(
+            p,
+            "alice's load of a vault signed as carol under dave's key",
+            &load,
+            alice,
+            &before,
+            &format!(
+                "signer {} is paired with another recipient on this machine",
+                w.key("dave").signer_fp()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1308, A wrong pair: "A pinned pair is never replaced, by
+/// `murk trust` or by `--re-add`"; line 698: `murk trust` refuses a vault
+/// "with a changed signing key".
+///
+/// The forgery of `PQ-T-pair-conflict:load`: alice's vault signed as carol
+/// under dave's key. The decisive step is alice's `murk trust --yes`, and
+/// then her `murk trust` with no terminal: each refuses because her machine
+/// pins carol to carol's own signer.
+///
+/// Mutant: drop `murk trust`'s refusal of a vault signed as a recipient
+/// under a signer other than the one pinned for it.
+#[test]
+fn row_pq_t_pair_conflict_trust() {
+    check("PQ-T-pair-conflict:trust", |p| {
+        let w = dave_removed()?;
+        let alice = w.m("alice");
+        let (carol, dave) = (w.key("carol"), w.key("dave"));
+        w.put("alice", &carol_under_daves_key(&w, true)?)?;
+        let before = driver::every_file(alice);
+        let cause = format!(
+            "the vault is signed as {} with signer {}, but this machine pins signer {}. A pinned pair is never replaced",
+            rfp(&carol),
+            dave.signer_fp(),
+            carol.signer_fp()
+        );
+
+        p.reached();
+        for (what, ran) in [
+            ("murk trust --yes", driver::trust(alice)),
+            (
+                "murk trust with no terminal",
+                driver::murk(alice, &["trust"]),
+            ),
+        ] {
+            refused_naming(p, what, &ran, alice, &before, &cause);
+        }
+        Ok(())
+    });
+}
+
+/// SPEC.md, Trust in a 4.0 vault, rule 3 (line 1348), as for
+/// `PQ-T-pair-conflict:load`, on `murk trust`.
+///
+/// The scene is `dave_removed`. bob's code writes alice's vault again with
+/// carol's entry set to dave's verifying key, and signs it with his own
+/// key. dave is no longer listed, so no two entries of the vault share a
+/// signer: only alice's record of dave's pair shows the clash. The decisive
+/// step is alice's `murk trust --yes`.
+///
+/// Mutant: drop `murk trust`'s refusal of an entry whose signer this machine
+/// pins for another recipient.
+#[test]
+fn row_pq_t_pair_conflict_trust_signer() {
+    check("PQ-T-pair-conflict:trust-signer", |p| {
+        let w = dave_removed()?;
+        let alice = w.m("alice");
+        let (carol, dave) = (w.key("carol"), w.key("dave"));
+        w.put("alice", &carol_under_daves_key(&w, false)?)?;
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let trust = driver::trust(alice);
+        refused_naming(
+            p,
+            "murk trust --yes of carol paired with dave's signer",
+            &trust,
+            alice,
+            &before,
+            &format!(
+                "the vault pairs {} with signer {}, which this machine pins for another recipient",
+                rfp(&carol),
+                dave.signer_fp()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// alice, bob and carol; alice creates `prod` alone. Her machine holds
+/// carol's pair as she confirmed it when she authorized her.
+fn prod_without_carol() -> Result<World, String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    driver::group_create(w.m("alice"), "prod").need("alice creates prod")?;
+    Ok(w)
+}
+
+/// `murk group add prod --member carol` on alice's machine with `extra`.
+fn add_carol(w: &World, extra: &[&str]) -> Ran {
+    let mut args = vec!["group", "add", "prod", "--member", "carol"];
+    args.extend_from_slice(extra);
+    driver::murk(w.m("alice"), &args)
+}
+
+/// Write `text` as a bundle file in `m`'s home, named `name`.
+fn bundle_file(m: &Machine, name: &str, text: &str) -> Result<String, String> {
+    let file = m.home.join(name);
+    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    Ok(file.display().to_string())
+}
+
+/// SPEC.md line 1308: "A pinned pair is never replaced"; property 4 (line
+/// 1955): "A recipient never counts with two signer fingerprints".
+///
+/// The scene is `prod_without_carol`. alice runs `group add prod --member
+/// carol --bundle F --yes` where F is a bundle that pairs carol's recipient
+/// with another signing key (a valid self-signed bundle; anyone can make
+/// one for a public recipient). The decisive step is that command: the
+/// bundle's pair is not the one alice pins for carol.
+///
+/// Mutant: drop the refusal of a confirmation whose signer differs from the
+/// one this machine pins for the member.
+#[test]
+fn row_pq_t_pair_conflict_group_add() {
+    check("PQ-T-pair-conflict:group-add", |p| {
+        let w = prod_without_carol()?;
+        let alice = w.m("alice");
+        let carol = w.key("carol");
+        let rogue = SigningKey::rogue("carol-other");
+        let file = bundle_file(
+            alice,
+            "rogue.bundle",
+            &keys::bundle(&carol.recipient_str(), &rogue),
+        )?;
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = add_carol(&w, &["--bundle", &file, "--yes"]);
+        refused_naming(
+            p,
+            "group add with a bundle that pairs carol with another key",
+            &ran,
+            alice,
+            &before,
+            &format!(
+                "(recipient {}) to signer {}, not {}. A pinned pair is never replaced",
+                rfp(&carol),
+                carol.signer_fp(),
+                rogue.fingerprint()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Verified pairs: a `--pair` given with `--bundle` must name the
+/// bundle's pair; otherwise a person who typed another pair would be taken
+/// as having compared it.
+///
+/// The scene is `prod_without_carol`. alice runs `group add prod --member
+/// carol --bundle F --pair R S` with carol's own bundle as F and, as S,
+/// another signer fingerprint. The decisive step is that command.
+///
+/// Mutant: drop the comparison of `--pair` with the pair of the bundle.
+#[test]
+fn row_pq_t_pair_conflict_bundle_pair() {
+    check("PQ-T-pair-conflict:bundle-pair", |p| {
+        let w = prod_without_carol()?;
+        let alice = w.m("alice");
+        let carol = w.key("carol");
+        let file = bundle_file(alice, "carol.bundle", &carol.bundle())?;
+        let other = SigningKey::rogue("carol-other").fingerprint().to_string();
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = add_carol(&w, &["--bundle", &file, "--pair", &rfp(&carol), &other]);
+        refused_naming(
+            p,
+            "group add with a --pair that is not the bundle's",
+            &ran,
+            alice,
+            &before,
+            &format!(
+                "--pair {} {other} is not the pair of the bundle given with --bundle",
+                rfp(&carol)
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Verified pairs: `--pair` takes two full fingerprints, as murk
+/// prints them.
+///
+/// The scene is `prod_without_carol`. alice runs `group add prod --member
+/// carol --pair R S` with carol's fingerprints cut to their short form. The
+/// decisive step is that command.
+///
+/// Mutant: take a `--pair` fingerprint as given, without checking its form.
+#[test]
+fn row_pq_t_pair_conflict_pair_format() {
+    check("PQ-T-pair-conflict:pair-format", |p| {
+        let w = prod_without_carol()?;
+        let alice = w.m("alice");
+        let carol = w.key("carol");
+        let (r, s) = (carol.recipient_fp().short(), carol.signer_fp().short());
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = add_carol(&w, &["--pair", &r, &s]);
+        refused_naming(
+            p,
+            "group add with short fingerprints in --pair",
+            &ran,
+            alice,
+            &before,
+            "--pair takes a full recipient fingerprint and a full signer fingerprint",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Authorizing a member: the bundle given with `--bundle` is the
+/// copy of the key being authorized, so another one is refused.
+///
+/// alice and bob; erin and frank make keys. alice runs `circle authorize
+/// <erin's bundle> --name erin --bundle F --yes` with frank's bundle as F.
+/// The decisive step is that command.
+///
+/// Mutant: drop the comparison of the `--bundle` file with the bundle being
+/// authorized.
+#[test]
+fn row_pq_t_pair_conflict_bundle_other() {
+    check("PQ-T-pair-conflict:bundle-other", |p| {
+        let mut w = World::team(&["alice", "bob"])?;
+        let erin = w.person("erin")?;
+        let frank = w.person("frank")?;
+        let alice = w.m("alice");
+        let file = bundle_file(alice, "frank.bundle", &frank.bundle())?;
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = driver::murk(
+            alice,
+            &[
+                "circle",
+                "authorize",
+                &erin.bundle(),
+                "--name",
+                "erin",
+                "--bundle",
+                &file,
+                "--yes",
+            ],
+        );
+        refused_naming(
+            p,
+            "circle authorize with another member's bundle as --bundle",
+            &ran,
+            alice,
+            &before,
+            "the bundle given with --bundle is not the one being authorized",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 700: "A vault signed by a key recorded in `removed` is
+/// refused on every branch ... It is accepted only when each such key is
+/// named with `--re-add KEY`"; property 2 (line 1953).
+///
+/// alice, bob and carol. bob cuts `b` and saves a value on it; alice then
+/// revokes bob on `main`. The decisive step is alice's `murk trust` of `b`,
+/// signed by bob: with `--yes` and with no terminal it is refused naming bob
+/// as recorded removed and `--re-add`, and writes nothing. `murk trust
+/// --re-add bob` at a terminal then accepts it and clears the record.
+///
+/// Mutant: drop `murk trust`'s refusal of a vault signed by a key this
+/// machine recorded as removed.
+#[test]
+fn row_pq_t_trust_records_signer_removed() {
+    check("PQ-T-trust-records:signer-removed", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let b = rfp(&w.key("bob"));
+        w.branch("bob", "b")?;
+        driver::add(w.m("bob"), "ON_B", "b", None).need("bob saves on b")?;
+        w.commit_push("bob", "a value on b")?;
+        let alice = w.m("alice");
+        driver::revoke(alice, "bob", &Revoke::default()).need("alice revokes bob")?;
+        w.commit_push("alice", "alice removes bob")?;
+        w.fetch("alice")?;
+        w.git("alice", &["checkout", "-q", "-B", "b", "origin/b"])?;
+        let before = driver::every_file(alice);
+        let cause = format!(
+            "is signed by {b}, which this machine recorded as removed from this vault. Review it, then run `murk trust --re-add {b}`"
+        );
+
+        p.reached();
+        for (what, ran) in [
+            ("murk trust --yes of b", driver::trust(alice)),
+            (
+                "murk trust of b with no terminal",
+                driver::murk(alice, &["trust"]),
+            ),
+        ] {
+            refused_naming(p, what, &ran, alice, &before, &cause);
+        }
+        let readd = driver::trust_re_add_interactive(alice, &[&b]);
+        p.target(
+            readd.ok,
+            format!(
+                "murk trust --re-add bob at a terminal accepts b: {}",
+                readd.summary()
+            ),
+        );
+        p.target(
+            driver::pq_records(alice).is_some_and(|r| !r.counts_removed(&b)),
+            "the re-add clears bob's removal",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, Removal from a group: a vault that gives a key the key
+/// of a group this machine recorded it as removed from is refused, and
+/// "Only a deliberate re-add lifts it: ... `murk trust --re-add K`"; line
+/// 700 for `murk trust`.
+///
+/// The scene of `PQ-T-group-removal:re-add`: alice takes carol out of
+/// `prod` on `main`; `old`, from before, still gives carol `prod`'s key. The
+/// decisive step is alice's plain `murk trust --yes` of `old`: it is refused
+/// with rule 10's message at group level and writes nothing.
+///
+/// Mutant: drop `murk trust`'s refusal of a group that lists a key this
+/// machine recorded as removed from it.
+#[test]
+fn row_pq_t_trust_records_group_removed() {
+    check("PQ-T-trust-records:group-removed", |p| {
+        let w = super::rows_groups::scene()?;
+        let alice = w.m("alice");
+        super::rows_groups::remove_carol(&w)?;
+        w.checkout("alice", "old")?;
+        let before = driver::every_file(alice);
+        let c = rfp(&w.key("carol"));
+
+        p.reached();
+        let ran = driver::trust(alice);
+        refused_naming(
+            p,
+            "murk trust --yes of old",
+            &ran,
+            alice,
+            &before,
+            &format!(
+                "gives {c} the key of group prod, but this machine recorded {c} as removed from prod"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 702: "A name that is neither a removed key nor a revoked
+/// grant is an error."
+///
+/// alice, bob and carol; nobody was removed. The decisive step is alice's
+/// `murk trust --yes --re-add` of carol's full fingerprint: refused, naming
+/// carol's key as not recorded removed, and nothing written.
+///
+/// Mutant: take a `--re-add` key this machine never recorded as removed.
+#[test]
+fn row_pq_t_trust_records_re_add_unrecorded() {
+    check("PQ-T-trust-records:re-add-unrecorded", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        let c = rfp(&w.key("carol"));
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = driver::trust_re_add(alice, &c);
+        refused_naming(
+            p,
+            "murk trust --re-add of a key never removed",
+            &ran,
+            alice,
+            &before,
+            &format!(
+                "--re-add {c}: {c} is not recorded as removed from this vault on this machine"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Trust in a 4.0 vault: the member's own key is always pinned on
+/// their own machine, and a vault signed as that key under another signing
+/// key is tampering (rule 4, line 440: "A different key for a signer whose
+/// key is pinned is refused outright").
+///
+/// alice and bob. bob's code writes alice's vault again, one generation on,
+/// with alice's entry set to a signing key of its own, signed as alice with
+/// it. The decisive step is alice's `murk trust --yes`.
+///
+/// Mutant: drop `murk trust`'s refusal of a vault signed as the member's own
+/// key under another signing key.
+#[test]
+fn row_pq_t_trust_records_signed_as_me() {
+    check("PQ-T-trust-records:signed-as-me", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        let a = w.key("alice").recipient_fp();
+        let rogue = SigningKey::rogue("mallory");
+        let mut v = w.vault("alice")?;
+        bump_generation(&mut v);
+        v.set_binding(&a, &rogue.verifying_key());
+        forge::sign_as(&mut v, &a, &rogue);
+        p.require(
+            v.signature_verifies(),
+            "the forgery verifies under its own entry for alice",
+        )?;
+        w.put("alice", &v.bytes())?;
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = driver::trust(alice);
+        refused_naming(
+            p,
+            "murk trust --yes of a vault signed as alice under another key",
+            &ran,
+            alice,
+            &before,
+            "the vault is signed as your key under a signing key that is not yours",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 698: `murk trust` "never accepts a vault that
+/// `MURK_EXPECTED_VAULT` refuses"; line 452: "`murk trust` does not accept
+/// this refusal".
+///
+/// alice and bob. The decisive step is alice's `murk trust --yes` of her own
+/// vault with `MURK_EXPECTED_VAULT` naming another vault id, and then naming
+/// the vault's id with a minimum above its generation: each is refused
+/// naming the variable, and writes nothing.
+///
+/// Mutant: drop `murk trust`'s check of `MURK_EXPECTED_VAULT`.
+#[test]
+fn row_pq_t_trust_records_expected_vault() {
+    check("PQ-T-trust-records:expected-vault", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        let v = w.vault("alice")?;
+        let id = vault4::to_hex(&v.vault_id().ok_or("the vault has an id")?);
+        let other = vault4::to_hex(&[0x5a; 16]);
+        let before = driver::every_file(alice);
+
+        p.reached();
+        for (what, value, cause) in [
+            (
+                "another vault id",
+                format!("{other}:0"),
+                "is not the vault that MURK_EXPECTED_VAULT names".to_string(),
+            ),
+            (
+                "a minimum above the generation",
+                format!("{id}:{}", v.generation() + 1),
+                format!(
+                    "is older than MURK_EXPECTED_VAULT allows: its generation is {}",
+                    v.generation()
+                ),
+            ),
+        ] {
+            let ran = driver::murk_env(
+                alice,
+                &["trust", "--yes"],
+                &[("MURK_EXPECTED_VAULT", &value)],
+            );
+            refused_naming(
+                p,
+                &format!("murk trust --yes with MURK_EXPECTED_VAULT naming {what}"),
+                &ran,
+                alice,
+                &before,
+                &cause,
+            );
+        }
+        Ok(())
+    });
+}

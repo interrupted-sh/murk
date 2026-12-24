@@ -1,0 +1,11 @@
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -69,7 +69,7 @@
+         if file.vault_name != base.vault_name {
+             return Err(refuse("the vault name".into()));
+         }
+-        if file.repo != base.repo {
++        if false && file.repo != base.repo {
+             return Err(refuse("the repository".into()));
+         }
+         if file.created != base.created {

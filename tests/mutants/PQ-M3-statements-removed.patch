@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1080,7 +1080,7 @@
+         judge
+             .currency_unproven_ok(&h)
+             .map_err(|n| n.message(id, &h, &name))?;
+-        if let Some(places) = records.removed_at(&old) {
++        if let Some(places) = records.removed_at(&old).filter(|_| false) {
+             return Err(hands(
+                 &name,
+                 &old,

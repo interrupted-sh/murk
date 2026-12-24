@@ -1,0 +1,15 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1154,12 +1154,6 @@
+         }
+     }
+     let record_checks = |r: &pqtrust::PqTrust| -> Result<(), String> {
+-        if r.is_removed(&signer) && !readd.contains(&signer) {
+-            return Err(format!(
+-                "{} is signed by {signer}, which this machine recorded as removed from this vault. Review it, then run `murk trust --re-add {signer}` to trust that key again",
+-                path.display()
+-            ));
+-        }
+         if let Some(removed) = listed
+             .iter()
+             .find(|k| r.is_removed(k) && !readd.contains(*k))

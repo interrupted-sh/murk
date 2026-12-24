@@ -1,0 +1,15 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1229,11 +1229,7 @@
+         }
+         return Err(refusal);
+     }
+-    if let Some(mismatch) =
+-        crate::trust::env_expected_vault()?.and_then(|e| e.mismatch(&id, v.body.generation))
+-    {
+-        return Err(mismatch.message(&path_str));
+-    }
++    let _ = crate::trust::env_expected_vault()?;
+ 
+     let place = place_of(path);
+     // The records with the keys --re-add names no longer removed: what
