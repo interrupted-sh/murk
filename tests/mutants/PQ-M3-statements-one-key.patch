@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1180,7 +1180,7 @@
+     let mut by_key: BTreeMap<&str, &Stmt> = BTreeMap::new();
+     let mut by_signer: BTreeMap<String, &Stmt> = BTreeMap::new();
+     for s in out.values() {
+-        if let Some(other) = by_key.insert(&s.new_fp, s) {
++        if let Some(other) = by_key.insert(&s.new_fp, s).filter(|_| false) {
+             return Err(hands(
+                 &s.name,
+                 &s.old,

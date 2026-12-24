@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1193,7 +1193,7 @@
+             ));
+         }
+         let signer = s.h.signer_fp.to_string();
+-        if let Some(other) = by_signer.insert(signer.clone(), s) {
++        if let Some(other) = by_signer.insert(signer.clone(), s).filter(|_| false) {
+             return Err(hands(
+                 &s.name,
+                 &s.old,

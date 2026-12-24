@@ -1,0 +1,11 @@
+--- a/src/migration/compare.rs
++++ b/src/migration/compare.rs
+@@ -72,7 +72,7 @@
+         if file.repo != base.repo {
+             return Err(refuse("the repository".into()));
+         }
+-        if file.created != base.created {
++        if false && file.created != base.created {
+             return Err(refuse("the creation time".into()));
+         }
+     }

@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -1093,7 +1093,7 @@
+                 ),
+             ));
+         }
+-        if let Some(conflict) = handover::machine_pair_conflict(&h.new_fp, &h.signer_fp) {
++        if let Some(conflict) = handover::machine_pair_conflict(&h.new_fp, &h.signer_fp).filter(|_| false) {
+             return Err(hands(&name, &old, &to, &conflict));
+         }
+         let mut why_unproven = "";
