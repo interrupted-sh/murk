@@ -13,8 +13,8 @@
          .unwrap_or_else(|e| {
              die(
                  &format_args!(
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -580,6 +580,9 @@
      }
  }
@@ -33,6 +33,8 @@
      {
          return Err(signed_by_removed(path, &sig.signer));
      }
+--- a/src/vault4/mod.rs
++++ b/src/vault4/mod.rs
 @@ -1422,13 +1426,18 @@
      let Preflight {
          file: v,

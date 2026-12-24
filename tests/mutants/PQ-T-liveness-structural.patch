@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -566,7 +566,7 @@
              Place::NotARepo => (r.generation, Some(r.head.as_str()), "here"),
              Place::Detached => (0, None, ""),

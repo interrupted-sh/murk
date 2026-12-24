@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -392,6 +392,33 @@
  /// as recipient → signer fingerprint. `None` when unset or empty, as in 3.0.
  /// Any other entry, or two pairs for one recipient, is an error.
