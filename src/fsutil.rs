@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: murk contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Staged writes: a temporary file next to its target, fsynced, then renamed
 //! over it. What survives a crash depends on the order of the write, the
 //! fsync, the rename and the directory fsync, so each caller keeps that order
