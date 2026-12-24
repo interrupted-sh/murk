@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -245,7 +245,7 @@
+     let path = Path::new(vault_path);
+     match crate::pqtrust::standing(vault_path, id)? {
+         crate::pqtrust::Standing::Records => Ok(None),
+-        crate::pqtrust::Standing::NoAnchor(pins) => Err(super::no_anchor_message(path, id, &pins)),
++        crate::pqtrust::Standing::NoAnchor(_) => Ok(None),
+         crate::pqtrust::Standing::Move => {
+             if env_set {
+                 return Err(super::move_under_env(id));
