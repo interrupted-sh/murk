@@ -961,7 +961,7 @@ pub fn run_merge_driver(
     let theirs_vault = vault::parse(theirs).map_err(|e| format!("parsing theirs: {e}"))?;
 
     if merge_key_is_grant(&[&base_vault, &ours_vault, &theirs_vault], vault_path) {
-        return Err("agent grants are read-only; ask the operator to make this change".into());
+        return Err(crate::vault4::grant::READ_ONLY.into());
     }
 
     let (mut result, meta_regenerated) = match merge_identity(vault_path) {

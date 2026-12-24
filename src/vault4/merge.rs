@@ -209,7 +209,7 @@ pub fn run(
         None
     };
     if sides.iter().any(|(_, h)| h.grants.contains(&me.fp)) {
-        return Err("agent grants are read-only; ask the operator to make this change".into());
+        return Err(super::grant::READ_ONLY.into());
     }
     let held = match &pending {
         Some(judged) => Some(judged.seeded.clone()),
