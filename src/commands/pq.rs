@@ -1575,13 +1575,7 @@ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
                 return true;
             }
             // As for 3.x: only a terminal answers the trust question.
-            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                die(
-                    &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
-                    1,
-                );
-            }
-            confirm("Trust this vault?")
+            super::trust::confirmed("Trust this vault?")
         },
         |r| {
             if r.already {
@@ -1877,23 +1871,5 @@ fn forget_branch_of(yes: bool, branch: &str, vault_path: &str) {
     match done {
         Some(_) => eprintln!("{} forgot branch {shown}", "◆".magenta()),
         None => die(&"not forgotten; nothing was changed", 1),
-    }
-}
-
-/// Why no one can answer a question here: `--yes`, agent context,
-/// `MURK_STRICT`, or no terminal on stdin. `murk trust` refuses a key made
-/// outside its audience and an id change at a pinned path then, and
-/// `--forget-branch` refuses outright, before anything is written.
-fn cannot_ask(yes: bool) -> Option<&'static str> {
-    if yes {
-        Some("--yes")
-    } else if murk_cli::hardening::agent_context() {
-        Some("agent context (MURK_AGENT)")
-    } else if murk_cli::hardening::strict_mode() {
-        Some("MURK_STRICT")
-    } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        Some("no terminal")
-    } else {
-        None
     }
 }

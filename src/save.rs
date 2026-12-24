@@ -21,7 +21,7 @@ use std::path::Path;
 fn rebuild_shared(
     key: &str,
     vault: &types::Vault,
-    recipients: &[crypto::MurkRecipient],
+    recipients: &crypto::SafeRecipients<'_>,
     recipients_changed: bool,
     original: &types::Murk,
     current: &types::Murk,
@@ -43,7 +43,7 @@ fn rebuild_shared(
     {
         return Ok(existing.to_owned());
     }
-    encrypt_value(value.as_bytes(), recipients)
+    crate::encrypt_value_to(value.as_bytes(), recipients)
 }
 
 /// Name every stored value the writer couldn't decrypt at load whose tier
@@ -874,6 +874,8 @@ fn prepare_save(
         .filter(|pk| !grant_pubkeys.contains(pk.as_str()))
         .map(|pk| crypto::parse_recipient(pk))
         .collect::<Result<_, _>>()?;
+    // Checked once here, not once per value re-encrypted below.
+    let shared_recipients = crypto::SafeRecipients::check(&shared_recipients)?;
 
     let (shared_recipients_changed, shared_recipients_gained) =
         shared_recipient_change(vault, original, &grant_pubkeys);
@@ -1388,11 +1390,7 @@ fn refuse_unsigned_carried_recipients(
 /// A fresh random vault identity: 16 bytes as 32 lowercase hex characters.
 pub(crate) fn new_vault_id() -> String {
     let id: [u8; 16] = rand::random();
-    id.iter().fold(String::new(), |mut s, b| {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    crate::hex::encode(&id)
 }
 
 /// The vault id for a vault written by murk 0.13, derived from fields every
@@ -1405,14 +1403,7 @@ pub(crate) fn derived_vault_id(vault: &types::Vault) -> String {
     h.update(vault.created.as_bytes());
     h.update(b"\0");
     h.update(vault.vault_name.as_bytes());
-    h.finalize()
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    crate::hex::encode(&h.finalize()[..16])
 }
 
 /// Say which recipients a group gained in this save, once the save is

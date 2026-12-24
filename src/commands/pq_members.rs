@@ -433,7 +433,6 @@ struct Checked {
 /// changes nothing. The verifying key comes from the vault's `bindings`,
 /// the bundle, or a revision the member signed; with none, the command
 /// refuses.
-#[allow(clippy::too_many_arguments)]
 fn check_member(
     o: &Opened,
     vault_path: &str,

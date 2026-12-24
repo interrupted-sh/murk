@@ -46,14 +46,14 @@ use crate::vault4::format::{self, Migrated, Vault4};
 use crate::vault4::{self, Member, Opened, SwitchRecording, check, registry};
 
 /// Which keyed mode runs the judgement (SPEC.md, M6): a current load,
-/// `murk trust` and a keyed merge record; a load of history (a branch this
-/// machine never accepted, a detached HEAD) judges for display only.
+/// `murk trust` and a keyed merge record. A current load of history (a
+/// branch this machine never accepted, a detached HEAD) judges for display
+/// only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     CurrentLoad,
     Trust,
     Merge,
-    History,
 }
 
 /// A switch the judgement accepted, with everything its first recording
@@ -771,7 +771,6 @@ fn judge(
     // A branch this machine never accepted and a detached HEAD only display
     // the vault; `murk trust` and a merge record wherever they run.
     let history_load = match mode {
-        Mode::History => true,
         Mode::Trust | Mode::Merge => false,
         Mode::CurrentLoad => match &head {
             crate::git::HeadState::Branch(b) => !anchor.branches.contains_key(b),
@@ -2038,28 +2037,4 @@ pub fn write_first_recording(txn: &mut Txn, judged: &Judged) -> Result<(), Strin
     **txn = judged.seeded.clone();
     vault4::record_switch(txn, &judged.recording)?;
     txn.keep_legacy(&judged.legacy)
-}
-
-/// The anchor's independently confirmed legacy pairs, carried through proven
-/// statements to the new keys (SPEC.md, M5, `bindings`; M6, step 4): new
-/// recipient fingerprint → base64 of the new verifying key. Only a pair the
-/// anchor holds with no adder counts; one held on a member's word is never
-/// published as the switcher's own confirmation.
-pub fn confirmed_bindings(
-    records: &MoveRecords,
-    statements: &[Handover],
-    groups: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeMap<String, String> {
-    let Some(anchor) = &records.anchor else {
-        return BTreeMap::new();
-    };
-    statements
-        .iter()
-        .filter(|h| handover::prove(h, records, groups).is_ok())
-        .filter(|h| {
-            h.old().starts_with("ssh-ed25519 ")
-                || (anchor.signers.contains_key(h.old()) && !anchor.added_by.contains_key(h.old()))
-        })
-        .map(|h| (h.new_fp.to_string(), STANDARD.encode(&h.statement.new_vk)))
-        .collect()
 }

@@ -14,7 +14,6 @@
     clippy::missing_panics_doc,
     clippy::must_use_candidate,
     clippy::similar_names,
-    clippy::unreadable_literal,
     clippy::too_many_arguments,
     clippy::implicit_hasher
 )]
@@ -46,6 +45,7 @@ pub(crate) mod grants;
 pub(crate) mod groups;
 pub mod handover;
 pub mod hardening;
+pub(crate) mod hex;
 pub(crate) mod info;
 pub(crate) mod init;
 pub mod mask;
@@ -459,8 +459,15 @@ pub fn encrypt_value(
     plaintext: &[u8],
     recipients: &[crypto::MurkRecipient],
 ) -> Result<String, MurkError> {
-    let ciphertext = crypto::encrypt(plaintext, recipients)?;
-    Ok(BASE64.encode(&ciphertext))
+    encrypt_value_to(plaintext, &crypto::SafeRecipients::check(recipients)?)
+}
+
+/// [`encrypt_value`] to a recipient set already checked.
+pub(crate) fn encrypt_value_to(
+    plaintext: &[u8],
+    recipients: &crypto::SafeRecipients<'_>,
+) -> Result<String, MurkError> {
+    Ok(BASE64.encode(crypto::encrypt_to(plaintext, recipients)?))
 }
 
 /// Decrypt a base64-encoded ciphertext and return plaintext bytes.

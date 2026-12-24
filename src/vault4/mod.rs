@@ -671,11 +671,6 @@ impl Preflight {
         self.move_mode = crate::migration::judge::Mode::Trust;
         self
     }
-
-    /// Whether the migration judgement decides this vault.
-    pub fn is_pending_move(&self) -> bool {
-        self.pending_move
-    }
 }
 
 /// A revision of the vault at `path`, `file` (checked: `header`), read as
@@ -1226,7 +1221,6 @@ fn judge(
 
 /// [`judge`] with the variable's signers given (`None`: this machine's
 /// records decide, as `murk trust` judges whether a vault already loads).
-#[allow(clippy::too_many_lines)] // one step per rule a load applies, in order
 fn judge_in(
     v: &Vault4,
     h: &check::Header,
@@ -2267,7 +2261,6 @@ impl GroupRecords {
 /// for a group (an epoch this machine did not accept for it, nor holds in
 /// `also`) is a group change made only by a member of the group as
 /// recorded here.
-#[allow(clippy::too_many_arguments)] // the records, the judged vault, and where it is
 fn check_groups(
     r: &PqTrust,
     groups: &registry::GroupMap,
@@ -2291,7 +2284,6 @@ fn check_groups(
 
 /// [`check_groups`] for a switch, whose groups' keys were made by their
 /// stagers, not by the switch's signer: `makers` names them by group.
-#[allow(clippy::too_many_arguments)] // the records, the judged vault, where it is, who made its keys
 fn check_groups_made_by(
     r: &PqTrust,
     groups: &registry::GroupMap,
@@ -2325,7 +2317,6 @@ fn check_groups_made_by(
 /// `me` is in and its own private values, every refusal in one message.
 /// The private values `repair` names (V2, The way out: `murk add K --group
 /// me` replaces them) are not judged.
-#[allow(clippy::too_many_arguments)] // the records, the judged vault, where it is, the repair
 fn check_vault_values<S: AsRef<str>>(
     r: &PqTrust,
     v: &Vault4,
@@ -3234,7 +3225,6 @@ const NOTHING_TO_RECORD: &str = "nothing to record";
 /// groups), the vault's entries are pinned on the signer's word where the
 /// signer may vouch for them, and the vault's groups replace the recorded
 /// ones, a deleted group's members kept.
-#[allow(clippy::too_many_arguments)]
 fn record_vault(
     r: &mut PqTrust,
     me: &Member,
@@ -3300,7 +3290,6 @@ fn replace_groups(r: &mut PqTrust, groups: &registry::GroupMap) {
 /// branch's from `snap` when its mark moves, and the fallback as `fallback`
 /// says. Only `own` (an own save, `murk init`, `murk trust`) gives a branch
 /// its first mark.
-#[allow(clippy::too_many_arguments)]
 fn accept(
     r: &mut PqTrust,
     me: &Member,
@@ -3331,7 +3320,6 @@ fn accept(
 
 /// [`accept`] for the member whose recipient and signer fingerprints are
 /// `(mine, signer)`.
-#[allow(clippy::too_many_arguments)]
 fn accept_as(
     r: &mut PqTrust,
     (mine, signer): (&str, &str),
@@ -3431,7 +3419,6 @@ fn fill_commitments(r: &mut PqTrust, epochs: &[EpochRecord]) {
 /// epochs and value record (`snap`, rule 14). Each epoch of a group that the
 /// old mark held and the new one does not (another epoch of the group, or
 /// no group) is recorded as replaced (rule 10, V7).
-#[allow(clippy::too_many_arguments)]
 fn advance_branch(
     r: &mut PqTrust,
     members: &BTreeSet<[u8; 32]>,
@@ -4278,7 +4265,6 @@ fn published_bindings(
 /// trusted (and the removal records of keys it adds back, rule 10), the
 /// revocation ids of the grants it revoked, the pairs it confirms, the pairs
 /// a change of groups or a removal no longer lets count, and its groups.
-#[allow(clippy::too_many_arguments)]
 fn record_own_save(
     r: &mut PqTrust,
     me: &Member,

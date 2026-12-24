@@ -25,6 +25,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use sha2::{Digest, Sha256};
+
 use super::format::{self, Vault4};
 use crate::pqtrust::{self, LineageKey, Place, PqTrust};
 
@@ -175,7 +177,7 @@ pub fn lineage(
         repo,
         path: place.path.clone(),
         head,
-        file_sha256: sha256_hex(bytes),
+        file_sha256: crate::hex::encode(&Sha256::digest(bytes)),
         heads_sha256: records.heads_sha256(),
     };
     if pqtrust::lineage_failed(id, &key) {
@@ -193,17 +195,6 @@ pub fn lineage(
             false
         }
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
 }
 
 /// Where the vault `file` at `path` (with `bytes`) stands for `records`,

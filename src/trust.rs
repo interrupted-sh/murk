@@ -564,14 +564,7 @@ pub fn vault_fingerprint(vault: &types::Vault) -> String {
     let Some(sig) = &vault.sig else {
         return String::new();
     };
-    Sha256::digest(sig.sig.as_bytes())
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    crate::hex::encode(&Sha256::digest(sig.sig.as_bytes())[..16])
 }
 
 /// Where a load happens, as the removal rule sees it: the git HEAD state;
@@ -1745,13 +1738,7 @@ fn acceptance_key(head: &HeadState) -> Option<String> {
 pub fn pre_upgrade_fingerprint(vault: &types::Vault) -> String {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(vault).expect("a vault serializes");
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    crate::hex::encode(&Sha256::digest(bytes))
 }
 
 /// Whether a write over `vault` (a save, or a keyed merge with it as a side)

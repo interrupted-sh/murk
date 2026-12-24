@@ -894,7 +894,6 @@ fn judge_side_groups(
 /// inputs that made its changes and the merging key as the maker of a key
 /// no input holds. The ancestor gives no authority of its own: what it
 /// changed is judged by its signer's membership as recorded here.
-#[allow(clippy::too_many_arguments)] // the records, the three inputs, the result
 fn judge_merge_groups(
     r: &PqTrust,
     sides: &[(Vault4, check::Header); 3],

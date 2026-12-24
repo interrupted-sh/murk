@@ -132,7 +132,7 @@ impl Slot<'_> {
     }
 }
 
-fn length_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn length_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
     out.extend_from_slice(bytes);
 }
@@ -185,28 +185,12 @@ pub fn members_hash<'a>(members: impl IntoIterator<Item = &'a [u8; 32]>) -> Stri
 
 /// Lowercase hex.
 pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        write!(s, "{b:02x}").expect("writing to a String cannot fail");
-    }
-    s
+    crate::hex::encode(bytes)
 }
 
 /// 32 lowercase hex characters as 16 bytes.
 pub fn unhex16(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32
-        || !text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
+    crate::hex::decode_fixed(text)
 }
 
 /// An age file to `to`, one stanza each.
@@ -226,7 +210,7 @@ pub(crate) fn age_decrypt(
     id: &age::pq::Identity,
     file: &[u8],
 ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    let dec = age::Decryptor::new(file).map_err(|e| format!("not an age file: {e}"))?;
+    let dec = age::Decryptor::new_buffered(file).map_err(|e| format!("not an age file: {e}"))?;
     let mut reader = match dec.decrypt(std::iter::once(id as &dyn age::Identity)) {
         Ok(r) => r,
         Err(age::DecryptError::NoMatchingKeys) => return Ok(None),
@@ -467,10 +451,6 @@ impl AudienceKey {
 
     pub fn epoch(&self) -> &[u8; 16] {
         &self.epoch
-    }
-
-    pub fn aud(&self) -> &Aud {
-        &self.aud
     }
 
     pub fn members(&self) -> &BTreeSet<[u8; 32]> {

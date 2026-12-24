@@ -112,6 +112,25 @@ pub(crate) fn prompt(label: &str, default: Option<&str>) -> String {
     }
 }
 
+/// Why no one can answer a trust question here: `--yes`, agent context,
+/// `MURK_STRICT`, or no terminal on stdin, checked in that order. `murk trust`
+/// refuses a key made outside its audience and an id change at a pinned path
+/// then, and `--forget-branch` and the review of a recovery refuse outright,
+/// before anything is written.
+pub(crate) fn cannot_ask(yes: bool) -> Option<&'static str> {
+    if yes {
+        Some("--yes")
+    } else if murk_cli::hardening::agent_context() {
+        Some("agent context (MURK_AGENT)")
+    } else if murk_cli::hardening::strict_mode() {
+        Some("MURK_STRICT")
+    } else if !io::stdin().is_terminal() {
+        Some("no terminal")
+    } else {
+        None
+    }
+}
+
 /// Ask a yes/no question on the TTY. Defaults to no (anything but `y`/`yes`).
 pub(crate) fn confirm(question: &str) -> bool {
     eprint!("{question} [y/N]: ");
@@ -306,7 +325,6 @@ impl Session {
 
     /// The loaded state with the 4.0 key's recipient string, or the 3.x
     /// identity, whose recipient string is derived only when asked for.
-    #[allow(clippy::type_complexity)]
     fn load(
         vault_path: &str,
     ) -> (

@@ -65,15 +65,7 @@ fn compute_mac_v1(vault: &types::Vault) -> String {
         hasher.update(b"\x00");
     }
 
-    let digest = hasher.finalize();
-    format!(
-        "sha256:{}",
-        digest.iter().fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-    )
+    format!("sha256:{}", crate::hex::encode(&hasher.finalize()))
 }
 
 /// V2 MAC: covers key names, shared ciphertext, scoped entries, and recipients.
@@ -112,15 +104,7 @@ fn compute_mac_v2(vault: &types::Vault) -> String {
         hasher.update(b"\x00");
     }
 
-    let digest = hasher.finalize();
-    format!(
-        "sha256v2:{}",
-        digest.iter().fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-    )
+    format!("sha256v2:{}", crate::hex::encode(&hasher.finalize()))
 }
 
 /// V3 MAC: BLAKE3 keyed hash over the same inputs as v2.
