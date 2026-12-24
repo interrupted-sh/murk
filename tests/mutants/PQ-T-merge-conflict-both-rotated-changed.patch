@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1621,10 +1621,6 @@
+                         continue;
+                     };
+                     let Some(v) = pick(&bp, &op, &tp) else {
+-                        conflicts.push(format!(
+-                            "secrets.{} ({label}): changed on both sides; {RECOVER}",
+-                            show(name)
+-                        ));
+                         continue;
+                     };
+                     if let Some(v) = v {

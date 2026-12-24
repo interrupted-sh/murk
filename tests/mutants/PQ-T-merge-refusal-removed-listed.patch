@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -739,7 +739,7 @@
+             let h = &sides[i].1;
+             for (_, f) in &h.recipients {
+                 let k = fp_text(f);
+-                if r.is_removed(&k) && !bh.lists(f) {
++                if r.is_removed(&k) && !bh.lists(f) && false {
+                     return Err(format!(
+                         "{} lists {k}, which this machine recorded as removed from this vault, and the common ancestor does not",
+                         names[i]

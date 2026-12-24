@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1368,7 +1368,7 @@
+             o.meta.groups.get(g),
+             t.meta.groups.get(g),
+         );
+-        if gb.is_none() && go.is_some() && gt.is_some() {
++        if gb.is_none() && go.is_some() && gt.is_some() && false {
+             conflicts.push(format!(
+                 "groups.{}: both sides created this group independently",
+                 show(g)

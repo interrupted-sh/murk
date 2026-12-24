@@ -1,0 +1,10 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1591,7 +1591,6 @@
+                     || !opens(b)
+                     || !opens(Some(o))
+                     || !opens(Some(t))
+-                    || b.is_none()
+                 {
+                     conflicts.push(format!(
+                         "{label}: both sides rotated this audience, and only a member of the merged audience who opens the ancestor's and both sides' epochs can give it a new key"

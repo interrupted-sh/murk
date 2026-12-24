@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1820,10 +1820,7 @@
+     }
+     let policy = match pick(&base.0.body.policy, &o.v.body.policy, &t.v.body.policy) {
+         Some(p) => p,
+-        None => {
+-            conflicts.push("policy: changed on both sides".into());
+-            None
+-        }
++        None => None,
+     };
+     if !conflicts.is_empty() {
+         return Ok(None);

@@ -1620,3 +1620,676 @@ pub fn commit_in(view: &Machine, bytes: &[u8], msg: &str) -> Result<(), String> 
         ))
     }
 }
+
+// ── Keyed-merge refusals and conflicts ──
+//
+// One row per refusal and per conflict arm of the 4.0 keyed merge that no
+// other row reaches. Each builds its situation with murk commands where one
+// makes it, and forges a file only where no command can (said in the row).
+// Every row checks the outcome the same way: [`judge_refused`] for a refusal,
+// [`judge_conflict`] for a conflict. The value arms are in `rows_values.rs`.
+
+/// What a keyed merge that must stop left behind.
+pub struct Stopped {
+    /// The merge: git's outcome for a merge through git, the driver's for
+    /// one run by hand.
+    pub ran: Ran,
+    /// The working file before the merge.
+    pub ours: Vec<u8>,
+    /// The working file after it.
+    pub left: Vec<u8>,
+    /// What changed in the trust files and the pins.
+    pub moved: Vec<String>,
+}
+
+/// The decisive step of a merge through git: `m` checks out origin's
+/// `ours` and merges origin's `theirs` with its key.
+pub fn merge_stops(
+    p: &mut Probe,
+    w: &World,
+    m: &str,
+    ours: &str,
+    theirs: &str,
+) -> Result<Stopped, String> {
+    checkout_remote(w, m, ours)?;
+    let mach = w.m(m);
+    let before = mach.vault();
+    let files = driver::trust_files(mach);
+    p.reached();
+    let merged = w.merge(m, &format!("origin/{theirs}"));
+    Ok(Stopped {
+        ran: merged.git,
+        ours: before,
+        left: merged.file,
+        moved: oracles::p9_unchanged(&files, &driver::trust_files(mach), "the merge"),
+    })
+}
+
+/// The decisive step of a merge run by hand: `m` runs the merge driver over
+/// three files with `env`, as git would.
+pub fn driver_stops(
+    p: &mut Probe,
+    m: &Machine,
+    (base, ours, theirs): (&[u8], &[u8], &[u8]),
+    env: &[(&str, &str)],
+) -> Result<Stopped, String> {
+    let files = driver::trust_files(m);
+    p.reached();
+    let (ran, left) = driver::merge_driver(m, base, ours, theirs, env)?;
+    Ok(Stopped {
+        ran,
+        ours: ours.to_vec(),
+        left,
+        moved: oracles::p9_unchanged(&files, &driver::trust_files(m), "the merge"),
+    })
+}
+
+/// The outcome every stopped keyed merge shares (SPEC.md line 865, A failed
+/// input, and line 1523, Conflicted files): it exits 1, names `cause`, and
+/// changes no trust file or pin.
+fn judge_stopped(p: &mut Probe, what: &str, s: &Stopped, cause: &str) {
+    p.note(format!("{what}: {}", s.ran.summary()));
+    p.target(
+        !s.ran.ok && s.ran.code == Some(1),
+        format!("{what}: the merge exits 1"),
+    );
+    p.target(
+        s.ran.says(cause),
+        format!("{what}: the merge names the cause, {cause:?}"),
+    );
+    p.target(
+        s.moved.is_empty(),
+        format!(
+            "{what}: the trust files and the pins are byte for byte as they were: {:?}",
+            s.moved
+        ),
+    );
+}
+
+/// A refused keyed merge (SPEC.md line 865: "the driver writes nothing and
+/// exits 1. The working file stays ours byte for byte ... Nothing is signed
+/// and the pin is unchanged"; line 900).
+pub fn judge_refused(p: &mut Probe, what: &str, s: &Stopped, cause: &str) {
+    judge_stopped(p, what, s, cause);
+    p.target(
+        s.left == s.ours,
+        format!("{what}: the working file is ours byte for byte"),
+    );
+}
+
+/// A keyed merge with a conflict (SPEC.md line 1523: "makes no fresh key and
+/// signs nothing, and exits 1. Its file is ours with the merged changes the
+/// conflict lets through: ours' envelopes ... and ours' signature"; line
+/// 1530: "Every dropped value is a named conflict").
+pub fn judge_conflict(p: &mut Probe, what: &str, s: &Stopped, cause: &str) {
+    judge_stopped(p, what, s, cause);
+    let (Ok(ours), Ok(left)) = (Vault4::parse(&s.ours), Vault4::parse(&s.left)) else {
+        p.target(false, format!("{what}: the working file parses as a vault"));
+        return;
+    };
+    p.target(
+        left.sig() == ours.sig(),
+        format!("{what}: the file carries ours' signature, nothing is signed"),
+    );
+    p.target(
+        left.envelopes() == ours.envelopes(),
+        format!("{what}: the file has ours' envelopes, no fresh key is made"),
+    );
+}
+
+/// alice, bob and carol share a vault with the shared value `DB`. bob cuts
+/// `b1` and `b2` from `main` and saves a value on each; alice then revokes
+/// carol on `main`. Both branches still list carol, and so does their common
+/// ancestor.
+fn two_stale_branches(p: &Probe) -> Result<(World, String), String> {
+    let w = team_with_db()?;
+    let c = carol_fp(&w);
+    let bob = w.m("bob");
+    for (branch, key) in [("b1", "X1"), ("b2", "X2")] {
+        w.branch("bob", branch)?;
+        driver::add(bob, key, "x", None).need(&format!("bob saves {key} on {branch}"))?;
+        w.commit_push("bob", &format!("{key} on {branch}"))?;
+        w.checkout("bob", "main")?;
+    }
+    revoke_here(p, &w, &c)?;
+    w.fetch("alice")?;
+    for branch in ["b1", "b2"] {
+        let v = Vault4::parse(&w.m("alice").vault_at(&format!("origin/{branch}")))?;
+        p.require(
+            v.recipient_fps().contains(&c),
+            format!("{branch} still lists carol"),
+        )?;
+    }
+    Ok((w, c))
+}
+
+/// SPEC.md line 879, Removed keys in a merge: "A merged result that lists a
+/// removed key where the removal applies is a conflict, whatever the sides'
+/// generations"; line 877: a side that still lists the key only because the
+/// ancestor did passes the side check. Rule 10 (line 1410) applies the
+/// removal on every branch.
+///
+/// The scene is `two_stale_branches`: `b1` and `b2`, both cut before alice's
+/// revoke of carol, both list her, and so does their ancestor, so neither
+/// side is refused. The decisive step is alice's keyed merge of `b2` into
+/// `b1`: a conflict that names carol as recorded removed, signs nothing and
+/// changes no trust file.
+///
+/// Mutant: drop the conflict for a merged member list that holds a key this
+/// machine recorded as removed.
+#[test]
+fn row_pq_t_merge_conflict_removed_listed_both() {
+    check("PQ-T-merge-conflict:removed-listed-both", |p| {
+        let (w, c) = two_stale_branches(p)?;
+        let s = merge_stops(p, &w, "alice", "b1", "b2")?;
+        judge_conflict(
+            p,
+            "alice merges b2 into b1",
+            &s,
+            &format!(
+                "recipients: the merged vault would list {c}, which this machine recorded as removed from this vault"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1511: "A group that both sides created independently (absent
+/// in the ancestor) is always a conflict."
+///
+/// alice and bob share a vault with no group. bob cuts `b`, creates `ops`,
+/// adds alice and stores the `ops` value `GB`; alice, on `main`, creates
+/// `ops`, adds bob and stores `GA`. Both groups have the same members, so
+/// only the rule makes it a conflict. The decisive step is alice's keyed
+/// merge of `b` into `main`.
+///
+/// Mutant: drop the conflict for a group both sides created.
+#[test]
+fn row_pq_t_merge_conflict_group_created_twice() {
+    check("PQ-T-merge-conflict:group-created-twice", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        for (who, other, branch, value) in
+            [("bob", "alice", "b", "GB"), ("alice", "bob", "main", "GA")]
+        {
+            let m = w.m(who);
+            if who == "bob" {
+                w.branch("bob", branch)?;
+            }
+            driver::group_create(m, "ops").need(&format!("{who} creates ops on {branch}"))?;
+            driver::group_add(m, "ops", other, &Confirm::Yes)
+                .need(&format!("{who} adds {other} to ops"))?;
+            driver::add(m, value, "v", Some("ops")).need(&format!("{who} stores {value}"))?;
+            w.commit_push(who, &format!("ops on {branch}"))?;
+        }
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            "groups.ops: both sides created this group independently",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1519: merging a branch made before a revoke with the branch
+/// that holds it "is therefore clean when the stale branch did not change the
+/// member list itself"; rule 10 (line 1410): no vault this machine writes
+/// lists the removed key, and line 1529: "A merged epoch's members are the
+/// merged members of the audience".
+///
+/// alice, bob and carol share a vault. bob cuts `b`, creates the group `dev`
+/// and adds carol to it; alice revokes carol on `main`. The decisive step is
+/// alice's keyed merge of `b` into `main`: the merged `dev` would hold a key
+/// the merged vault no longer lists, so it is a conflict naming carol.
+///
+/// Mutant: drop the conflict for a merged group that holds a key the merged
+/// vault removed.
+#[test]
+fn row_pq_t_merge_conflict_group_holds_removed() {
+    check("PQ-T-merge-conflict:group-holds-removed", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let c = carol_fp(&w);
+        let bob = w.m("bob");
+        w.branch("bob", "b")?;
+        driver::group_create(bob, "dev").need("bob creates dev on b")?;
+        driver::group_add(bob, "dev", "carol", &Confirm::Yes).need("bob adds carol to dev")?;
+        w.commit_push("bob", "dev on b")?;
+        revoke_here(p, &w, &c)?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            &format!(
+                "groups.dev: one side changed this group while the other removed {c} from the vault"
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1521: "A keyed merge seals every value under the merged
+/// membership of its audience"; lines 1507-1511: an audience neither side
+/// rotated keeps the ancestor's epoch, and only a keyed merge of two rotated
+/// sides makes a fresh key, so a merged membership that no standing epoch
+/// was wrapped to is a conflict.
+///
+/// alice, bob and carol; `ops` is alice and bob with the value `GV`. Ours is
+/// alice's save of a shared value. Theirs is forged, because no murk command
+/// changes a group's members without a new epoch: bob, a member of `ops`,
+/// wraps the same `ops` key at the same epoch to alice, bob and carol, adds
+/// carol to `ops` in the meta and signs. The decisive step is alice's keyed
+/// merge of the three files.
+///
+/// Mutant: drop the conflict for an audience whose standing epoch does not
+/// match its merged members.
+#[test]
+fn row_pq_t_merge_conflict_audience_unrotated() {
+    check("PQ-T-merge-conflict:audience-unrotated", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, "ops").need("alice creates ops")?;
+        driver::group_add(alice, "ops", "bob", &Confirm::Yes).need("alice adds bob to ops")?;
+        driver::add(alice, "GV", "g0", Some("ops")).need("alice stores GV")?;
+        w.commit_push("alice", "ops")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads ops")?;
+        let base = alice.vault();
+        driver::add(alice, "X", "x", None).need("alice saves X")?;
+        let ours = alice.vault();
+
+        let bob = w.key("bob");
+        let ops = ops();
+        let mut theirs = Vault4::parse(&base)?;
+        let key = theirs
+            .audience_key(&ops, &bob)
+            .ok_or("bob opens the ops key")?;
+        let (epoch, _) = theirs.envelope(&ops).ok_or("ops has an envelope")?;
+        let id = theirs.vault_id().ok_or("the vault has an id")?;
+        let to = ["alice", "bob", "carol"].map(|who| w.key(who).recipient());
+        forge::set_place(
+            &mut theirs,
+            &Place::Wrap(ops.clone()),
+            &vault4::wrap(&to, &id, &ops, &epoch, &key),
+        )?;
+        theirs
+            .json
+            .set("generation", Json::num(theirs.generation() + 1));
+        let c = carol_fp(&w);
+        forge::edit_meta(&mut theirs, &bob, |meta| {
+            if let Some(g) = meta["groups"]["ops"].as_array_mut() {
+                g.push(serde_json::Value::String(c.clone()));
+                g.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            }
+        })?;
+        p.require(
+            theirs.envelope(&ops).map(|e| e.0) == Some(epoch)
+                && theirs.audience_key(&ops, &w.key("carol")) == Some(key),
+            "theirs gives carol the ops key at the ancestor's epoch",
+        )?;
+
+        let s = driver_stops(p, alice, (&base, &ours, &theirs.bytes()), &[])?;
+        judge_conflict(
+            p,
+            "alice merges bob's same-epoch change of ops",
+            &s,
+            "group:ops: the merged members of this audience differ from ours's",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1505: "Direct seals (private values, grant copies and
+/// records) have no epoch and merge by ciphertext, as in 3.0"; line 1530:
+/// "Every dropped value is a named conflict".
+///
+/// alice and bob; alice stores `DB` and grants the agent `ci` access to it.
+/// Each side re-encrypts the grant's `agents` record to the grant key, so
+/// both changed it and differently. Both sides are forged, because no murk
+/// command writes the record anew while leaving the grant as it is: alice's
+/// side signed by alice, bob's by bob. The decisive step is alice's keyed
+/// merge of the three files.
+///
+/// Mutant: drop the conflict for an agent record changed on both sides.
+#[test]
+fn row_pq_t_merge_conflict_agents() {
+    check("PQ-T-merge-conflict:agents", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "DB", "d", None).need("alice stores DB")?;
+        driver::grant(alice, "ci", &["DB"], &w.grant_file("ci"), false).need("alice grants ci")?;
+        w.commit_push("alice", "grant ci")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the grant")?;
+        let base = alice.vault();
+        let grant = w.grant_key("ci").ok_or("the grant key file")?;
+        let g = grant.recipient_fp().to_string();
+        let side = |who: &str| -> Result<Vec<u8>, String> {
+            let mut v = Vault4::parse(&base)?;
+            let blob = v
+                .json
+                .at(&["agents", &g])
+                .and_then(Json::as_str)
+                .and_then(vault4::unb64)
+                .ok_or("the grant has an agents record")?;
+            let plain = vault4::age_decrypt(&grant.identity(), &blob)
+                .ok_or("the grant opens its record")?;
+            let again = vault4::age_encrypt(std::slice::from_ref(&grant.recipient()), &plain);
+            v.json
+                .get_mut("agents")
+                .ok_or("agents")?
+                .set(&g, Json::str(vault4::b64(&again)));
+            v.json.set("generation", Json::num(v.generation() + 1));
+            v.sign(&w.key(who));
+            Ok(v.bytes())
+        };
+        let (ours, theirs) = (side("alice")?, side("bob")?);
+        let s = driver_stops(p, alice, (&base, &ours, &theirs), &[])?;
+        judge_conflict(
+            p,
+            "alice merges two re-sealed agent records",
+            &s,
+            &format!("agents.{g}: changed on both sides"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 900: "A merge with field conflicts exits 1 and says that the
+/// file keeps ours for each conflict"; line 1530: no silent loss.
+///
+/// alice and bob; bob on `b` sets the agent policy to the tag `bobtag`,
+/// alice on `main` to `alicetag`. The decisive step is alice's keyed merge of
+/// `b` into `main`.
+///
+/// Mutant: drop the conflict for a policy changed on both sides.
+#[test]
+fn row_pq_t_merge_conflict_policy() {
+    check("PQ-T-merge-conflict:policy", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        w.branch("bob", "b")?;
+        for (who, tag) in [("bob", "bobtag"), ("alice", "alicetag")] {
+            driver::murk(w.m(who), &["policy", "set", "--allow-tag", tag])
+                .need(&format!("{who} sets the policy"))?;
+            w.commit_push(who, &format!("{who}'s policy"))?;
+        }
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            "policy: changed on both sides",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1511: "A keyed merge makes a fresh key only when the merging
+/// key is in the merged audience and can open the ancestor's epoch and both
+/// sides' epochs. Otherwise the audience is a conflict." Line 1838: "A merging
+/// key that cannot open the ancestor's epoch gets a conflict, not a fresh
+/// key."
+///
+/// alice and bob share a vault holding `DB`. bob on `b` and alice on `main`
+/// each authorize dave, so both sides list him and rotated `shared`, and
+/// their common ancestor does not list him: dave's key opens neither its
+/// `shared` envelope nor its meta, so the ancestor gives the judgement of
+/// the sides no groups. The decisive step is dave's keyed merge of `b` into
+/// `main`: a conflict for `shared`, nothing signed.
+///
+/// Mutant: let a merging key that cannot open the ancestor make the fresh
+/// key.
+#[test]
+fn row_pq_t_merge_ancestor_unreadable() {
+    check("PQ-T-merge-ancestor:unreadable", |p| {
+        let mut w = team_with_db()?;
+        w.machine("dave", "dave")?;
+        let bundle = w.bundle_of("dave")?;
+        w.branch("bob", "b")?;
+        for (who, branch) in [("bob", "b"), ("alice", "main")] {
+            driver::authorize(w.m(who), &bundle, "dave", &Confirm::Yes)
+                .need(&format!("{who} authorizes dave on {branch}"))?;
+            w.commit_push(who, &format!("dave on {branch}"))?;
+        }
+        w.pull("dave")?;
+        driver::trust(w.m("dave")).need("dave accepts main")?;
+        w.fetch("dave")?;
+        let anc = w.git("dave", &["merge-base", "origin/main", "origin/b"])?;
+        let d = w.key("dave");
+        let anc = Vault4::parse(&w.m("dave").vault_at(&anc))?;
+        p.require(
+            !anc.recipient_fps().contains(&d.recipient_fp().to_string())
+                && anc.audience_key(&Aud::Shared, &d).is_none(),
+            "the common ancestor does not list dave, so his key cannot open it",
+        )?;
+        let s = merge_stops(p, &w, "dave", "main", "b")?;
+        judge_conflict(
+            p,
+            "dave merges b into main",
+            &s,
+            "shared: both sides rotated this audience, and only a member of the merged audience who opens the ancestor's and both sides' epochs can give it a new key",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 865, A failed input: "When ... the sides are different
+/// vaults, the driver writes nothing and exits 1. The working file stays ours
+/// byte for byte".
+///
+/// alice's team vault, and a second vault alice made with the same key in
+/// another repository (its own `murk init --pq`). The decisive step is the
+/// merge driver on alice's machine with that vault as theirs.
+///
+/// Mutant: drop the refusal of merge inputs with different vault ids.
+#[test]
+fn row_pq_t_merge_refusal_other_vault() {
+    check("PQ-T-merge-refusal:other-vault", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let other = World::team(&["alice"])?;
+        let alice = w.m("alice");
+        let ours = alice.vault();
+        let theirs = other.m("alice").vault();
+        let (o, t) = (Vault4::parse(&ours)?, Vault4::parse(&theirs)?);
+        let a = w.key("alice").recipient_fp().to_string();
+        p.require(
+            o.vault_id() != t.vault_id(),
+            "the two vaults have different ids",
+        )?;
+        p.require(
+            t.sig().is_some_and(|(signer, _, _)| signer == a),
+            "alice signed the other vault with her own key",
+        )?;
+        let s = driver_stops(p, alice, (&ours, &ours, &theirs), &[])?;
+        judge_refused(p, "alice merges another vault", &s, "different vaults");
+        Ok(())
+    });
+}
+
+/// SPEC.md line 900: the refusals that write nothing include "an agent grant
+/// key"; Agent grants: a grant is read-only.
+///
+/// alice and bob; alice stores `DB`, grants the agent `ci` access to it and
+/// pushes; then alice and bob each save a value. A control shows that alice's
+/// own key merges the three files cleanly. The decisive step is the same
+/// merge with the grant's key (`MURK_KEY_FILE`).
+///
+/// Mutant: drop the refusal of a merging key that is an agent grant.
+#[test]
+fn row_pq_t_merge_refusal_grant_key() {
+    check("PQ-T-merge-refusal:grant-key", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "DB", "d", None).need("alice stores DB")?;
+        let key_file = w.grant_file("ci");
+        driver::grant(alice, "ci", &["DB"], &key_file, false).need("alice grants ci")?;
+        w.commit_push("alice", "grant ci")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads the grant")?;
+        let base = alice.vault();
+        driver::add(alice, "X", "x", None).need("alice saves X")?;
+        driver::add(w.m("bob"), "Y", "y", None).need("bob saves Y")?;
+        let (ours, theirs) = (alice.vault(), w.m("bob").vault());
+        let (control, _) = driver::merge_driver(alice, &base, &ours, &theirs, &[])?;
+        p.require(
+            control.ok,
+            format!(
+                "control: alice's own key merges the three files: {}",
+                control.summary()
+            ),
+        )?;
+        let key = key_file.display().to_string();
+        let s = driver_stops(
+            p,
+            alice,
+            (&base, &ours, &theirs),
+            &[("MURK_KEY_FILE", &key)],
+        )?;
+        judge_refused(
+            p,
+            "the grant ci merges",
+            &s,
+            "agent grants are read-only; ask the operator to make this change",
+        );
+        Ok(())
+    });
+}
+
+/// alice, bob and carol. alice revokes carol on `main`, which her machine
+/// records. bob loads it, cuts `b` and re-adds carol there with his own
+/// `circle authorize` (checking her pair); alice then saves on `main`, so the
+/// merge is no fast-forward. The common ancestor does not list carol.
+fn readd_on_branch(p: &Probe) -> Result<(World, String), String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    let c = carol_fp(&w);
+    revoke_here(p, &w, &c)?;
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads the revoke")?;
+    let bundle = w.bundle_of("carol")?;
+    let carol = w.key("carol");
+    w.branch("bob", "b")?;
+    driver::authorize(
+        w.m("bob"),
+        &bundle,
+        "carol",
+        &Confirm::Pair(carol.recipient_fp(), carol.signer_fp()),
+    )
+    .need("bob re-adds carol on b")?;
+    w.commit_push("bob", "carol again on b")?;
+    p.require(
+        w.vault("bob")?.recipient_fps().contains(&c),
+        "b lists carol again",
+    )?;
+    w.checkout("alice", "main")?;
+    driver::add(w.m("alice"), "M1", "m", None).need("alice saves on main")?;
+    w.commit_push("alice", "a value on main")?;
+    p.require(
+        removal_recorded(w.m("alice"), &c),
+        "alice's machine records carol's removal",
+    )?;
+    Ok((w, c))
+}
+
+/// SPEC.md line 876, Removed keys in a merge: "A side that lists a removed
+/// key that the authority ancestor does not list is refused, at any
+/// generation"; line 865: nothing is written.
+///
+/// The scene is `readd_on_branch`. The decisive step is alice's keyed merge of
+/// `b` into `main`: refused, naming theirs and carol, ours byte for byte.
+///
+/// Mutant: drop the refusal of a side that lists a key this machine recorded
+/// as removed while the ancestor does not.
+#[test]
+fn row_pq_t_merge_refusal_removed_listed() {
+    check("PQ-T-merge-refusal:removed-listed", |p| {
+        let (w, c) = readd_on_branch(p)?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_refused(
+            p,
+            "alice merges b into main",
+            &s,
+            &format!("theirs lists {c}, which this machine recorded as removed from this vault"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 10, line 1410: "a vault that lists the key is refused on every
+/// branch ("P lists K, which this machine recorded as removed from this vault
+/// ... Merge the branch that removed K ..., or re-add K on purpose with `murk
+/// circle authorize` or `murk trust --re-add K`. To read this revision's
+/// values, use `murk salvage`")"; line 876: above the removal's generation
+/// "the message says that the side may re-add the key on purpose or be a
+/// stale fork, and gives the two ways to accept a deliberate re-add".
+///
+/// The scene is `readd_on_branch`; theirs is numbered above the removal. The
+/// decisive step is alice's keyed merge of `b` into `main`, whose refusal must
+/// carry rule 10's message ([`rule10_missing`]). Today it says only that
+/// theirs lists carol and the ancestor does not: no way to re-add her, merge
+/// the removal or read the side.
+#[test]
+fn row_pq_t_merge_refusal_removed_listed_advice() {
+    check("PQ-T-merge-refusal:removed-listed-advice", |p| {
+        let (w, c) = readd_on_branch(p)?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        let shown = format!("{}\n{}", s.ran.stderr, s.ran.stdout);
+        let missing = rule10_missing(&shown);
+        p.note(format!("alice merges b into main: {}", s.ran.summary()));
+        p.target(
+            !s.ran.ok && missing.is_empty(),
+            format!("the refusal gives rule 10's message (missing: {missing:?})"),
+        );
+        p.today(
+            !s.ran.ok && s.left == s.ours,
+            "the merge is refused and writes nothing",
+        );
+        p.today(
+            s.ran.says(&format!("theirs lists {c}")) && !missing.is_empty(),
+            "the refusal names carol but gives none of rule 10's ways out",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 4, line 440: "A different key for a signer whose key is
+/// pinned is refused outright"; line 865: a side that fails authentication
+/// is refused and nothing is written. The merging member's own key is always
+/// pinned on their own machine (line 1306).
+///
+/// alice and bob; alice saves a value, and bob saves one. Theirs is bob's file
+/// forged as alice's: an attacker sets alice's `bindings` entry to a signing
+/// key of their own and signs as alice with it, so the signature verifies
+/// under the file's own entry. No murk command signs with another key. The
+/// decisive step is alice's keyed merge of the three files.
+///
+/// Mutant: drop the refusal of a vault signed as the loading key under a
+/// signing key that is not its own.
+#[test]
+fn row_pq_t_merge_signed_as_me() {
+    check("PQ-T-merge-signed-as-me", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        let base = alice.vault();
+        driver::add(alice, "X", "x", None).need("alice saves X")?;
+        driver::add(w.m("bob"), "Y", "y", None).need("bob saves Y")?;
+        let ours = alice.vault();
+        let mut theirs = Vault4::parse(&w.m("bob").vault())?;
+        let a = w.key("alice").recipient_fp();
+        let rogue = super::keys::SigningKey::rogue("mallory");
+        theirs.set_binding(&a, &rogue.verifying_key());
+        forge::sign_as(&mut theirs, &a, &rogue);
+        p.require(
+            theirs.signature_verifies(),
+            "theirs verifies under its own bindings entry for alice",
+        )?;
+        let s = driver_stops(p, alice, (&base, &ours, &theirs.bytes()), &[])?;
+        judge_refused(
+            p,
+            "alice merges a side signed as her under another key",
+            &s,
+            "theirs is refused: the vault is signed as your key under a signing key that is not yours",
+        );
+        Ok(())
+    });
+}
