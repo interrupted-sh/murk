@@ -1503,29 +1503,11 @@ fn tracked_vault_files(vault_path: &str) -> Vec<(String, String)> {
     let Some(root) = resolved.parent().and_then(crate::git::worktree_root) else {
         return Vec::new();
     };
-    let Ok(out) = crate::git::git_command()
-        .args([
-            "ls-files",
-            "-z",
-            "--",
-            ":(glob)**/.murk",
-            ":(glob)**/.murk.*",
-            ":(glob)**/*.murk",
-        ])
-        .current_dir(&root)
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
+    crate::git::tracked_vault_paths(&root)
+        .into_iter()
         .filter_map(|p| {
-            let vault = crate::vault::read(&root.join(p)).ok()?;
-            Some((p.to_string(), header_vault_id(&vault)))
+            let vault = crate::vault::read(&root.join(&p)).ok()?;
+            Some((p, header_vault_id(&vault)))
         })
         .collect()
 }
@@ -1560,7 +1542,7 @@ pub fn reassess(
 }
 
 /// `vault_path` made absolute against the working directory.
-fn absolute(vault_path: &str) -> std::path::PathBuf {
+pub(crate) fn absolute(vault_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(vault_path);
     match std::env::current_dir() {
         Ok(cwd) if !p.is_absolute() => cwd.join(p),
