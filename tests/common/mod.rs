@@ -136,4 +136,7 @@ pub mod forgery;
 
 pub mod machines;
 
+#[cfg(unix)]
+pub mod pty;
+
 pub mod rows;

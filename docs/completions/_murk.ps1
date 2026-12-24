@@ -60,8 +60,8 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
         }
         'murk;init' {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
-            [CompletionResult]::new('--reuse-key', '--reuse-key', [CompletionResultType]::ParameterName, 'Use the key that MURK_KEY or MURK_KEY_FILE names for this vault. With neither set, stop instead of making a new key')
-            [CompletionResult]::new('--separate-key', '--separate-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, even when a key is loaded')
+            [CompletionResult]::new('--reuse-key', '--reuse-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key')
+            [CompletionResult]::new('--separate-key', '--separate-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break

@@ -56,8 +56,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         }
         &'murk;init'= {
             cand --vault 'Vault filename'
-            cand --reuse-key 'Use the key that MURK_KEY or MURK_KEY_FILE names for this vault. With neither set, stop instead of making a new key'
-            cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, even when a key is loaded'
+            cand --reuse-key 'When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key'
+            cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
             cand -h 'Print help'
             cand --help 'Print help'
         }

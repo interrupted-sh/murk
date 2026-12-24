@@ -61,23 +61,31 @@ murk init --vault .murk.staging
 murk init --vault .murk.prod
 ```
 
-murk uses only the key that `MURK_KEY` or `MURK_KEY_FILE` names. With the
-key of `.murk` loaded, `murk init` uses that key for the new vault too. You
-are its first recipient with the same public key. `.env` does not change,
-and murk stores no second copy of the key.
+When you create the second vault, `.murk` already has a key stored on this
+machine. So `murk init` asks once:
 
-To give the new vault a key of its own, pass `--separate-key`. murk makes a
-new key, shows its recovery words and prints where it saved the key. `.env`
-does not change and still names the key of `.murk`:
-
-```bash
-murk init --vault .murk.prod --separate-key
+```text
+another vault in this directory (.murk) has a key stored on this machine
+  1) use the loaded key (MURK_KEY_FILE) for .murk.staging (default)
+  2) make a separate key for .murk.staging
+choose [1]:
 ```
 
-If no key is loaded and `.murk` already has a key stored on this machine,
-`murk init` does not read that key. It names `.murk`, says how to load its
-key, and stops. Load it (`source .env` or direnv) and run `murk init` again,
-or pass `--separate-key`. murk looks only for vaults in the same directory as
+- **Use the loaded key** (the default): you are the first recipient of the
+  new vault with the public key of the loaded key. `.env` does not change,
+  and murk stores no second copy of the key.
+- **Make a separate key**: murk makes a new key for the new vault, shows its
+  recovery words and prints where it saved the key. `.env` does not change
+  and still names the key of `.murk`.
+
+Any other answer, or end of input, stops `murk init` before it writes
+anything. murk uses only the key that `MURK_KEY` or `MURK_KEY_FILE` names,
+and it does not read the stored key of `.murk`. So the question does not say
+whether the loaded key is the key of `.murk`.
+
+If no key is loaded, `murk init` names `.murk`, says how to load its key,
+and stops. Load it (`source .env` or direnv) and run `murk init` again, or
+pass `--separate-key`. murk looks only for vaults in the same directory as
 the new vault, in this checkout and in the other git worktrees of the
 repository.
 
@@ -91,15 +99,19 @@ MURK_VAULT=.murk.staging murk ls
 
 ### Scripts and agents
 
-`murk init` asks nothing about keys. `--reuse-key` uses the loaded key and
-stops instead of making a new one when no key is loaded:
+Without a terminal, `murk init` does not ask. It stops and names the two
+flags. `--reuse-key` uses the loaded key, and `--separate-key` makes a new
+one:
 
 ```bash
 murk init --vault .murk.staging --reuse-key
 ```
 
-Under `MURK_AGENT` or `MURK_STRICT`, `murk init` never prints where your keys
-are stored. An agent can still make a vault with `--separate-key`.
+With no key loaded, `--reuse-key` stops instead of making a new key.
+
+Under `MURK_AGENT` or `MURK_STRICT`, `murk init` never asks and never prints
+where your keys are stored. With no flag or `--reuse-key` it uses the loaded
+key. An agent can still make a vault with `--separate-key`.
 
 ## Different recipients for each environment
 

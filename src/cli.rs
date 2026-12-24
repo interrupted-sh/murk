@@ -64,13 +64,14 @@ pub enum Command {
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
-        /// Use the key that MURK_KEY or MURK_KEY_FILE names for this vault.
-        /// With neither set, stop instead of making a new key
+        /// When another vault in this directory already has a key stored on
+        /// this machine, use the key that MURK_KEY or MURK_KEY_FILE names for
+        /// this vault, without asking. With neither set, stop instead of
+        /// making a new key
         #[arg(long, conflicts_with = "separate_key")]
         reuse_key: bool,
         /// When another vault in this directory already has a key stored on
-        /// this machine, make a new key for this vault, even when a key is
-        /// loaded
+        /// this machine, make a new key for this vault, without asking
         #[arg(long)]
         separate_key: bool,
     },

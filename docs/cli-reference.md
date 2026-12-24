@@ -118,8 +118,8 @@ Initialize a vault or reuse its existing key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
-* `--reuse-key` — Use the key that MURK_KEY or MURK_KEY_FILE names for this vault. With neither set, stop instead of making a new key
-* `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, even when a key is loaded
+* `--reuse-key` — When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key
+* `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
 
 
 

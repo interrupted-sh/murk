@@ -53,9 +53,11 @@ Do these steps on each machine that uses murk.
   it). Or export `MURK_KEY_FILE` in your shell profile or the job. In a
   checkout with no `.env` (a fresh clone or git worktree), run `murk init`:
   it writes `.env` with the path of your stored key and stops until you load
-  it. A vault with its own key needs `MURK_KEY_FILE` set to that key. The bb
-  plugin needs its `keyFile` setting or a key in the bb server's
-  environment. See [Git worktrees](/guides/worktrees/) and
+  it. A vault with its own key needs `MURK_KEY_FILE` set to that key. For a
+  second vault in the same directory, `murk init` offers only the loaded
+  key, not the stored key of the other vault: load that key first, or pass
+  `--separate-key`. The bb plugin needs its `keyFile` setting or a key in
+  the bb server's environment. See [Git worktrees](/guides/worktrees/) and
   [Environments](/guides/environments/).
 - **`MURK_NO_SIGNER_PIN` no longer hides an existing pin.** murk 0.15.2
   stopped reading the pin when the variable was set. Now murk reads a pin

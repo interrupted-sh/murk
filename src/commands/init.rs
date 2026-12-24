@@ -33,9 +33,21 @@ fn store_key(vault_name: &str, secret_key: &str) -> std::path::PathBuf {
     let key_path = try_or_die(murk_cli::key_file_path(vault_name));
     let strict = murk_cli::hardening::strict_mode();
     let shown = key_path.display().to_string();
+    // The key file, the key directory and `~/.config/murk`, longest first.
+    let hidden: Vec<(String, &str)> = key_path
+        .ancestors()
+        .zip([
+            "the key file",
+            "the key directory",
+            "the murk config directory",
+        ])
+        .map(|(path, name)| (path.display().to_string(), name))
+        .collect();
     let redact = |msg: String| {
         if strict {
-            msg.replace(&shown, "the key file")
+            hidden
+                .iter()
+                .fold(msg, |msg, (path, name)| msg.replace(path.as_str(), name))
         } else {
             msg
         }
@@ -258,9 +270,11 @@ fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
 /// `--separate-key` flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyChoice {
-    /// No flag: use the loaded key, else stop and name the two flags.
+    /// No flag: with a key loaded, ask on a terminal and stop anywhere else;
+    /// with none, stop and name the two flags.
     Ask,
-    /// `--reuse-key`: use the loaded key; stop rather than make a new one.
+    /// `--reuse-key`: use the loaded key without asking; stop rather than make
+    /// a new one.
     Reuse,
     /// `--separate-key`: make a new key for this vault.
     Separate,
@@ -304,9 +318,7 @@ fn vault_list(names: &[String]) -> String {
 /// init never makes a second identity over or beside a key the operator
 /// already has. In order:
 ///
-/// 1. A key the environment names. `--separate-key` makes a new key instead,
-///    when another vault in this directory has a key stored and this vault
-///    has none.
+/// 1. A key the environment names (see [`plan_with_loaded_key`]).
 /// 2. A key stored for this vault (here or in a sibling worktree) but not
 ///    loaded, or a key path murk could not check: init stops (see
 ///    [`stop_at_unloaded_key`]).
@@ -315,14 +327,7 @@ fn vault_list(names: &[String]) -> String {
 /// 4. Otherwise a new key.
 fn plan_key(vault_name: &str, choice: KeyChoice) -> KeyPlan {
     if let Some(dk) = try_or_die(murk_cli::discover_existing_key()) {
-        let separate = choice == KeyChoice::Separate
-            && try_or_die(murk_cli::find_stored_key_path(vault_name)) == StoredKey::Absent
-            && !try_or_die(murk_cli::neighbour_vaults_with_keys(vault_name)).is_empty();
-        return if separate {
-            KeyPlan::Separate
-        } else {
-            KeyPlan::Existing(dk)
-        };
+        return plan_with_loaded_key(vault_name, choice, dk);
     }
     match try_or_die(murk_cli::find_stored_key_path(vault_name)) {
         StoredKey::Absent => {}
@@ -334,6 +339,111 @@ fn plan_key(vault_name: &str, choice: KeyChoice) -> KeyPlan {
         _ if neighbours.is_empty() => no_neighbour_key(vault_name, choice),
         KeyChoice::Separate => KeyPlan::Separate,
         KeyChoice::Ask | KeyChoice::Reuse => refuse_neighbour(vault_name, &neighbours),
+    }
+}
+
+/// Decide what init does with the key `MURK_KEY` or `MURK_KEY_FILE` names.
+///
+/// The loaded key is used as it is, unless this vault has no stored key and
+/// another vault in this directory has one. Then the user decides: the
+/// neighbour's key is never read, so init cannot tell whether the loaded key
+/// is that one, and does not assume it. `--reuse-key` uses the loaded key,
+/// `--separate-key` makes a new one, and with no flag init asks once on a
+/// terminal and stops anywhere else.
+///
+/// A key stored for this vault (here or in a sibling worktree), or a key path
+/// murk cannot check, keeps the loaded key, even with `--separate-key`: init
+/// never makes a second identity for a vault. It says so when the flag asked
+/// for a new key.
+///
+/// Under MURK_STRICT or MURK_AGENT nothing is asked. With no flag or
+/// `--reuse-key` the loaded key is used and the key store is not looked at.
+/// `--separate-key` follows the rules above, and no message names a path in
+/// the key store.
+///
+/// With no usable `HOME` there is no key store, so no other vault can have a
+/// stored key and the loaded key is used. `--separate-key` still needs the
+/// key store, and stops on the `HOME` error.
+fn plan_with_loaded_key(
+    vault_name: &str,
+    choice: KeyChoice,
+    dk: murk_cli::DiscoveredKey,
+) -> KeyPlan {
+    let separate = choice == KeyChoice::Separate;
+    if !separate && (murk_cli::hardening::strict_mode() || murk_cli::home_dir().is_none()) {
+        return KeyPlan::Existing(dk);
+    }
+    if try_or_die(murk_cli::find_stored_key_path(vault_name)) != StoredKey::Absent {
+        if separate {
+            eprintln!(
+                "{} a key for this vault is stored on this machine, or murk could not check: \
+                 --separate-key makes no second key, so init uses the loaded key",
+                "◆".magenta()
+            );
+        }
+        return KeyPlan::Existing(dk);
+    }
+    let neighbours = try_or_die(murk_cli::neighbour_vaults_with_keys(vault_name));
+    if neighbours.is_empty() {
+        return KeyPlan::Existing(dk);
+    }
+    match choice {
+        KeyChoice::Reuse => KeyPlan::Existing(dk),
+        KeyChoice::Separate => KeyPlan::Separate,
+        KeyChoice::Ask if std::io::stdin().is_terminal() => {
+            ask_loaded_or_separate(vault_name, &neighbours, dk)
+        }
+        KeyChoice::Ask => {
+            let vault = vault_list(&[vault_name.to_string()]);
+            die(
+                &format_args!(
+                    "another vault in this directory ({}) has a key stored on this machine\n\
+                     a key is loaded, but init does not choose the key of {vault} without asking\n\
+                     rerun with --reuse-key to use the loaded key for {vault}\n\
+                     or with --separate-key to make a new key for {vault}",
+                    vault_list(&neighbours)
+                ),
+                1,
+            )
+        }
+    }
+}
+
+/// Ask once on the terminal: use the loaded key for this vault (the default)
+/// or make a separate one. Any other answer, or end of input, aborts before
+/// anything is written.
+fn ask_loaded_or_separate(
+    vault_name: &str,
+    neighbours: &[String],
+    dk: murk_cli::DiscoveredKey,
+) -> KeyPlan {
+    let vault = vault_list(&[vault_name.to_string()]);
+    let loaded_from = match &dk.source {
+        KeySource::EnvVar => "MURK_KEY",
+        KeySource::EnvFile(_) => "MURK_KEY_FILE",
+    };
+    eprintln!(
+        "another vault in this directory ({}) has a key stored on this machine",
+        vault_list(neighbours)
+    );
+    eprintln!("  1) use the loaded key ({loaded_from}) for {vault} (default)");
+    eprintln!("  2) make a separate key for {vault}");
+    eprint!("choose [1]: ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    let answer = line.trim();
+    let picked = match answer {
+        "" if read > 0 => 1,
+        _ => answer.parse::<usize>().unwrap_or(0),
+    };
+    match picked {
+        1 => KeyPlan::Existing(dk),
+        2 => KeyPlan::Separate,
+        _ => {
+            eprintln!("Aborted.");
+            process::exit(1);
+        }
     }
 }
 
