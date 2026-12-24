@@ -390,26 +390,12 @@ pub(crate) fn cmd_migrate(
 /// `--pair R S`, each a recipient and a signer fingerprint (clap gives the
 /// values of every occurrence in one list): two full fingerprints.
 fn typed_pairs(pairs: &[String]) -> Vec<(String, String)> {
-    let parse = |t: &str| {
-        t.parse::<murk_cli::pq::Fingerprint>()
-            .ok()
-            .map(|f| f.to_string())
-            .filter(|f| f == t)
-            .unwrap_or_else(|| {
-                die(
-                    &format_args!(
-                        "--pair takes a full recipient fingerprint and a full signer fingerprint (SHA256:…, 43 characters each), not {}",
-                        terminal_text(&murk_cli::truncate_pubkey(t))
-                    ),
-                    1,
-                )
-            })
-    };
+    use super::pq_members::pair_fingerprint;
     pairs
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|[recipient, signer]| (parse(recipient), parse(signer)))
+        .map(|[recipient, signer]| (pair_fingerprint(recipient), pair_fingerprint(signer)))
         .collect()
 }
 

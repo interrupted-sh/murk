@@ -565,20 +565,7 @@ pub(crate) fn verify(vault_path: &str) {
         );
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(meta) = std::fs::metadata(vault_path) {
-            let mode = meta.mode() & 0o777;
-            if mode & 0o022 != 0 {
-                findings.push(Finding {
-                    category: "perms",
-                    message: format!("vault file is group/world writable (mode {mode:o})"),
-                    fix: Some(format!("chmod 644 {vault_path}")),
-                });
-            }
-        }
-    }
+    findings.extend(super::verify::writable_vault(vault_path));
 
     match murk_cli::resolve_key_with_source(vault_path) {
         Ok((_, source)) => eprintln!(
