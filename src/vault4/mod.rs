@@ -479,7 +479,12 @@ fn judge_signer(
             }
         }
     }
-    check::own_signing_key(h, me)?;
+    if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
+        return Err(format!(
+            "the vault is signed as your key under a signing key that is not yours: {}",
+            check::TAMPERED
+        ));
+    }
     let pinned = records.and_then(|r| r.pair_of(&signer));
     let forged = || {
         pinned.filter(|p| p.signer != signer_fp).map(|p| {
