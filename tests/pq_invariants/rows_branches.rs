@@ -2293,3 +2293,56 @@ fn row_pq_t_merge_signed_as_me() {
         Ok(())
     });
 }
+
+/// SPEC.md line 1603: "A 4.0 write whose file would be larger than 8 MiB
+/// ... is refused before anything is written ... This covers ... a
+/// conflicted file that the 4.0 driver writes"; Inputs (line 837): a merge
+/// whose inputs mix kinds writes conflict markers that name them.
+///
+/// alice's 4.0 vault is ours; the base and theirs are a 3.x vault padded to
+/// 4.5 MiB each, so the file of conflict markers would hold more than
+/// 8 MiB. The decisive step is the merge driver with no key on alice's
+/// machine: with no key it would write the markers, and here it refuses.
+///
+/// Mutant: drop the size check of the conflicted file a merge without a key
+/// writes for mixed kinds.
+#[test]
+fn row_pq_t_merge_refusal_kinds_oversize() {
+    check("PQ-T-merge-refusal:kinds-oversize", |p| {
+        let w = World::team(&["alice"])?;
+        let alice = w.m("alice");
+        let ours = alice.vault();
+        let legacy = format!(
+            "{{\"version\":\"3.0\",\"pad\":\"{}\"}}\n",
+            "x".repeat(9 << 19)
+        );
+        let path = |name: &str| alice.home.join(format!("merge-{name}.murk"));
+        for (name, bytes) in [
+            ("base", legacy.as_bytes()),
+            ("ours", &ours[..]),
+            ("theirs", legacy.as_bytes()),
+        ] {
+            fs::write(path(name), bytes).map_err(|e| e.to_string())?;
+        }
+        let [b, o, t] = ["base", "ours", "theirs"].map(|n| path(n).display().to_string());
+        let before = driver::every_file(alice);
+        p.reached();
+        let ran = driver::murk_keyless(alice, &["merge-driver", "--", &b, &o, &t, ".murk"], &[]);
+        p.note(format!("the merge without a key: {}", ran.summary()));
+        p.target(
+            !ran.ok && ran.code == Some(1),
+            "the merge without a key exits 1",
+        );
+        p.target(
+            ran.says("the merge inputs are of two vaults")
+                && ran.says("the conflicted file would be larger than the 8 MiB that murk reads from git history, so it was not written"),
+            "the refusal names the mixed kinds and the size of the conflicted file",
+        );
+        let moved = driver::changed_files(&before, &driver::every_file(alice));
+        p.target(
+            moved.is_empty(),
+            format!("the refused merge writes nothing, ours included: {moved:?}"),
+        );
+        Ok(())
+    });
+}

@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -387,7 +387,7 @@
+                 },
+         } => {
+             if !pq_vault(vault) {
+-                if *yes || pair.is_some() || bundle.is_some() {
++                if *yes || pair.is_some() {
+                     die(
+                         &"--yes, --pair and --bundle of `group add` are for post-quantum vaults",
+                         1,

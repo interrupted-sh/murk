@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -319,7 +319,7 @@
+                 }
+                 return false;
+             }
+-            if *rotate {
++            if *rotate && false {
+                 die(
+                     &"`murk circle revoke --rotate` does not support post-quantum vaults yet: revoke, then rotate each value the revoke lists",
+                     1,

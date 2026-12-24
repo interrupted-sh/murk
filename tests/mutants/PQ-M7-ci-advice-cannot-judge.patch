@@ -1,0 +1,11 @@
+--- a/src/migration/judge.rs
++++ b/src/migration/judge.rs
+@@ -427,7 +427,7 @@
+     // A review under CI names no route, in what it shows as in its refusal
+     // (SPEC.md, M14): what it shows leaves out the advice the refusals of
+     // other modes give.
+-    let advise = !(mode == Mode::Trust && crate::hardening::ci_context());
++    let advise = true;
+     let located = (|| {
+         let found = history::find(path, &candidate, in_memory.is_some()).map_err(|m| {
+             let why = match m {

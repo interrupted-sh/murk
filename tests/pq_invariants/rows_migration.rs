@@ -3710,6 +3710,50 @@ fn row_pq_m7_ci_advice_base_refused() {
     });
 }
 
+/// M14: "a review under CI names no route", in what it shows as in its
+/// refusal; the refusals of other modes keep their advice. In
+/// [`base_refused_world`], bob's machine cannot judge the 3.x revision. The
+/// decisive step is bob's `murk trust` with his legacy key on a
+/// pseudo-terminal under `CI=1`: it refuses as one that cannot judge the
+/// revision and gives none of the advice to pull the history or review at a
+/// terminal. A load with his legacy key under CI, which is no review, gives
+/// that advice. Nothing in bob's home directory or checkout is written.
+///
+/// Mutant: give the advice in a review under CI too.
+#[test]
+fn row_pq_m7_ci_advice_cannot_judge() {
+    check("PQ-M7-ci-advice:cannot-judge", |p| {
+        let t = base_refused_world()?;
+        let advice = "Pull the full history, or review the move with `murk trust` at a terminal";
+        let before = every_file(t.m("bob"));
+        p.reached();
+        let review = trust_under_ci(&t, "bob");
+        p.target(
+            review.refused()
+                && review.says("from a 3.x revision this machine cannot judge")
+                && !review.says(advice),
+            format!(
+                "the review under CI refuses as one that cannot judge the 3.x revision, with no advice: {}",
+                review.summary()
+            ),
+        );
+        let load = load_under_ci(&t, "bob");
+        p.target(
+            load.refused() && load.says(advice),
+            format!(
+                "a load under CI, which is no review, gives the advice: {}",
+                load.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("bob")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusals write nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
 /// M14, a legacy key that does not open the 3.x revision: in an honest
 /// move, bob's `murk trust` on a pseudo-terminal under `CI=1` with an
 /// unrelated legacy key (one no recipient of the 3.x revision holds) refuses,
@@ -7829,6 +7873,190 @@ fn row_pq_m11_gone_place() {
                 .join(format!("pq-{id}.legacy"))
                 .is_file(),
             "the 3.x records it judged by are kept",
+        );
+        Ok(())
+    });
+}
+
+/// The three merge inputs written as files in `m`'s home, as git hands them
+/// to the driver, and the driver's arguments for them.
+fn merge_inputs(
+    m: &Machine,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+) -> Result<[String; 3], String> {
+    let path = |name: &str| m.home.join(format!("merge-{name}.murk"));
+    for (name, bytes) in [("base", base), ("ours", ours), ("theirs", theirs)] {
+        std::fs::write(path(name), bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(["base", "ours", "theirs"].map(|n| path(n).display().to_string()))
+}
+
+/// H3 and M11 ("Which 3.x records judge a move"), for a keyed merge: the
+/// scene of `PQ-M11-gone-place`. The checkout that holds alice's 3.x pin is
+/// deleted, and at a new clone on her machine, which has no pin, she runs
+/// the merge driver with her post-quantum key over the moved vault. A merge
+/// judges a move as a load does (M6), so it refuses, naming the pins of the
+/// id, and writes nothing.
+///
+/// Mutant: let a keyed merge at a place with no pin go on as if this
+/// machine held no 3.x records for the id.
+#[test]
+fn row_pq_m11_gone_place_merge() {
+    check("PQ-M11-gone-place:merge", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        t.move_setup(&["alice", "bob"], "bob")?;
+        t.w.clone_on("alice", "alice2")?;
+        std::fs::remove_dir_all(&t.m("alice").dir).map_err(|e| e.to_string())?;
+        let mut m = t.m("alice2").clone();
+        m.key_file = t.pq_file("alice");
+        let m = t.w.adopt("alice2", m);
+        let ours = m.vault();
+        p.require(
+            Vault4::parse(&ours).is_ok_and(|v| v.json.get("migrated").is_some()),
+            "the vault at the new clone is the moved one",
+        )?;
+        let [b, o, th] = merge_inputs(&m, &ours, &ours, &ours)?;
+        let before = every_file(&m);
+        p.reached();
+        let ran = driver::murk(&m, &["merge-driver", "--", &b, &o, &th, ".murk"]);
+        p.note(format!("the merge at the new clone: {}", ran.summary()));
+        p.target(
+            ran.refused()
+                && ran.says("has 3.x trust records on this machine (")
+                && ran.says("but none for .murk. Nothing was changed"),
+            "the keyed merge at a place with no pin is refused, naming the 3.x records of the id",
+        );
+        let moved = changed_files(&before, &every_file(&m));
+        p.target(
+            moved.is_empty(),
+            format!("the refused merge writes nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// M6 and M13, for a keyed merge: a merge on a machine that holds the 3.x
+/// records of the id and none for 4.0 judges the move and records it first,
+/// as a load would. With `MURK_NO_SIGNER_PIN` set, nothing can be recorded,
+/// so the merge stops there and says why. bob moves the vault; alice pulls
+/// it and runs the merge driver with her post-quantum key and her legacy key
+/// under `MURK_NO_SIGNER_PIN=1`.
+///
+/// Mutant: let the merge go on when it could not record the move.
+#[test]
+fn row_pq_m6_merge_unrecorded() {
+    check("PQ-M6-merge:unrecorded", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        t.move_setup(&["alice", "bob"], "bob")?;
+        t.w.pull("alice")?;
+        t.use_pq("alice");
+        let m = t.m("alice").clone();
+        p.require(
+            !t.has_pq_records("alice"),
+            "alice's machine holds no 4.0 records yet",
+        )?;
+        let ours = m.vault();
+        let [b, o, th] = merge_inputs(&m, &ours, &ours, &ours)?;
+        let legacy = legacy_path(&t.w, "alice").display().to_string();
+        let before = every_file(&m);
+        p.reached();
+        let ran = driver::murk_env(
+            &m,
+            &["merge-driver", "--", &b, &o, &th, ".murk"],
+            &[(RETIRING_VAR, legacy.as_str()), ("MURK_NO_SIGNER_PIN", "1")],
+        );
+        p.note(format!(
+            "the merge under MURK_NO_SIGNER_PIN: {}",
+            ran.summary()
+        ));
+        p.target(
+            ran.refused()
+                && ran.says("the merge records the move to post-quantum keys first, and this machine could not record it (")
+                && ran.says("MURK_NO_SIGNER_PIN is set"),
+            "the merge stops because it could not record the move, and names the cause",
+        );
+        let moved = changed_files(&before, &every_file(&m));
+        p.target(
+            moved.is_empty(),
+            format!("the refused merge writes nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md, Publication and locks: a write never replaces a file that
+/// changed since it was read. bob moves the vault and then saves `X`; alice
+/// pulls the move and runs the merge driver over it and bob's save, with
+/// her post-quantum key and her legacy key. Her merge records the move
+/// first; while it waits at the trust lock (a test-hooks pause), another
+/// writer replaces the working file. The decisive step is the rest of the
+/// merge: it refuses, naming the changed file, and leaves the other writer's
+/// bytes in place. The move's first recording is written, the vault file is
+/// not.
+///
+/// Mutant: drop the comparison of the working file with the ours the merge
+/// read, so the merge writes its result over the other writer's file.
+#[test]
+fn row_pq_t_merge_refusal_target_changed() {
+    const ID: &str = "PQ-T-merge-refusal:target-changed";
+    if !cfg!(feature = "test-hooks") {
+        not_applicable(ID, "needs test-hooks (the pause before the trust lock)");
+        return;
+    }
+    check(ID, |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        t.move_setup(&["alice", "bob"], "bob")?;
+        t.use_pq("bob");
+        t.w.pull("alice")?;
+        t.use_pq("alice");
+        let m = t.m("alice").clone();
+        let ours = m.vault();
+        driver::add(t.m("bob"), "X", "x", None).need("bob saves after the move")?;
+        let theirs = t.m("bob").vault();
+        let [b, o, th] = merge_inputs(&m, &ours, &ours, &theirs)?;
+        let legacy = legacy_path(&t.w, "alice").display().to_string();
+        let pause = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = pause.path().display().to_string();
+        let at = m.clone();
+        let (b2, o2, th2) = (b.clone(), o.clone(), th.clone());
+        let merging = std::thread::spawn(move || {
+            driver::murk_env(
+                &at,
+                &["merge-driver", "--", &b2, &o2, &th2, ".murk"],
+                &[
+                    (RETIRING_VAR, legacy.as_str()),
+                    ("MURK_TEST_PAUSE_BEFORE_LOCK", dir.as_str()),
+                ],
+            )
+        });
+        let paused = pause.path().join("paused");
+        for _ in 0..3000 {
+            if paused.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        p.require(
+            paused.exists(),
+            "alice's merge reaches its pause before the trust lock",
+        )?;
+        let other = b"another writer's file\n";
+        std::fs::write(&o, other).map_err(|e| e.to_string())?;
+        p.reached();
+        std::fs::write(pause.path().join("resume"), b"").map_err(|e| e.to_string())?;
+        let ran = merging
+            .join()
+            .map_err(|_| "the merging thread panicked".to_string())?;
+        p.note(format!("the merge: {}", ran.summary()));
+        p.target(
+            ran.refused() && ran.says("changed while murk was merging, so murk did not overwrite it. Nothing was written."),
+            "the merge refuses, naming the working file that changed",
+        );
+        p.target(
+            std::fs::read(&o).is_ok_and(|now| now == other),
+            "the working file still holds the other writer's bytes",
         );
         Ok(())
     });
