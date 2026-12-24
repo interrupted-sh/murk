@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -2132,7 +2132,7 @@
      let old = std::mem::replace(&mut r.groups, groups.clone());
      for (g, members) in old {

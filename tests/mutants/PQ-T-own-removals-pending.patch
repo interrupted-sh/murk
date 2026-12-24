@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/writing.rs
++++ b/src/vault4/writing.rs
 @@ -2002,7 +2002,7 @@
                  .any(|r| r.group == *g && r.key == *k)
          })

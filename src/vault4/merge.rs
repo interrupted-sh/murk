@@ -1918,7 +1918,8 @@ fn merge(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{MemberSeed, new_vault};
+    use super::super::MemberSeed;
+    use super::super::writing::new_vault;
     use super::*;
 
     /// `base` carrying `moved` as its `migrated`, numbered `generation`, as

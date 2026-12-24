@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1183,7 +1183,10 @@
          let mut held = BTreeMap::new();
          for g in names {

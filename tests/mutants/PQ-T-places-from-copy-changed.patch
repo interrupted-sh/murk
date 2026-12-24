@@ -18,8 +18,8 @@
                      return Err(changed(p));
                  }
                  rename()
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/writing.rs
++++ b/src/vault4/writing.rs
 @@ -2114,7 +2114,7 @@
          let (bytes, under_lock) = prepare(&token)?;
          let mut staged = Some(stage(target, &bytes)?);

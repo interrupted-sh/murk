@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1850,7 +1850,7 @@
      against: &str,
      bound: Option<(&PqTrust, Option<&str>)>,

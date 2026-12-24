@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/writing.rs
++++ b/src/vault4/writing.rs
 @@ -2035,7 +2035,7 @@
      // before it got here.
      for (g, members) in &changes.groups {

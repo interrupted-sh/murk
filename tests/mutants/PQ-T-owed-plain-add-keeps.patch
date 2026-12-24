@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
 @@ -3638,14 +3638,6 @@ fn next_revision(
              schema.insert(name.clone(), e.clone());
          }

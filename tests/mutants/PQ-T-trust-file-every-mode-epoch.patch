@@ -16,6 +16,8 @@
          .and_then(|()| {
              check_groups_made_by(
                  r,
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -2895,7 +2896,7 @@
                          path,
                      )
