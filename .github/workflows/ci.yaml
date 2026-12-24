@@ -29,7 +29,9 @@ env:
   # The authority grid rows (tests/authenticity/grid_rows.rs), as a nextest
   # filter. The Test job runs every test but these and the Grid job runs only
   # these, both from this one definition, so the two always split the suite
-  # exactly between them.
+  # exactly between them. The nightly Grid workflow (grid.yaml) needs the same
+  # filter in its own env; scripts/test-ci-matrices.sh, run by the Lint job,
+  # fails when the two copies differ.
   GRID_TESTS: binary(authenticity) & test(/^grid_rows::row_r_grid_/)
 
 jobs:
@@ -113,6 +115,8 @@ jobs:
           bash scripts/test-advisories-automerge.sh
       - name: Check which changes leave the macOS jobs out
         run: bash scripts/test-need-macos.sh
+      - name: Check the Test and Grid matrices for each kind of run
+        run: bash scripts/test-ci-matrices.sh
       - name: Check every authored source file carries the SPDX header
         run: node scripts/spdx-headers.cjs --check
       - name: Check the crate package stays under crates.io's size limit
@@ -229,12 +233,19 @@ jobs:
           if [ "$h1" != "$h2" ]; then echo "::error::non-reproducible build ($h1 != $h2)"; exit 1; fi
 
   # Builds the Test and Grid matrices. macOS runners are scarce: GitHub often
-  # leaves a macOS job without one, which turns the whole run red, so a run
-  # whose changes cannot affect macOS leaves the macOS entries out of both
-  # matrices (absent, not skipped). scripts/need-macos.sh decides and explains
-  # the rules; on any doubt or error it includes macOS. Linux and Windows
-  # always run. Test and Grid need this job, and so does the Test gate, so a
-  # failed or skipped decision turns the required Test check red.
+  # leaves a macOS job without one, which turns the whole run red, so macOS
+  # entries are left out of the matrices (absent, not skipped) where they are
+  # not needed:
+  # - Test (macos-latest) runs unless the changes cannot affect macOS.
+  #   scripts/need-macos.sh decides and explains the rules; on any doubt or
+  #   error it includes macOS.
+  # - The macOS Grid shards run only on tags and workflow_dispatch. Pull
+  #   requests and pushes to main never get them: the nightly Grid workflow
+  #   (grid.yaml) runs them on main, and a release first needs a green macOS
+  #   grid on the commit it tags (CONTRIBUTING.md, Releases).
+  # scripts/ci-matrices.sh builds both matrices. Linux and Windows always
+  # run. Test and Grid need this job, and so does the Test gate, so a failed
+  # or skipped decision turns the required Test check red.
   #
   # Grid shards: the authority grid rows (tests/authenticity/grid_rows.rs)
   # start a murk or git process for each step of each cell, so they are bound
@@ -245,10 +256,10 @@ jobs:
   # Measured with optimized dependencies, the whole grid is about 17 minutes
   # of tests on a Linux runner and 70 on a macOS runner. Three Linux shards
   # leave room for heavier cells; macOS runners are scarce, so at most two
-  # shards there. Windows runs only a sample of the cells (MURK_GRID_SAMPLE),
-  # where the whole grid would take about 4.5 hours; the sample took 43
-  # minutes inside the Test job, and the build about 11, so four shards keep
-  # each Windows job near 25 minutes.
+  # shards there, and only where the list above says. Windows runs only a
+  # sample of the cells (MURK_GRID_SAMPLE), where the whole grid would take
+  # about 4.5 hours; the sample took 43 minutes inside the Test job, and the
+  # build about 11, so four shards keep each Windows job near 25 minutes.
   matrices:
     name: Plan test matrices
     runs-on: ubuntu-latest
@@ -279,35 +290,9 @@ jobs:
         id: matrices
         env:
           MACOS: ${{ steps.decide.outputs.macos }}
-          TEST: '["ubuntu-latest", "macos-latest", "windows-latest"]'
-          GRID: >-
-            [
-              {"os": "ubuntu-latest", "shard": 0, "of": 3},
-              {"os": "ubuntu-latest", "shard": 1, "of": 3},
-              {"os": "ubuntu-latest", "shard": 2, "of": 3},
-              {"os": "macos-latest", "shard": 0, "of": 2},
-              {"os": "macos-latest", "shard": 1, "of": 2},
-              {"os": "windows-latest", "shard": 0, "of": 4, "sample": "1"},
-              {"os": "windows-latest", "shard": 1, "of": 4, "sample": "1"},
-              {"os": "windows-latest", "shard": 2, "of": 4, "sample": "1"},
-              {"os": "windows-latest", "shard": 3, "of": 4, "sample": "1"}
-            ]
-        run: |
-          set -euo pipefail
-          # Only an explicit false leaves macOS out.
-          if [ "$MACOS" = false ]; then
-            test=$(jq -c 'map(select(. != "macos-latest"))' <<<"$TEST")
-            grid=$(jq -c 'map(select(.os != "macos-latest"))' <<<"$GRID")
-          else
-            test=$(jq -c . <<<"$TEST")
-            grid=$(jq -c . <<<"$GRID")
-          fi
-          echo "Test: $test"
-          echo "Grid: $grid"
-          {
-            echo "test=$test"
-            echo "grid=$grid"
-          } >>"$GITHUB_OUTPUT"
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: bash scripts/ci-matrices.sh
 
   test:
     name: Test (${{ matrix.os }})
