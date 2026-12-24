@@ -4205,22 +4205,31 @@ fn carol_under_daves_key(w: &World, as_carol: bool) -> Result<Vec<u8>, String> {
     Ok(v.bytes())
 }
 
-/// `ran` refused naming `cause`, and the vault file and the trust files of
-/// `m` are as `before` holds them.
+/// `ran` refused naming `cause`, and every file of `m`'s home and checkout
+/// is as `before` holds it: the command wrote nothing.
 fn refused_naming(
     p: &mut Probe,
     what: &str,
     ran: &Ran,
     m: &Machine,
-    before: &Snapshot,
+    before: &EveryFile,
     cause: &str,
 ) {
-    refused(p, what, ran, m, before);
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(ran.refused(), format!("{what} is refused"));
     p.target(
         ran.says(cause),
         format!("{what} names the cause, {cause:?}"),
     );
+    let moved = driver::changed_files(before, &driver::every_file(m));
+    p.target(
+        moved.is_empty(),
+        format!("{what} writes nothing in the home or the checkout: {moved:?}"),
+    );
 }
+
+/// Every file of a machine's home and checkout, with its bytes.
+type EveryFile = BTreeMap<std::path::PathBuf, Vec<u8>>;
 
 /// SPEC.md, Trust in a 4.0 vault, rule 3 (line 1348): "A vault whose entry
 /// pairs a signer fingerprint that this machine pins for another recipient,
@@ -4240,7 +4249,7 @@ fn row_pq_t_pair_conflict_load() {
         let w = dave_removed()?;
         let alice = w.m("alice");
         w.put("alice", &carol_under_daves_key(&w, true)?)?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let load = driver::load(alice);
@@ -4277,7 +4286,7 @@ fn row_pq_t_pair_conflict_trust() {
         let alice = w.m("alice");
         let (carol, dave) = (w.key("carol"), w.key("dave"));
         w.put("alice", &carol_under_daves_key(&w, true)?)?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
         let cause = format!(
             "the vault is signed as {} with signer {}, but this machine pins signer {}. A pinned pair is never replaced",
             rfp(&carol),
@@ -4317,7 +4326,7 @@ fn row_pq_t_pair_conflict_trust_signer() {
         let alice = w.m("alice");
         let (carol, dave) = (w.key("carol"), w.key("dave"));
         w.put("alice", &carol_under_daves_key(&w, false)?)?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let trust = driver::trust(alice);
@@ -4382,7 +4391,7 @@ fn row_pq_t_pair_conflict_group_add() {
             "rogue.bundle",
             &keys::bundle(&carol.recipient_str(), &rogue),
         )?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = add_carol(&w, &["--bundle", &file, "--yes"]);
@@ -4420,7 +4429,7 @@ fn row_pq_t_pair_conflict_bundle_pair() {
         let carol = w.key("carol");
         let file = bundle_file(alice, "carol.bundle", &carol.bundle())?;
         let other = SigningKey::rogue("carol-other").fingerprint().to_string();
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = add_carol(&w, &["--bundle", &file, "--pair", &rfp(&carol), &other]);
@@ -4454,7 +4463,7 @@ fn row_pq_t_pair_conflict_pair_format() {
         let alice = w.m("alice");
         let carol = w.key("carol");
         let (r, s) = (carol.recipient_fp().short(), carol.signer_fp().short());
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = add_carol(&w, &["--pair", &r, &s]);
@@ -4487,7 +4496,7 @@ fn row_pq_t_pair_conflict_bundle_other() {
         let frank = w.person("frank")?;
         let alice = w.m("alice");
         let file = bundle_file(alice, "frank.bundle", &frank.bundle())?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = driver::murk(
@@ -4540,7 +4549,7 @@ fn row_pq_t_trust_records_signer_removed() {
         w.commit_push("alice", "alice removes bob")?;
         w.fetch("alice")?;
         w.git("alice", &["checkout", "-q", "-B", "b", "origin/b"])?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
         let cause = format!(
             "is signed by {b}, which this machine recorded as removed from this vault. Review it, then run `murk trust --re-add {b}`"
         );
@@ -4590,7 +4599,7 @@ fn row_pq_t_trust_records_group_removed() {
         let alice = w.m("alice");
         super::rows_groups::remove_carol(&w)?;
         w.checkout("alice", "old")?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
         let c = rfp(&w.key("carol"));
 
         p.reached();
@@ -4623,7 +4632,7 @@ fn row_pq_t_trust_records_re_add_unrecorded() {
         let w = World::team(&["alice", "bob", "carol"])?;
         let alice = w.m("alice");
         let c = rfp(&w.key("carol"));
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = driver::trust_re_add(alice, &c);
@@ -4668,7 +4677,7 @@ fn row_pq_t_trust_records_signed_as_me() {
             "the forgery verifies under its own entry for alice",
         )?;
         w.put("alice", &v.bytes())?;
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         let ran = driver::trust(alice);
@@ -4702,7 +4711,7 @@ fn row_pq_t_trust_records_expected_vault() {
         let v = w.vault("alice")?;
         let id = vault4::to_hex(&v.vault_id().ok_or("the vault has an id")?);
         let other = vault4::to_hex(&[0x5a; 16]);
-        let before = snapshot(alice);
+        let before = driver::every_file(alice);
 
         p.reached();
         for (what, value, cause) in [

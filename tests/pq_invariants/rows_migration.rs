@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 use age::secrecy::ExposeSecret;
 
-use super::driver::{self, Ran};
+use super::driver::{self, Ran, changed_files, every_file};
 use super::forge::{self, Build};
 use super::json::Json;
 use super::keys;
@@ -1683,37 +1683,6 @@ fn row_pq_m6_tombstone() {
         );
         Ok(())
     });
-}
-
-/// Every file in `m`'s home directory and its checkout, `.git` included,
-/// with its bytes: what "writes nothing" is checked against.
-fn every_file(m: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    for root in [&m.home, &m.dir] {
-        for e in walkdir::WalkDir::new(root).into_iter().flatten() {
-            if e.file_type().is_file()
-                && let Ok(bytes) = std::fs::read(e.path())
-            {
-                out.insert(e.path().to_path_buf(), bytes);
-            }
-        }
-    }
-    out
-}
-
-/// The paths where `after` differs from `before`.
-fn changed_files(
-    before: &BTreeMap<PathBuf, Vec<u8>>,
-    after: &BTreeMap<PathBuf, Vec<u8>>,
-) -> Vec<PathBuf> {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|k| before.get(*k) != after.get(*k))
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 /// The team of the PQ-M6-unresolved rows: alice, bob and carol, carol with
@@ -10355,8 +10324,12 @@ fn row_pq_m7_compare_fields_private() {
 /// the base that is not the one `migrated` names; the review at a terminal
 /// shows that too, and answered no, refuses. None writes a file.
 ///
+/// The earlier revision carries the vault's id, so the row tests the base's
+/// generation and fork fingerprint, which both differ from what `migrated`
+/// names; the id comparison is not exercised here.
+///
 /// Mutant: the check that the revision found is the base `migrated` names
-/// passes every revision.
+/// compares only the vault id, not the generation or fork fingerprint.
 #[test]
 fn row_pq_m7_compare_fields_base() {
     check("PQ-M7-compare-fields:base", |p| {
