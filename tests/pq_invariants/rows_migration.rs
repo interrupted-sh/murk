@@ -3724,27 +3724,36 @@ fn row_pq_m7_ci_advice_base_refused() {
 fn row_pq_m7_ci_advice_cannot_judge() {
     check("PQ-M7-ci-advice:cannot-judge", |p| {
         let t = base_refused_world()?;
-        let advice = "Pull the full history, or review the move with `murk trust` at a terminal";
+        let routes = [
+            "Pull the full history",
+            "review the move with `murk trust` at a terminal",
+        ];
         let before = every_file(t.m("bob"));
         p.reached();
         let review = trust_under_ci(&t, "bob");
         p.target(
-            review.refused()
-                && review.says("from a 3.x revision this machine cannot judge")
-                && !review.says(advice),
+            review.refused() && review.says("from a 3.x revision this machine cannot judge"),
             format!(
-                "the review under CI refuses as one that cannot judge the 3.x revision, with no advice: {}",
+                "the review under CI refuses as one that cannot judge the 3.x revision: {}",
                 review.summary()
             ),
         );
+        for route in routes {
+            p.target(
+                !review.says(route),
+                format!("the review under CI does not advise {route:?}"),
+            );
+        }
         let load = load_under_ci(&t, "bob");
-        p.target(
-            load.refused() && load.says(advice),
-            format!(
-                "a load under CI, which is no review, gives the advice: {}",
-                load.summary()
-            ),
-        );
+        for route in routes {
+            p.target(
+                load.refused() && load.says(route),
+                format!(
+                    "a load under CI, which is no review, advises {route:?}: {}",
+                    load.summary()
+                ),
+            );
+        }
         let moved = changed_files(&before, &every_file(t.m("bob")));
         p.target(
             moved.is_empty(),
