@@ -56,22 +56,7 @@ pub(crate) fn grant_load(vault_path: &str) -> Option<(Member, GrantLoad)> {
 /// (schema and policy) and the state of a key loaded as a grant, holding
 /// only its own grant and the copies it read.
 pub(crate) fn grant_projection(me: &Member, g: &GrantLoad) -> (types::Vault, types::Murk) {
-    let b = &g.file.body;
-    let header = types::Vault {
-        version: b.version.clone(),
-        created: b.created.clone(),
-        vault_name: b.vault_name.clone(),
-        repo: b.repo.clone(),
-        vault_id: b.vault_id.clone(),
-        generation: b.generation,
-        recipients: b.recipients.clone(),
-        schema: b.schema.clone(),
-        policy: b.policy.clone(),
-        agents: BTreeMap::new(),
-        secrets: BTreeMap::new(),
-        meta: String::new(),
-        sig: None,
-    };
+    let header = super::pq::header_view(&g.file);
     let pubkey = me.recipient.to_string();
     let murk = types::Murk {
         private: g
