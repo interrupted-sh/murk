@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1849,7 +1849,7 @@
          self.held.iter().filter_map(move |(g, (how, m))| {
              (matches!(how, Held::Mark | Held::Recorded)

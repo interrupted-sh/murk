@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1285,7 +1285,7 @@
                  (!m.contains(signer) && m.iter().any(|k| listed.contains(k))).then_some(false)
              }

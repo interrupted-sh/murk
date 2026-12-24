@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1325,7 +1325,7 @@
      /// deleted group the signer may create again, is changed only by a
      /// member of the group it made.
