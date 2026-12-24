@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::hooks::lineage_cache;
 use super::reads::legacy_too_large;
 use super::*;
 use crate::vault4::places;
