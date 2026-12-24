@@ -361,7 +361,7 @@ fn new_heads(before: &PqTrust, after: &PqTrust) -> Vec<String> {
 ///
 /// Refuses before anything is written with no home directory, a read-only
 /// pin directory or `MURK_NO_SIGNER_PIN` ([`write_guard`]). Takes the 4.0
-/// lock set, reads the files again under it (the refusals of [`read`]
+/// lock set, reads the files again under it (the refusals of [`read`](super::read)
 /// apply, so a lost file stays refused: its way out is [`recover`]),
 /// commits any pending removal left by an earlier save (except for a load,
 /// `point` `load`: a read never completes one), and hands `f` the records

@@ -172,7 +172,7 @@ pub fn check_hook_vars() -> Result<(), String> {
     Ok(())
 }
 
-/// In a `test-hooks` build, exit with status [`STOP_STATUS`] right here,
+/// In a `test-hooks` build, exit with status [`STOP_STATUS`](super::STOP_STATUS) right here,
 /// without cleanup, when `MURK_TEST_STOP_AFTER` names `point`.
 pub fn stop_after(point: &str) {
     #[cfg(feature = "test-hooks")]

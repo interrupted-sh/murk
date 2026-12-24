@@ -17,7 +17,7 @@
 //!   (a vault-id collision, rule 6's kind refusal, rule 7's loss rule).
 //! - [`update`]: change the records under the lock set, by atomic replace,
 //!   then write the marker; it lists its place only with the proof
-//!   [`places::Cleared`] ([`At`]).
+//!   [`places::Cleared`](crate::vault4::places::Cleared) ([`At`]).
 //! - [`recover`]: rule 7's recovery, the one path that starts from no
 //!   records: the unreadable file's bytes are kept at `.bad-…` first.
 //! - [`check_legacy`]: what a 3.x vault at a path or id with 4.0 records
