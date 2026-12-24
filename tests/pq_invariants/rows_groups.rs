@@ -40,7 +40,7 @@ const REFUSAL: [&str; 5] = [
 
 /// alice, bob and carol; `prod` holds all three and `S1`; every machine
 /// loaded it; the branch `old` is pushed while carol is in `prod`.
-fn scene() -> Result<World, String> {
+pub(super) fn scene() -> Result<World, String> {
     let w = World::team(&["alice", "bob", "carol"])?;
     let alice = w.m("alice");
     driver::group_create(alice, "prod").need("alice creates prod")?;
@@ -60,7 +60,7 @@ fn scene() -> Result<World, String> {
 }
 
 /// alice takes carol out of `prod` on `main` and commits it.
-fn remove_carol(w: &World) -> Result<(), String> {
+pub(super) fn remove_carol(w: &World) -> Result<(), String> {
     driver::group_rm_member(w.m("alice"), "prod", "carol").need("alice removes carol from prod")?;
     w.commit("alice", "carol leaves prod")?;
     Ok(())

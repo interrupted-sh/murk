@@ -1,0 +1,17 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -243,14 +243,6 @@
+     // Step 1: the bundle's self-signature.
+     let b = try_or_die(bundle::parse(key));
+     let typed = typed_pair(how.pair);
+-    if let Some(other) = read_bundle(how.bundle)
+-        && (other.recipient != b.recipient || other.verifying_key != b.verifying_key)
+-    {
+-        die(
+-            &"the bundle given with --bundle is not the one being authorized: nothing was written",
+-            1,
+-        );
+-    }
+     let (r, s) = (b.recipient_fp().to_string(), b.signer_fp().to_string());
+     if let Some((tr, ts)) = &typed
+         && (*tr != r || *ts != s)

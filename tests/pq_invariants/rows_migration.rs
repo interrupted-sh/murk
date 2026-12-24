@@ -4832,29 +4832,7 @@ fn row_pq_t_salvage_retiring_key() {
 fn row_pq_m10_recover() {
     check("PQ-M10-recover", |p| {
         let mut t = Team::new(&["alice", "bob", "carol", "dave"])?;
-        t.prepare_setup(&["alice", "bob", "carol", "dave"])?;
-        t.w.pull("alice")?;
-        t.w.pull("bob")?;
-        t.w.git("bob", &["checkout", "-q", "-B", "other"])?;
-        t.finish("bob", &[]).need("bob switches `other`")?;
-        t.w.commit("bob", "switch other")?;
-        t.w.git("bob", &["push", "-q", "origin", "other"])?;
-        t.use_pq("carol");
-        t.take("carol", "other")?
-            .need("carol's machine records `other`'s switch")?;
-        t.use_pq("bob");
-        t.murk("bob", &["circle", "revoke", "dave"])
-            .need("bob revokes dave on `other`")?;
-        t.w.commit("bob", "revoke dave")?;
-        t.w.git("bob", &["push", "-q", "origin", "other"])?;
-        let (removal, _) = t.judge("carol", "other")?;
-        removal.need("carol's machine records dave's removal")?;
-        let dave_fp = t.pq("dave").recipient_fp().to_string();
-        driver::murk(t.m("alice"), &["circle", "revoke", "dave"])
-            .need("alice revokes dave in 3.x")?;
-        t.w.commit_push("alice", "revoke dave")?;
-        t.switch_setup("alice")?;
-        t.w.push("alice")?;
+        let dave_fp = trust_reviews::kept_switch(&mut t)?;
         p.reached();
         let (twice, same) = t.judge("carol", "main")?;
         p.target(
@@ -9518,6 +9496,10 @@ mod switch_judgement;
 // What a machine does with a move it records or recovers: no row of its own.
 #[path = "recorded_moves.rs"]
 mod recorded_moves;
+
+// What `murk trust` shows and asks before it records a move.
+#[path = "trust_reviews.rs"]
+mod trust_reviews;
 
 /// A member who left before the move (SPEC.md, M10): alice, bob and dave
 /// share a 3.x vault with `ops` (alice and dave) and `prod` (alice and bob),

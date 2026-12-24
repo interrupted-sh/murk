@@ -1,0 +1,19 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -176,15 +176,7 @@
+         .ok()
+         .map(|f| f.to_string())
+         .filter(|f| f == t)
+-        .unwrap_or_else(|| {
+-            die(
+-                &format_args!(
+-                    "--pair takes a full recipient fingerprint and a full signer fingerprint (SHA256:…, 43 characters each), not {}",
+-                    murk_cli::terminal_text(&murk_cli::truncate_pubkey(t), false)
+-                ),
+-                1,
+-            )
+-        })
++        .unwrap_or_else(|| t.to_string())
+ }
+ 
+ fn read_bundle(source: Option<&String>) -> Option<Bundle> {

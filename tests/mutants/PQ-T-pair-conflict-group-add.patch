@@ -1,0 +1,20 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -486,17 +486,6 @@
+             1,
+         ),
+     };
+-    if let Some(p) = held
+-        && p.signer != s
+-    {
+-        die(
+-            &format_args!(
+-                "this machine pins {label} (recipient {r}) to signer {}, not {s}. A pinned pair is never replaced: nothing was written",
+-                p.signer
+-            ),
+-            1,
+-        );
+-    }
+     let asked = if yes || !can_ask() {
+         None
+     } else {
