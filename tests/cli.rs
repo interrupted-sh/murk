@@ -4416,6 +4416,95 @@ fn init_in_a_new_worktree_points_dotenv_at_the_original_checkouts_key() {
         .stdout("s3cret\n");
 }
 
+/// Rewrite the two pointers of the linked worktree `worktree` of `repo` the
+/// way `git worktree add --relative-paths` (git 2.48+) records them. Done by
+/// hand so the test needs no new git. All paths share one parent directory.
+fn make_worktree_pointers_relative(repo: &std::path::Path, worktree: &std::path::Path) {
+    let base = repo.parent().unwrap();
+    let pointer = fs::read_to_string(worktree.join(".git")).unwrap();
+    let meta = std::path::PathBuf::from(pointer.trim().strip_prefix("gitdir:").unwrap().trim());
+    let meta = real_path(&meta);
+    let up = |from: &std::path::Path| {
+        "../".repeat(from.strip_prefix(base).unwrap().components().count())
+    };
+    let to_meta = format!(
+        "{}{}",
+        up(worktree),
+        meta.strip_prefix(base).unwrap().display()
+    );
+    fs::write(worktree.join(".git"), format!("gitdir: {to_meta}\n")).unwrap();
+    let to_checkout = format!(
+        "{}{}/.git",
+        up(&meta),
+        worktree.strip_prefix(base).unwrap().display()
+    );
+    fs::write(meta.join("gitdir"), format!("{to_checkout}\n")).unwrap();
+}
+
+#[test]
+fn init_in_a_worktree_with_relative_git_pointers_finds_the_vaults_key() {
+    let base = TempDir::new().unwrap();
+    let (home, repo, worktree) = worktree_fixture(base.path());
+    make_worktree_pointers_relative(&repo, &worktree);
+    let key_path = stored_key_path(&home);
+
+    murk_bin(&home)
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(&worktree)
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("your key for this vault is stored, but it is not loaded")
+                .and(predicate::str::contains("generating keypair").not()),
+        );
+    assert_eq!(stored_key_path(&home), key_path, "a second key was stored");
+    let env = fs::read_to_string(worktree.join(".env")).unwrap();
+    assert!(env.contains(key_path.to_str().unwrap()), ".env: {env}");
+}
+
+#[cfg(unix)]
+#[test]
+fn init_in_a_worktree_whose_git_metadata_cannot_be_read_makes_no_key() {
+    // murk cannot read the main checkout's record of this worktree, so it
+    // cannot rule out a key stored for the main checkout: init stops.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let base = TempDir::new().unwrap();
+    let (home, repo, worktree) = worktree_fixture(base.path());
+    let key_path = stored_key_path(&home);
+    let meta = repo.join(".git").join("worktrees").join("worktree");
+    assert!(meta.is_dir(), "{meta:?}");
+    for var in [None, Some("MURK_STRICT"), Some("MURK_AGENT")] {
+        let mut cmd = murk_bin(&home);
+        cmd.args(["init", "--vault", "test.murk"])
+            .current_dir(&worktree)
+            .write_stdin("alice\n");
+        if let Some(var) = var {
+            cmd.env(var, "1");
+        }
+        let guard = ModeGuard::set(&meta, 0o000);
+        let out = cmd.output().unwrap();
+        drop(guard);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{var:?}: {stderr}");
+        assert!(
+            stderr.contains("could not check whether a key is stored")
+                && !stderr.contains("generating keypair"),
+            "{var:?}: {stderr}"
+        );
+        if var.is_some() {
+            assert_no_key_store_path(&stderr, &home);
+        }
+        assert_eq!(
+            stored_key_path(&home),
+            key_path,
+            "{var:?}: a key was stored"
+        );
+        assert!(!worktree.join(".env").exists(), "{var:?}: .env written");
+    }
+}
+
 #[test]
 fn init_new_vault_in_a_worktree_never_shadows_the_sibling_checkouts_key() {
     // The sibling checkout has an uncommitted vault and its key; the worktree

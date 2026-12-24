@@ -462,29 +462,39 @@ fn path_present(path: &Path) -> Result<bool, ()> {
 /// first, then linked worktrees in a stable order. A worktree puts the same
 /// vault at a different absolute path, so without the sibling check `init`
 /// in a fresh worktree would mint a second identity for the same operator.
+///
+/// When git metadata of the repository exists but cannot be read, the sibling
+/// worktrees are unknown: the answer is [`StoredKey::Unknown`], naming that
+/// metadata, unless this checkout's own key path is present.
 pub fn find_stored_key_path(vault_path: &str) -> Result<StoredKey, String> {
     let keys_dir = keys_dir()?;
     let as_spelled = absolute_vault_path(vault_path)?;
     let siblings = key_naming_path(&as_spelled)
         .parent()
-        .map(sibling_worktree_dirs)
-        .unwrap_or_default();
-    Ok(probe_stored_key(&keys_dir, &as_spelled, &siblings))
+        .map_or(Ok(Vec::new()), sibling_worktree_dirs);
+    Ok(match siblings {
+        Ok(siblings) => probe_stored_key(&keys_dir, &as_spelled, &siblings),
+        Err(unreadable) => match probe_stored_key(&keys_dir, &as_spelled, &[]) {
+            StoredKey::Absent => StoredKey::Unknown(unreadable),
+            found => found,
+        },
+    })
 }
 
 /// `dir` as it sits in every other git worktree of its repository: main
 /// checkout first, then linked worktrees in a stable order. Empty outside git.
-fn sibling_worktree_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
+/// An error names git metadata that exists but cannot be read.
+fn sibling_worktree_dirs(dir: &Path) -> Result<Vec<std::path::PathBuf>, std::path::PathBuf> {
     let Some(root) = crate::git::worktree_root(dir).map(|root| key_naming_dir(&root)) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(relative) = dir.strip_prefix(&root) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    crate::git::sibling_worktrees(&root)
+    Ok(crate::git::sibling_worktrees(&root)?
         .into_iter()
         .map(|worktree| worktree.join(relative))
-        .collect()
+        .collect())
 }
 
 /// Stat the key paths of the vault at `as_spelled` (absolute, as given): its
@@ -548,7 +558,10 @@ pub fn neighbour_vaults_with_keys(vault_path: &str) -> Result<Vec<String>, Strin
     else {
         return Ok(Vec::new());
     };
-    let siblings = sibling_worktree_dirs(dir);
+    // Unreadable git metadata hides only neighbours in other worktrees:
+    // init decides on this vault's own key path first, which is then
+    // unknown too (see `find_stored_key_path`).
+    let siblings = sibling_worktree_dirs(dir).unwrap_or_default();
 
     let names: std::collections::BTreeSet<String> = std::iter::once(dir)
         .chain(siblings.iter().map(std::path::PathBuf::as_path))
