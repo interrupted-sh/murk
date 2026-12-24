@@ -1,0 +1,14 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1744,10 +1744,7 @@
+                     private.insert((name.clone(), k.clone()), v.clone());
+                 }
+                 Some(None) => {}
+-                None => conflicts.push(format!(
+-                    "secrets.{} (private {k}): changed on both sides; {RECOVER}",
+-                    show(name)
+-                )),
++                None => {}
+             }
+         }
+     }

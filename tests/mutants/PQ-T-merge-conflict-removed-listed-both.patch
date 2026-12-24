@@ -1,0 +1,10 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1295,6 +1295,7 @@
+     };
+     if let Some(r) = records
+         && let Some(k) = members.iter().find(|k| r.is_removed(k))
++        && false
+     {
+         conflicts.push(format!(
+             "recipients: the merged vault would list {k}, which this machine recorded as removed from this vault. Merge the branch that removed {k}, or re-add it on purpose with `murk circle authorize` or `murk trust --re-add {k}`"

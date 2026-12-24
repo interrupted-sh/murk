@@ -28,6 +28,7 @@ use super::driver::{self, Confirm, Ran};
 use super::forge;
 use super::json::Json;
 use super::keys::{self, Member};
+use super::rows_branches::{driver_stops, judge_conflict, merge_stops};
 use super::vault4::{self, Aud, FORMAT_DIRECT, Place, SEAL_TAG, Slot, Vault4};
 use super::world::World;
 use crate::common::machines::{Machine, git_in};
@@ -3923,6 +3924,290 @@ fn row_pq_ga_dates() {
             &["S1", REPLACED],
             ONE,
         )?;
+        Ok(())
+    });
+}
+
+// ── Keyed-merge value conflicts ──
+//
+// The value arms of the keyed-merge conflict table (the refusals and the
+// other arms are in `rows_branches.rs`, with the shared judgement).
+
+/// SPEC.md line 1516, case (b): a value changed only on the old-epoch side
+/// "is re-sealed under the new epoch, when the merging key opens both
+/// epochs"; line 1530: "Every dropped value is a named conflict".
+///
+/// alice, bob and carol; bob makes `ops` with carol and the value `GV`. carol
+/// changes `GV` on `b` under that epoch; bob adds alice to `ops` on `main`,
+/// which rotates it. alice opens `ops` on `main` only, not under the epoch
+/// carol wrote. The decisive step is alice's keyed merge of `b` into `main`:
+/// a conflict that names `GV` and theirs.
+///
+/// Mutant: drop the conflict for a value the merging key cannot re-seal.
+#[test]
+fn row_pq_t_merge_conflict_reseal_unopenable() {
+    check("PQ-T-merge-conflict:reseal-unopenable", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let (bob, carol) = (w.m("bob"), w.m("carol"));
+        driver::group_create(bob, "ops").need("bob creates ops")?;
+        driver::group_add(bob, "ops", "carol", &Confirm::Yes).need("bob adds carol to ops")?;
+        driver::add(bob, "GV", "g0", Some("ops")).need("bob stores GV")?;
+        w.commit_push("bob", "ops")?;
+        for who in ["carol", "alice"] {
+            w.pull(who)?;
+            driver::trust(w.m(who)).need(&format!("{who} accepts ops"))?;
+        }
+        w.branch("carol", "b")?;
+        driver::add(carol, "GV", "g-c", Some("ops")).need("carol changes GV on b")?;
+        w.commit_push("carol", "GV on b")?;
+        driver::group_add(bob, "ops", "alice", &Confirm::Yes).need("bob adds alice to ops")?;
+        w.commit_push("bob", "alice in ops")?;
+        w.pull("alice")?;
+        driver::load(w.m("alice")).need("alice loads main")?;
+        w.fetch("alice")?;
+        let alice = w.key("alice");
+        let theirs = Vault4::parse(&w.m("alice").vault_at("origin/b"))?;
+        p.require(
+            theirs
+                .audience_key(&Aud::Group("ops".into()), &alice)
+                .is_none()
+                && w.vault("alice")?
+                    .audience_key(&Aud::Group("ops".into()), &alice)
+                    .is_some(),
+            "alice opens ops on main but not under the epoch carol wrote GV in",
+        )?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            "secrets.GV (group:ops): theirs changed it under an epoch this key cannot re-seal",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1516, case (b): "Each value is first compared three ways, by
+/// plaintext under each epoch"; line 1838: "A merging key that cannot open
+/// the ancestor's epoch gets a conflict".
+///
+/// alice, bob and carol; alice makes `prod` with bob and carol and the value
+/// `GV`. Ours is alice's `group rm prod --member carol`, which rotates
+/// `prod`; theirs is bob's change of `GV` under the old epoch. The ancestor
+/// is forged, as only the commits git picks decide it: the same file with
+/// `prod`'s key wrapped, at the same epoch, to bob, carol and a stranger
+/// instead of alice, signed by bob, a member. alice opens both sides'
+/// `prod` but not the ancestor's. The decisive step is alice's keyed merge of
+/// the three files.
+///
+/// Mutant: drop the conflict for a value whose ancestor the merging key
+/// cannot open.
+#[test]
+fn row_pq_t_merge_conflict_ancestor_epoch() {
+    check("PQ-T-merge-conflict:ancestor-epoch", |p| {
+        let w = World::team(&["alice", "bob", "carol"])?;
+        let alice = w.m("alice");
+        driver::group_create(alice, G).need("alice creates prod")?;
+        for who in ["bob", "carol"] {
+            driver::group_add(alice, G, who, &Confirm::Yes)
+                .need(&format!("alice adds {who} to prod"))?;
+        }
+        driver::add(alice, "GV", "g0", Some(G)).need("alice stores GV")?;
+        w.commit_push("alice", "prod")?;
+        w.pull("bob")?;
+        driver::load(w.m("bob")).need("bob loads prod")?;
+        let real_base = alice.vault();
+        driver::group_rm_member(alice, G, "carol").need("alice takes carol out of prod")?;
+        let ours = alice.vault();
+        driver::add(w.m("bob"), "GV", "g-b", Some(G)).need("bob changes GV")?;
+        let theirs = w.m("bob").vault();
+
+        let aud = Aud::Group(G.into());
+        let bob = w.key("bob");
+        let mut base = Vault4::parse(&real_base)?;
+        let key = base.audience_key(&aud, &bob).ok_or("bob opens prod")?;
+        let (epoch, _) = base.envelope(&aud).ok_or("prod has an envelope")?;
+        let id = base.vault_id().ok_or("the vault has an id")?;
+        let to = [
+            Member::new("stranger").recipient(),
+            bob.recipient(),
+            w.key("carol").recipient(),
+        ];
+        forge::set_place(
+            &mut base,
+            &Place::Wrap(aud.clone()),
+            &vault4::wrap(&to, &id, &aud, &epoch, &key),
+        )?;
+        base.sign(&bob);
+        let me = w.key("alice");
+        p.require(
+            base.audience_key(&aud, &me).is_none()
+                && Vault4::parse(&ours)?.audience_key(&aud, &me).is_some()
+                && Vault4::parse(&theirs)?.audience_key(&aud, &me).is_some(),
+            "alice opens both sides' prod but not the ancestor's",
+        )?;
+        let s = driver_stops(p, alice, (&base.bytes(), &ours, &theirs), &[])?;
+        judge_conflict(
+            p,
+            "alice merges over an ancestor whose prod she cannot open",
+            &s,
+            "secrets.GV (group:prod): this key cannot open the ancestor's epoch to compare it",
+        );
+        Ok(())
+    });
+}
+
+/// alice, bob and carol share `DB = db0`, and bob has loaded it: the
+/// ancestor of the rows where both sides revoke carol, so both rotate
+/// `shared` and agree on the members. Returns the world and the ancestor.
+fn both_rotated() -> Result<(World, Vec<u8>), String> {
+    let w = World::team(&["alice", "bob", "carol"])?;
+    let alice = w.m("alice");
+    driver::add(alice, "DB", "db0", None).need("alice stores DB")?;
+    w.commit_push("alice", "DB")?;
+    w.pull("bob")?;
+    driver::load(w.m("bob")).need("bob loads DB")?;
+    let base = alice.vault();
+    Ok((w, base))
+}
+
+/// `who` revokes carol on the branch they have checked out.
+fn revoke_carol(w: &World, who: &str) -> Result<(), String> {
+    let c = w.key("carol").recipient_fp().to_string();
+    driver::revoke(w.m(who), &c, &driver::Revoke::default())
+        .need(&format!("{who} revokes carol"))
+        .map(drop)
+}
+
+/// SPEC.md line 1511: a fresh key only "when the merging key is in the merged
+/// audience and can open the ancestor's epoch and both sides' epochs";
+/// line 1517, case (c): "Values both sides kept are compared by plaintext";
+/// line 1530: no silent loss.
+///
+/// The scene is `both_rotated`, with bob's side also storing `B1`. Theirs is
+/// forged, as no murk command writes a value that does not open: bob's side
+/// with `B1`'s ciphertext in `DB`'s place (a ciphertext moved to another
+/// place), signed by bob. alice opens every epoch, but not `DB` on theirs.
+/// The decisive step is alice's keyed merge of the three files.
+///
+/// Mutant: drop the conflict for a value the merging key cannot open on
+/// every side.
+#[test]
+fn row_pq_t_merge_conflict_both_rotated_unopenable() {
+    check("PQ-T-merge-conflict:both-rotated-unopenable", |p| {
+        let (w, base) = both_rotated()?;
+        revoke_carol(&w, "bob")?;
+        driver::add(w.m("bob"), "B1", "b1", None).need("bob stores B1")?;
+        let mut theirs = Vault4::parse(&w.m("bob").vault())?;
+        revoke_carol(&w, "alice")?;
+        let ours = w.m("alice").vault();
+        let moved = theirs
+            .json
+            .at(&["secrets", "B1", "shared"])
+            .cloned()
+            .ok_or("theirs holds B1")?;
+        theirs
+            .json
+            .at_mut(&["secrets", "DB"])
+            .ok_or("theirs holds DB")?
+            .set("shared", moved);
+        theirs.sign(&w.key("bob"));
+        let me = w.key("alice");
+        let (o, b) = (Vault4::parse(&ours)?, Vault4::parse(&base)?);
+        p.require(
+            [&o, &theirs, &b]
+                .iter()
+                .all(|v| v.audience_key(&Aud::Shared, &me).is_some())
+                && o.envelope(&Aud::Shared).map(|e| e.0) != b.envelope(&Aud::Shared).map(|e| e.0)
+                && theirs.envelope(&Aud::Shared).map(|e| e.0)
+                    != b.envelope(&Aud::Shared).map(|e| e.0),
+            "both sides rotated shared, and alice opens every epoch",
+        )?;
+        let s = driver_stops(p, w.m("alice"), (&base, &ours, &theirs.bytes()), &[])?;
+        judge_conflict(
+            p,
+            "alice merges a side whose DB does not open",
+            &s,
+            "secrets.DB (shared): this key cannot open it on every side",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1517, case (c): "A value changed on one side takes that side,
+/// and a value changed differently on both is a conflict."
+///
+/// The scene is `both_rotated`: bob on `b` revokes carol and sets `DB` to
+/// `db-b`, alice on `main` revokes carol and sets it to `db-a`. The decisive
+/// step is alice's keyed merge of `b` into `main`.
+///
+/// Mutant: drop the conflict for a value changed on both sides of an audience
+/// both sides rotated.
+#[test]
+fn row_pq_t_merge_conflict_both_rotated_changed() {
+    check("PQ-T-merge-conflict:both-rotated-changed", |p| {
+        let (w, base) = both_rotated()?;
+        w.branch("bob", "b")?;
+        for (who, value) in [("bob", "db-b"), ("alice", "db-a")] {
+            revoke_carol(&w, who)?;
+            driver::add(w.m(who), "DB", value, None).need(&format!("{who} changes DB"))?;
+            w.commit_push(who, &format!("{who}: revoke and DB"))?;
+        }
+        w.fetch("alice")?;
+        let b = Vault4::parse(&base)?;
+        let epochs: Vec<_> = ["main", "b"]
+            .iter()
+            .map(|r| {
+                Vault4::parse(&w.m("alice").vault_at(&format!("origin/{r}")))
+                    .map(|v| v.envelope(&Aud::Shared).map(|e| e.0))
+            })
+            .collect::<Result<_, _>>()?;
+        p.require(
+            epochs[0] != epochs[1] && !epochs.contains(&b.envelope(&Aud::Shared).map(|e| e.0)),
+            "both sides rotated shared, each to its own epoch",
+        )?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            "secrets.DB (shared): changed on both sides",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md line 1505: "Direct seals (private values, grant copies and
+/// records) have no epoch and merge by ciphertext, as in 3.0"; line 1530: no
+/// silent loss.
+///
+/// alice and bob; bob's private `P1` is `p0`. bob sets it to `pb` on `b` and
+/// to `pm` on `main`. The decisive step is alice's keyed merge of `b` into
+/// `main`: a conflict that names bob's private value.
+///
+/// Mutant: drop the conflict for a private value changed on both sides.
+#[test]
+fn row_pq_t_merge_conflict_private() {
+    check("PQ-T-merge-conflict:private", |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let bob = w.m("bob");
+        driver::add(bob, "P1", "p0", Some("me")).need("bob stores P1 for himself")?;
+        w.commit_push("bob", "P1")?;
+        w.branch("bob", "b")?;
+        for (branch, value) in [("b", "pb"), ("main", "pm")] {
+            w.checkout("bob", branch)?;
+            driver::add(bob, "P1", value, Some("me"))
+                .need(&format!("bob changes P1 on {branch}"))?;
+            w.commit_push("bob", &format!("P1 on {branch}"))?;
+        }
+        let k = w.key("bob").recipient_fp();
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        judge_conflict(
+            p,
+            "alice merges b into main",
+            &s,
+            &format!("secrets.P1 (private {k}): changed on both sides"),
+        );
         Ok(())
     });
 }

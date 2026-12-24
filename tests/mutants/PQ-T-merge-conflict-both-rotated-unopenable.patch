@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1614,10 +1614,6 @@
+                         t.plain(aud, name),
+                     );
+                     let (Ok(bp), Ok(op), Ok(tp)) = plains else {
+-                        conflicts.push(format!(
+-                            "secrets.{} ({label}): this key cannot open it on every side; {RECOVER}",
+-                            show(name)
+-                        ));
+                         continue;
+                     };
+                     let Some(v) = pick(&bp, &op, &tp) else {

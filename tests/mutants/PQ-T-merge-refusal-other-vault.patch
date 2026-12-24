@@ -1,0 +1,12 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -184,9 +184,6 @@
+         parse("theirs", theirs)?,
+     ];
+     let id = &sides[1].0.body.vault_id;
+-    if sides.iter().any(|(v, _)| v.body.vault_id != *id) {
+-        return Err("the merge inputs are different vaults (their vault ids differ)".into());
+-    }
+     same_move(&sides)?;
+     let Some(me) = me else {
+         return keyless(&sides, target);
