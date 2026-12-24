@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -2145,8 +2145,7 @@
      // A pending removal is completed only by the next write (rule 12), and a
      // read never writes the trust file around one: while one is pending, a

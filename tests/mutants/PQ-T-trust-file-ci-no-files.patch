@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -2163,6 +2163,7 @@ fn record_load(
      // once, on the records they read.
      let lockless = || expect.map_or(Ok(()), |b| unchanged(path, b));

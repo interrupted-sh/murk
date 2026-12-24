@@ -10,6 +10,8 @@
              check_groups_made_by(
                  r,
                  &meta.groups,
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -3067,6 +3070,9 @@
                      path,
                  )

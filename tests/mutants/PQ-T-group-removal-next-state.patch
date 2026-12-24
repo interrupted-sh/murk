@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -2271,8 +2271,7 @@
                          .map(|(_, f)| fp_text(f))
                          .collect();
