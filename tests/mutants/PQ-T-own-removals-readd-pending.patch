@@ -8,6 +8,8 @@
      }
  
      /// Lift the cuts by legacy identity of the legacy key that the move this
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2972,7 +2971,7 @@
      let mut records = current.unwrap_or_else(|| PqTrust::fresh(vault_id));
      // A read never completes a pending removal (rule 12): only a write that

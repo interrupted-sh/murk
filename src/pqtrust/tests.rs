@@ -3,6 +3,7 @@
 
 use super::reads::legacy_too_large;
 use super::*;
+use crate::vault4::places;
 
 /// The kept 3.x records are written once while a trust file accounts for
 /// them; a copy with no trust file beside it comes from a first
