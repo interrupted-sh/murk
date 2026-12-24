@@ -8,7 +8,7 @@
 -            || base_vault.generation != migrated.base_generation
 -            || trust::vault_fingerprint(&base_vault) != migrated.base
 -        {
-+        if false {
++        if base_vault.vault_id != id {
              return Err(cannot_judge(
                  path,
                  &id,

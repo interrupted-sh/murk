@@ -59,7 +59,7 @@ fn row_pq_m6_confirm() {
         t.w.pull("bob")?;
         let legacy = legacy_path(&t.w, "bob").display().to_string();
         let env = [(RETIRING_VAR, legacy.as_str())];
-        let (vault, files) = (t.m("bob").vault(), t.files("bob"));
+        let before = driver::every_file(t.m("bob"));
         p.require(
             !t.has_pq_records("bob"),
             "bob's machine has not recorded the move",
@@ -80,9 +80,10 @@ fn row_pq_m6_confirm() {
             "with no terminal and no --yes, murk trust stops and needs confirmation",
         );
         p.target(asked.says("rerun with --yes"), "the refusal names --yes");
+        let moved = driver::changed_files(&before, &driver::every_file(t.m("bob")));
         p.target(
-            t.m("bob").vault() == vault && t.files("bob") == files,
-            "it writes nothing: the vault and the trust files are as they were",
+            moved.is_empty(),
+            format!("it writes nothing in bob's home or checkout: {moved:?}"),
         );
         let yes = t.murk("bob", &["trust", "--yes"]);
         p.target(
@@ -121,34 +122,62 @@ fn row_pq_m10_recover_review() {
                 review.summary()
             ),
         );
-        for line in [
-            "the move under review: each statement hands a legacy key over to a post-quantum key",
-            "base",
-            "statements",
-        ] {
-            p.target(review.says(line), format!("the review shows {line:?}"));
-        }
+        let lines: Vec<&str> = review
+            .stderr
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .collect();
+        p.target(
+            lines.contains(
+                &"  the move under review: each statement hands a legacy key over to a post-quantum key",
+            ),
+            "the review shows the move under review",
+        );
+        // The base: the 3.x revision alice's switch replaced on `main`.
+        let base = murk_cli::vault::parse(&t.w.git("carol", &["show", "main~1:.murk"])?)
+            .map_err(|e| format!("the base on main~1: {e}"))?;
+        let base_line = format!(
+            "  base       found: the 3.x revision {} of generation {}",
+            murk_cli::trust::vault_fingerprint(&base),
+            base.generation
+        );
+        p.target(
+            lines.contains(&base_line.as_str()),
+            format!("the review shows the base line {base_line:?}"),
+        );
+        // Each statement's block: its name line (indented four), then its
+        // fields (indented six), up to the next name line or the list's end.
+        let list: &[&str] = match lines.iter().position(|l| *l == "  statements") {
+            Some(at) => {
+                let rest = &lines[at + 1..];
+                &rest[..rest.iter().take_while(|l| l.starts_with("    ")).count()]
+            }
+            None => &[],
+        };
+        let blocks: Vec<&[&str]> = list
+            .chunk_by(|_, next| next.starts_with("      "))
+            .collect();
+        p.target(
+            blocks.len() == 3,
+            format!("the review lists three statements: {blocks:?}"),
+        );
         for who in ["alice", "bob", "carol"] {
             let k = t.pq(who);
-            let lines = [
-                format!("recipient {}", k.recipient_fp()),
-                format!("signer    {}", k.signer_fp()),
+            let want = [
+                format!("      recipient {}", k.recipient_fp()),
+                format!("      signer    {}", k.signer_fp()),
+                "      proven on this machine, and current".to_string(),
             ];
-            for line in lines {
-                p.target(
-                    review.says(&line),
-                    format!("the review shows {who}'s statement: {line:?}"),
-                );
-            }
+            let mine: Vec<&[&str]> = blocks
+                .iter()
+                .copied()
+                .filter(|b| b[0].trim() == who)
+                .collect();
+            p.target(
+                mine.len() == 1 && want.iter().all(|w| mine[0].contains(&w.as_str())),
+                format!("{who}'s own statement block shows {want:?}: {mine:?}"),
+            );
         }
-        p.target(
-            review
-                .stderr
-                .matches("proven on this machine, and current")
-                .count()
-                == 3,
-            "each of the three statements is shown as proven on this machine",
-        );
         Ok(())
     });
 }

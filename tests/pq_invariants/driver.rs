@@ -838,6 +838,37 @@ pub fn pin_dir(m: &Machine) -> PathBuf {
     m.home.join(".config").join("murk").join("signer-pins")
 }
 
+/// Every file in `m`'s home directory and its checkout, `.git` included,
+/// with its bytes: what "writes nothing" is checked against.
+pub fn every_file(m: &Machine) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for root in [&m.home, &m.dir] {
+        for e in walkdir::WalkDir::new(root).into_iter().flatten() {
+            if e.file_type().is_file()
+                && let Ok(bytes) = std::fs::read(e.path())
+            {
+                out.insert(e.path().to_path_buf(), bytes);
+            }
+        }
+    }
+    out
+}
+
+/// The paths where `after` differs from `before`.
+pub fn changed_files(
+    before: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    after: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<PathBuf> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(*k) != after.get(*k))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// `m`'s pin, sidecar and 4.0 record files, by name, with their bytes.
 pub fn trust_files(m: &Machine) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
