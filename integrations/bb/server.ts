@@ -68,11 +68,18 @@ function scopeText(grant: GrantRecord, title: string | null): string {
   if (!grant.threadId) return `every thread in project ${grant.projectId}`;
   if (!title) return `thread ${grant.threadId}`;
   const quoted = JSON.stringify(title).replace(
-    /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    UNSAFE_ON_SCREEN,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
   return `thread ${quoted} (${grant.threadId})`;
 }
+
+/**
+ * Characters that can forge or reorder lines on screen: controls (C0, DEL,
+ * C1), line and paragraph separators, and bidi marks, embeddings, overrides
+ * and isolates.
+ */
+const UNSAFE_ON_SCREEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 
 /** A path under the home directory as `~/…`. */
 function tildePath(p: string): string {
@@ -118,14 +125,19 @@ function formatSpan(ms: number): string {
 }
 
 /**
- * `text` with every control character written out ("\n", "\x1b"), so text
- * the plugin does not control (murk's report, a path) prints on one line and
- * cannot move the cursor or forge a line of the advice around it.
+ * `text` with every character in `UNSAFE_ON_SCREEN` written out ("\n",
+ * "\x1b", "\u202e"), so text the plugin does not control (murk's report, a
+ * path) prints on one line and cannot move the cursor, reorder the line, or
+ * forge a line of the advice around it.
  */
 function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) =>
-    c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
-  );
+  return text.replace(UNSAFE_ON_SCREEN, (c) => {
+    if (c === "\n") return "\\n";
+    if (c === "\r") return "\\r";
+    if (c === "\t") return "\\t";
+    const code = c.charCodeAt(0);
+    return code < 0x100 ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  });
 }
 
 /** "in 2 hours, at 17:01 (22:01 UTC)" for a future time, "3 hours ago, at …" for a past one. */
