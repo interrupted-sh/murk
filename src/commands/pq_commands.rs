@@ -21,9 +21,9 @@ use age::secrecy::ExposeSecret;
 use base64::Engine;
 use colored::Colorize;
 use murk_cli::pq::Fingerprint;
-use murk_cli::types;
 use murk_cli::vault4::{self, Member, Opened, Vault4};
 
+use super::pq::header_view;
 use super::*;
 
 fn fp_text(fp: &[u8; 32]) -> String {
@@ -35,26 +35,6 @@ fn fp_text(fp: &[u8; 32]) -> String {
 /// records: what 3.x calls a header read (SPEC.md, Header reads).
 fn header(vault_path: &str) -> (Vault4, vault4::check::Header) {
     try_or_die(vault4::read(Path::new(vault_path)))
-}
-
-/// The 3.0 view of a 4.0 header alone: no secrets, no meta.
-fn header_view(v: &Vault4) -> types::Vault {
-    let b = &v.body;
-    types::Vault {
-        version: b.version.clone(),
-        created: b.created.clone(),
-        vault_name: b.vault_name.clone(),
-        repo: b.repo.clone(),
-        vault_id: b.vault_id.clone(),
-        generation: b.generation,
-        recipients: b.recipients.clone(),
-        schema: b.schema.clone(),
-        policy: b.policy.clone(),
-        agents: BTreeMap::new(),
-        secrets: BTreeMap::new(),
-        meta: String::new(),
-        sig: None,
-    }
 }
 
 /// This machine's post-quantum key for `vault_path`, when one resolves and
