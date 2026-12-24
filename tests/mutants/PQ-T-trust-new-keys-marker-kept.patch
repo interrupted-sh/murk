@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2034,7 +2034,7 @@
  ) -> Result<(), String> {
      // A marker of another post-quantum vault id keeps the link to that id's

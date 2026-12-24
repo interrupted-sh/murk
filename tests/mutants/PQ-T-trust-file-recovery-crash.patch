@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2693,10 +2693,7 @@
          .clone()
          .ok_or_else(|| format!("internal error: vault id {vault_id} names no trust file"))?;

@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/hooks.rs
++++ b/src/pqtrust/hooks.rs
 @@ -2019,7 +2019,7 @@
  /// 64 entries and until the file fits in 64 KiB. A failed write is a
  /// warning, never a refusal.
