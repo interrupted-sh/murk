@@ -79,6 +79,36 @@ impl Path {
     }
 }
 
+/// Where the parser is, borrowed from its call stack: the [`Path`] the
+/// document is read under, then the key of each object it is in. The parser
+/// passes one down for every field and builds the [`Path`] only for an
+/// error.
+#[derive(Clone, Copy)]
+enum At<'p> {
+    Base(&'p Path),
+    /// The field `key` of the object at the inner `At`.
+    Key(&'p At<'p>, &'p str),
+}
+
+impl At<'_> {
+    fn err(self, why: impl std::fmt::Display) -> String {
+        let mut keys = Vec::new();
+        let mut at = self;
+        let base = loop {
+            match at {
+                At::Base(path) => break path,
+                At::Key(up, key) => {
+                    keys.push(key);
+                    at = *up;
+                }
+            }
+        };
+        let mut path = base.clone();
+        path.0.extend(keys.into_iter().rev().map(str::to_string));
+        path.err(why)
+    }
+}
+
 /// Parse `bytes` by the strict grammar.
 pub fn parse(bytes: &[u8]) -> Result<Value, String> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -115,8 +145,7 @@ pub fn peek_version(bytes: &[u8]) -> Option<String> {
         s: text.as_bytes(),
         i: 0,
         strict: false,
-        // Only the top level's fields: the version is one of them, and
-        // routing never builds the tree under it.
+        // Only the top level's `version`: routing builds no other value.
         keep_depth: 1,
     };
     match p.value(&Path::root(), 0).ok()? {
@@ -133,8 +162,8 @@ struct Parser<'a> {
     i: usize,
     /// Refuse duplicate keys and lone surrogates (off only for routing).
     strict: bool,
-    /// Objects and arrays at this depth or deeper are checked but not kept
-    /// (read as empty).
+    /// Values at this depth or deeper, but for the top level's `version`,
+    /// are checked but not built (read as empty).
     keep_depth: usize,
 }
 
@@ -145,11 +174,11 @@ impl Parser<'_> {
         }
     }
 
-    fn bad(&self, path: &Path, what: &str) -> String {
+    fn bad(&self, path: At, what: &str) -> String {
         path.err(format!("{what} at byte {}", self.i))
     }
 
-    fn lit(&mut self, word: &str, v: Value, path: &Path) -> Result<Value, String> {
+    fn lit(&mut self, word: &str, v: Value, path: At) -> Result<Value, String> {
         if self.s[self.i..].starts_with(word.as_bytes()) {
             self.i += word.len();
             Ok(v)
@@ -158,26 +187,31 @@ impl Parser<'_> {
         }
     }
 
+    /// The document at the cursor, its fields named under `path`.
     fn value(&mut self, path: &Path, depth: usize) -> Result<Value, String> {
+        self.node(At::Base(path), depth, depth < self.keep_depth)
+    }
+
+    /// The value at the cursor, built only when the caller keeps it (`keep`).
+    fn node(&mut self, path: At, depth: usize, keep: bool) -> Result<Value, String> {
         if depth > MAX_DEPTH {
             return Err(self.bad(path, "nested too deeply"));
         }
         self.ws();
         match self.s.get(self.i) {
-            Some(b'{') => self.object(path, depth),
-            Some(b'[') => self.array(path, depth),
-            Some(b'"') => self.string(path).map(Value::Str),
+            Some(b'{') => self.object(path, depth, keep),
+            Some(b'[') => self.array(path, depth, keep),
+            Some(b'"') => self.string(path, keep).map(Value::Str),
             Some(b't') => self.lit("true", Value::Bool(true), path),
             Some(b'f') => self.lit("false", Value::Bool(false), path),
             Some(b'n') => self.lit("null", Value::Null, path),
-            Some(b'-' | b'0'..=b'9') => self.number(path),
+            Some(b'-' | b'0'..=b'9') => self.number(path, keep),
             _ => Err(self.bad(path, "invalid JSON")),
         }
     }
 
-    fn object(&mut self, path: &Path, depth: usize) -> Result<Value, String> {
+    fn object(&mut self, path: At, depth: usize, keep: bool) -> Result<Value, String> {
         self.i += 1;
-        let keep = depth < self.keep_depth;
         let mut fields: Vec<(String, Value)> = Vec::new();
         // Keys seen so far, for a linear-time duplicate check.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -191,14 +225,15 @@ impl Parser<'_> {
             if self.s.get(self.i) != Some(&b'"') {
                 return Err(self.bad(path, "expected a key"));
             }
-            let key = self.string(path)?;
-            let at = path.at(&key);
+            let key = self.string(path, true)?;
+            let at = At::Key(&path, &key);
             self.ws();
             if self.s.get(self.i) != Some(&b':') {
-                return Err(self.bad(&at, "expected ':'"));
+                return Err(self.bad(at, "expected ':'"));
             }
             self.i += 1;
-            let v = self.value(&at, depth + 1)?;
+            let keep_v = keep && (depth + 1 < self.keep_depth || depth == 0 && key == "version");
+            let v = self.node(at, depth + 1, keep_v)?;
             if keep {
                 if seen.contains(&key) {
                     if self.strict {
@@ -221,7 +256,7 @@ impl Parser<'_> {
         }
     }
 
-    fn array(&mut self, path: &Path, depth: usize) -> Result<Value, String> {
+    fn array(&mut self, path: At, depth: usize, keep: bool) -> Result<Value, String> {
         self.i += 1;
         let mut items = Vec::new();
         self.ws();
@@ -230,8 +265,8 @@ impl Parser<'_> {
             return Ok(Value::Arr(items));
         }
         loop {
-            let v = self.value(path, depth + 1)?;
-            if depth < self.keep_depth {
+            let v = self.node(path, depth + 1, keep && depth + 1 < self.keep_depth)?;
+            if keep {
                 items.push(v);
             }
             self.ws();
@@ -247,7 +282,7 @@ impl Parser<'_> {
     }
 
     /// RFC 8259 number syntax, kept as text.
-    fn number(&mut self, path: &Path) -> Result<Value, String> {
+    fn number(&mut self, path: At, keep: bool) -> Result<Value, String> {
         let start = self.i;
         let digits = |p: &mut Self| {
             let from = p.i;
@@ -284,10 +319,10 @@ impl Parser<'_> {
             }
         }
         let text = std::str::from_utf8(&self.s[start..self.i]).expect("ASCII");
-        Ok(Value::Num(text.to_string()))
+        Ok(Value::Num(if keep { text.into() } else { String::new() }))
     }
 
-    fn hex4(&mut self, path: &Path) -> Result<u16, String> {
+    fn hex4(&mut self, path: At) -> Result<u16, String> {
         let h = self
             .s
             .get(self.i..self.i + 4)
@@ -299,7 +334,8 @@ impl Parser<'_> {
         Ok(h)
     }
 
-    fn string(&mut self, path: &Path) -> Result<String, String> {
+    /// A string, decoded when `keep` and checked (read as empty) otherwise.
+    fn string(&mut self, path: At, keep: bool) -> Result<String, String> {
         self.i += 1;
         let mut out = String::new();
         loop {
@@ -310,7 +346,9 @@ impl Parser<'_> {
                 }
                 self.i += 1;
             }
-            out.push_str(std::str::from_utf8(&self.s[start..self.i]).expect("input is UTF-8"));
+            if keep {
+                out.push_str(std::str::from_utf8(&self.s[start..self.i]).expect("input is UTF-8"));
+            }
             match self.s.get(self.i) {
                 Some(b'"') => {
                     self.i += 1;
@@ -324,20 +362,20 @@ impl Parser<'_> {
                         .copied()
                         .ok_or_else(|| self.bad(path, "unterminated string"))?;
                     self.i += 1;
-                    match e {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let c = self.unicode_escape(path)?;
-                            out.push(c);
-                        }
+                    let c = match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.unicode_escape(path)?,
                         _ => return Err(self.bad(path, "invalid escape")),
+                    };
+                    if keep {
+                        out.push(c);
                     }
                 }
                 Some(_) => return Err(self.bad(path, "a raw control character in a string")),
@@ -346,7 +384,7 @@ impl Parser<'_> {
         }
     }
 
-    fn unicode_escape(&mut self, path: &Path) -> Result<char, String> {
+    fn unicode_escape(&mut self, path: At) -> Result<char, String> {
         let hi = self.hex4(path)?;
         if (0xDC00..0xE000).contains(&hi) {
             return self.lone(path);
@@ -368,7 +406,7 @@ impl Parser<'_> {
         Ok(char::from_u32(c).expect("a surrogate pair is a scalar value"))
     }
 
-    fn lone(&self, path: &Path) -> Result<char, String> {
+    fn lone(&self, path: At) -> Result<char, String> {
         if self.strict {
             Err(path.err("a lone surrogate in a \\u escape"))
         } else {
