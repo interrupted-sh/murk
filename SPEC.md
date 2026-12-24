@@ -598,7 +598,7 @@ The pin is `~/.config/murk/signer-pins/<hash>.json`, mode `0600`, written atomic
 
 1. When no ancestor of the directory (the directory included) holds a `.git` file or directory, murk runs no git command and uses the directory.
 2. Otherwise murk runs `git ls-files` from the directory, or from its nearest ancestor that exists. So the repository that git finds from there answers: the vault's checkout, an outer checkout around a nested repository, the main checkout of a linked worktree, or a submodule. murk removes the git variables that change which repository, index or paths git uses (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and others), and sets `GIT_LITERAL_PATHSPECS=1`, `GIT_NO_LAZY_FETCH=1` and `GIT_TERMINAL_PROMPT=0`.
-3. When the index of that repository lists a file in the directory, or the git command fails, murk warns once with the file or git's error. It then uses no pin and no sidecar, as with no home directory, or reads and stores no key in that directory (`MURK_KEY` and `MURK_KEY_FILE` still work).
+3. When the index of that repository lists a file in the directory, or the git command fails, murk warns once with the file or git's error. It then uses no pin and no sidecar, as with no home directory, or stores no key in that directory. `MURK_KEY` and `MURK_KEY_FILE` still work: the key file that `MURK_KEY_FILE` names is read without this check, wherever it is.
 
 An untracked directory inside a work tree (a `HOME` that is a dotfiles repository) works as usual. Each resolution asks git again, so a long-lived process sees a file that git starts to track. Under the pin lock murk runs no `git ls-files`: it uses the answer from just before the lock.
 
