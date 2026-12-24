@@ -33,7 +33,6 @@ pub use review::{Review, ReviewMember, Trusted, trust};
 pub(crate) use values::{group_label, private_label};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::Path;
 
 use base64::Engine;
@@ -4032,27 +4031,11 @@ pub(crate) fn check_publish(next: &Vault4, meta: &Meta4) -> Result<Vec<u8>, Stri
 /// place. Dropping it deletes the file.
 struct Staged(tempfile::NamedTempFile);
 
-fn dir_of(path: &Path) -> &Path {
-    match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    }
-}
-
 /// Write `bytes` to a temporary file next to `path`, fsynced.
 fn stage(path: &Path, bytes: &[u8]) -> Result<Staged, String> {
-    let io = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    let mut tmp = tempfile::NamedTempFile::new_in(dir_of(path)).map_err(io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(io)?;
-    }
-    tmp.write_all(bytes).map_err(io)?;
-    tmp.as_file().sync_all().map_err(io)?;
-    Ok(Staged(tmp))
+    crate::fsutil::stage_0600(crate::fsutil::dir_of(path), &[bytes])
+        .map(Staged)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 impl Staged {
@@ -4067,9 +4050,7 @@ impl Staged {
         } else {
             self.0.persist(path).map_err(|e| io(e.error))?;
         }
-        if let Ok(d) = std::fs::File::open(dir_of(path)) {
-            let _ = d.sync_all();
-        }
+        crate::fsutil::sync_dir(crate::fsutil::dir_of(path));
         pqtrust::stop_after("rename");
         Ok(())
     }
@@ -4749,6 +4730,7 @@ fn new_vault(
 mod tests {
     use super::*;
     use age::secrecy::ExposeSecret;
+    use std::io::Write;
 
     #[test]
     fn key_text_must_be_post_quantum() {

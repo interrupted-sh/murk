@@ -39,6 +39,7 @@ pub mod dotenv;
 pub(crate) mod env;
 pub mod error;
 pub(crate) mod export;
+pub(crate) mod fsutil;
 pub(crate) mod git;
 pub mod github;
 pub(crate) mod grants;

@@ -1999,8 +1999,6 @@ pub(crate) mod test_hooks {
 /// replaces a directory entry and never follows a link, so a symlink planted
 /// after the check cannot redirect the write either.
 pub(crate) fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -2008,15 +2006,7 @@ pub(crate) fn write_pin_file(path: &std::path::Path, contents: &[u8]) -> std::io
         ));
     }
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    tmp.write_all(contents)?;
-    tmp.as_file().sync_all()?;
+    let tmp = crate::fsutil::stage_0600(dir, &[contents])?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
