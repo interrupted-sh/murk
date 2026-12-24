@@ -29,6 +29,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::MurkIdentity;
+use crate::fsutil;
 use crate::git::HeadCommit;
 use crate::handover::PinStates;
 use crate::migration::judge;
@@ -343,35 +344,15 @@ pub struct Switching<'a> {
     pub token: Token,
 }
 
-fn dir_of(path: &Path) -> &Path {
-    match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    }
-}
-
 /// Write `bytes` to a temporary file next to `path`, fsynced, mode `0600`.
 pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
-    use std::io::Write;
-
-    let io = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    let mut tmp = tempfile::NamedTempFile::new_in(dir_of(path)).map_err(io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(io)?;
-    }
-    tmp.write_all(bytes).map_err(io)?;
-    tmp.as_file().sync_all().map_err(io)?;
-    Ok(tmp)
+    fsutil::stage_0600(fsutil::dir_of(path), &[bytes])
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// Fsync the directory `path` is renamed into.
 pub(crate) fn sync_dir(path: &Path) {
-    if let Ok(d) = std::fs::File::open(dir_of(path)) {
-        let _ = d.sync_all();
-    }
+    fsutil::sync_dir(fsutil::dir_of(path));
 }
 
 /// What a failure after the rename says (SPEC.md, M13, Each stop): the 4.0
