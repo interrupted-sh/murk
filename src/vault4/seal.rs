@@ -469,10 +469,6 @@ impl AudienceKey {
         &self.epoch
     }
 
-    pub fn aud(&self) -> &Aud {
-        &self.aud
-    }
-
     pub fn members(&self) -> &BTreeSet<[u8; 32]> {
         &self.members
     }

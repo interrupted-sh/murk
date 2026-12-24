@@ -344,7 +344,6 @@ fn short(commit: &str) -> &str {
 /// the group as the refusal judges it. Each is described from the record
 /// that decides it, and from the revision accepted at that record's mark
 /// (the branch's mark, or the overall one for the recorded groups).
-#[allow(clippy::too_many_arguments)] // the vault as reviewed, and the records judging it
 fn deletion_lines(
     r: &pqtrust::PqTrust,
     branch: Option<&str>,

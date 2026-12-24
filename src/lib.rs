@@ -14,7 +14,6 @@
     clippy::missing_panics_doc,
     clippy::must_use_candidate,
     clippy::similar_names,
-    clippy::unreadable_literal,
     clippy::too_many_arguments,
     clippy::implicit_hasher
 )]

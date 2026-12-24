@@ -109,7 +109,6 @@ pub(crate) struct MergeInput<'a> {
 /// private value, by its owner; a group value the result lacks and the
 /// record holds needs an input that made the deletion, signed by a member,
 /// unless the group has no member who is a recipient.
-#[allow(clippy::too_many_arguments)] // the records, the three inputs, the result
 pub(crate) fn merge_findings(
     r: &PqTrust,
     records: &GroupRecords,
