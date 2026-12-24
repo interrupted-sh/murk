@@ -2983,6 +2983,133 @@ mod tests {
         assert_eq!(found.unreadable, None);
     }
 
+    #[test]
+    fn a_worktree_record_without_gitdir_is_not_an_error() {
+        // git leaves `<common>/worktrees/<id>` behind without its `gitdir`
+        // file when a removal is cut short: there is no checkout to list.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = init_repo_with_commit(&tmp.path().join("main"));
+        let wt = crate::testutil::real_path(tmp.path()).join("wt");
+        git_in(
+            &main,
+            &["worktree", "add", "--detach", wt.to_str().unwrap()],
+        );
+        let leftover = main.join(".git").join("worktrees").join("leftover");
+        std::fs::create_dir_all(&leftover).unwrap();
+
+        let found = sibling_worktrees(&main);
+        assert_eq!(found.checkouts, vec![wt.clone()]);
+        assert_eq!(found.unreadable, None);
+        let found = sibling_worktrees(&wt);
+        assert_eq!(found.checkouts, vec![main]);
+        assert_eq!(found.unreadable, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_worktrees_directory_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = init_repo_with_commit(&tmp.path().join("main"));
+        let wt = crate::testutil::real_path(tmp.path()).join("wt");
+        git_in(
+            &main,
+            &["worktree", "add", "--detach", wt.to_str().unwrap()],
+        );
+        let worktrees = main.join(".git").join("worktrees");
+        let mode =
+            |m| std::fs::set_permissions(&worktrees, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let found = sibling_worktrees(&main);
+        mode(0o755);
+
+        // murk could not check, which is not the same as no sibling.
+        assert_eq!(found.checkouts, Vec::<PathBuf>::new());
+        assert_eq!(found.unreadable, Some(worktrees));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_whose_git_entry_cannot_be_examined_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        // A checkout murk may not search: its `.git` exists, so this is
+        // "could not check", not "not a checkout".
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = init_repo_with_commit(&tmp.path().join("main"));
+        let mode = |m| std::fs::set_permissions(&main, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let found = sibling_worktrees(&main);
+        mode(0o755);
+
+        assert_eq!(found.checkouts, Vec::<PathBuf>::new());
+        assert_eq!(found.unreadable, Some(main.join(".git")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_commondir_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = init_repo_with_commit(&tmp.path().join("main"));
+        let wt = crate::testutil::real_path(tmp.path()).join("wt");
+        git_in(
+            &main,
+            &["worktree", "add", "--detach", wt.to_str().unwrap()],
+        );
+        let commondir = main
+            .join(".git")
+            .join("worktrees")
+            .join("wt")
+            .join("commondir");
+        let mode =
+            |m| std::fs::set_permissions(&commondir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let from_wt = sibling_worktrees(&wt);
+        let from_main = sibling_worktrees(&main);
+        mode(0o644);
+
+        // Without commondir, the worktree's own git directory would pass for
+        // the common one: murk could not check, and says so.
+        assert_eq!(from_wt.checkouts, Vec::<PathBuf>::new());
+        assert_eq!(from_wt.unreadable, Some(commondir.clone()));
+        assert_eq!(from_main.checkouts, Vec::<PathBuf>::new());
+        assert_eq!(from_main.unreadable, Some(commondir));
+    }
+
+    #[test]
+    fn a_checkout_with_a_separate_git_dir_is_a_lone_checkout() {
+        // `git init --separate-git-dir` (and a submodule) leaves a `.git`
+        // file whose git directory has no `commondir`: that directory is the
+        // common one, and nothing is unreadable.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = crate::testutil::real_path(tmp.path());
+        let checkout = root.join("checkout");
+        let gitdir = root.join("gitdir");
+        git_in(
+            &root,
+            &[
+                "init",
+                "--separate-git-dir",
+                gitdir.to_str().unwrap(),
+                checkout.to_str().unwrap(),
+            ],
+        );
+        assert!(checkout.join(".git").is_file());
+        assert!(!gitdir.join("commondir").exists());
+
+        assert_eq!(read_common_dir(&checkout), Ok(Some(gitdir)));
+        assert_eq!(sibling_worktrees(&checkout), Siblings::default());
+    }
+
     // ── vault history walk ──
 
     /// The key the walk looks for in these fixtures.

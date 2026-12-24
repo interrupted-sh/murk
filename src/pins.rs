@@ -954,25 +954,35 @@ pub(crate) fn committed_dir(dir: &Path, what: &str, consequence: &str, hide_path
         return false;
     };
     if WARNED.lock().map_or(true, |mut w| w.insert(real.clone())) {
-        let dir = real.display();
-        match answer {
-            _ if hide_paths => eprintln!(
-                "warn a git repository tracks a file in {what}, or murk cannot ask git. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository (strict mode shows no path and no git error)"
-            ),
-            Committed::Tracked(file) => eprintln!(
-                "warn a git repository tracks {file}, in {what} {dir}. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository"
-            ),
-            Committed::Unknown(said) => {
-                eprintln!(
-                    "warn murk cannot ask git if a repository tracks a file in {what} {dir}, so {consequence}. Correct the git error below, or set HOME to a directory outside the repository"
-                );
-                for line in said {
-                    eprintln!("  git: {line}");
-                }
-            }
+        for line in committed_warning(&answer, what, &real, consequence, hide_paths) {
+            eprintln!("{line}");
         }
     }
     true
+}
+
+/// The warning [`committed_dir`] prints for `answer`, line by line.
+fn committed_warning(
+    answer: &Committed,
+    what: &str,
+    dir: &Path,
+    consequence: &str,
+    hide_paths: bool,
+) -> Vec<String> {
+    let dir = dir.display();
+    match answer {
+        _ if hide_paths => vec![format!(
+            "warn a git repository tracks a file in {what}, or murk cannot ask git. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository (strict mode shows no path and no git error)"
+        )],
+        Committed::Tracked(file) => vec![format!(
+            "warn a git repository tracks {file}, in {what} {dir}. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository"
+        )],
+        Committed::Unknown(said) => std::iter::once(format!(
+            "warn murk cannot ask git if a repository tracks a file in {what} {dir}, so {consequence}. Correct the git error below, or set HOME to a directory outside the repository"
+        ))
+        .chain(said.iter().map(|line| format!("  git: {line}")))
+        .collect(),
+    }
 }
 
 /// `path` with its nearest existing ancestor resolved to a real path (see
@@ -1720,6 +1730,27 @@ mod tests {
         assert_eq!(unbelieved.pinned_key("age1bob"), None);
         pin.trusted.remove("age1alice");
         assert_eq!(pin.pinned_key("age1bob"), None);
+    }
+
+    /// Under MURK_STRICT or MURK_AGENT the warning about a key directory
+    /// that git tracks names no path and repeats no git error, which can
+    /// hold one. Otherwise it names both, so the user can fix it.
+    #[test]
+    fn committed_warning_hides_paths_and_git_errors_when_asked() {
+        let dir = Path::new("/home/u/.config/murk/keys");
+        let answers = [
+            Committed::Tracked("/home/u/.config/murk/keys/abc".into()),
+            Committed::Unknown(vec!["fatal: not a git repository: /srv/x/.git".into()]),
+        ];
+        for answer in &answers {
+            let hidden = committed_warning(answer, "the key store", dir, "it is not used", true);
+            assert_eq!(hidden.len(), 1, "{hidden:?}");
+            assert!(!hidden[0].contains('/'), "{hidden:?}");
+            let shown = committed_warning(answer, "the key store", dir, "it is not used", false);
+            assert!(shown[0].contains("/home/u/.config/murk/keys"), "{shown:?}");
+        }
+        let shown = committed_warning(&answers[1], "the key store", dir, "it is not used", false);
+        assert_eq!(shown[1], "  git: fatal: not a git repository: /srv/x/.git");
     }
 
     /// A long-lived process (a binding, `murk mcp`) that saw an untracked
