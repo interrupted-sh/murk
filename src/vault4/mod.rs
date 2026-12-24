@@ -1005,7 +1005,7 @@ pub(crate) fn history_groups(
 /// The refusals of a load that read no record of this machine but the
 /// operator's own settings: `MURK_TRUSTED_SIGNERS`, when set, must name the
 /// signer with its signing key, and `MURK_EXPECTED_VAULT`, when set, must
-/// match the vault's id and generation. A load applies both in [`judge`];
+/// match the vault's id and generation. A load applies both in [`fn@judge`];
 /// a read for review ([`Reading::Review`]) applies them here.
 fn judge_config(v: &Vault4, h: &check::Header, me: &Member, path: &Path) -> Result<(), String> {
     if let Some(env) = env_pairs()? {

@@ -1,6 +1,6 @@
 --- a/src/vault4/judge.rs
 +++ b/src/vault4/judge.rs
-@@ -392,6 +392,33 @@
+@@ -392,6 +392,39 @@
  /// as recipient → signer fingerprint. `None` when unset or empty, as in 3.0.
  /// Any other entry, or two pairs for one recipient, is an error.
  pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
@@ -9,12 +9,18 @@
 +
 +/// The pair a legacy entry `<legacy recipient>:<verifying key>` maps to
 +/// through the statements of `moved`'s `migrated`.
-+fn mapped_entry(moved: Option<&Vault4>, entry: &str) -> Option<(Fingerprint, Fingerprint)> {
++fn mapped_entry(
++    moved: Option<&Vault4>,
++    entry: &str,
++) -> Option<(crate::pq::Fingerprint, crate::pq::Fingerprint)> {
 +    let file = moved?;
 +    let (old, _) = entry.rsplit_once(':')?;
 +    let old = crate::recipients::canonical_recipient(old).into_owned();
 +    for stored in &file.body.migrated.as_ref()?.handovers {
-+        let Ok(bytes) = STANDARD.decode(&stored.statement) else {
++        let Ok(bytes) = base64::Engine::decode(
++            &base64::engine::general_purpose::STANDARD,
++            &stored.statement,
++        ) else {
 +            continue;
 +        };
 +        let Ok(st) = crate::handover::Statement::parse(&bytes) else {
@@ -34,7 +40,7 @@
      let var = crate::trust::TRUSTED_SIGNERS_VAR;
      let Ok(raw) = std::env::var(var) else {
          return Ok(None);
-@@ -402,7 +429,9 @@
+@@ -402,7 +435,9 @@
          .map(str::trim)
          .filter(|e| !e.is_empty())
      {
@@ -45,7 +51,7 @@
              format!(
                  "{var}: {} is not a pair entry. A post-quantum vault takes `pq SHA256:<recipient> SHA256:<signer>` (`murk trust --print-key` prints yours)",
                  show(&crate::recipients::truncate_pubkey(entry))
-@@ -746,7 +775,7 @@
+@@ -746,7 +781,7 @@
  /// M12): they refuse as [`legacy_signers_refusal`] says, a load and a keyed
  /// merge alike.
  pub(crate) fn env_set(file: &Vault4) -> Result<bool, String> {
@@ -54,7 +60,7 @@
          Ok(pairs) => Ok(pairs.is_some()),
          Err(e) => Err(legacy_signers_refusal(file).unwrap_or(e)),
      }
-@@ -1092,7 +1121,7 @@
+@@ -1092,7 +1127,7 @@
      place: &Place,
      path: &Path,
  ) -> Result<(), String> {
