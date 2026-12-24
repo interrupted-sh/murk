@@ -426,7 +426,7 @@ fn decide(
 }
 
 /// Ask `question` on a terminal; without one, stop and point at `--yes`.
-fn confirmed(question: &str) -> bool {
+pub(crate) fn confirmed(question: &str) -> bool {
     if !std::io::stdin().is_terminal() {
         die(
             &"murk trust needs confirmation\nreview the output above, then rerun with --yes",
