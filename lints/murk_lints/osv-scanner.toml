@@ -1,8 +1,7 @@
 [[IgnoredVulns]]
-id = "RUSTSEC-2024-0436"
+id = "RUSTSEC-2026-0706"
 reason = """
-paste is unmaintained (archived), not vulnerable. It comes in through
-dylint_linting, which still depends on it in its latest release (6.2.0). This
-crate is a dylint lint library that runs only against murk's own sources in
-development and CI; it is never published or shipped. Drop once dylint_linting
-moves off paste."""
+git2 before 0.22 can hit undefined behavior in DiffBinaryFile::data(). It comes
+in through dylint, whose latest release (6.7.0) still needs git2 0.21 and never
+calls that function. The lint crate runs only in development and is never
+published or shipped. Drop once dylint moves to git2 0.22."""

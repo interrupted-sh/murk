@@ -28,7 +28,6 @@ const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
 const demoDir = path.join(root, "demo");
-const SELF = "scripts/check-tape-typing.cjs";
 
 // On-camera width budget for narration, in columns. The shared theme renders a
 // narrow terminal (demo/theme.tape: Width 900, FontSize 18, Padding 20), so
