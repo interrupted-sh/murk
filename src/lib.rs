@@ -46,6 +46,7 @@ pub(crate) mod grants;
 pub(crate) mod groups;
 pub mod handover;
 pub mod hardening;
+pub(crate) mod hex;
 pub(crate) mod info;
 pub(crate) mod init;
 pub mod mask;
