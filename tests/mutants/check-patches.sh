@@ -2,7 +2,10 @@
 # SPDX-FileCopyrightText: murk contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Check that every row mutant still lands where it was written to land.
+# Check that every row mutant patch still applies, and applies at one place
+# only. This does not show that a patch still disables the guard its row was
+# written for: only tests/mutants/run.sh, which builds and runs each row with
+# its patch applied, shows that.
 #
 # tests/mutants/run.sh applies each patch with `git apply`, which finds a hunk
 # by its text and tolerates stale line numbers. That leaves two ways for a
