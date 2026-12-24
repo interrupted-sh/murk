@@ -72,10 +72,10 @@ pub use dotenv::parse_env;
 pub use env::{
     ENVRC_DOTENV_LINE, EnvrcStatus, KeySource, NO_KEY_ERROR, StagedKeyFile, StoredKey,
     UncommittedKeyFile, agent_key_file_path, agent_keys_dir, dotenv_has_murk_key,
-    env_permission_warning, find_stored_key_path, home_dir, home_short, key_file_path, keys_dir,
-    locate_key, neighbour_vaults_with_keys, provision_keys_dir, resolve_key,
-    resolve_key_with_source, secret_file_loose_mode, stage_key_file, strip_key_env, write_envrc,
-    write_key_ref_to_dotenv, write_key_to_dotenv, write_key_to_file,
+    dotenv_is_editable, env_permission_warning, find_stored_key_path, home_dir, home_short,
+    key_file_path, keys_dir, locate_key, neighbour_vaults_with_keys, provision_keys_dir,
+    resolve_key, resolve_key_with_source, secret_file_loose_mode, stage_key_file, strip_key_env,
+    write_envrc, write_key_ref_to_dotenv, write_key_to_dotenv, write_key_to_file,
 };
 pub use error::MurkError;
 pub use export::{DiffEntry, DiffKind, diff_secrets, export_secrets, resolve_secrets};

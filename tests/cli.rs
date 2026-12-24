@@ -1185,6 +1185,60 @@ fn a_loaded_key_needs_no_usable_home_for_a_new_vault() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn init_never_opens_a_dotenv_that_is_not_a_regular_file() {
+    // A named pipe at .env would block a read. Strict and agent init never
+    // look at .env; plain init leaves it alone and prints how to load the key.
+    let other = TempDir::new().unwrap();
+    let (other_key, _) = init_vault(&other);
+    let loaded = other.path().join("loaded.key");
+    fs::write(&loaded, &other_key).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&loaded, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let with_fifo = || {
+        let dir = TempDir::new().unwrap();
+        let fifo = std::ffi::CString::new(dir.path().join(".env").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        dir
+    };
+    let still_a_fifo = |dir: &TempDir| {
+        use std::os::unix::fs::FileTypeExt;
+        fs::symlink_metadata(dir.path().join(".env"))
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    };
+
+    // --separate-key with a key loaded, and a first init with none.
+    for (args, key) in [(&["--separate-key"][..], Some(&loaded)), (&[][..], None)] {
+        for var in [Some("MURK_STRICT"), Some("MURK_AGENT"), None] {
+            let dir = with_fifo();
+            let mut cmd = init_second(&dir, "prod.murk", args);
+            cmd.timeout(std::time::Duration::from_secs(15));
+            if let Some(key) = key {
+                cmd.env("MURK_KEY_FILE", key);
+            }
+            if let Some(var) = var {
+                cmd.env(var, "1");
+            }
+            let out = cmd.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let case = format!("{args:?} {var:?}: {:?} {stderr}", out.status);
+            assert!(out.status.success(), "{case}");
+            assert!(still_a_fifo(&dir), "{case}");
+            let new_key = stored_key_path(dir.path());
+            if var.is_none() {
+                assert!(stderr.contains(new_key.to_str().unwrap()), "{case}");
+            } else {
+                assert_no_key_store_path(&stderr, dir.path());
+            }
+        }
+    }
+}
+
 #[test]
 fn separate_key_with_a_loaded_key_makes_a_new_key_without_a_neighbour() {
     // No other vault here has a stored key. --separate-key still makes a new

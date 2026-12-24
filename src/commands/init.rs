@@ -100,9 +100,12 @@ fn store_key(vault_name: &str, secret_key: &str) -> std::path::PathBuf {
 /// already exists: generation never replaces a stored identity.
 fn generate_and_write_key(vault_name: &str, point_dotenv: bool) -> zeroize::Zeroizing<String> {
     // Under MURK_STRICT or MURK_AGENT, .env is not written: it would put the
-    // key-store path in a file the agent can read.
+    // key-store path in a file the agent can read. It is not looked at
+    // either. A `.env` that is not a regular file (a named pipe) is never
+    // opened: it is left alone, and the line that loads the key is printed.
     let strict = murk_cli::hardening::strict_mode();
-    let point_dotenv = point_dotenv && !strict;
+    let irregular_dotenv = point_dotenv && !strict && !murk_cli::dotenv_is_editable();
+    let point_dotenv = point_dotenv && !strict && !irregular_dotenv;
     // A key line in .env here names a key the environment does not hold: an
     // inline MURK_KEY, or a MURK_KEY_FILE nobody loaded. Replacing the line
     // drops that reference, so ask first.
@@ -154,6 +157,13 @@ fn generate_and_write_key(vault_name: &str, point_dotenv: bool) -> zeroize::Zero
             "strict mode (MURK_STRICT or MURK_AGENT): .env not written; murk uses this key only once MURK_KEY_FILE names it"
                 .dimmed()
         );
+    } else if irregular_dotenv {
+        eprintln!(
+            "  {}",
+            ".env is not a regular file, so murk left it alone; murk uses this key only when MURK_KEY_FILE names it:"
+                .dimmed()
+        );
+        eprintln!("  {}", load_line(&key_path));
     }
 
     secret_key
@@ -233,7 +243,12 @@ fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
             1,
         );
     }
-    if murk_cli::dotenv_has_murk_key() {
+    if !murk_cli::dotenv_is_editable() {
+        eprintln!(
+            "{} .env is not a regular file, so murk left it alone",
+            "◆".magenta()
+        );
+    } else if murk_cli::dotenv_has_murk_key() {
         eprintln!(
             "{} .env already has a key line; check that it names this key",
             "◆".magenta()
@@ -520,11 +535,13 @@ fn apply_key_plan(vault_name: &str, plan: KeyPlan) -> SecretString {
         }
         KeyPlan::Generate => SecretString::from(generate_and_write_key(vault_name, true).as_str()),
         KeyPlan::Separate => {
-            // A `.env` with no key line gets the pointer, as on a first init
-            // (outside strict mode). One that names another key is left alone.
-            let dotenv_names_a_key = murk_cli::dotenv_has_murk_key();
-            let key = generate_and_write_key(vault_name, !dotenv_names_a_key);
-            if dotenv_names_a_key && !murk_cli::hardening::strict_mode() {
+            // A `.env` with no key line gets the pointer, as on a first init.
+            // One that names another key, or is no regular file, is left
+            // alone. Strict mode never writes `.env`, so it does not read it.
+            let strict = murk_cli::hardening::strict_mode();
+            let leave_dotenv = strict || murk_cli::dotenv_has_murk_key();
+            let key = generate_and_write_key(vault_name, !leave_dotenv);
+            if leave_dotenv && !strict {
                 let path = try_or_die(murk_cli::key_file_path(vault_name));
                 eprintln!(
                     "  {}",

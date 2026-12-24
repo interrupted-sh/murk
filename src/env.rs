@@ -281,11 +281,34 @@ pub fn env_permission_warning() -> Option<String> {
     None
 }
 
+/// Whether `.env` is a file murk may try to rewrite: there is none yet, or it
+/// is a regular file or a symlink. A symlink is refused by the write itself,
+/// with its own error. Anything else (a named pipe, a device, a directory)
+/// murk does not open: reading a named pipe would block.
+pub fn dotenv_is_editable() -> bool {
+    match fs::symlink_metadata(".env") {
+        Ok(meta) => meta.file_type().is_file() || meta.file_type().is_symlink(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Check whether `.env` already contains a `MURK_KEY` line.
+///
+/// A `.env` that is neither a regular file nor a symlink (a named pipe, a
+/// device, a directory) is never opened, and counts as having a key line, so
+/// that callers leave it alone. A symlink is read only when it leads to a
+/// regular file.
 pub fn dotenv_has_murk_key() -> bool {
     let env_path = Path::new(".env");
-    if !env_path.exists() {
-        return false;
+    match fs::symlink_metadata(env_path) {
+        Err(_) => return false,
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if !fs::metadata(env_path).is_ok_and(|target| target.is_file()) {
+                return false;
+            }
+        }
+        Ok(meta) if !meta.is_file() => return true,
+        Ok(_) => {}
     }
     let contents = fs::read_to_string(env_path).unwrap_or_default();
     contents.lines().any(|l| {
@@ -303,6 +326,7 @@ pub fn dotenv_has_murk_key() -> bool {
 pub fn write_key_to_dotenv(secret_key: &str) -> Result<(), String> {
     let env_path = Path::new(".env");
     reject_symlink(env_path, ".env")?;
+    refuse_irregular_dotenv()?;
 
     // Read existing content (minus any MURK_KEY lines).
     let existing = if env_path.exists() {
@@ -903,6 +927,7 @@ impl StagedKeyFile {
 pub fn write_key_ref_to_dotenv(key_file_path: &std::path::Path) -> Result<(), String> {
     let env_path = Path::new(".env");
     reject_symlink(env_path, ".env")?;
+    refuse_irregular_dotenv()?;
 
     let existing = if env_path.exists() {
         let contents = fs::read_to_string(env_path).map_err(|e| format!("reading .env: {e}"))?;
@@ -931,6 +956,16 @@ pub fn write_key_ref_to_dotenv(key_file_path: &std::path::Path) -> Result<(), St
         "opening .env",
         "writing .env",
     )
+}
+
+/// Refuse to read or rewrite a `.env` that is not a regular file (see
+/// [`dotenv_is_editable`]).
+fn refuse_irregular_dotenv() -> Result<(), String> {
+    if dotenv_is_editable() {
+        Ok(())
+    } else {
+        Err(".env is not a regular file; murk does not edit it".into())
+    }
 }
 
 /// Status of `.envrc` after writing.
