@@ -555,12 +555,7 @@ fn absolute_vault(vault_path: &str) -> Option<PathBuf> {
 
 fn short_hash(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(path.to_string_lossy().as_bytes());
-    hash.iter().take(8).fold(String::new(), |mut s, b| {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    crate::hex::encode(&Sha256::digest(path.to_string_lossy().as_bytes())[..8])
 }
 
 /// Whether `MURK_NO_SIGNER_PIN` is set (any value). murk then still reads an

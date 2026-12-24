@@ -33,14 +33,7 @@ pub type Digests = BTreeMap<String, BTreeMap<String, String>>;
 /// [`crate::trust::vault_fingerprint`]).
 pub fn digest(ciphertext: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(ciphertext.as_bytes())
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    crate::hex::encode(&Sha256::digest(ciphertext.as_bytes())[..16])
 }
 
 /// The digests of every grouped value in `vault`.

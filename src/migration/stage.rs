@@ -26,10 +26,11 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use sha2::{Digest, Sha256};
 
 use crate::handover::Handover;
+use crate::hex::encode as hex;
 use crate::pq::{self, MemberSeed, PqVerifyingKey, SignatureContext};
 use crate::types::{self, GroupStaging, PrivateStaging};
 use crate::vault4::format;
-use crate::vault4::seal::{self, Aud, AudienceKey, Slot};
+use crate::vault4::seal::{self, Aud, AudienceKey, Slot, length_prefixed as put_prefixed};
 
 /// The tag of the digest a group staging records as its `base`.
 pub const BASE_TAG: &str = "murk.migrate.group.v1";
@@ -41,32 +42,8 @@ pub const PRIVATE_TAG: &str = "murk.migrate.private.v1";
 /// The tag of the digest of the statements a group staging was made for.
 pub const STATEMENTS_TAG: &str = "murk.migrate.statements.v1";
 
-fn put_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    seal::hex(bytes)
-}
-
-fn unhex32(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64
-        || !text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
 }
 
 /// Canonical padded base64, as the 4.0 reader demands it: a text that does
@@ -145,7 +122,7 @@ pub fn private_base(stored: &str) -> [u8; 32] {
 /// bytes.
 pub fn members_hash<'a>(fps: impl IntoIterator<Item = &'a pq::Fingerprint>) -> [u8; 32] {
     let hash = seal::members_hash(fps.into_iter().map(pq::Fingerprint::as_bytes));
-    unhex32(&hash).expect("a members hash is 64 lowercase hex characters")
+    crate::hex::decode_fixed(&hash).expect("a members hash is 64 lowercase hex characters")
 }
 
 /// The statements hash of a group staging (SPEC.md, M4, A group G): the
@@ -386,7 +363,8 @@ pub fn verify_group(
 ) -> Result<(), String> {
     let id = vault_id_bytes(vault_id)?;
     let epoch = seal::unhex16(&s.epoch).ok_or("its epoch is not 32 lowercase hex characters")?;
-    let base = unhex32(&s.base).ok_or("its base is not 64 lowercase hex characters")?;
+    let base = crate::hex::decode_fixed::<32>(&s.base)
+        .ok_or("its base is not 64 lowercase hex characters")?;
     let wrap = b64(&s.wrap, "wrap")?;
     seal::check_stanzas(&wrap, members.len()).map_err(|e| format!("its wrap has {e}"))?;
     let mut sealed = BTreeMap::new();
@@ -430,7 +408,8 @@ pub fn verify_private(
     s: &PrivateStaging,
 ) -> Result<(), String> {
     let id = vault_id_bytes(vault_id)?;
-    let base = unhex32(&s.base).ok_or("its base is not 64 lowercase hex characters")?;
+    let base = crate::hex::decode_fixed::<32>(&s.base)
+        .ok_or("its base is not 64 lowercase hex characters")?;
     let blob = b64(&s.blob, "sealed value")?;
     seal::check_stanzas(&blob, 1).map_err(|e| format!("its blob has {e}"))?;
     let sig = b64(&s.sig, "signature")?;

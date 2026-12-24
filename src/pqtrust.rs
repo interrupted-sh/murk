@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+use crate::hex::encode as hex_string;
 use crate::pins::{self, TrustPin};
 use crate::vault4::places;
 
@@ -891,14 +892,6 @@ fn cap<T: Serialize>(items: &mut Vec<T>, max: usize, seq: impl Fn(&T) -> u64) {
     items.sort_by_key(|x| seq(x));
     let excess = items.len() - max;
     items.drain(..excess);
-}
-
-fn hex_string(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 fn absolute(vault_path: &str) -> PathBuf {

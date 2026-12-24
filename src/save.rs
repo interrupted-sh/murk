@@ -1390,11 +1390,7 @@ fn refuse_unsigned_carried_recipients(
 /// A fresh random vault identity: 16 bytes as 32 lowercase hex characters.
 pub(crate) fn new_vault_id() -> String {
     let id: [u8; 16] = rand::random();
-    id.iter().fold(String::new(), |mut s, b| {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    crate::hex::encode(&id)
 }
 
 /// The vault id for a vault written by murk 0.13, derived from fields every
@@ -1407,14 +1403,7 @@ pub(crate) fn derived_vault_id(vault: &types::Vault) -> String {
     h.update(vault.created.as_bytes());
     h.update(b"\0");
     h.update(vault.vault_name.as_bytes());
-    h.finalize()
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    crate::hex::encode(&h.finalize()[..16])
 }
 
 /// Say which recipients a group gained in this save, once the save is

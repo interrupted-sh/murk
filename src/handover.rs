@@ -21,9 +21,11 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::hex::encode as hex;
 use crate::pins::TrustPin;
 use crate::pq::{self, PqVerifyingKey, SignatureContext};
 use crate::types::{self, StoredHandover};
+use crate::vault4::seal::length_prefixed as put_prefixed;
 
 /// The statement's tag, and the ML-DSA-44 context string of `new_sig`.
 pub const TAG: &str = "murk.handover.v1";
@@ -51,11 +53,6 @@ pub struct Statement {
     pub new_vk: Vec<u8>,
     /// The 3.x generation of the save that publishes the statement.
     pub generation: u64,
-}
-
-fn put_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-    out.extend_from_slice(bytes);
 }
 
 fn take_prefixed<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
@@ -276,22 +273,7 @@ pub fn verify(stored: &StoredHandover, key: &str, vault_id: &str) -> Result<Hand
 
 /// The 16 bytes of a vault id of 32 lowercase hex characters.
 fn id_bytes(id: &str) -> Option<[u8; 16]> {
-    if !crate::pqtrust::names_files(id) {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut s, b| {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    crate::hex::decode_fixed(id)
 }
 
 // ── The handover record ──
