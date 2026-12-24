@@ -293,11 +293,6 @@ impl Unvouched {
             Self::Me { .. } | Self::ReplacedMe { .. } => None,
         }
     }
-
-    /// Whether the slot holds a value this machine's record replaced.
-    pub fn is_replaced(&self) -> bool {
-        matches!(self, Self::ReplacedGroup { .. } | Self::ReplacedMe { .. })
-    }
 }
 
 /// Why a keyed merge result's values are a conflict.

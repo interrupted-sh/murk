@@ -126,8 +126,6 @@ pub struct GrantLoad {
     pub file: Vault4,
     /// The values of the grant's scope it holds a copy of, by key.
     pub values: BTreeMap<String, Zeroizing<String>>,
-    /// The signer's pair entry.
-    pub signer: String,
     pub warnings: Vec<String>,
 }
 
@@ -354,7 +352,6 @@ pub fn load(path: &Path, me: &Member, key_text: &str) -> Result<GrantLoad, Strin
         record: grant,
         file: v,
         values,
-        signer: format!("pq {signer} {signer_fp}"),
         warnings,
     })
 }

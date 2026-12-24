@@ -61,7 +61,6 @@ pub struct Revision {
     pub file: Vault4,
     pub header: check::Header,
     pub meta: Meta4,
-    pub groups: check::Groups,
     /// The audience keys the operator's key opens in it.
     keys: BTreeMap<Aud, AudienceKey>,
 }
@@ -175,7 +174,6 @@ pub fn read(commit: &str, bytes: &[u8], current: &Vault4, me: &Member) -> Result
         file,
         header,
         meta,
-        groups,
         keys,
     })
 }
@@ -986,7 +984,6 @@ fn handovers(commit: &str, current: &Vault4) -> Result<Vec<crate::handover::Hand
 /// signature checked under its own keys and its meta decrypted with `key`:
 /// the vault, its meta, its signer's legacy recipient (`None` when it is
 /// unsigned) and the signer's verifying key.
-#[allow(clippy::type_complexity)]
 fn verify_legacy(
     commit: &str,
     bytes: &[u8],

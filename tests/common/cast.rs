@@ -12,7 +12,7 @@
 // Each integration binary compiles this module; most use only part of it.
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -211,14 +211,6 @@ pub fn cells(vault_path: impl AsRef<Path>, who: &[Who]) -> Cells {
         }
     }
     out
-}
-
-/// Who can read each cell, without the plaintexts.
-pub fn readers(cells: &Cells) -> BTreeMap<Cell, BTreeSet<String>> {
-    cells
-        .iter()
-        .map(|(cell, by)| (cell.clone(), by.keys().cloned().collect()))
-        .collect()
 }
 
 /// The vault's decrypted meta blob, read as `who`; `None` if `who` can't.

@@ -306,7 +306,6 @@ impl Session {
 
     /// The loaded state with the 4.0 key's recipient string, or the 3.x
     /// identity, whose recipient string is derived only when asked for.
-    #[allow(clippy::type_complexity)]
     fn load(
         vault_path: &str,
     ) -> (

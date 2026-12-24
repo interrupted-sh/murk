@@ -3125,7 +3125,6 @@ impl<'a> At<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the update, and the other id it reads under the lock
 fn update_locked<T>(
     vault_path: &str,
     vault_id: &str,

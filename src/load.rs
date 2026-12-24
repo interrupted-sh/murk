@@ -2234,7 +2234,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // one scenario across three machines
     fn a_grant_record_bound_to_a_trusted_signer_is_refused_without_touching_the_pin() {
         // Bob, a trusted signer, writes a grant record bound to Alice's
         // operator key and signs it. Carol's machine must refuse that vault

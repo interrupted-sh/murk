@@ -320,7 +320,6 @@ pub struct SecretWrite {
 /// Also errors, with `tier: None`, when the key's only values are other
 /// recipients' overrides: there is no tier to keep, and the key isn't new, so
 /// the caller must choose one.
-#[allow(clippy::too_many_arguments)]
 pub fn set_secret(
     vault: &mut types::Vault,
     murk: &mut types::Murk,

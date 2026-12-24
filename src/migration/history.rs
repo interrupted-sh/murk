@@ -21,9 +21,6 @@ use crate::vault4::places::{LINEAGE_BYTES, LINEAGE_REVISIONS};
 /// The switch and its base, found.
 #[derive(Debug, Clone)]
 pub struct Found {
-    /// The switch's commit; `None` for a switch that is only the working
-    /// file.
-    pub switch_commit: Option<String>,
     /// The switch itself: the candidate when it is the switch, else the
     /// revision of the history that is (SPEC.md, M6, step 2: a later
     /// revision is judged against the switch as a later load).
@@ -66,7 +63,6 @@ pub fn find(path: &Path, candidate: &Vault4, in_memory: bool) -> Result<Found, M
         let base_bytes = git::vault_at_commit(&abs, &head).ok_or(Missing::NoBase)?;
         return Ok(Found {
             switch: candidate.clone(),
-            switch_commit: None,
             base_bytes,
             base_commit: head,
             uncommitted: true,
@@ -89,7 +85,6 @@ pub fn find(path: &Path, candidate: &Vault4, in_memory: bool) -> Result<Found, M
     let base_bytes = git::vault_at_commit(&abs, &base_commit).ok_or(Missing::NoBase)?;
     Ok(Found {
         switch,
-        switch_commit: Some(switch_commit),
         base_bytes,
         base_commit,
         uncommitted: false,
