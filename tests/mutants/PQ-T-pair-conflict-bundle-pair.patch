@@ -1,0 +1,10 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -550,7 +550,6 @@
+ pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_path: &str) {
+     let typed = typed_pair(how.pair);
+     let b = read_bundle(how.bundle);
+-    pair_matches_bundle(typed.as_ref(), b.as_ref());
+     let _lock = lock(vault_path);
+     let (me, o) = open(vault_path);
+     let fp = try_or_die(members::find(&o, member));

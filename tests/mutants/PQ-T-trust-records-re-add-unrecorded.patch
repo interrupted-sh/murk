@@ -1,0 +1,16 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1016,12 +1016,7 @@
+         .iter()
+         .any(|(g, m)| m.contains(&named) && records.is_group_removed(g, &named));
+     let revoked_grant = super::grant::tombstoned(meta, Some(records)).contains_key(&named);
+-    if !records.is_removed(&named) && !in_removed_group && !revoked_grant {
+-        return Err(format!(
+-            "--re-add {}: {named} is not recorded as removed from this vault on this machine",
+-            show(arg)
+-        ));
+-    }
++    let _ = (in_removed_group, revoked_grant);
+     Ok(named)
+ }
+ 
