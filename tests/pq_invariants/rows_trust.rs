@@ -4524,6 +4524,50 @@ fn row_pq_t_pair_conflict_bundle_other() {
     });
 }
 
+/// SPEC.md line 1308: "A pinned pair is never replaced"; Authorizing a
+/// member, step 4: a recipient has one verifying key.
+///
+/// The scene is `dave_removed`: alice's machine still pins dave's pair. alice
+/// runs `circle authorize <bundle> --name dave --yes` with a bundle that
+/// pairs dave's recipient with another signing key (a valid self-signed
+/// bundle; anyone can make one for a public recipient). No entry of the
+/// vault and no other pin uses that signing key, so only the pin of dave's
+/// recipient shows the clash. The decisive step is that command.
+///
+/// Mutant: drop `circle authorize`'s refusal of a bundle whose signer is
+/// not the one this machine pins for its recipient.
+#[test]
+fn row_pq_t_pair_conflict_authorize() {
+    check("PQ-T-pair-conflict:authorize", |p| {
+        let w = dave_removed()?;
+        let alice = w.m("alice");
+        let dave = w.key("dave");
+        let rogue = SigningKey::rogue("dave-other");
+        let bundle = keys::bundle(&dave.recipient_str(), &rogue);
+        let before = driver::every_file(alice);
+
+        p.reached();
+        let ran = driver::murk(
+            alice,
+            &["circle", "authorize", &bundle, "--name", "dave", "--yes"],
+        );
+        refused_naming(
+            p,
+            "circle authorize of dave's recipient under another signing key",
+            &ran,
+            alice,
+            &before,
+            &format!(
+                "this machine pins recipient {} to signer {}, not {}. A pinned pair is never replaced",
+                rfp(&dave),
+                dave.signer_fp(),
+                rogue.fingerprint()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md line 700: "A vault signed by a key recorded in `removed` is
 /// refused on every branch ... It is accepted only when each such key is
 /// named with `--re-add KEY`"; property 2 (line 1953).
