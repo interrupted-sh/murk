@@ -129,7 +129,8 @@ The maintainer cuts a release in these steps:
 3. Run `make release-check` (see [Development](#development)).
 4. Push the release branch and run `gh workflow run ci.yaml --ref <branch>`. When the run finishes, confirm that the `Test (windows-latest)` job ran the whole suite. CI does not stop at the first failing test, so its summary lists every failure.
 5. Open a pull request for the release branch and merge it to `main`.
-6. Push a signed `vX.Y.Z` tag.
+6. Confirm a green macOS grid run on the `main` commit you will tag. Pull requests and pushes to `main` do not run the authority grid on macOS; the nightly [`Grid`](.github/workflows/grid.yaml) workflow does. If no green `Grid` run covers that exact commit, start one with `gh workflow run grid.yaml --ref main` while `main` is still at that commit, and wait for both shards to pass. The tag's own CI run also runs the macOS grid, but `release.yaml` does not wait for it.
+7. Push a signed `vX.Y.Z` tag.
 
 The tag starts [`.github/workflows/release.yaml`](.github/workflows/release.yaml). Its `preflight` job refuses to release unless the tagged commit is on `main`, reached `main` through a merged pull request, and `main`'s branch protection matches the release baseline. The workflow then builds, attests and publishes the release.
 
