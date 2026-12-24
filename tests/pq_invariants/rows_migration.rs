@@ -3710,6 +3710,50 @@ fn row_pq_m7_ci_advice_base_refused() {
     });
 }
 
+/// M14: "a review under CI names no route", in what it shows as in its
+/// refusal; the refusals of other modes keep their advice. In
+/// [`base_refused_world`], bob's machine cannot judge the 3.x revision. The
+/// decisive step is bob's `murk trust` with his legacy key on a
+/// pseudo-terminal under `CI=1`: it refuses as one that cannot judge the
+/// revision and gives none of the advice to pull the history or review at a
+/// terminal. A load with his legacy key under CI, which is no review, gives
+/// that advice. Nothing in bob's home directory or checkout is written.
+///
+/// Mutant: give the advice in a review under CI too.
+#[test]
+fn row_pq_m7_ci_advice_cannot_judge() {
+    check("PQ-M7-ci-advice:cannot-judge", |p| {
+        let t = base_refused_world()?;
+        let advice = "Pull the full history, or review the move with `murk trust` at a terminal";
+        let before = every_file(t.m("bob"));
+        p.reached();
+        let review = trust_under_ci(&t, "bob");
+        p.target(
+            review.refused()
+                && review.says("from a 3.x revision this machine cannot judge")
+                && !review.says(advice),
+            format!(
+                "the review under CI refuses as one that cannot judge the 3.x revision, with no advice: {}",
+                review.summary()
+            ),
+        );
+        let load = load_under_ci(&t, "bob");
+        p.target(
+            load.refused() && load.says(advice),
+            format!(
+                "a load under CI, which is no review, gives the advice: {}",
+                load.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("bob")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusals write nothing: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
 /// M14, a legacy key that does not open the 3.x revision: in an honest
 /// move, bob's `murk trust` on a pseudo-terminal under `CI=1` with an
 /// unrelated legacy key (one no recipient of the 3.x revision holds) refuses,
