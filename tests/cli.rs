@@ -1185,6 +1185,65 @@ fn a_loaded_key_needs_no_usable_home_for_a_new_vault() {
     }
 }
 
+#[test]
+fn separate_key_with_a_loaded_key_makes_a_new_key_without_a_neighbour() {
+    // No other vault here has a stored key. --separate-key still makes a new
+    // key, in every mode. A `.env` without a key line gets the pointer
+    // outside strict mode; one that names another key is left alone, and
+    // init prints how to load the new key.
+    let other = TempDir::new().unwrap();
+    let (other_key, other_pubkey) = init_vault(&other);
+    let loaded = other.path().join("loaded.key");
+    fs::write(&loaded, &other_key).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&loaded, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let elsewhere = "export MURK_KEY_FILE='/elsewhere/other.key'\n";
+
+    for var in [None, Some("MURK_STRICT"), Some("MURK_AGENT")] {
+        for dotenv in [false, true] {
+            let dir = TempDir::new().unwrap();
+            if dotenv {
+                fs::write(dir.path().join(".env"), elsewhere).unwrap();
+            }
+            let mut cmd = init_second(&dir, "prod.murk", &["--separate-key"]);
+            cmd.env("MURK_KEY_FILE", &loaded);
+            if let Some(var) = var {
+                cmd.env(var, "1");
+            }
+            let out = cmd.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let case = format!("{var:?}, .env={dotenv}: {stderr}");
+            assert!(out.status.success(), "{case}");
+            assert!(stderr.contains("RECOVERY WORDS"), "{case}");
+            let new_key = stored_key_path(dir.path());
+            let prod = fs::read_to_string(dir.path().join("prod.murk")).unwrap();
+            assert!(
+                prod.contains(&pubkey_of(&fs::read_to_string(&new_key).unwrap())),
+                "{case}"
+            );
+            assert!(!prod.contains(&other_pubkey), "{case}");
+            let env = fs::read_to_string(dir.path().join(".env")).ok();
+            let new_path = new_key.to_str().unwrap();
+            match (var, dotenv) {
+                (_, true) => {
+                    assert_eq!(env.as_deref(), Some(elsewhere), "{case}");
+                    assert_eq!(var.is_none(), stderr.contains(new_path), "{case}");
+                }
+                (None, false) => {
+                    assert!(env.is_some_and(|e| e.contains(new_path)), "{case}");
+                }
+                (Some(_), false) => assert_eq!(env, None, "{case}"),
+            }
+            if var.is_some() {
+                assert_no_key_store_path(&stderr, dir.path());
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn second_vault_init_never_reads_the_neighbours_stored_key() {

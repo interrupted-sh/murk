@@ -113,6 +113,9 @@ Under `MURK_AGENT` or `MURK_STRICT`, `murk init` never asks and never prints
 where your keys are stored. With no flag or `--reuse-key` it uses the loaded
 key. An agent can still make a vault with `--separate-key`.
 
+`--separate-key` does not need another vault: it makes a new key for any
+vault that has no key stored on this machine, also when a key is loaded.
+
 ## Different recipients for each environment
 
 Each vault has its own recipients. Authorize a person on the vaults of the

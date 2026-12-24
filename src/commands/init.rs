@@ -242,17 +242,7 @@ fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
         try_or_die(murk_cli::write_key_ref_to_dotenv(path));
         eprintln!("{} added MURK_KEY_FILE reference to .env", "◆".magenta());
     }
-    if WINDOWS {
-        eprintln!(
-            "  $env:MURK_KEY_FILE = '{}'",
-            path.display().to_string().replace('\'', "''")
-        );
-    } else {
-        eprintln!(
-            "  export MURK_KEY_FILE='{}'",
-            path.display().to_string().replace('\'', "'\\''")
-        );
-    }
+    eprintln!("  {}", load_line(path));
     die(
         &format_args!(
             "your key for this vault is stored, but it is not loaded\n\
@@ -270,9 +260,25 @@ fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
     );
 }
 
-/// What `murk init` does when another vault in the same directory has a key
-/// stored on this machine (`.murk.prod` next to `.murk`): the `--reuse-key` /
-/// `--separate-key` flags.
+/// The shell line that loads the key file at `path` in this terminal.
+fn load_line(path: &Path) -> String {
+    if WINDOWS {
+        format!(
+            "$env:MURK_KEY_FILE = '{}'",
+            path.display().to_string().replace('\'', "''")
+        )
+    } else {
+        format!(
+            "export MURK_KEY_FILE='{}'",
+            path.display().to_string().replace('\'', "'\\''")
+        )
+    }
+}
+
+/// The `--reuse-key` / `--separate-key` flags: what `murk init` does when
+/// another vault in the same directory has a key stored on this machine
+/// (`.murk.prod` next to `.murk`), and, for `--separate-key`, whenever this
+/// vault has no stored key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyChoice {
     /// No flag: with a key loaded, ask on a terminal and stop anywhere else;
@@ -303,7 +309,8 @@ enum KeyPlan {
     Existing(murk_cli::DiscoveredKey),
     /// No key anywhere: generate one and point `.env` at it.
     Generate,
-    /// A new key for this vault only; `.env` is left alone.
+    /// A new key for this vault (`--separate-key`). `.env` gets its pointer
+    /// only when it has no key line yet.
     Separate,
 }
 
@@ -327,9 +334,10 @@ fn vault_list(names: &[String]) -> String {
 /// 2. A key stored for this vault (here or in a sibling worktree) but not
 ///    loaded, or a key path murk could not check: init stops (see
 ///    [`stop_at_unloaded_key`]).
-/// 3. Another vault in this directory with a stored key: init stops and
-///    names the flags (see [`refuse_neighbour`]), unless `--separate-key`.
-/// 4. Otherwise a new key.
+/// 3. `--separate-key`: a new key for this vault only (see [`KeyPlan::Separate`]).
+/// 4. Another vault in this directory with a stored key: init stops and
+///    names the flags (see [`refuse_neighbour`]).
+/// 5. Otherwise a new key.
 fn plan_key(vault_name: &str, choice: KeyChoice) -> KeyPlan {
     if let Some(dk) = try_or_die(murk_cli::discover_existing_key()) {
         return plan_with_loaded_key(vault_name, choice, dk);
@@ -339,27 +347,31 @@ fn plan_key(vault_name: &str, choice: KeyChoice) -> KeyPlan {
         StoredKey::Present(path) => stop_at_unloaded_key(&path, true),
         StoredKey::Unknown(path) => stop_at_unloaded_key(&path, false),
     }
+    if choice == KeyChoice::Separate {
+        return KeyPlan::Separate;
+    }
     let neighbours = try_or_die(murk_cli::neighbour_vaults_with_keys(vault_name));
-    match choice {
-        _ if neighbours.is_empty() => no_neighbour_key(vault_name, choice),
-        KeyChoice::Separate => KeyPlan::Separate,
-        KeyChoice::Ask | KeyChoice::Reuse => refuse_neighbour(vault_name, &neighbours),
+    if neighbours.is_empty() {
+        no_neighbour_key(vault_name, choice)
+    } else {
+        refuse_neighbour(vault_name, &neighbours)
     }
 }
 
 /// Decide what init does with the key `MURK_KEY` or `MURK_KEY_FILE` names.
 ///
-/// The loaded key is used as it is, unless this vault has no stored key and
-/// another vault in this directory has one. Then the user decides: the
-/// neighbour's key is never read, so init cannot tell whether the loaded key
-/// is that one, and does not assume it. `--reuse-key` uses the loaded key,
-/// `--separate-key` makes a new one, and with no flag init asks once on a
-/// terminal and stops anywhere else.
+/// `--separate-key` asks for a new key: init makes one whenever this vault
+/// has no stored key, whether or not another vault here has one. A key
+/// stored for this vault (here or in a sibling worktree), or a key path murk
+/// cannot check, keeps the loaded key instead: init never makes a second
+/// identity for a vault, and says so.
 ///
-/// A key stored for this vault (here or in a sibling worktree), or a key path
-/// murk cannot check, keeps the loaded key, even with `--separate-key`: init
-/// never makes a second identity for a vault. It says so when the flag asked
-/// for a new key.
+/// Without that flag the loaded key is used as it is, unless this vault has
+/// no stored key and another vault in this directory has one. Then the user
+/// decides: the neighbour's key is never read, so init cannot tell whether
+/// the loaded key is that one, and does not assume it. `--reuse-key` uses
+/// the loaded key, and with no flag init asks once on a terminal and stops
+/// anywhere else.
 ///
 /// Under MURK_STRICT or MURK_AGENT nothing is asked. With no flag or
 /// `--reuse-key` the loaded key is used and the key store is not looked at.
@@ -387,6 +399,9 @@ fn plan_with_loaded_key(
             );
         }
         return KeyPlan::Existing(dk);
+    }
+    if separate {
+        return KeyPlan::Separate;
     }
     let neighbours = try_or_die(murk_cli::neighbour_vaults_with_keys(vault_name));
     if neighbours.is_empty() {
@@ -505,11 +520,19 @@ fn apply_key_plan(vault_name: &str, plan: KeyPlan) -> SecretString {
         }
         KeyPlan::Generate => SecretString::from(generate_and_write_key(vault_name, true).as_str()),
         KeyPlan::Separate => {
-            let key = generate_and_write_key(vault_name, false);
-            eprintln!(
-                "  {}",
-                ".env is unchanged; murk uses this key only when MURK_KEY_FILE names it".dimmed()
-            );
+            // A `.env` with no key line gets the pointer, as on a first init
+            // (outside strict mode). One that names another key is left alone.
+            let dotenv_names_a_key = murk_cli::dotenv_has_murk_key();
+            let key = generate_and_write_key(vault_name, !dotenv_names_a_key);
+            if dotenv_names_a_key && !murk_cli::hardening::strict_mode() {
+                let path = try_or_die(murk_cli::key_file_path(vault_name));
+                eprintln!(
+                    "  {}",
+                    ".env is unchanged; murk uses this key only when MURK_KEY_FILE names it:"
+                        .dimmed()
+                );
+                eprintln!("  {}", load_line(&path));
+            }
             SecretString::from(key.as_str())
         }
     }

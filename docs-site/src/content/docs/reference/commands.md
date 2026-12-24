@@ -13,7 +13,7 @@ Interactive setup. Prompts for a display name. Then:
 
 1. Finds your key. If `MURK_KEY` or `MURK_KEY_FILE` is set, init uses that key (for a second vault in the same directory it may ask first; see [Several vaults in one directory](#several-vaults-in-one-directory)). With neither set, init runs the locate step under [Discovery](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#discovery): it checks whether a key is already stored at `~/.config/murk/keys/<vault-hash>` for this checkout or for the same vault in a sibling worktree, and whether another vault in the same directory has a stored key (see [Several vaults in one directory](#several-vaults-in-one-directory)). Either stops init, which does not read the stored key. Only when none is stored does init generate an age keypair via BIP39 (a 24-word mnemonic encodes the key directly) and write the secret key to `~/.config/murk/keys/<vault-hash>` with mode 0600. The key file is created exclusively, so init never overwrites one.
 2. For a newly generated key, prints the BIP39 24-word recovery phrase to stderr. A reused key prints none (use `murk recover`).
-3. Writes `export MURK_KEY_FILE='<path>'` to `.env` (creates it if missing). It never writes an inline `MURK_KEY`, and in strict or agent mode it never writes `.env` at all and prints no key-store path (not even the `MURK_KEY_FILE` it uses). If `.env` already has a `MURK_KEY` or `MURK_KEY_FILE` line, a reused key leaves that line as it is. If init must generate a new key, it asks before replacing that line and aborts unless you answer yes. A key for a second vault in the same directory never touches `.env`.
+3. Writes `export MURK_KEY_FILE='<path>'` to `.env` (creates it if missing). It never writes an inline `MURK_KEY`, and in strict or agent mode it never writes `.env` at all and prints no key-store path (not even the `MURK_KEY_FILE` it uses). If `.env` already has a `MURK_KEY` or `MURK_KEY_FILE` line, a reused key leaves that line as it is. If init must generate a new key, it asks before replacing that line and aborts unless you answer yes. A key made with `--separate-key` never replaces a key line: with one in `.env`, init leaves `.env` as it is and prints the line that loads the new key.
 4. Creates the `.murk` vault with your pubkey as the first recipient, a fresh `vault_id` and `generation` 1, signed by your key when that key can sign, and records it in the local trust pin with the creator as its trusted signer.
 
 To use a non-default vault name, add `export MURK_VAULT=prod.murk` to `.env` or your shell yourself. `murk init` does not write it.
@@ -36,13 +36,15 @@ When a key is loaded (`MURK_KEY` or `MURK_KEY_FILE`, for example the first vault
 - `--reuse-key` uses the loaded key without asking. No copy is stored.
 - `--separate-key` generates a new key without asking.
 
-With no other vault here that has a stored key, init uses the loaded key without asking. When the new vault already has a stored key (here or in a sibling worktree), or murk cannot check whether it has one, init uses the loaded key, also with `--separate-key`, and says so: it never makes a second identity for a vault.
+With no other vault here that has a stored key, init uses the loaded key without asking, unless `--separate-key` asks for a new key.
+
+`--separate-key` makes a new key whenever the new vault has no stored key: with or without a loaded key, and whether or not another vault here has one. When the new vault already has a stored key (here or in a sibling worktree), or murk cannot check whether it has one, init uses the loaded key instead, and says so: it never makes a second identity for a vault.
 
 With no key loaded, init stops when another vault here has a stored key. It names that vault, says how to load its key (`source .env` or direnv), and names `--separate-key`. `--reuse-key` stops the same way, and it never generates a key instead. `--separate-key` generates a new key.
 
 In strict or agent mode, init never asks. With a key loaded, no flag and `--reuse-key` use that key, and `--separate-key` generates a new key by the rules above. With no key loaded it refuses as above, and `--separate-key` still generates a new key. In both modes no message names a path in the key store, error messages included.
 
-A separate key leaves `.env` unchanged, so `.env` still names the first vault's key. murk uses the separate key only when `MURK_KEY_FILE` names it: `murk init` prints its path (outside strict mode) on the `key saved to` line.
+A separate key never replaces a key line in `.env`. When `.env` names another key (the first vault's), it stays as it is, and murk uses the separate key only when `MURK_KEY_FILE` names it: outside strict mode, init prints the line that loads it. When `.env` has no key line, init writes the pointer to the new key there, as a first init does (not in strict or agent mode).
 
 The recipients, trust pin, grants and policy of each vault stay separate.
 

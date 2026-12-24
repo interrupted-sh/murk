@@ -70,8 +70,9 @@ pub enum Command {
         /// making a new key
         #[arg(long, conflicts_with = "separate_key")]
         reuse_key: bool,
-        /// When another vault in this directory already has a key stored on
-        /// this machine, make a new key for this vault, without asking
+        /// Make a new key for this vault, without asking, also when MURK_KEY
+        /// or MURK_KEY_FILE names a key. A key already stored for this vault
+        /// on this machine is kept: init makes no second one
         #[arg(long)]
         separate_key: bool,
     },
