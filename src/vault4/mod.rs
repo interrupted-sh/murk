@@ -3550,6 +3550,7 @@ impl Changes {
     }
 
     /// Delete `key` everywhere: every value of it and its schema entry.
+    #[cfg(test)]
     pub fn remove(&mut self, key: &str) {
         self.values.remove(key);
         self.grouped.remove(key);

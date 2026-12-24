@@ -2070,7 +2070,7 @@ fn walk_bound<F: Fn(&[u8]) -> Option<bool>>(
 /// [`VAULT_BLOB_LIMIT`], or a git failure ([`HistoryCheck::Unreadable`]).
 /// Lazy fetches are off (see [`git_command`]), so a missing object is never
 /// downloaded here. Read-only: takes no `index.lock`.
-#[cfg_attr(not(test), allow(dead_code))] // the lineage of a move asks for its own tip
+#[cfg(test)] // the lineage of a move asks for its own tip
 pub fn vault_history_drops(
     abs_vault: &Path,
     since: &str,

@@ -511,66 +511,6 @@ pub fn key_type_label(pk: &str) -> &'static str {
     }
 }
 
-/// A group of recipients sharing a display name.
-pub struct RecipientGroup<'a> {
-    pub name: Option<&'a str>,
-    pub entries: Vec<&'a RecipientEntry>,
-    pub is_self: bool,
-}
-
-/// Group recipient entries by display name and format for display.
-/// Returns plain-text lines (no ANSI colors).
-pub fn format_recipient_lines(entries: &[RecipientEntry]) -> Vec<String> {
-    let has_names = entries.iter().any(|e| e.display_name.is_some());
-    if !has_names {
-        return entries.iter().map(|e| e.pubkey.clone()).collect();
-    }
-
-    let groups = group_recipients(entries);
-
-    let name_width = groups
-        .iter()
-        .map(|g| g.name.map_or(0, |n| crate::terminal_text(n, false).len()))
-        .max()
-        .unwrap_or(0);
-
-    groups
-        .iter()
-        .map(|g| {
-            let marker = if g.is_self { "◆" } else { " " };
-            let label = crate::terminal_text(g.name.unwrap_or(""), false);
-            let label_padded = format!("{label:<name_width$}");
-            let key_type = key_type_label(&g.entries[0].pubkey);
-            let key_info = if g.entries.len() == 1 {
-                truncate_pubkey(&g.entries[0].pubkey)
-            } else {
-                format!("({} keys)", g.entries.len())
-            };
-            format!("{marker} {label_padded}  {key_info}  {key_type}")
-        })
-        .collect()
-}
-
-fn group_recipients(entries: &[RecipientEntry]) -> Vec<RecipientGroup<'_>> {
-    let mut groups: Vec<RecipientGroup<'_>> = Vec::new();
-    for entry in entries {
-        let name = entry.display_name.as_deref();
-        if let Some(group) = groups.iter_mut().find(|g| g.name == name && name.is_some()) {
-            group.entries.push(entry);
-            if entry.is_self {
-                group.is_self = true;
-            }
-        } else {
-            groups.push(RecipientGroup {
-                name,
-                entries: vec![entry],
-                is_self: entry.is_self,
-            });
-        }
-    }
-    groups
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,65 +1129,6 @@ mod tests {
         assert_eq!(key_type_label("age1abc"), "age");
         assert_eq!(key_type_label("ssh-ed25519 AAAA"), "ed25519");
         assert_eq!(key_type_label("ssh-rsa AAAA"), "rsa");
-    }
-
-    #[test]
-    fn format_recipients_no_names() {
-        let entries = vec![
-            RecipientEntry {
-                pubkey: "age1abc".into(),
-                display_name: None,
-                is_self: false,
-            },
-            RecipientEntry {
-                pubkey: "age1xyz".into(),
-                display_name: None,
-                is_self: false,
-            },
-        ];
-        let lines = format_recipient_lines(&entries);
-        assert_eq!(lines, vec!["age1abc", "age1xyz"]);
-    }
-
-    #[test]
-    fn format_recipients_with_names() {
-        let entries = vec![
-            RecipientEntry {
-                pubkey: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into(),
-                display_name: Some("alice".into()),
-                is_self: true,
-            },
-            RecipientEntry {
-                pubkey: "age1xyz7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into(),
-                display_name: Some("bob".into()),
-                is_self: false,
-            },
-        ];
-        let lines = format_recipient_lines(&entries);
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].starts_with("◆"));
-        assert!(lines[0].contains("alice"));
-        assert!(lines[1].starts_with(' '));
-        assert!(lines[1].contains("bob"));
-    }
-
-    #[test]
-    fn format_recipients_groups_multi_key() {
-        let entries = vec![
-            RecipientEntry {
-                pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGVkey1sample".into(),
-                display_name: Some("alice@github".into()),
-                is_self: false,
-            },
-            RecipientEntry {
-                pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGVkey2sample".into(),
-                display_name: Some("alice@github".into()),
-                is_self: false,
-            },
-        ];
-        let lines = format_recipient_lines(&entries);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("(2 keys)"));
     }
 
     #[test]
