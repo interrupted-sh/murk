@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/reads.rs
++++ b/src/pqtrust/reads.rs
 @@ -2176,7 +2176,7 @@ fn judge_legacy(vault_path: &str, vault_id: &str, o: &Observed) -> Result<(), St
      }
      match &o.file {

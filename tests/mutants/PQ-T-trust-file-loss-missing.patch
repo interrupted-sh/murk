@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/reads.rs
++++ b/src/pqtrust/reads.rs
 @@ -2118,6 +2118,7 @@ fn judge_pq(vault_path: &str, vault_id: &str, o: &Observed) -> Result<Option<PqT
          FileState::TooLarge { bytes } => {
              Err(too_large_message(vault_id, &o.files.trust_shown(), *bytes))

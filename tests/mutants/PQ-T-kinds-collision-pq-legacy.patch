@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/reads.rs
++++ b/src/pqtrust/reads.rs
 @@ -1651,7 +1651,7 @@
      }
      let others: Vec<_> = other_vault_files(vault_path)

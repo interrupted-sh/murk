@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/reads.rs
++++ b/src/pqtrust/reads.rs
 @@ -1656,11 +1656,10 @@
      if others.is_empty() {
          return None;

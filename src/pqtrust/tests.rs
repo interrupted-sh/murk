@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::reads::legacy_too_large;
 use super::*;
 
 /// The kept 3.x records are written once while a trust file accounts for
