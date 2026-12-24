@@ -46,13 +46,17 @@ Do these steps on each machine that uses murk.
      checkout, or set `MURK_KEY_FILE` to the key that the old checkout's
      `.env` names. Do not run `murk init` there first. Your key file is named
      after the old path, so init finds no key and makes a new identity,
-     which is not a recipient of the vault.
+     which is not a recipient of the vault. This machine also does not trust
+     the vault in the new clone yet. After you load the key, run
+     `murk trust`, check the signer and the recipients it shows, and accept.
+     A script can pass `--yes` once a person has checked them; a CI runner
+     sets `MURK_TRUSTED_SIGNERS` instead (see [CI/CD](/guides/cicd/)).
    - A vault with its own key (for example `.murk.prod`, made with
      `--separate-key`): set `MURK_KEY_FILE` to that key when you use that
      vault. To find its path, run `murk init --vault .murk.prod` in that
-     checkout with `MURK_KEY_FILE` unset. It prints the line that loads the
-     key of that vault and stops. A key line already in `.env` stays as it
-     is.
+     checkout with `MURK_KEY` and `MURK_KEY_FILE` unset. It prints the line
+     that loads the key of that vault and stops. A key line already in `.env`
+     stays as it is.
    - Scripts, CI jobs, GUI clients and the Python and Node bindings: set
      `MURK_KEY_FILE` or `MURK_KEY` in their environment. The merge driver
      gets the key from the environment of the program that runs git. The bb
