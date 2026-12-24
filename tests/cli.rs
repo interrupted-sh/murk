@@ -7970,6 +7970,55 @@ fn agent_check_does_not_pass_a_key_store_it_cannot_read() {
 /// branch. In a plain shell it stops without writing anything.
 #[cfg(unix)]
 #[test]
+fn strict_errors_about_the_key_file_name_no_key_store_path() {
+    // MURK_KEY_FILE names a file in the key store that cannot be used. Under
+    // MURK_STRICT and MURK_AGENT the error keeps the cause and names no
+    // key-store path or hash.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let (key_path, _) = vault_with_stored_key(&dir);
+    let hash = key_path.file_name().unwrap().to_str().unwrap().to_string();
+    let missing = key_path.with_file_name("0123456789abcdef");
+    let root = unsafe { libc::geteuid() } == 0;
+    let cases: [(&str, &std::path::Path, u32, &str); 3] = [
+        ("loose", &key_path, 0o644, "readable by others (mode 644)"),
+        ("missing", &missing, 0o600, "cannot read MURK_KEY_FILE"),
+        ("unreadable", &key_path, 0o000, "cannot read MURK_KEY_FILE"),
+    ];
+    for (label, file, mode, cause) in cases {
+        if root && mode == 0o000 {
+            continue;
+        }
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(mode)).unwrap();
+        for var in ["MURK_STRICT", "MURK_AGENT"] {
+            for args in [&["get", "FOO"][..], &["init"][..]] {
+                let out = murk_bin(dir.path())
+                    .args(args)
+                    .args(["--vault", "test.murk"])
+                    .current_dir(dir.path())
+                    .env(var, "1")
+                    .env("MURK_KEY_FILE", file)
+                    .write_stdin("alice\n")
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let at = format!("{label} {var} {args:?}: {stderr}");
+                assert!(!out.status.success(), "{at}");
+                assert!(stderr.contains(cause), "{at}");
+                assert!(
+                    !stderr.contains(".config/murk")
+                        && !stderr.contains(&hash)
+                        && !stderr.contains("0123456789abcdef"),
+                    "{at}"
+                );
+            }
+        }
+    }
+    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn init_never_mistakes_an_unreadable_key_store_for_an_empty_one() {
     if unsafe { libc::geteuid() } == 0 {
         return;

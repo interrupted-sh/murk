@@ -57,13 +57,21 @@ pub fn secret_file_loose_mode(path: &Path) -> Option<u32> {
 /// build their `SecretString` with `SecretString::from(&str)`, an exact-size
 /// copy, because `From<String>` shrinks the buffer and frees the original
 /// un-wiped.
+///
+/// Under MURK_STRICT and MURK_AGENT no error names `path`: it can be a
+/// key-store path, which those modes never print. The chmod hint then names
+/// the variable (`label`) that holds it instead.
 fn read_secret_file(path: &Path, label: &str) -> Result<Zeroizing<String>, String> {
     reject_symlink(path, label)?;
 
     if let Some(mode) = secret_file_loose_mode(path) {
+        let target = if crate::hardening::strict_mode() {
+            format!("\"${label}\"")
+        } else {
+            path.display().to_string()
+        };
         return Err(format!(
-            "{label} is readable by others (mode {mode:o}). Run: chmod 600 {}",
-            path.display()
+            "{label} is readable by others (mode {mode:o}). Run: chmod 600 {target}"
         ));
     }
 
