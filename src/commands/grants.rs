@@ -218,6 +218,120 @@ impl<'a> KeyOut<'a> {
             Some(path) => Self::Path { path, force },
         }
     }
+
+    /// Refuse an occupied --out before the vault changes: failing at the key
+    /// write would leave a live grant whose key was never handed off. The write
+    /// itself is exclusive too, so a file that appears in between is not replaced.
+    pub(crate) fn refuse_occupied(self) {
+        if let KeyOut::Path { path, force: false } = self
+            && std::fs::symlink_metadata(path).is_ok()
+        {
+            die(
+                &format_args!(
+                    "{path} already exists — refusing to overwrite it (it may be a key); pass --force to replace it"
+                ),
+                1,
+            );
+        }
+    }
+
+    /// Stage the key file before the vault records the grant, and rename it
+    /// into place only once the save succeeded ([`hand_off_key`]). An
+    /// unwritable destination fails here, leaving no live grant whose key
+    /// nobody holds; a failed save drops the staged file, leaving any existing
+    /// key (the one `--renew` would replace) byte-for-byte as it was. `None`
+    /// for stdout.
+    pub(crate) fn stage(
+        self,
+        key_text: &str,
+        name: &str,
+        vault_path: &str,
+    ) -> Option<murk_cli::StagedKeyFile> {
+        match self {
+            KeyOut::Stdout => None,
+            KeyOut::Path { path, force } => Some(try_or_die(murk_cli::stage_key_file(
+                Path::new(path),
+                key_text,
+                force,
+            ))),
+            // murk's own slot for this grant: whatever is there is the key of a
+            // renewed or revoked grant of the same name and vault.
+            KeyOut::Default => {
+                let path = try_or_die(murk_cli::agent_key_file_path(vault_path, name));
+                Some(try_or_die(murk_cli::stage_key_file(&path, key_text, true)))
+            }
+        }
+    }
+}
+
+/// Hand off the key of grant `name` once its save succeeded: stream it to
+/// stdout (`staged` is `None`), or put the staged key file in place. Returns
+/// where the key is, `None` when streamed.
+pub(crate) fn hand_off_key(
+    staged: Option<murk_cli::StagedKeyFile>,
+    key_text: &str,
+    name: &str,
+) -> Option<String> {
+    match staged {
+        None => {
+            // stdout cannot be taken back, so the key is only streamed once saved.
+            print!("{key_text}");
+            eprintln!(
+                "{} key streamed to stdout — capture it now; it is not stored",
+                "⚠".yellow()
+            );
+            None
+        }
+        Some(staged) => {
+            let target = staged.target().display().to_string();
+            match staged.commit() {
+                Ok(()) => Some(target),
+                // The grant is saved, so its key must not be lost: keep the
+                // staged file and hand that over instead of the destination.
+                Err(uncommitted) => {
+                    let reason = uncommitted.reason.clone();
+                    let kept = uncommitted.keep().unwrap_or_else(|e| {
+                        die(
+                            &format_args!(
+                                "{reason}\n{e}\nthe grant is saved but its key was not written — run `murk agent revoke {name}`"
+                            ),
+                            1,
+                        )
+                    });
+                    eprintln!(
+                        "{} {reason}; the new key is at {} instead",
+                        "⚠".yellow(),
+                        kept.display()
+                    );
+                    Some(kept.display().to_string())
+                }
+            }
+        }
+    }
+}
+
+/// The first line of a renewal's report.
+pub(crate) fn print_renewing(name: &str) {
+    eprintln!(
+        "{} renewing {} — its previous key is revoked",
+        "◆".magenta(),
+        name.bold()
+    );
+}
+
+/// The `granted` line of a mint's report and the keys it can read.
+pub(crate) fn print_granted(name: &str, entry: &murk_cli::types::GrantEntry) {
+    eprintln!(
+        "{} granted {} read access to {} key{} until {}",
+        "◆".magenta(),
+        name.bold(),
+        entry.scope.len(),
+        if entry.scope.len() == 1 { "" } else { "s" },
+        entry.expires_at.dimmed(),
+    );
+    for key in &entry.scope {
+        eprintln!("  {} {}", "▸".dimmed(), key.bold());
+    }
 }
 
 /// Mint a scoped agent grant in one locked transaction and hand off the
@@ -238,20 +352,7 @@ pub(crate) fn mint_grant(
 
     try_or_die(murk_cli::validate_grant_name(name));
     let ttl_dur = try_or_die(murk_cli::parse_ttl(ttl));
-
-    // Refuse an occupied --out before the vault changes: failing at the key
-    // write would leave a live grant whose key was never handed off. The write
-    // itself is exclusive too, so a file that appears in between is not replaced.
-    if let KeyOut::Path { path, force: false } = out
-        && std::fs::symlink_metadata(path).is_ok()
-    {
-        die(
-            &format_args!(
-                "{path} already exists — refusing to overwrite it (it may be a key); pass --force to replace it"
-            ),
-            1,
-        );
-    }
+    out.refuse_occupied();
 
     let (mut vault, murk, identity, _lock) = load_vault_locked(vault_path);
     let issuer = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
@@ -328,25 +429,7 @@ pub(crate) fn mint_grant(
     let key_text =
         zeroize::Zeroizing::new(format!("{anchor}{bound}{}\n", agent_secret.expose_secret()));
 
-    // Stage the key file before the vault records the grant, and rename it
-    // into place only once the save succeeded. An unwritable destination fails
-    // here, leaving no live grant whose key nobody holds; a failed save drops
-    // the staged file, leaving any existing key (the one `--renew` would
-    // replace) byte-for-byte as it was.
-    let staged = match out {
-        KeyOut::Stdout => None,
-        KeyOut::Path { path, force } => Some(try_or_die(murk_cli::stage_key_file(
-            Path::new(path),
-            &key_text,
-            force,
-        ))),
-        // murk's own slot for this grant: whatever is there is the key of a
-        // renewed or revoked grant of the same name and vault.
-        KeyOut::Default => {
-            let path = try_or_die(murk_cli::agent_key_file_path(vault_path, name));
-            Some(try_or_die(murk_cli::stage_key_file(&path, &key_text, true)))
-        }
-    };
+    let staged = out.stage(&key_text, name, vault_path);
 
     // `die` exits without running destructors, so drop the staged key first.
     if let Err(e) = murk_cli::save_vault(vault_path, &mut vault, &original, &current) {
@@ -356,11 +439,7 @@ pub(crate) fn mint_grant(
 
     // Report what the save did only once it succeeded.
     if let Some(owed) = &renewed {
-        eprintln!(
-            "{} renewing {} — its previous key is revoked",
-            "◆".magenta(),
-            name.bold()
-        );
+        print_renewing(name);
         if !owed.is_empty() {
             eprintln!(
                 "  {}",
@@ -379,17 +458,7 @@ pub(crate) fn mint_grant(
             tags.join(", ").bold()
         );
     }
-    eprintln!(
-        "{} granted {} read access to {} key{} until {}",
-        "◆".magenta(),
-        name.bold(),
-        entry.scope.len(),
-        if entry.scope.len() == 1 { "" } else { "s" },
-        entry.expires_at.dimmed(),
-    );
-    for key in &entry.scope {
-        eprintln!("  {} {}", "▸".dimmed(), key.bold());
-    }
+    print_granted(name, &entry);
     if anchor.is_empty() {
         eprintln!(
             "{} your key can't sign, so the grant names no trusted signer: it reads only with MURK_TRUSTED_SIGNERS set",
@@ -397,42 +466,7 @@ pub(crate) fn mint_grant(
         );
     }
 
-    let path = match staged {
-        None => {
-            // stdout cannot be taken back, so the key is only streamed once saved.
-            print!("{}", key_text.as_str());
-            eprintln!(
-                "{} key streamed to stdout — capture it now; it is not stored",
-                "⚠".yellow()
-            );
-            None
-        }
-        Some(staged) => {
-            let target = staged.target().display().to_string();
-            match staged.commit() {
-                Ok(()) => Some(target),
-                // The grant is saved, so its key must not be lost: keep the
-                // staged file and hand that over instead of the destination.
-                Err(uncommitted) => {
-                    let reason = uncommitted.reason.clone();
-                    let kept = uncommitted.keep().unwrap_or_else(|e| {
-                        die(
-                            &format_args!(
-                                "{reason}\n{e}\nthe grant is saved but its key was not written — run `murk agent revoke {name}`"
-                            ),
-                            1,
-                        )
-                    });
-                    eprintln!(
-                        "{} {reason}; the new key is at {} instead",
-                        "⚠".yellow(),
-                        kept.display()
-                    );
-                    Some(kept.display().to_string())
-                }
-            }
-        }
-    };
+    let path = hand_off_key(staged, &key_text, name);
     Minted {
         path,
         pubkey: agent_pubkey,
@@ -993,29 +1027,15 @@ pub(crate) fn cmd_agent_revoke(
     // collect the rotation before writing: one save covers the revoke and the
     // rotated values.
     let mut outcome = None;
-    if !exposed.is_empty() {
-        let n = exposed.len();
-        let plural = if n == 1 { "" } else { "s" };
-        eprintln!(
-            "{} the agent could read {n} secret{plural} — rotate them:",
-            "⚠".yellow(),
-        );
-        for key in &exposed {
-            eprintln!("  {} {}", "▸".dimmed(), key.bold());
-        }
-        eprintln!();
-        let do_rotate = rotate
-            || (io::stdin().is_terminal() && confirm(&format!("rotate {n} secret{plural} now?")));
-        if do_rotate {
-            let (pubkey, plans) = checked.take().unwrap_or_else(|| plan(&vault, &current));
-            outcome = Some(rotate_exposed(
-                &mut vault,
-                &mut current,
-                &pubkey,
-                &plans,
-                &source,
-            ));
-        }
+    if confirm_rotation(&exposed, rotate) {
+        let (pubkey, plans) = checked.take().unwrap_or_else(|| plan(&vault, &current));
+        outcome = Some(rotate_exposed(
+            &mut vault,
+            &mut current,
+            &pubkey,
+            &plans,
+            &source,
+        ));
     }
 
     on_disk.refuse_if_changed(
@@ -1024,8 +1044,34 @@ pub(crate) fn cmd_agent_revoke(
     );
     save_vault(vault_path, &mut vault, &original, &current);
 
+    print_revoked(name, outcome.as_ref(), &exposed);
+}
+
+/// Before a revoke's save: list the keys the grant's key could read, and
+/// decide whether to rotate them in the same save: with `--rotate`, or a yes
+/// at a terminal. `false` when it could read none.
+pub(crate) fn confirm_rotation(exposed: &[String], rotate: bool) -> bool {
+    if exposed.is_empty() {
+        return false;
+    }
+    let n = exposed.len();
+    let plural = if n == 1 { "" } else { "s" };
+    eprintln!(
+        "{} the agent could read {n} secret{plural} — rotate them:",
+        "⚠".yellow(),
+    );
+    for key in exposed {
+        eprintln!("  {} {}", "▸".dimmed(), key.bold());
+    }
+    eprintln!();
+    rotate || (io::stdin().is_terminal() && confirm(&format!("rotate {n} secret{plural} now?")))
+}
+
+/// A revoke's report once its save succeeded: the rotation it did, or the
+/// advice to rotate what the key could read (`exposed`).
+pub(crate) fn print_revoked(name: &str, outcome: Option<&RotationOutcome>, exposed: &[String]) {
     eprintln!("{} revoked grant {}", "◆".magenta(), name.bold());
-    match &outcome {
+    match outcome {
         Some(outcome) => {
             outcome.report();
             outcome.report_total();
