@@ -617,16 +617,9 @@ fn open_side<'a>(
 ) -> Result<Side<'a>, String> {
     let id = v.vault_id();
     let ident = me.seed.identity();
-    let shared = AudienceKey::unwrap(
-        &ident,
-        &id,
-        Aud::Shared,
-        super::seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("{name}: the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| format!("{name}: your key is not a member of this revision"))?;
+    let shared = super::unwrap_shared(v, h, &ident)
+        .map_err(|e| format!("{name}: {e}"))?
+        .ok_or_else(|| format!("{name}: your key is not a member of this revision"))?;
     let (meta, groups) = side_meta(name, v, h, &shared)?;
     let mut keys = BTreeMap::from([(Aud::Shared, shared)]);
     for (g, members) in &groups {
@@ -824,13 +817,8 @@ fn judge_side_groups(
                 &commits[2],
             ),
         ];
-        let listed: BTreeSet<String> = sides[1]
-            .1
-            .recipients
-            .iter()
-            .chain(&sides[2].1.recipients)
-            .map(|(_, f)| fp_text(f))
-            .collect();
+        let mut listed = sides[1].1.listed();
+        listed.extend(sides[2].1.listed());
         super::check_replaced_keys(
             r,
             &GroupRecords::of(r, branch),
@@ -868,12 +856,7 @@ fn judge_side_groups(
                     &commits[i],
                 )],
                 None,
-                &sides[i]
-                    .1
-                    .recipients
-                    .iter()
-                    .map(|(_, f)| fp_text(f))
-                    .collect(),
+                &sides[i].1.listed(),
                 Path::new(name),
                 "in the common ancestor",
                 None,

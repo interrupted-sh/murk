@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::seal::{self, Aud, AudienceKey, Slot};
+use super::seal::{Aud, Slot};
 use super::{
     GroupRecords, Member, Place, accept, b64d, check, check_epochs, check_groups, epoch_records,
     format, fp_text, json, judge_in, place_of, places, read_file, record_vault, registry,
@@ -320,15 +320,7 @@ fn revision_at_mark(path: &Path, id: &str, fork: &str, me: &Member) -> Earlier {
 /// The meta of `v`, when `me` opens its shared envelope.
 fn open_meta(v: &format::Vault4, h: &check::Header, me: &Member) -> Option<format::Meta4> {
     let vid = v.vault_id();
-    let shared = AudienceKey::unwrap(
-        &me.seed.identity(),
-        &vid,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch)?,
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .ok()??;
+    let shared = super::unwrap_shared(v, h, &me.seed.identity()).ok()??;
     let plain = shared.open(&vid, &Slot::Meta, &b64d(&v.body.meta)).ok()?;
     format::parse_meta(&plain).ok()
 }
@@ -1128,12 +1120,7 @@ pub fn trust(
     }
     let signer = fp_text(&h.signer);
     let signer_fp = h.signer_key.fingerprint().to_string();
-    if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
-        return Err(format!(
-            "the vault is signed as your key under a signing key that is not yours: {}",
-            check::TAMPERED
-        ));
-    }
+    check::own_signing_key(&h, me)?;
     let pair_of = |k: &str| {
         v.body
             .bindings
@@ -1142,28 +1129,8 @@ pub fn trust(
     };
 
     // The meta, for the names, the groups and the keys --re-add names.
-    let vid = v.vault_id();
     let ident = me.seed.identity();
-    let shared = AudienceKey::unwrap(
-        &ident,
-        &vid,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
-        format!(
-            "the shared envelope has no stanza for your key: {}",
-            check::TAMPERED
-        )
-    })?;
-    let meta_plain = shared
-        .open(&vid, &Slot::Meta, &b64d(&v.body.meta))
-        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
-    let meta = format::parse_meta(&meta_plain)?;
-    let groups = check::meta(&v, &h, &meta)?;
+    let (_, meta, groups) = super::open_shared_meta(&v, &h, me)?;
     // V2: the owner tag is checked on every load, so no record could accept
     // a private value of this member's that another key wrote.
     let own = super::OwnPrivate::new(me, &ident, &v, &h, &meta, path);
@@ -1175,7 +1142,7 @@ pub fn trust(
     }
     let commits = super::key_commits(&v, me);
     let epochs = epoch_records(&v.body.envelopes, &h.shared, &groups, &commits);
-    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let listed = h.listed();
 
     let mut readd = BTreeSet::new();
     if !re_add.is_empty() {
