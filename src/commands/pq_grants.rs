@@ -35,16 +35,17 @@ pub(crate) fn grant_load(vault_path: &str) -> Option<(Member, GrantLoad)> {
     let text = key.expose_secret();
     let me = Member::new(vault4::seed_from_key_text(text).ok()?);
     let path = Path::new(vault_path);
-    if !grant::is_grant_key_text(text) && !grant::names_grant(path, &me) {
+    // Both routing checks judge one read of the file (one that does not
+    // parse names no grant and opens no meta); the load reads it again.
+    let file = vault4::read_file(path)
+        .ok()
+        .and_then(|b| vault4::format::parse(&b).ok());
+    if !grant::is_grant_key_text(text) && !file.as_ref().is_some_and(|v| grant::names(v, &me)) {
         return None;
     }
     // A key that opens the meta loads as an operator, even with an `agents`
     // entry.
-    if vault4::read_file(path)
-        .ok()
-        .and_then(|b| vault4::format::parse(&b).ok())
-        .is_some_and(|v| grant::opens_meta(&v, &me))
-    {
+    if file.is_some_and(|v| grant::opens_meta(&v, &me)) {
         return None;
     }
     let loaded = try_or_die(grant::load(path, &me, text));

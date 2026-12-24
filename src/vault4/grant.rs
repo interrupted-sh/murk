@@ -136,7 +136,12 @@ pub fn names_grant(path: &Path, me: &Member) -> bool {
     read_file(path)
         .ok()
         .and_then(|b| format::parse(&b).ok())
-        .is_some_and(|v| v.body.agents.contains_key(&fp_text(&me.fp)))
+        .is_some_and(|v| names(&v, me))
+}
+
+/// Whether the vault `v`'s `agents` names the key `me` holds.
+pub fn names(v: &Vault4, me: &Member) -> bool {
+    v.body.agents.contains_key(&fp_text(&me.fp))
 }
 
 /// The keys tombstoned for a vault whose meta is `meta` (rule 10 under
