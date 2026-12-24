@@ -30,6 +30,7 @@ mod values;
 
 pub use forget::{Forgetting, forget_branch};
 pub use review::{Review, ReviewMember, Trusted, trust};
+pub(crate) use values::{group_label, private_label};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;

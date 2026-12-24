@@ -399,7 +399,7 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
     for (g, m) in &o.meta.groups {
         if !m.contains(&me_new) {
             unchecked.push(Unchecked {
-                label: crate::migration::unchecked::group_label(g),
+                label: crate::vault4::group_label(g),
                 shown: format!("group {}", show(g)),
             });
         }
@@ -426,7 +426,7 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
             .find(|(k, _)| same_recipient(k, p))
             .map_or_else(|| truncate_pubkey(p), |(_, n)| n.clone());
         unchecked.push(Unchecked {
-            label: crate::migration::unchecked::private_label(new),
+            label: crate::vault4::private_label(new),
             shown: format!("the private values of {}", show(&name)),
         });
     }

@@ -30,17 +30,6 @@ use crate::validate::show;
 use crate::vault4::format::Vault4;
 use crate::vault4::{self, Member, check};
 
-/// The label of group `g` in `migration.unchecked`.
-pub fn group_label(g: &str) -> String {
-    format!("group:{g}")
-}
-
-/// The label of the private values of the member whose recipient
-/// fingerprint is `fp`.
-pub fn private_label(fp: &str) -> String {
-    format!("private:{fp}")
-}
-
 /// How a message names the audience of `label`.
 pub fn shown(label: &str) -> String {
     match (label.strip_prefix("group:"), label.strip_prefix("private:")) {
