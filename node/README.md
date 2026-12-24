@@ -16,6 +16,7 @@ brew install interrupted-sh/tap/murk
 
 # Initialize a vault and add secrets
 murk init
+source .env    # load the key pointer that murk init wrote
 murk add DATABASE_URL
 murk add API_KEY
 ```
@@ -29,7 +30,7 @@ npm install @interrupted/murk-secrets
 ## Quick start
 
 ```bash
-# Optional on the machine that ran murk init (see "Key lookup").
+# Load the key pointer that murk init wrote (see "Key lookup").
 # POSIX shell syntax.
 source .env
 ```
@@ -37,7 +38,7 @@ source .env
 ```typescript
 import { load, get, exportAll, add } from '@interrupted/murk-secrets'
 
-// Load the vault (finds your key; see "Key lookup")
+// Load the vault (uses the key from MURK_KEY or MURK_KEY_FILE; see "Key lookup")
 const vault = load()
 
 // Get a single secret
@@ -61,7 +62,7 @@ add('NEW_TOKEN', 'value')                             // one-liner
 
 ### `load(vaultPath?: string): Vault`
 
-Load and decrypt a murk vault. Finds your key as described in [Key lookup](#key-lookup).
+Load and decrypt a murk vault. Takes your key from the environment as described in [Key lookup](#key-lookup).
 
 ### `get(key: string, vaultPath?: string): string | null`
 
@@ -77,7 +78,7 @@ One-liner: load the vault and store a secret. See `vault.add` in [Writing secret
 
 ### `hasIdentity(): boolean`
 
-Returns `true` if murk can find a key for `./.murk`: `MURK_KEY`, `MURK_KEY_FILE` or the key file `murk init` stored. Returns `false` if no key is found, if both variables are set, or if the key file cannot be read. It does not read the vault, so `true` does not guarantee that `load()` succeeds. It does not check whether a secret exists. Use `vault.has(key)` or `vault.keys()` for that.
+Returns `true` if `MURK_KEY` is set, or if `MURK_KEY_FILE` names a readable file. Returns `false` if neither gives a key, if both variables are set, or if the key file cannot be read. A key stored under your home directory, or a `.env` next to the vault, does not count. It does not read the vault, so `true` does not guarantee that `load()` succeeds. It does not check whether a secret exists. Use `vault.has(key)` or `vault.keys()` for that.
 
 ### `Vault`
 
@@ -163,18 +164,15 @@ Expiry is different. Once the grant's TTL has passed, a fresh `load()` fails. A 
 
 ## Key lookup
 
-`load()` finds your key the same way the CLI does:
+`load()` takes your key only from the environment, as the CLI does. Set `MURK_KEY` (your age secret key) or `MURK_KEY_FILE` (the path to a key file). Set one, not both. murk refuses to load when both are set, and it treats an empty value as unset.
 
-1. `MURK_KEY` (your age secret key) or `MURK_KEY_FILE` (the path to a key file). Set one, not both. murk refuses to load when both are set.
-2. The key file that `murk init` stored under `~/.config/murk/keys/`. murk finds it by the vault's path, so a key stored for `.murk` does not open a vault at another path.
-
-`murk init` also writes a `.env` that points `MURK_KEY_FILE` at that file. On the machine where you ran `murk init`, you do not need to source it. Set the variable yourself in CI, in containers and whenever `MURK_STRICT` or `MURK_AGENT` is set, because both turn off step 2.
+`load()` never looks in `~/.config/murk/keys/` and never reads `.env`. `murk init` writes a `.env` that points `MURK_KEY_FILE` at your key file. Load it in the shell that starts your app: run `source .env`, or use direnv. Set the variable yourself in CI and in containers. `MURK_STRICT` and `MURK_AGENT` do not change where the key comes from.
 
 ## Errors
 
 Every failure throws an `Error`. When the trust check refuses the vault, its `code` is `'MURK_TRUST'` (see [Trust](#trust)). Every other error has `code` `'GenericFailure'`. The other causes are:
 
-- No key is found. See [Key lookup](#key-lookup).
+- No key is configured: neither `MURK_KEY` nor `MURK_KEY_FILE` is set. The message starts with "no key configured". See [Key lookup](#key-lookup).
 - Both `MURK_KEY` and `MURK_KEY_FILE` are set.
 - The vault file is missing or invalid. The bindings read `.murk` unless you pass a path. They ignore `MURK_VAULT`, so pass `vaultPath` for any other file.
 - The agent policy forbids a read or a write. See [Agent policy](#agent-policy).

@@ -736,7 +736,7 @@ pub(crate) fn cmd_get(key: &str, vault_path: &str) {
 pub(crate) fn cmd_ls(tags: &[String], json: bool, vault_path: &str) {
     let path = Path::new(vault_path);
     let vault = try_or_die(vault::read(path));
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
 
     let keys = murk_cli::list_keys(&vault, tags);
     if json {

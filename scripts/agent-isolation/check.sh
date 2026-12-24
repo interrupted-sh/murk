@@ -11,7 +11,9 @@
 #      finds no key, so an out-of-scope read fails;
 #   3. with the grant key, an in-scope read works;
 #   4. with the grant key, an out-of-scope read fails with "outside this
-#      grant's scope".
+#      grant's scope";
+#   5. with the grant key, `murk agent check` exits 0 (status 1 means it found
+#      the operator key, or could not confirm that the key is a grant).
 #
 # Usage: GRANT_KEY_FILE=/run/murk/key sh check.sh IN_SCOPE_KEY OUT_OF_SCOPE_KEY
 # OPERATOR_KEYS is the operator's key directory as this identity would see it.
@@ -60,6 +62,16 @@ if [ "$status" -ne 0 ] && echo "$out" | grep -q "outside this grant's scope"; th
     pass "the grant refuses $out_of_scope: $(echo "$out" | head -n 1)"
 else
     fail "the grant did not refuse $out_of_scope as out of scope (exit $status): $out"
+fi
+
+# 5. murk's own check finds no operator key and confirms the grant.
+out=$(env -u MURK_KEY MURK_KEY_FILE="$grant" MURK_AGENT=1 "$murk" agent check 2>&1)
+status=$?
+verdict=$(echo "$out" | grep "verdict" | head -n 1 | sed 's/^ *//')
+if [ "$status" -eq 0 ]; then
+    pass "murk agent check passes with the grant key: $verdict"
+else
+    fail "murk agent check exited $status with the grant key: $verdict"
 fi
 
 if [ "$failed" -ne 0 ]; then

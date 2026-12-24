@@ -16,6 +16,7 @@ mod mcp;
 
 mod commands;
 
+use commands::check::*;
 use commands::completion::*;
 use commands::exec::*;
 use commands::git::*;
@@ -323,7 +324,7 @@ fn run() {
         } => {
             let vault = murk_cli::resolve_vault_path(&vault);
             if print_key {
-                cmd_trust_print_key(&vault);
+                cmd_trust_print_key();
             } else {
                 cmd_trust(yes, &re_add, shares_identity_with.as_deref(), &vault);
             }
@@ -393,6 +394,9 @@ fn run() {
             ),
             AgentCommand::Ls { json, vault } => {
                 cmd_agent_ls(json, &murk_cli::resolve_vault_path(&vault));
+            }
+            AgentCommand::Check { vault } => {
+                cmd_agent_check(&murk_cli::resolve_vault_path(&vault));
             }
             AgentCommand::Revoke {
                 name,

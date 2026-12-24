@@ -172,10 +172,10 @@ export default async function plugin(bb: BbPluginApi) {
       type: "string",
       label: "Operator key file",
       description:
-        "Optional. Absolute path to your murk key file: the MURK_KEY_FILE path that murk init wrote to the vault's .env. " +
+        "Absolute path to your murk key file: the MURK_KEY_FILE path that murk init wrote to the vault's .env. " +
         "bb murk grant mint and grant revoke sign the vault with it. The plugin passes it only to the murk commands " +
         "it runs on the bb server, never to agent threads. Leave blank to use MURK_KEY_FILE or MURK_KEY from the " +
-        "bb server's environment, or, if neither is set, the key murk stored for the vault in ~/.config/murk/keys.",
+        "bb server's environment. If the setting is blank and neither is set, grant mint and grant revoke fail.",
       default: "",
     },
     vaultPath: {
@@ -483,9 +483,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- agent context for every provider ------------------------------------
   // murk_get is the sanctioned path to secrets, but an agent's shell can still
-  // run `murk` itself. Outside an agent context, murk falls back to
-  // the operator's stored key (~/.config/murk/keys, sibling git worktrees
-  // included), and an inherited MURK_KEY / MURK_KEY_FILE is the operator's
+  // run `murk` itself. An inherited MURK_KEY / MURK_KEY_FILE is the operator's
   // identity outright. Every provider process therefore starts as an agent
   // context with no usable key, so a direct `murk` call fails closed.
   //
@@ -498,7 +496,7 @@ export default async function plugin(bb: BbPluginApi) {
   // grant through MURK_KEY_FILE alone (a `murk agent connect` MCP entry) still
   // works. A guardrail, not a sandbox: the agent runs as the operator's user.
   const agentContextEnv = [
-    { name: "MURK_AGENT", value: "1", reason: "Run murk as an agent context: no fallback to the operator's stored key" },
+    { name: "MURK_AGENT", value: "1", reason: "Run murk as an agent context, never as the operator" },
     { name: "MURK_KEY", value: "", reason: "Blank any operator key inherited from the host environment" },
     {
       name: "MURK_KEY_FILE",

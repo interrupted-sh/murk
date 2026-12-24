@@ -3,7 +3,15 @@
 
 import assert from 'node:assert'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { add, exportAll, get, hasIdentity, load } from '../index.js'
@@ -521,20 +529,23 @@ const CONTEXT_VARS = [
   'MURK_STRICT',
   'MURK_NO_SIGNER_PIN',
   'MURK_TRUSTED_SIGNERS',
-  'CI',
 ]
 
 function person(base, name) {
   const home = join(base, `${name}-home`)
   mkdirSync(home)
+  const keyDir = join(home, '.config', 'murk', 'keys')
+  const keyFile = () => join(keyDir, readdirSync(keyDir)[0])
+  // murk's environment for this person: their HOME and, once `murk init`
+  // stored their key, MURK_KEY_FILE naming it (as `source .env` would),
+  // unless `extra` hands over a key of its own.
   const env = (extra) => {
     const e = { ...process.env, PATH: PATH_WITH_TARGET, HOME: home, NO_COLOR: '1' }
     for (const v of CONTEXT_VARS) delete e[v]
+    if (!('MURK_KEY' in extra) && existsSync(keyDir) && readdirSync(keyDir).length > 0) {
+      e.MURK_KEY_FILE = keyFile()
+    }
     return { ...e, ...extra }
-  }
-  const keyFile = () => {
-    const dir = join(home, '.config', 'murk', 'keys')
-    return join(dir, readdirSync(dir)[0])
   }
   return {
     home,
@@ -735,6 +746,16 @@ test('an unsigned vault read by a key that cannot sign carries the CLI warning',
   // On Alice's machine the same vault is a stripped signature: refused.
   const message = as(alice, repo, { MURK_KEY_FILE: alice.keyFile() }, () => refusal())
   assert.match(message, /is now unsigned/)
+})
+
+test('hasIdentity and load ignore the key murk init stored', () => {
+  // murk uses only MURK_KEY / MURK_KEY_FILE: a key under HOME and a .env
+  // next to the vault load nothing.
+  const { alice, repo } = aliceRepo()
+  as(alice, repo, {}, () => {
+    assert.strictEqual(hasIdentity(), false)
+    assert.throws(() => load(), /no key configured/)
+  })
 })
 
 // Cleanup

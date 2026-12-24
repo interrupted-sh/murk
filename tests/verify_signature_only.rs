@@ -159,7 +159,7 @@ fn branch_only_change_by_a_trusted_signer_passes_without_a_key() {
         .args(["verify", "--vault", VAULT])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 /// A text merge that takes one side's hunks where both changed and the other
@@ -285,8 +285,9 @@ fn ssh_and_age_signers_both_verify() {
         ));
 }
 
-/// The vault's own stored key sits in HOME, but murk config there is
-/// unreadable: plain verify fails on it, the keyless check never opens it.
+/// The vault's own stored key sits in HOME and `MURK_KEY_FILE` names it, but
+/// murk config there is unreadable: plain verify fails on it, the keyless
+/// check never opens it.
 #[cfg(unix)]
 #[test]
 fn stored_key_in_home_is_never_read() {
@@ -296,10 +297,13 @@ fn stored_key_in_home_is_never_read() {
     let (key, _) = init_vault(&dir);
     add(dir.path(), &key, "A");
     let entry = signer_entry(dir.path(), &key);
+    let keys = dir.path().join(".config/murk/keys");
+    let key_file = fs::read_dir(&keys).unwrap().next().unwrap().unwrap().path();
 
-    // HOME is `dir`: the stored key is found with no key in the environment.
+    // HOME is `dir`, and MURK_KEY_FILE names the stored key: verify reads it.
     murk_bin(dir.path())
         .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_file)
         .args(["verify", "--vault", VAULT])
         .assert()
         .success();
@@ -308,12 +312,18 @@ fn stored_key_in_home_is_never_read() {
     fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
     let plain = murk_bin(dir.path())
         .current_dir(dir.path())
+        .env("MURK_KEY_FILE", &key_file)
         .args(["verify", "--vault", VAULT])
         .output()
         .unwrap();
-    let keyless = check(dir.path(), dir.path(), Some(&entry))
-        .get_output()
-        .clone();
+    let keyless = {
+        let mut cmd = murk_bin(dir.path());
+        cmd.current_dir(dir.path())
+            .env("MURK_KEY_FILE", &key_file)
+            .env("MURK_TRUSTED_SIGNERS", &entry)
+            .args(["verify", "--signature-only", "--vault", VAULT]);
+        cmd.output().unwrap()
+    };
     fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(

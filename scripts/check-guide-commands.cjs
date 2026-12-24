@@ -56,6 +56,7 @@ const ALLOWLIST = {
   mcp: "long-running stdio server; tests/mcp_interop.rs (no finite tape)",
   diff: "git-ref secret diff; tests/cli.rs",
   "setup-merge-driver": "one-time git config; tests/cli.rs",
+  "agent check": "read-only reachability report; tests/cli.rs and scripts/agent-isolation/check.sh (agent-isolation workflow)",
 };
 
 // --- Command tree from the generated CLI reference ---------------------------

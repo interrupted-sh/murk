@@ -221,11 +221,8 @@ fn resync_grant_private(
 
 /// The key this save is made with: it must exist and be one of the vault's
 /// recipients, or the write would encrypt secrets the saver can't read back.
-fn saving_identity(
-    vault_path: &str,
-    vault: &types::Vault,
-) -> Result<crypto::MurkIdentity, MurkError> {
-    let saver = signing_identity(vault_path).ok_or_else(|| {
+fn saving_identity(vault: &types::Vault) -> Result<crypto::MurkIdentity, MurkError> {
+    let saver = signing_identity().ok_or_else(|| {
         MurkError::Key(
             "refusing to save: no usable key to save with. Set MURK_KEY or MURK_KEY_FILE".into(),
         )
@@ -750,7 +747,7 @@ fn prepare_save(
     )
     .map_err(|e| MurkError::Secret(format!("refusing to write {e}")))?;
 
-    let saver = saving_identity(vault_path, vault)?;
+    let saver = saving_identity(vault)?;
     // This build MACs and signs in the 3.x format, so the header says so.
     types::VAULT_VERSION.clone_into(&mut vault.version);
     canonicalise_recipients(vault);
@@ -2295,6 +2292,58 @@ mod tests {
         let err = result.expect_err("a non-recipient save must be refused");
         assert!(
             err.to_string().contains("not a recipient"),
+            "unexpected error: {err}"
+        );
+        assert!(!path.exists(), "nothing may be written");
+    }
+
+    #[test]
+    fn a_save_with_no_key_variable_never_uses_a_stored_key() {
+        // A binding loads with MURK_KEY_FILE, then the variable is cleared
+        // before the save. The saver's key sits where murk 0.15 found it by
+        // itself (for this vault, which is also `.murk` in the working
+        // directory): the save must still refuse and write nothing.
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _cwd = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home = temp_home();
+        let (saver_secret, saver_pub) = generate_keypair();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = real_path(tmp.path());
+        let path = dir.join(".murk");
+        let path_str = path.to_str().unwrap();
+
+        let key_path = crate::key_file_path(path_str).unwrap();
+        fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+        fs::write(&key_path, &saver_secret).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let mut vault = empty_vault();
+        vault.recipients = vec![saver_pub];
+        let original = empty_murk();
+        let mut current = original.clone();
+        current
+            .values
+            .insert("DB_PASSWORD".into(), secret("hunter2hunter2"));
+
+        unsafe { std::env::remove_var("MURK_KEY") };
+        unsafe { std::env::remove_var("MURK_KEY_FILE") };
+        unsafe { std::env::remove_var("MURK_VAULT") };
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let result = save_vault(path_str, &mut vault, &original, &current);
+        std::env::set_current_dir(prev).unwrap();
+
+        let err = result.expect_err("a save with no key variable must be refused");
+        assert!(
+            err.to_string().contains("no usable key"),
             "unexpected error: {err}"
         );
         assert!(!path.exists(), "nothing may be written");

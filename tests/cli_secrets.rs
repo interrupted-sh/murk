@@ -2207,7 +2207,11 @@ fn bulk_edit_by_a_non_member_adding_a_group_key_is_refused() {
 fn write_shared_beside_group(dir: &TempDir, alice: &str, name: &str) {
     // save_vault signs with MURK_KEY from the environment, so the write runs
     // in a child whose environment is its own, not in this shared process.
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for var in common::MURK_CONTEXT_VARS {
+        child.env_remove(var);
+    }
+    let out = child
         .args([
             "--exact",
             "write_shared_beside_group_child",

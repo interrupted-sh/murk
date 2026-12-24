@@ -1061,10 +1061,10 @@ impl World {
         } else {
             self.judge.key_file()
         };
+        // The merging key is loaded as in that person's shell: murk itself
+        // never looks for a stored key.
         let env = matches!(state, MachineState::NoPin | MachineState::EnvPin);
-        if by_bob || env {
-            cmd.env("MURK_KEY_FILE", key);
-        }
+        cmd.env("MURK_KEY_FILE", key);
         if env {
             cmd.env("MURK_TRUSTED_SIGNERS", &self.env_signers);
         }

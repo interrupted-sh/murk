@@ -123,15 +123,16 @@ export declare function exportAll(vaultPath?: string | undefined | null): Record
 export declare function get(key: string, vaultPath?: string | undefined | null): string | null
 
 /**
- * Whether murk can find a key for `./.murk`: `MURK_KEY`, `MURK_KEY_FILE` or
- * the key file `murk init` stored. This does not read the vault, so `true`
- * does not mean `load` succeeds. It does not check whether a secret exists;
- * use `Vault.has` / `Vault.keys` for that.
+ * Whether a key is configured: `MURK_KEY` is set, or `MURK_KEY_FILE` names a
+ * file murk can read. murk does not look for the key `murk init` stored; load
+ * the pointer it wrote to `.env` first. This does not read the vault, so
+ * `true` does not mean `load` succeeds. It does not check whether a secret
+ * exists; use `Vault.has` / `Vault.keys` for that.
  */
 export declare function hasIdentity(): boolean
 
 /**
- * Load a murk vault. Finds the key the same way the CLI does: `MURK_KEY`,
- * `MURK_KEY_FILE`, or the key file `murk init` stored.
+ * Load a murk vault. Takes the key the same way the CLI does: from
+ * `MURK_KEY` or `MURK_KEY_FILE`, and nowhere else.
  */
 export declare function load(vaultPath?: string | undefined | null): Vault

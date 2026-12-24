@@ -115,6 +115,9 @@ _murk() {
             murk,verify)
                 cmd="murk__subcmd__verify"
                 ;;
+            murk__subcmd__agent,check)
+                cmd="murk__subcmd__agent__subcmd__check"
+                ;;
             murk__subcmd__agent,connect)
                 cmd="murk__subcmd__agent__subcmd__connect"
                 ;;
@@ -141,6 +144,9 @@ _murk() {
                 ;;
             murk__subcmd__agent,revoke)
                 cmd="murk__subcmd__agent__subcmd__revoke"
+                ;;
+            murk__subcmd__agent__subcmd__help,check)
+                cmd="murk__subcmd__agent__subcmd__help__subcmd__check"
                 ;;
             murk__subcmd__agent__subcmd__help,connect)
                 cmd="murk__subcmd__agent__subcmd__help__subcmd__connect"
@@ -334,6 +340,9 @@ _murk() {
             murk__subcmd__help,verify)
                 cmd="murk__subcmd__help__subcmd__verify"
                 ;;
+            murk__subcmd__help__subcmd__agent,check)
+                cmd="murk__subcmd__help__subcmd__agent__subcmd__check"
+                ;;
             murk__subcmd__help__subcmd__agent,connect)
                 cmd="murk__subcmd__help__subcmd__agent__subcmd__connect"
                 ;;
@@ -470,12 +479,30 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent)
-            opts="-h --help plan exec grant init ls revoke connect disconnect help"
+            opts="-h --help plan exec grant init ls check revoke connect disconnect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__agent__subcmd__check)
+            opts="-h --vault --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --vault)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -596,8 +623,22 @@ _murk() {
             return 0
             ;;
         murk__subcmd__agent__subcmd__help)
-            opts="plan exec grant init ls revoke connect disconnect help"
+            opts="plan exec grant init ls check revoke connect disconnect help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__agent__subcmd__help__subcmd__check)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -1506,8 +1547,22 @@ _murk() {
             return 0
             ;;
         murk__subcmd__help__subcmd__agent)
-            opts="plan exec grant init ls revoke connect disconnect"
+            opts="plan exec grant init ls check revoke connect disconnect"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        murk__subcmd__help__subcmd__agent__subcmd__check)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

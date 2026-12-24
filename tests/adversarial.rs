@@ -217,43 +217,6 @@ fn symlinked_vault_rejected() {
 
 #[cfg(unix)]
 #[test]
-fn symlinked_vault_does_not_autodiscover_target_key() {
-    // A.murk's key is auto-stored under a hash of A's absolute path.
-    // A symlink B/.murk -> A/.murk must NOT resolve to A's key file.
-    let dir_a = TempDir::new().unwrap();
-    let dir_b = TempDir::new().unwrap();
-    let fake_home = TempDir::new().unwrap();
-
-    // Init A with auto key discovery populated under fake HOME.
-    murk_bin(fake_home.path())
-        .args(["init", "--vault", "test.murk"])
-        .current_dir(dir_a.path())
-        .write_stdin("alice\n")
-        .assert()
-        .success();
-
-    // Sanity: A works from its own directory.
-    murk_bin(fake_home.path())
-        .args(["ls", "--vault", "test.murk"])
-        .current_dir(dir_a.path())
-        .assert()
-        .success();
-
-    // Now symlink B/test.murk -> A/test.murk and try to read it with no
-    // explicit key — the auto discovery must fail (not leak A's secrets).
-    let vault_a = dir_a.path().join("test.murk");
-    let vault_b = dir_b.path().join("test.murk");
-    std::os::unix::fs::symlink(&vault_a, &vault_b).unwrap();
-
-    murk_bin(fake_home.path())
-        .args(["ls", "--vault", "test.murk"])
-        .current_dir(dir_b.path())
-        .assert()
-        .failure();
-}
-
-#[cfg(unix)]
-#[test]
 fn copied_vault_cannot_borrow_key_via_dotenv() {
     // Regression: copying a vault into repoB along with a .env that
     // inlines repoA's MURK_KEY (or a MURK_KEY_FILE reference) must NOT let
@@ -628,7 +591,7 @@ fn empty_murk_key_fails() {
     let (_key, _) = init_vault(&dir);
     let fake_home = TempDir::new().unwrap();
 
-    // Remove .env so the fallback can't find the key either.
+    // Remove .env too; murk never reads it, but nothing should point at the key.
     fs::remove_file(dir.path().join(".env")).ok();
 
     murk_bin(fake_home.path())
@@ -637,7 +600,7 @@ fn empty_murk_key_fails() {
         .env("MURK_KEY", "")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MURK_KEY not set"));
+        .stderr(predicate::str::contains("no key configured"));
 }
 
 // ── Vault edge cases ──

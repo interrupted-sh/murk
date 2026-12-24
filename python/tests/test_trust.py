@@ -54,8 +54,15 @@ class Person:
         self.home.mkdir()
 
     def env(self, **extra):
+        """murk's environment for this person: their HOME and, once `murk init`
+        stored their key, MURK_KEY_FILE naming it (as `source .env` would),
+        unless `extra` hands over a key of its own."""
         env = {k: v for k, v in os.environ.items() if k not in CONTEXT_VARS}
-        env.update(HOME=str(self.home), NO_COLOR="1", **extra)
+        env.update(HOME=str(self.home), NO_COLOR="1")
+        keys = self.home / ".config" / "murk" / "keys"
+        if "MURK_KEY" not in extra and keys.is_dir() and any(keys.iterdir()):
+            env["MURK_KEY_FILE"] = str(self.key_file())
+        env.update(extra)
         return env
 
     def murk(self, cwd: Path, *args, stdin="", check=True, **extra):

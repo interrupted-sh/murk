@@ -8,7 +8,7 @@ murk\-env \- Write a .envrc for direnv integration
 .SH DESCRIPTION
 Write a .envrc for direnv integration
 .PP
-Creates `.envrc` in the current directory with a line that runs `murk export`. If `.envrc` already exists, murk appends the line. If it already has a `murk export` line, murk changes nothing. Run `direnv allow` afterward.
+Creates `.envrc` in the current directory with a `dotenv_if_exists` line, which loads the `MURK_KEY_FILE` pointer from `.env`, and a line that runs `murk export`. If `.envrc` already exists, murk appends what it lacks. If it already has a `murk export` line, murk changes nothing. Run `direnv allow` afterward.
 .SH OPTIONS
 .TP
 \fB\-\-vault\fR \fI<VAULT>\fR [default: .murk]

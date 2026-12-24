@@ -6,7 +6,7 @@
 //! ```python
 //! import murk
 //!
-//! vault = murk.load()              # finds your key like the CLI, .murk from cwd
+//! vault = murk.load()              # key from MURK_KEY / MURK_KEY_FILE, .murk from cwd
 //! vault.get("DATABASE_URL")        # decrypt a single value
 //! vault.export()                   # dict of all key/values
 //! murk.get("DATABASE_URL")         # one-liner convenience
@@ -20,7 +20,6 @@
 //! the same check before they change it.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -252,7 +251,7 @@ fn add_at(
 
     // Lock, then load fresh from disk so a concurrent write isn't clobbered:
     // the same read-modify-write as `murk add` and the Node binding.
-    let _lock = crate::vault::lock(Path::new(path)).map_err(fail)?;
+    let _lock = crate::lock_for_write(path).map_err(|e| load_error(&e))?;
     let (mut vault, murk, identity) = crate::load_vault(path).map_err(|e| load_error(&e))?;
     crate::ensure_writable(&murk).map_err(fail)?;
     let pubkey = identity.pubkey_string().map_err(fail)?;
@@ -294,7 +293,7 @@ fn describe_at(
 ) -> PyResult<Written> {
     let tags = tags.unwrap_or_default();
 
-    let _lock = crate::vault::lock(Path::new(path)).map_err(fail)?;
+    let _lock = crate::lock_for_write(path).map_err(|e| load_error(&e))?;
     let (mut vault, murk, identity) = crate::load_vault(path).map_err(|e| load_error(&e))?;
     crate::ensure_writable(&murk).map_err(fail)?;
     let pubkey = identity.pubkey_string().map_err(fail)?;
@@ -315,8 +314,8 @@ fn describe_at(
     })
 }
 
-/// Load a murk vault. Finds the key the same way the CLI does: `MURK_KEY`,
-/// `MURK_KEY_FILE`, or the key file `murk init` stored. Raises `TrustError`
+/// Load a murk vault. Takes the key the same way the CLI does: from
+/// `MURK_KEY` or `MURK_KEY_FILE`, and nowhere else. Raises `TrustError`
 /// when this machine does not trust the vault.
 #[pyfunction]
 #[pyo3(signature = (vault_path=".murk"))]
@@ -370,9 +369,10 @@ fn add(
         .map(drop)
 }
 
-/// Whether murk can find a key for `./.murk`: MURK_KEY, MURK_KEY_FILE or the key
-/// file `murk init` stored. This does not read the vault, so True does not mean
-/// load() succeeds. It does not check whether a secret exists; use
+/// Whether a key is configured: MURK_KEY is set, or MURK_KEY_FILE names a file
+/// murk can read. murk does not look for the key `murk init` stored; load the
+/// pointer it wrote to .env first. This does not read the vault, so True does
+/// not mean load() succeeds. It does not check whether a secret exists; use
 /// `key in vault` / Vault.keys for that.
 #[pyfunction]
 fn has_identity() -> bool {

@@ -629,8 +629,7 @@ async fn run_command_within(
             cmd.env(var, val);
         }
     }
-    // Mark the child as a strict agent context so a nested `murk` won't fall back
-    // to a stored key. A safe default, not a sandbox (see docs/ai-agents.md).
+    // Mark the child as a strict agent context for a nested `murk`. A safe default, not a sandbox (see docs/ai-agents.md).
     cmd.env("MURK_AGENT", "1");
     cmd.env("MURK_STRICT", "1");
     // The env block necessarily copies plaintext secret values into the child;

@@ -40,6 +40,7 @@ These rules hold for every command.
 * [`murk agent grant`↴](#murk-agent-grant)
 * [`murk agent init`↴](#murk-agent-init)
 * [`murk agent ls`↴](#murk-agent-ls)
+* [`murk agent check`↴](#murk-agent-check)
 * [`murk agent revoke`↴](#murk-agent-revoke)
 * [`murk agent connect`↴](#murk-agent-connect)
 * [`murk agent disconnect`↴](#murk-agent-disconnect)
@@ -117,8 +118,8 @@ Initialize a vault or reuse its existing key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
-* `--reuse-key` — When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking
-* `--separate-key` — When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking
+* `--reuse-key` — When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key
+* `--separate-key` — Make a new key for this vault, without asking, also when MURK_KEY or MURK_KEY_FILE names a key. A key already stored for this vault on this machine is kept: init makes no second one
 
 
 
@@ -126,7 +127,7 @@ Initialize a vault or reuse its existing key
 
 Write a .envrc for direnv integration
 
-Creates `.envrc` in the current directory with a line that runs `murk export`. If `.envrc` already exists, murk appends the line. If it already has a `murk export` line, murk changes nothing. Run `direnv allow` afterward.
+Creates `.envrc` in the current directory with a `dotenv_if_exists` line, which loads the `MURK_KEY_FILE` pointer from `.env`, and a line that runs `murk export`. If `.envrc` already exists, murk appends what it lacks. If it already has a `murk export` line, murk changes nothing. Run `direnv allow` afterward.
 
 **Usage:** `murk env [OPTIONS]`
 
@@ -156,7 +157,7 @@ Print the key encoded by a BIP39 recovery phrase (saves nothing)
 
 Print the BIP39 recovery phrase for your age key
 
-murk uses the key from `MURK_KEY`, `MURK_KEY_FILE` or the stored key for `.murk`. SSH keys and plugin identities have no recovery phrase.
+murk uses the key from `MURK_KEY` or `MURK_KEY_FILE`, and no other. SSH keys and plugin identities have no recovery phrase.
 
 **Usage:** `murk recover`
 
@@ -449,6 +450,7 @@ Give AI agents scoped, time-limited access to secrets (experimental)
 * `grant` — Mint a scoped ephemeral key that can read only the named secrets (experimental)
 * `init` — Mint a scoped grant and print how to run the agent safely (experimental)
 * `ls` — List active agent grants and their TTLs (experimental)
+* `check` — Report which credentials this process can reach, without printing key material (experimental)
 * `revoke` — Revoke an agent grant (experimental)
 * `connect` — Add `murk mcp` to an AI client's MCP config and mint a scoped grant for it (experimental)
 * `disconnect` — Remove murk's entry from an AI editor's MCP config (experimental)
@@ -489,7 +491,7 @@ On Unix the command keeps only PATH, HOME and TERM from the inherited environmen
 ###### **Options:**
 
 * `--only <ONLY>` — Inject only these secrets (repeatable, required)
-* `--allow-operator-key` — Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient's MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key
+* `--allow-operator-key` — Decrypt with a key that is not an agent grant: a full recipient's MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key
 * `--allow-reserved` — Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)
 * `--vault <VAULT>` — Vault filename
 
@@ -552,6 +554,22 @@ List active agent grants and their TTLs (experimental)
 ###### **Options:**
 
 * `--json` — Output as JSON
+* `--vault <VAULT>` — Vault filename
+
+  Default value: `.murk`
+
+
+
+## `murk agent check`
+
+Report which credentials this process can reach, without printing key material (experimental)
+
+Shows the configured key and whether it is an agent grant, whether a candidate key path for this vault exists here, whether ~/.config/murk/keys is listable, and whether MURK_AGENT and strict mode are on. Exits 1 when it finds an operator key, cannot read the key store (or HOME is unset), or cannot confirm a configured key is a grant, so a container recipe or CI step can fail on it. With no key configured and an empty or absent key store it exits 0. It checks only this HOME's key store and the configured key: a pass does not verify isolation
+
+**Usage:** `murk agent check [OPTIONS]`
+
+###### **Options:**
+
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`

@@ -65,21 +65,25 @@ pub enum Command {
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,
         /// When another vault in this directory already has a key stored on
-        /// this machine, store that key for this vault too, without asking
+        /// this machine, use the key that MURK_KEY or MURK_KEY_FILE names for
+        /// this vault, without asking. With neither set, stop instead of
+        /// making a new key
         #[arg(long, conflicts_with = "separate_key")]
         reuse_key: bool,
-        /// When another vault in this directory already has a key stored on
-        /// this machine, make a new key for this vault, without asking
+        /// Make a new key for this vault, without asking, also when MURK_KEY
+        /// or MURK_KEY_FILE names a key. A key already stored for this vault
+        /// on this machine is kept: init makes no second one
         #[arg(long)]
         separate_key: bool,
     },
 
     /// Write a .envrc for direnv integration
     ///
-    /// Creates `.envrc` in the current directory with a line that runs
-    /// `murk export`. If `.envrc` already exists, murk appends the line. If it
-    /// already has a `murk export` line, murk changes nothing. Run
-    /// `direnv allow` afterward.
+    /// Creates `.envrc` in the current directory with a `dotenv_if_exists`
+    /// line, which loads the `MURK_KEY_FILE` pointer from `.env`, and a line
+    /// that runs `murk export`. If `.envrc` already exists, murk appends what
+    /// it lacks. If it already has a `murk export` line, murk changes nothing.
+    /// Run `direnv allow` afterward.
     Env {
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
@@ -95,8 +99,8 @@ pub enum Command {
 
     /// Print the BIP39 recovery phrase for your age key
     ///
-    /// murk uses the key from `MURK_KEY`, `MURK_KEY_FILE` or the stored key for
-    /// `.murk`. SSH keys and plugin identities have no recovery phrase.
+    /// murk uses the key from `MURK_KEY` or `MURK_KEY_FILE`, and no other. SSH
+    /// keys and plugin identities have no recovery phrase.
     Recover,
 
     // Secrets
@@ -642,9 +646,9 @@ pub enum AgentCommand {
         /// Inject only these secrets (repeatable, required)
         #[arg(long, required = true)]
         only: Vec<String>,
-        /// Decrypt with a key that is not an agent grant: your own stored key
-        /// from ~/.config/murk/keys, or a full recipient's MURK_KEY or
-        /// MURK_KEY_FILE. Without this, agent exec needs an agent grant key
+        /// Decrypt with a key that is not an agent grant: a full recipient's
+        /// MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent
+        /// exec needs an agent grant key
         #[arg(long)]
         allow_operator_key: bool,
         /// Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)
@@ -721,6 +725,23 @@ pub enum AgentCommand {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+        /// Vault filename
+        #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
+        vault: String,
+    },
+
+    /// Report which credentials this process can reach, without printing key
+    /// material (experimental)
+    ///
+    /// Shows the configured key and whether it is an agent grant, whether a
+    /// candidate key path for this vault exists here, whether ~/.config/murk/keys is
+    /// listable, and whether MURK_AGENT and strict mode are on. Exits 1 when
+    /// it finds an operator key, cannot read the key store (or HOME is unset),
+    /// or cannot confirm a configured key is a grant, so a container recipe or
+    /// CI step can fail on it. With no key configured and an empty or absent
+    /// key store it exits 0. It checks only this HOME's key store and the
+    /// configured key: a pass does not verify isolation
+    Check {
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]
         vault: String,

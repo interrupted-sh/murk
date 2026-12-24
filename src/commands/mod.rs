@@ -9,6 +9,7 @@ use murk_cli::{MurkIdentity, types};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process;
 
+pub(crate) mod check;
 pub(crate) mod completion;
 pub(crate) mod editor;
 pub(crate) mod exec;
@@ -129,14 +130,14 @@ pub(crate) fn load_vault(vault: &str) -> (types::Vault, types::Murk, MurkIdentit
     for warning in &result.1.warnings {
         eprintln!("{} {warning}", "warn".yellow().bold());
     }
-    maybe_nudge_agent_path(vault);
     result
 }
 
-/// Whether a key resolves for `vault_path`. The MAC and signature need a key,
-/// so without one nothing in the plaintext header can be integrity-checked.
-pub(crate) fn key_resolves(vault_path: &str) -> bool {
-    murk_cli::resolve_key_for_vault(vault_path).is_ok()
+/// Whether a key resolves (`MURK_KEY` or `MURK_KEY_FILE`). The MAC and
+/// signature need a key, so without one nothing in the plaintext header can be
+/// integrity-checked.
+pub(crate) fn key_resolves() -> bool {
+    murk_cli::resolve_key().is_ok()
 }
 
 /// Say, once, that the header data a command is about to print was not
@@ -151,13 +152,13 @@ pub(crate) fn warn_unverified() {
 }
 
 /// [`warn_unverified`] for a command that only reads the plaintext header
-/// (`ls`, `info`, `agent plan`, ...), when no key resolves for `vault_path`.
+/// (`ls`, `info`, `agent plan`, ...), when no key resolves.
 ///
 /// These commands keep working on a vault this machine has not trusted yet, so
 /// they do not load it; a run that has a key is not labelled, but it is not
 /// checked either. Only [`read_header`] verifies.
-pub(crate) fn warn_if_keyless(vault_path: &str) {
-    if !key_resolves(vault_path) {
+pub(crate) fn warn_if_keyless() {
+    if !key_resolves() {
         warn_unverified();
     }
 }
@@ -173,54 +174,13 @@ pub(crate) fn warn_if_keyless(vault_path: &str) {
 /// key nothing can be checked; the header is read as written (`None`) and the
 /// caller must label what it reports (see [`warn_unverified`]).
 pub(crate) fn read_header(vault_path: &str) -> (types::Vault, Option<types::Murk>) {
-    if key_resolves(vault_path) {
+    if key_resolves() {
         let (vault, murk, _identity) = load_vault(vault_path);
         (vault, Some(murk))
     } else {
         let vault = try_or_die(murk_cli::vault::read(std::path::Path::new(vault_path)));
         (vault, None)
     }
-}
-
-/// Fires the CI personal-key hint at most once per process. Module-level so
-/// [`suppress_agent_nudge`] can consume it.
-static AGENT_NUDGE: std::sync::Once = std::sync::Once::new();
-
-/// One-time hint when CI is decrypting with the operator's personal stored key —
-/// the agent anti-pattern. CI context alone never changes behavior (see
-/// `hardening::ci_context`); this only points at the scoped path. Stays quiet
-/// with an explicit key/grant, in agent context, or under strict.
-///
-/// The remedy it names is a grant key, never `murk agent exec`: agent exec
-/// refuses the stored key unless `--allow-operator-key` is passed, and that path
-/// prints its own warning (in or out of CI) and suppresses this hint.
-pub(crate) fn maybe_nudge_agent_path(vault: &str) {
-    if !murk_cli::hardening::ci_context()
-        || murk_cli::hardening::agent_context()
-        || murk_cli::hardening::strict_mode()
-    {
-        return;
-    }
-    if let Ok((_, murk_cli::KeySource::Auto(_))) = murk_cli::resolve_key_with_source(vault) {
-        AGENT_NUDGE.call_once(|| {
-            eprintln!(
-                "{} CI is decrypting with your personal key",
-                "hint".cyan().bold()
-            );
-            eprintln!(
-                "  {}",
-                "prefer a scoped grant key: `murk agent init`, then MURK_KEY_FILE + MURK_AGENT=1"
-                    .dimmed()
-            );
-            eprintln!("  {}", "see docs/ai-agents.md".dimmed());
-        });
-    }
-}
-
-/// Silence [`maybe_nudge_agent_path`] for the rest of the process. For a command
-/// that has already printed its own personal-key warning.
-pub(crate) fn suppress_agent_nudge() {
-    AGENT_NUDGE.call_once(|| {});
 }
 
 /// Load the vault while holding an exclusive lock for the entire read-modify-write cycle.
@@ -238,9 +198,8 @@ pub(crate) fn load_vault_locked(
 ) {
     // Lock order: the vault lock first. The load and the save then take the
     // trust pin lock in short sections of their own (`murk_cli::pins::LOCK_ORDER`).
-    let lock = try_or_die(
-        murk_cli::vault::lock(std::path::Path::new(vault)).map_err(murk_cli::MurkError::Vault),
-    );
+    // A missing key stops before the lock file is touched.
+    let lock = try_or_die(murk_cli::lock_for_write(vault));
     let (v, m, i) = load_vault(vault);
     try_or_die(murk_cli::ensure_writable(&m));
     (v, m, i, lock)

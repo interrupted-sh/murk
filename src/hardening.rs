@@ -55,8 +55,8 @@ pub fn deny_same_user_inspection() {
 /// deliberately no way to turn strict OFF from inside an agent context — an
 /// operator who wants convenience simply doesn't opt into agent context. Strict
 /// mode trades convenience for a safer default: don't write a secret to disk (see
-/// [`is_ram_backed`]) and don't fall back to the operator's stored key (see
-/// `env::resolve_key_with_source`). This is the toggle the strict gates read.
+/// [`is_ram_backed`]), and `murk init` names no stored key path. This is the
+/// toggle the strict gates read.
 pub fn strict_mode() -> bool {
     effective_strict_from(
         &std::env::var("MURK_STRICT").unwrap_or_default(),
@@ -65,22 +65,14 @@ pub fn strict_mode() -> bool {
 }
 
 /// Whether murk is running on behalf of an AI agent, via the explicit
-/// `MURK_AGENT` opt-in. Agent context forces strict mode (see [`strict_mode`]) so
-/// the honest path never falls back to the operator's stored key. `murk agent
+/// `MURK_AGENT` opt-in. Agent context forces strict mode (see [`strict_mode`]) and
+/// binds the process to the vault's agent policy. `murk agent
 /// exec` sets it (alongside `MURK_STRICT`) for the child. This is a safe default,
 /// not a sandbox: a child that controls its own environment or can read
 /// `~/.config/murk/keys` directly is outside murk's boundary — real containment
 /// is OS-level isolation (see the note in `docs/ai-agents.md`).
 pub fn agent_context() -> bool {
     strict_from(&std::env::var("MURK_AGENT").unwrap_or_default())
-}
-
-/// Whether murk appears to be running in CI (the conventional `CI` variable set
-/// truthy). Advisory only: CI context drives a nudge toward the scoped agent
-/// path but — unlike [`agent_context`] — does not by itself flip strict mode, so
-/// existing pipelines are never silently changed.
-pub fn ci_context() -> bool {
-    truthy(&std::env::var("CI").unwrap_or_default())
 }
 
 /// Whether the operator opted into self-scoping: honoring the vault's agent
@@ -101,16 +93,6 @@ fn strict_from(val: &str) -> bool {
     !matches!(
         val.trim().to_ascii_lowercase().as_str(),
         "" | "0" | "false" | "no" | "off"
-    )
-}
-
-/// Conventional truthiness (`1`, `true`, `yes`; case-insensitive, trimmed) for
-/// `CI`, which murk only reads to decide whether to print an advisory and which
-/// CI systems set to values of their own.
-fn truthy(val: &str) -> bool {
-    matches!(
-        val.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
     )
 }
 
@@ -304,26 +286,6 @@ mod tests {
             match prev {
                 Some(v) => std::env::set_var("MURK_AGENT", v),
                 None => std::env::remove_var("MURK_AGENT"),
-            }
-        }
-    }
-
-    #[test]
-    fn ci_context_tracks_ci_env() {
-        let _env = crate::testutil::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = std::env::var("CI").ok();
-
-        unsafe { std::env::set_var("CI", "1") };
-        assert!(ci_context(), "CI=1 is CI context");
-        unsafe { std::env::remove_var("CI") };
-        assert!(!ci_context(), "unset CI is not CI context");
-
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("CI", v),
-                None => std::env::remove_var("CI"),
             }
         }
     }

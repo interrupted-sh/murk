@@ -37,7 +37,8 @@ mkdir -p -m 700 ~/.config/murk
 export MURK_KEY_FILE=~/.config/murk/restored.key
 ```
 
-Add the `export` line to your shell profile. When you run the command in the
+Add the `export` line to your shell profile, because murk takes your key only
+from `MURK_KEY` or `MURK_KEY_FILE`. When you run the command in the
 project directory, murk warns you if the restored key is not a recipient of
 the vault. That warning means the phrase was wrong.
 
@@ -57,12 +58,12 @@ machine](/guides/teams/#trusting-the-vault-on-a-new-machine).
 murk recover
 ```
 
-This command prints the 24 words for the key that murk uses for the vault in
-the current directory (`MURK_KEY`, `MURK_KEY_FILE`, or the stored key). Use
-it if you did not write down the phrase at `murk init`. It works only for age
-keys. SSH keys and hardware identities have no phrase, and `murk recover`
-fails on them. Anyone who can read your key file can derive the phrase, so
-protect both as one secret.
+This command prints the 24 words for the key that murk uses. murk takes that
+key only from `MURK_KEY` or `MURK_KEY_FILE`, so load it first, for example
+with `source .env`. Use it if you did not write down the phrase at
+`murk init`. It works only for age keys. SSH keys and hardware identities
+have no phrase, and `murk recover` fails on them. Anyone who can read your
+key file can derive the phrase, so protect both as one secret.
 
 ## What recovery does and doesn't cover
 
@@ -81,17 +82,18 @@ attacker. Replace the key instead. Only a current recipient can change the
 recipient list, so the new key needs either a teammate or the old key.
 
 1. Create the new key on a machine that you know is clean, in a new clone of
-   the repository. Do not use a worktree of an old checkout, because
-   `murk init` there reuses the key stored for the old checkout. `murk init`
-   uses `MURK_KEY` or `MURK_KEY_FILE` before it looks for a stored key. An
+   the repository. Do not use a worktree of an old checkout. `murk init`
+   there stops at the key stored for the old checkout and makes no new key.
+   `murk init` reuses the key that `MURK_KEY` or `MURK_KEY_FILE` names. An
    exported `MURK_KEY` makes it reuse the stolen key, and a `MURK_KEY_FILE`
    that points at a deleted file makes it fail. So first make sure that
-   neither variable is set:
+   neither variable is set, then load the new key after `murk init`:
 
    ```bash
    unset MURK_KEY MURK_KEY_FILE
    env | grep -c '^MURK_KEY'    # must print 0
    murk init
+   source .env                  # load the new key
    ```
 
    A shell profile, a sourced `.env` or a direnv `.envrc` can set them
@@ -101,11 +103,13 @@ recipient list, so the new key needs either a teammate or the old key.
    prints the public key and the signing-key fingerprint, and writes a
    `.env` with a `MURK_KEY_FILE` line for the new key. If it says "using
    existing key", it did not make a new key. Stop and find where the old key
-   came from.
+   came from. If it stops with "your key for this vault is stored, but it is
+   not loaded", the old key file is still on this machine. Delete the file
+   that its `export` line names, then run `murk init` again.
 
    If the directory already has a `.env` with a key line, `murk init` asks
-   before it replaces that line. Answer `y`. In a shell that sources `.env`,
-   source it again afterwards to get the new path.
+   before it replaces that line. Answer `y`. Then run `source .env` again to
+   load the new path.
 2. Get the new key authorized, and added to each group that the old key was
    in. If you skip the groups, the new key cannot read or rotate the secrets
    of those groups.
@@ -126,7 +130,7 @@ recipient list, so the new key needs either a teammate or the old key.
 
      Pass the old key only as a prefix on the commands that need it, so that
      every other command uses the new key. If you already exported it, run
-     `unset MURK_KEY_FILE` before the next step.
+     `source .env` again. That points `MURK_KEY_FILE` back at the new key.
 
      If this machine has not trusted the vault yet, first review the
      vault and run `MURK_KEY_FILE=~/.config/murk/restored.key murk trust`.

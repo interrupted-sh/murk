@@ -70,6 +70,11 @@ murk uses only that identity. That identity is not a recipient yet, so
 `murk circle authorize` would fail. murk does not read `.env`, so the export
 must reach your shell.
 
+`murk init` wrote a `MURK_KEY_FILE` line to `.env` for your software key. The
+`.envrc` that `murk env` writes loads that file. So replace the line in
+`.env`, or put your export below `dotenv_if_exists` in `.envrc`. Then a later
+load does not switch you back to the software key.
+
 The identity file has a `#    Recipient: age1yubikey1...` header, then an
 `AGE-PLUGIN-YUBIKEY-1...` line. murk reads your public key from the header
 and does not call the plugin for it. murk runs the plugin each time it

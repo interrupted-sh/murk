@@ -791,7 +791,7 @@ pub(crate) fn cmd_policy(sub: PolicyCommand) {
             // Policy lives in the plaintext header — no key needed to read it,
             // and with none nothing checks that it is the policy that was set.
             let v = murk_cli::vault::read(Path::new(&vault_path)).unwrap_or_else(|e| die(&e, 1));
-            warn_if_keyless(&vault_path);
+            warn_if_keyless();
             let tags = v.policy.as_ref().map(|p| p.agent_allow_tags.clone());
             if json {
                 let out = serde_json::json!({ "agent_allow_tags": tags });
@@ -852,7 +852,7 @@ pub(crate) fn cmd_recipients(json: bool, vault_path: &str) {
     let vault = try_or_die(vault::read(path));
 
     // Borrowed from the SecretString, never copied into a plain String.
-    let secret_key = murk_cli::resolve_key_for_vault(vault_path).ok();
+    let secret_key = murk_cli::resolve_key().ok();
     if secret_key.is_none() {
         warn_unverified();
     }

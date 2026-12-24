@@ -163,8 +163,7 @@ function loadVault(vaultPath: string): MurkVault {
  * load() time, so the grant key is swapped in around the synchronous load and
  * restored in a finally block. Node is single-threaded and load() is
  * synchronous, so no other code observes the swapped environment. MURK_AGENT=1
- * marks the load as an agent context: murk forces strict mode and never falls
- * back to the operator's stored key.
+ * marks the load as an agent context: murk forces strict mode.
  *
  * TTL expiry and the vault's agent allow-tag policy are enforced by murk
  * itself inside the binding — an expired grant fails to load, and a
