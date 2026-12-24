@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 pub use format::{Meta4, Vault4};
 use seal::{Aud, AudienceKey, FORMAT_DIRECT, Slot};
 
-use crate::pq::{Fingerprint, MemberSeed, SignatureContext};
+use crate::pq::{Fingerprint, MemberSeed, SignatureContext, fp_text};
 use crate::pqtrust::{self, EpochRecord, PqTrust};
 use crate::types::SchemaEntry;
 use crate::validate::show;
@@ -185,10 +185,6 @@ fn b64d(text: &str) -> Vec<u8> {
     STANDARD
         .decode(text)
         .expect("the strict reader checked every base64 field")
-}
-
-fn fp_text(fp: &[u8; 32]) -> String {
-    Fingerprint::from_bytes(*fp).to_string()
 }
 
 fn fp_of(text: &str) -> [u8; 32] {
@@ -483,12 +479,7 @@ fn judge_signer(
             }
         }
     }
-    if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
-        return Err(format!(
-            "the vault is signed as your key under a signing key that is not yours: {}",
-            check::TAMPERED
-        ));
-    }
+    check::own_signing_key(h, me)?;
     let pinned = records.and_then(|r| r.pair_of(&signer));
     let forged = || {
         pinned.filter(|p| p.signer != signer_fp).map(|p| {
@@ -915,16 +906,7 @@ pub(crate) fn open_meta(
     me: &Member,
 ) -> Result<format::Meta4, String> {
     let id = v.vault_id();
-    let shared = AudienceKey::unwrap(
-        &me.seed.identity(),
-        &id,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
+    let shared = unwrap_shared(v, h, &me.seed.identity())?.ok_or_else(|| {
         format!(
             "your key ({}) is not a member of the switch, so murk cannot read it. Ask a member to authorize it with the bundle `murk init --pq` prints",
             me.recipient_fp().short()
@@ -1817,13 +1799,26 @@ pub(crate) fn judge_record_free(
             grant::READ_ONLY
         ));
     }
-    if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
-        return Err(format!(
-            "the vault is signed as your key under a signing key that is not yours: {}",
-            check::TAMPERED
-        ));
-    }
-    Ok(())
+    check::own_signing_key(h, me)
+}
+
+/// `ident`'s key to the `shared` audience of `v` (header `h`): `None` when
+/// the envelope has no stanza for it, an error when it is tampered with.
+/// Each caller words the `None` case itself.
+fn unwrap_shared(
+    v: &Vault4,
+    h: &check::Header,
+    ident: &age::pq::Identity,
+) -> Result<Option<AudienceKey>, String> {
+    AudienceKey::unwrap(
+        ident,
+        &v.vault_id(),
+        Aud::Shared,
+        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
+        &b64d(&v.body.envelopes.shared.wrap),
+        h.shared.clone(),
+    )
+    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))
 }
 
 /// The first reads of a keyed open, before any value: the `shared` key for
@@ -1835,16 +1830,7 @@ fn open_shared_meta(
     me: &Member,
 ) -> Result<(AudienceKey, Meta4, check::Groups), String> {
     let id = v.vault_id();
-    let shared_key = AudienceKey::unwrap(
-        &me.seed.identity(),
-        &id,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
+    let shared_key = unwrap_shared(v, h, &me.seed.identity())?.ok_or_else(|| {
         format!(
             "the shared envelope has no stanza for your key: {}",
             check::TAMPERED
@@ -2294,7 +2280,7 @@ fn check_groups_made_by(
     path: &Path,
     makers: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let listed = h.listed();
     let branch = branch_of(path);
     check_group_changes(
         &GroupRecords::of(r, branch.as_deref()),
@@ -2362,7 +2348,7 @@ fn vault_value_findings(
 ) -> Vec<values::Finding> {
     let me_text = fp_text(&me.fp);
     let signer = fp_text(&h.signer);
-    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let listed = h.listed();
     let branch = match place {
         Place::Branch(b) => Some(b.as_str()),
         _ => None,
@@ -2399,7 +2385,7 @@ pub(crate) fn check_mark_only_deletions(
     h: &check::Header,
     path: &Path,
 ) -> Result<(), String> {
-    let listed: BTreeSet<String> = h.recipients.iter().map(|(_, f)| fp_text(f)).collect();
+    let listed = h.listed();
     mark_only_deletions(
         r,
         groups,
@@ -3653,21 +3639,9 @@ fn prune_grants(
             let mut record = g.clone();
             record.scope = kept;
             let to = o.header.recipient(&gfp).expect("a grant is a recipient");
-            let json = serde_json::to_vec(&format::AgentRecord {
-                name: name.clone(),
-                grant: record.clone(),
-            })
-            .map_err(|e| format!("internal error: {e}"))?;
-            let b = seal::binding(
-                FORMAT_DIRECT,
-                &id,
-                &Aud::Private(gfp),
-                None,
-                &Slot::GrantRecord,
-            );
             p.agents.insert(
                 g.pubkey.clone(),
-                STANDARD.encode(seal::direct_seal(to, &b, &json)?),
+                seal_agent_record(&id, gfp, to, name, &record)?,
             );
             p.meta.grants.insert(name.clone(), record);
         }
@@ -3696,27 +3670,39 @@ fn mint_grants(p: &mut Pruned, o: &Opened, changes: &Changes) -> Result<(), Stri
                 "internal error: the new grant key {k} is already known to this vault"
             ));
         }
-        let json = serde_json::to_vec(&format::AgentRecord {
-            name: g.name.clone(),
-            grant: g.record.clone(),
-        })
-        .map_err(|e| format!("internal error: {e}"))?;
-        let b = seal::binding(
-            FORMAT_DIRECT,
-            &id,
-            &Aud::Private(gfp),
-            None,
-            &Slot::GrantRecord,
-        );
         p.agents.insert(
             k.clone(),
-            STANDARD.encode(seal::direct_seal(&g.recipient, &b, &json)?),
+            seal_agent_record(&id, gfp, &g.recipient, &g.name, &g.record)?,
         );
         p.meta.grants.insert(g.name.clone(), g.record.clone());
         p.meta.recipients.insert(k, grant::display_name(&g.name));
         p.recipients.push(g.recipient.to_string());
     }
     Ok(())
+}
+
+/// The `agents` record of the grant `name` (`record`, key `gfp`) of vault
+/// `id`, sealed to the grant key `to` alone, in base64.
+fn seal_agent_record(
+    id: &[u8; 16],
+    gfp: [u8; 32],
+    to: &age::pq::Recipient,
+    name: &str,
+    record: &format::GrantRecord,
+) -> Result<String, String> {
+    let json = serde_json::to_vec(&format::AgentRecord {
+        name: name.to_string(),
+        grant: record.clone(),
+    })
+    .map_err(|e| format!("internal error: {e}"))?;
+    let b = seal::binding(
+        FORMAT_DIRECT,
+        id,
+        &Aud::Private(gfp),
+        None,
+        &Slot::GrantRecord,
+    );
+    Ok(STANDARD.encode(seal::direct_seal(to, &b, &json)?))
 }
 
 /// The members of every audience after a save, with the grants pruned

@@ -20,15 +20,11 @@ use std::path::Path;
 use age::secrecy::ExposeSecret;
 use base64::Engine;
 use colored::Colorize;
-use murk_cli::pq::Fingerprint;
+use murk_cli::pq::{Fingerprint, fp_text};
 use murk_cli::types;
 use murk_cli::vault4::{self, Member, Opened, Vault4};
 
 use super::*;
-
-fn fp_text(fp: &[u8; 32]) -> String {
-    Fingerprint::from_bytes(*fp).to_string()
-}
 
 /// The vault at `vault_path` read by the strict reader, with its header
 /// checks and its signature under its own `bindings`. No key, no trust

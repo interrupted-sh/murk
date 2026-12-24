@@ -17,7 +17,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 use colored::Colorize;
-use murk_cli::pq::Fingerprint;
+use murk_cli::pq::{Fingerprint, fp_text};
 use murk_cli::pqtrust::{self, PqTrust};
 use murk_cli::vault4::bundle::{self, Bundle};
 use murk_cli::vault4::{self, Changes, Confirmation, Member, Opened, members, registry};
@@ -186,10 +186,6 @@ pub(crate) fn typed_pair(pair: Option<&Vec<String>>) -> Option<(String, String)>
 
 fn read_bundle(source: Option<&String>) -> Option<Bundle> {
     source.map(|s| try_or_die(bundle::read(s)))
-}
-
-fn fp_text(fp: &[u8; 32]) -> String {
-    Fingerprint::from_bytes(*fp).to_string()
 }
 
 fn records(vault_path: &str, o: &Opened) -> Option<PqTrust> {
