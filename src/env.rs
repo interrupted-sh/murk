@@ -670,14 +670,21 @@ fn config_root() -> Result<std::path::PathBuf, String> {
 /// never read or replaced.
 fn config_subdir(name: &str, what: &str) -> Result<std::path::PathBuf, String> {
     let dir = config_root()?.join(name);
+    // Under MURK_STRICT or MURK_AGENT no message names a key directory.
+    let strict = crate::hardening::strict_mode();
     if crate::pins::committed_dir(
         &dir,
         &format!("the {what}"),
-        "murk reads and stores no key there. Set MURK_KEY or MURK_KEY_FILE",
+        "murk stores no key there. Set MURK_KEY or MURK_KEY_FILE",
+        strict,
     ) {
+        let shown = if strict {
+            String::new()
+        } else {
+            format!(" {}", dir.display())
+        };
         return Err(format!(
-            "murk does not use the {what} {}: a git repository tracks a file in it, or murk cannot ask git (see the warning above). Set MURK_KEY or MURK_KEY_FILE, or set HOME to a directory outside the repository",
-            dir.display()
+            "murk does not use the {what}{shown}: a git repository tracks a file in it, or murk cannot ask git (see the warning above). Set MURK_KEY or MURK_KEY_FILE, or set HOME to a directory outside the repository"
         ));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("creating {what}: {e}"))?;

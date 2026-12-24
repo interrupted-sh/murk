@@ -1,11 +1,11 @@
 --- a/src/env.rs
 +++ b/src/env.rs
-@@ -670,7 +670,7 @@
- /// never read or replaced.
- fn config_subdir(name: &str, what: &str) -> Result<std::path::PathBuf, String> {
+@@ -672,7 +672,7 @@
      let dir = config_root()?.join(name);
+     // Under MURK_STRICT or MURK_AGENT no message names a key directory.
+     let strict = crate::hardening::strict_mode();
 -    if crate::pins::committed_dir(
 +    if crate::git::worktree_root(&dir).is_some() || crate::pins::committed_dir(
          &dir,
          &format!("the {what}"),
-         "murk reads and stores no key there. Set MURK_KEY or MURK_KEY_FILE",
+         "murk stores no key there. Set MURK_KEY or MURK_KEY_FILE",

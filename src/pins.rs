@@ -891,6 +891,7 @@ fn pin_dir() -> Option<PathBuf> {
         &dir,
         "the trust pin directory",
         "murk uses no trust pin, and every signed vault is refused unless MURK_TRUSTED_SIGNERS names its signer",
+        false,
     );
     (!committed).then_some(dir)
 }
@@ -909,7 +910,9 @@ enum Committed {
 /// (`what` names it in the warning), so a repository can supply this
 /// machine's trust pin or stored key (for example with `HOME` at or above
 /// a checkout). A git command that fails counts as tracked. Warns once per
-/// directory when the answer is yes, with `consequence`.
+/// directory when the answer is yes, with `consequence`. With `hide_paths`
+/// the warning names no path and leaves out git's error, which can hold one:
+/// key directories under MURK_STRICT or MURK_AGENT.
 ///
 /// Git is asked from the directory itself (or its nearest existing
 /// ancestor), so the repository that could track a file there answers: a
@@ -922,7 +925,7 @@ enum Committed {
 /// outside [`LOCK_ORDER`], so it takes the last answer, which every lock
 /// path computed just before it took the lock (it computes the pin path
 /// first). With no answer yet, it counts the directory as tracked.
-pub(crate) fn committed_dir(dir: &Path, what: &str, consequence: &str) -> bool {
+pub(crate) fn committed_dir(dir: &Path, what: &str, consequence: &str, hide_paths: bool) -> bool {
     static LAST: std::sync::Mutex<BTreeMap<PathBuf, Option<Committed>>> =
         std::sync::Mutex::new(BTreeMap::new());
     static WARNED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
@@ -952,6 +955,9 @@ pub(crate) fn committed_dir(dir: &Path, what: &str, consequence: &str) -> bool {
     if WARNED.lock().map_or(true, |mut w| w.insert(real.clone())) {
         let dir = real.display();
         match answer {
+            _ if hide_paths => eprintln!(
+                "warn a git repository tracks a file in {what}, or murk cannot ask git. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository (strict mode shows no path and no git error)"
+            ),
             Committed::Tracked(file) => eprintln!(
                 "warn a git repository tracks {file}, in {what} {dir}. A file that a repository commits must never act as this machine's own, so {consequence}. Set HOME to a directory outside the repository"
             ),
@@ -1736,7 +1742,7 @@ mod tests {
         let dir = root.join("home").join("signer-pins");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("pin.json"), "{}").unwrap();
-        let committed = || committed_dir(&dir, "the test directory", "nothing happens");
+        let committed = || committed_dir(&dir, "the test directory", "nothing happens", false);
 
         assert!(!committed(), "an untracked file is not committed");
         git(&["add", "--", "home/signer-pins/pin.json"]);
