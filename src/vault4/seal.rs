@@ -226,7 +226,7 @@ pub(crate) fn age_decrypt(
     id: &age::pq::Identity,
     file: &[u8],
 ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    let dec = age::Decryptor::new(file).map_err(|e| format!("not an age file: {e}"))?;
+    let dec = age::Decryptor::new_buffered(file).map_err(|e| format!("not an age file: {e}"))?;
     let mut reader = match dec.decrypt(std::iter::once(id as &dyn age::Identity)) {
         Ok(r) => r,
         Err(age::DecryptError::NoMatchingKeys) => return Ok(None),

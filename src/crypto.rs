@@ -470,25 +470,44 @@ pub fn parse_identity(input: &str) -> Result<MurkIdentity, CryptoError> {
     ))
 }
 
+/// A recipient set that passed the unsafe-recipient check, so a caller that
+/// encrypts many values to one set checks each recipient once. The only way
+/// to get one is [`SafeRecipients::check`], and it borrows the slice it
+/// checked, so the set cannot change after the check.
+pub(crate) struct SafeRecipients<'a>(&'a [MurkRecipient]);
+
+impl<'a> SafeRecipients<'a> {
+    /// Refuse an unsafe recipient: age panics on a low-order X25519 point.
+    pub(crate) fn check(recipients: &'a [MurkRecipient]) -> Result<Self, CryptoError> {
+        if let Some((r, why)) = recipients
+            .iter()
+            .find_map(|r| r.weakness().map(|why| (r, why)))
+        {
+            return Err(CryptoError::Encrypt(format!(
+                "refusing to encrypt to unsafe recipient {r}: {why} — revoke it with `murk circle revoke`"
+            )));
+        }
+        Ok(Self(recipients))
+    }
+}
+
 /// Encrypt plaintext bytes to one or more recipients.
 ///
 /// Plugin recipients are grouped by plugin name and dispatched via
 /// [`RecipientPluginV1`]. Native (age/ssh) recipients pass through directly.
 pub fn encrypt(plaintext: &[u8], recipients: &[MurkRecipient]) -> Result<Vec<u8>, CryptoError> {
-    // age panics on a low-order X25519 point; refuse with an error instead.
-    if let Some((r, why)) = recipients
-        .iter()
-        .find_map(|r| r.weakness().map(|why| (r, why)))
-    {
-        return Err(CryptoError::Encrypt(format!(
-            "refusing to encrypt to unsafe recipient {r}: {why} — revoke it with `murk circle revoke`"
-        )));
-    }
+    encrypt_to(plaintext, &SafeRecipients::check(recipients)?)
+}
 
+/// [`encrypt`] to a recipient set already checked.
+pub(crate) fn encrypt_to(
+    plaintext: &[u8],
+    recipients: &SafeRecipients<'_>,
+) -> Result<Vec<u8>, CryptoError> {
     let mut native: Vec<&dyn age::Recipient> = vec![];
     let mut grouped: HashMap<String, Vec<PluginRecipient>> = HashMap::new();
 
-    for r in recipients {
+    for r in recipients.0 {
         match r {
             MurkRecipient::Age(r) => native.push(r),
             MurkRecipient::Ssh(r) => native.push(r),
