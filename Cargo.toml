@@ -66,7 +66,11 @@ required-features = ["doc-gen"]
 
 [dependencies]
 age = { version = "0.13", features = ["ssh", "plugin", "cli-common"] }
-ureq = "3"
+# ureq's default features switch rustls from ring to aws-lc-rs, a C library
+# that no murk release target has been built with, and that ties a native Linux
+# build to a newer glibc. The GitHub key fetch keeps ring (src/github.rs).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 base64 = "0.23.0"
 bech32 = "0.12.0"
 bip39 = { version = "3.0.0", features = ["zeroize"] }
