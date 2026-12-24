@@ -459,8 +459,15 @@ pub fn encrypt_value(
     plaintext: &[u8],
     recipients: &[crypto::MurkRecipient],
 ) -> Result<String, MurkError> {
-    let ciphertext = crypto::encrypt(plaintext, recipients)?;
-    Ok(BASE64.encode(&ciphertext))
+    encrypt_value_to(plaintext, &crypto::SafeRecipients::check(recipients)?)
+}
+
+/// [`encrypt_value`] to a recipient set already checked.
+pub(crate) fn encrypt_value_to(
+    plaintext: &[u8],
+    recipients: &crypto::SafeRecipients<'_>,
+) -> Result<String, MurkError> {
+    Ok(BASE64.encode(crypto::encrypt_to(plaintext, recipients)?))
 }
 
 /// Decrypt a base64-encoded ciphertext and return plaintext bytes.

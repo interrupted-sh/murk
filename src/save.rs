@@ -21,7 +21,7 @@ use std::path::Path;
 fn rebuild_shared(
     key: &str,
     vault: &types::Vault,
-    recipients: &[crypto::MurkRecipient],
+    recipients: &crypto::SafeRecipients<'_>,
     recipients_changed: bool,
     original: &types::Murk,
     current: &types::Murk,
@@ -43,7 +43,7 @@ fn rebuild_shared(
     {
         return Ok(existing.to_owned());
     }
-    encrypt_value(value.as_bytes(), recipients)
+    crate::encrypt_value_to(value.as_bytes(), recipients)
 }
 
 /// Name every stored value the writer couldn't decrypt at load whose tier
@@ -874,6 +874,8 @@ fn prepare_save(
         .filter(|pk| !grant_pubkeys.contains(pk.as_str()))
         .map(|pk| crypto::parse_recipient(pk))
         .collect::<Result<_, _>>()?;
+    // Checked once here, not once per value re-encrypted below.
+    let shared_recipients = crypto::SafeRecipients::check(&shared_recipients)?;
 
     let (shared_recipients_changed, shared_recipients_gained) =
         shared_recipient_change(vault, original, &grant_pubkeys);
