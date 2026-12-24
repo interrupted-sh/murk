@@ -200,14 +200,19 @@ fn reuse_key(source: &KeySource) {
 /// Either way init exits 1, since it has no key to finish with.
 fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
     if murk_cli::hardening::strict_mode() {
-        let summary = if confirmed {
-            "a key for this vault is stored on this machine, but it is not loaded"
-        } else {
-            "murk could not check whether a key is stored for this vault"
-        };
+        if !confirmed {
+            // Nothing says a key is there, so do not tell the user to load one.
+            die(
+                &"murk could not check whether a key is stored for this vault\n\
+                  init will not create a key beside one it cannot see\n\
+                  the user can fix the access to the key store or the git metadata,\n\
+                  or set MURK_KEY_FILE to an existing key; then run murk init again",
+                1,
+            );
+        }
         die(
             &format_args!(
-                "{summary}\n\
+                "a key for this vault is stored on this machine, but it is not loaded\n\
                  init never reads a stored key: murk uses only MURK_KEY_FILE/MURK_KEY\n\
                  {}\n\
                  then run murk init again",

@@ -8057,10 +8057,14 @@ fn init_never_mistakes_an_unreadable_key_store_for_an_empty_one() {
                     !stderr.contains(".config/murk") && !stderr.contains(&hash),
                     "{at}: named a key path\n{stderr}"
                 );
-                // It could not look, so it must not claim a key is there.
+                // It could not look, so it must not claim a key is there or
+                // tell the user to load one. It names the two ways out.
                 assert!(
                     stderr.contains("could not check whether a key is stored")
-                        && !stderr.contains("is stored on this machine"),
+                        && !stderr.contains("is stored on this machine")
+                        && !stderr.contains("must load it")
+                        && stderr.contains("fix the access")
+                        && stderr.contains("set MURK_KEY_FILE to an existing key"),
                     "{at}: {stderr}"
                 );
             } else {
