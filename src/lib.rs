@@ -120,7 +120,7 @@ mod signature;
 
 pub use load::{
     InspectedVault, RevisionTrust, decrypt_vault, decrypt_vault_revision, inspect_vault,
-    load_parsed_vault, load_vault, verify_grant_signature,
+    load_parsed_vault, load_vault, lock_for_write, verify_grant_signature,
 };
 /// Escape and truncate vault-supplied text for display (see `validate::show`).
 // Internal helpers surfaced at the crate root only for the split-out unit and

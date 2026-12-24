@@ -20,7 +20,6 @@
 //! the same check before they change it.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -252,7 +251,7 @@ fn add_at(
 
     // Lock, then load fresh from disk so a concurrent write isn't clobbered:
     // the same read-modify-write as `murk add` and the Node binding.
-    let _lock = crate::vault::lock(Path::new(path)).map_err(fail)?;
+    let _lock = crate::lock_for_write(path).map_err(|e| load_error(&e))?;
     let (mut vault, murk, identity) = crate::load_vault(path).map_err(|e| load_error(&e))?;
     crate::ensure_writable(&murk).map_err(fail)?;
     let pubkey = identity.pubkey_string().map_err(fail)?;
@@ -294,7 +293,7 @@ fn describe_at(
 ) -> PyResult<Written> {
     let tags = tags.unwrap_or_default();
 
-    let _lock = crate::vault::lock(Path::new(path)).map_err(fail)?;
+    let _lock = crate::lock_for_write(path).map_err(|e| load_error(&e))?;
     let (mut vault, murk, identity) = crate::load_vault(path).map_err(|e| load_error(&e))?;
     crate::ensure_writable(&murk).map_err(fail)?;
     let pubkey = identity.pubkey_string().map_err(fail)?;

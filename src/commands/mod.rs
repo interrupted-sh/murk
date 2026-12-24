@@ -198,9 +198,8 @@ pub(crate) fn load_vault_locked(
 ) {
     // Lock order: the vault lock first. The load and the save then take the
     // trust pin lock in short sections of their own (`murk_cli::pins::LOCK_ORDER`).
-    let lock = try_or_die(
-        murk_cli::vault::lock(std::path::Path::new(vault)).map_err(murk_cli::MurkError::Vault),
-    );
+    // A missing key stops before the lock file is touched.
+    let lock = try_or_die(murk_cli::lock_for_write(vault));
     let (v, m, i) = load_vault(vault);
     try_or_die(murk_cli::ensure_writable(&m));
     (v, m, i, lock)

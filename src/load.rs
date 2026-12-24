@@ -896,6 +896,16 @@ pub fn load_vault(
     inspect_vault(vault_path)?.into_trusted(vault_path)
 }
 
+/// Take the vault lock for a write, once a key is configured. A write that
+/// has no key fails here with the error [`load_vault`] gives, before the lock
+/// file is created or opened, so it leaves no lock file and does not touch an
+/// existing one. The caller then loads under the lock: the key is read again
+/// there, with everything else the write depends on.
+pub fn lock_for_write(vault_path: &str) -> Result<crate::vault::VaultLock, MurkError> {
+    env::resolve_key().map_err(MurkError::Key)?;
+    crate::vault::lock(std::path::Path::new(vault_path)).map_err(MurkError::Vault)
+}
+
 /// [`load_vault`] for a vault the caller already read from `vault_path` and
 /// parsed ([`crate::vault::parse`]), opened with `secret_key` (the key text a
 /// resolver returned) instead of a key resolved now. The MAC, signature, trust

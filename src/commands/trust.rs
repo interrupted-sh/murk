@@ -15,9 +15,7 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
     // order: this vault lock first, then the trust pin lock, which each pin
     // update below and the re-signing save take and release in turn (see
     // `murk_cli::pins::LOCK_ORDER`).
-    let _lock = try_or_die(
-        murk_cli::vault::lock(std::path::Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
-    );
+    let _lock = try_or_die(murk_cli::lock_for_write(vault_path));
     let mut inspected = try_or_die(murk_cli::inspect_vault(vault_path));
     let pubkey = inspected
         .identity

@@ -18,7 +18,6 @@
 //! `Error` with `code` `'MURK_TRUST'` and the message the CLI prints.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use murk_cli::{MurkError, SecretTier};
 use napi_derive::napi;
@@ -202,7 +201,7 @@ impl Vault {
 
         // Lock, then load fresh from disk so a concurrent write isn't clobbered —
         // the same read-modify-write discipline the CLI's `cmd_add` follows.
-        let _lock = murk_cli::vault::lock(Path::new(&self.path)).map_err(fail)?;
+        let _lock = murk_cli::lock_for_write(&self.path).map_err(murk_error)?;
         let (mut vault, murk, identity) = murk_cli::load_vault(&self.path).map_err(murk_error)?;
         murk_cli::ensure_writable(&murk).map_err(fail)?;
         let pubkey = identity.pubkey_string().map_err(fail)?;
@@ -253,7 +252,7 @@ impl Vault {
         let opts = options.unwrap_or_default();
         let tags = opts.tags.unwrap_or_default();
 
-        let _lock = murk_cli::vault::lock(Path::new(&self.path)).map_err(fail)?;
+        let _lock = murk_cli::lock_for_write(&self.path).map_err(murk_error)?;
         let (mut vault, murk, identity) = murk_cli::load_vault(&self.path).map_err(murk_error)?;
         murk_cli::ensure_writable(&murk).map_err(fail)?;
         let pubkey = identity.pubkey_string().map_err(fail)?;

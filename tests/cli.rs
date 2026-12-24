@@ -8138,6 +8138,45 @@ impl Drop for ModeGuard {
 }
 
 #[test]
+fn a_write_refused_for_lack_of_a_key_leaves_the_lock_file_alone() {
+    let dir = TempDir::new().unwrap();
+    init_vault(&dir);
+    let lock = dir.path().join("test.murk.lock");
+    let _ = fs::remove_file(&lock);
+    let vault_before = fs::read(dir.path().join("test.murk")).unwrap();
+    let write = |var: Option<&str>, args: &[&str]| {
+        let mut cmd = murk_bin(dir.path());
+        cmd.args(args)
+            .args(["--vault", "test.murk"])
+            .current_dir(dir.path())
+            .write_stdin("value\n");
+        if let Some(var) = var {
+            cmd.env(var, "1");
+        }
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("no key configured"));
+    };
+    let commands: [&[&str]; 3] = [&["add", "FOO"], &["rm", "FOO"], &["trust"]];
+    for var in [None, Some("MURK_STRICT"), Some("MURK_AGENT")] {
+        for args in commands {
+            write(var, args);
+            assert!(!lock.exists(), "{var:?} {args:?}: lock file created");
+        }
+    }
+    // An existing lock file is neither truncated nor removed.
+    fs::write(&lock, "held").unwrap();
+    for args in commands {
+        write(None, args);
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "held", "{args:?}");
+    }
+    assert_eq!(
+        fs::read(dir.path().join("test.murk")).unwrap(),
+        vault_before
+    );
+}
+
+#[test]
 fn key_and_key_file_together_are_refused() {
     let dir = agent_exec_vault();
     let key = fs::read_to_string(stored_key_file(&dir)).unwrap();
