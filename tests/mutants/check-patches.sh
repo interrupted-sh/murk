@@ -14,7 +14,8 @@
 # applies to whichever copy is nearest its stale line number, which after a
 # refactor can be the wrong one). For every patch this script checks both:
 # `git apply --check` succeeds, and each hunk's old text (context and removed
-# lines) occurs exactly once in its target file.
+# lines) occurs exactly once in its target file. A patch with no text hunk
+# (for example a file mode change only) fails too, as it does in run.sh.
 #
 # By default it checks every patch an enforced row of tests/invariant_rows.tsv
 # names (as run.sh reads the table) plus every *.patch file on disk, so a
@@ -121,7 +122,12 @@ for pf in patches:
     r = subprocess.run(['git', 'apply', '--check', pf], capture_output=True, text=True)
     if r.returncode != 0:
         problems.append('does not apply: ' + ' '.join(r.stderr.split()))
-    for path, hunk in sections(open(pf, encoding='utf-8').read()):
+    hunks = sections(open(pf, encoding='utf-8').read())
+    if not hunks:
+        # run.sh rejects such a patch: a mode change alone leaves src/ unchanged.
+        problems.append('has no text hunk, so it changes nothing in src/ '
+                        '(run.sh fails it as "Mutant patch changes nothing")')
+    for path, hunk in hunks:
         k = count(path, old_text(hunk))
         if k is None:
             problems.append(f'{path}: no such file')

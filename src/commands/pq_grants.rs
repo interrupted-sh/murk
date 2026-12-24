@@ -6,7 +6,6 @@
 //! the grant load that `export`, `get` and `exec` run with a grant key.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use age::secrecy::ExposeSecret;
@@ -19,7 +18,10 @@ use murk_cli::vault4::grant::{self, GrantLoad, NewGrant};
 use murk_cli::vault4::{self, Changes, Member, Opened};
 use zeroize::Zeroizing;
 
-use super::grants::{KeyOut, grant_status, print_grant_handoff, print_ttl_advisory};
+use super::grants::{
+    KeyOut, confirm_rotation, grant_status, hand_off_key, print_grant_handoff, print_granted,
+    print_renewing, print_revoked, print_ttl_advisory,
+};
 use super::*;
 
 /// The grant load of the 4.0 vault at `vault_path` when this run's key is
@@ -56,22 +58,7 @@ pub(crate) fn grant_load(vault_path: &str) -> Option<(Member, GrantLoad)> {
 /// (schema and policy) and the state of a key loaded as a grant, holding
 /// only its own grant and the copies it read.
 pub(crate) fn grant_projection(me: &Member, g: &GrantLoad) -> (types::Vault, types::Murk) {
-    let b = &g.file.body;
-    let header = types::Vault {
-        version: b.version.clone(),
-        created: b.created.clone(),
-        vault_name: b.vault_name.clone(),
-        repo: b.repo.clone(),
-        vault_id: b.vault_id.clone(),
-        generation: b.generation,
-        recipients: b.recipients.clone(),
-        schema: b.schema.clone(),
-        policy: b.policy.clone(),
-        agents: BTreeMap::new(),
-        secrets: BTreeMap::new(),
-        meta: String::new(),
-        sig: None,
-    };
+    let header = super::pq::header_view(&g.file);
     let pubkey = me.recipient.to_string();
     let murk = types::Murk {
         private: g
@@ -150,18 +137,7 @@ pub(crate) fn mint(
     try_or_die(murk_cli::validate_grant_name(name));
     let ttl_dur = try_or_die(murk_cli::parse_ttl(ttl));
     let out = KeyOut::from_flags(out, force);
-    // Refuse an occupied --out before the vault changes: failing at the key
-    // write would leave a live grant whose key was never handed off.
-    if let KeyOut::Path { path, force: false } = out
-        && std::fs::symlink_metadata(path).is_ok()
-    {
-        die(
-            &format_args!(
-                "{path} already exists — refusing to overwrite it (it may be a key); pass --force to replace it"
-            ),
-            1,
-        );
-    }
+    out.refuse_occupied();
 
     let _lock = super::pq::lock(vault_path);
     let (me, o) = super::pq::open_deferred(vault_path);
@@ -208,20 +184,7 @@ pub(crate) fn mint(
     });
     let key_text = grant::key_file_text(&anchors, name, &entry.expires_at, &key.seed);
 
-    // Stage the key file before the vault records the grant; a failed save
-    // drops it, leaving any key a renewal would replace as it was.
-    let staged = match out {
-        KeyOut::Stdout => None,
-        KeyOut::Path { path, force } => Some(try_or_die(murk_cli::stage_key_file(
-            Path::new(path),
-            &key_text,
-            force,
-        ))),
-        KeyOut::Default => {
-            let path = try_or_die(murk_cli::agent_key_file_path(vault_path, name));
-            Some(try_or_die(murk_cli::stage_key_file(&path, &key_text, true)))
-        }
-    };
+    let staged = out.stage(&key_text, name, vault_path);
     super::pq::record_open(vault_path, &me, &o);
     // `die` exits without running destructors, so drop the staged key first.
     if let Err(e) = vault4::save(Path::new(vault_path), &o, &me, &changes) {
@@ -230,23 +193,9 @@ pub(crate) fn mint(
     }
 
     if renewing {
-        eprintln!(
-            "{} renewing {} — its previous key is revoked",
-            "◆".magenta(),
-            name.bold()
-        );
+        print_renewing(name);
     }
-    eprintln!(
-        "{} granted {} read access to {} key{} until {}",
-        "◆".magenta(),
-        name.bold(),
-        entry.scope.len(),
-        if entry.scope.len() == 1 { "" } else { "s" },
-        entry.expires_at.dimmed(),
-    );
-    for k in &entry.scope {
-        eprintln!("  {} {}", "▸".dimmed(), k.bold());
-    }
+    print_granted(name, &entry);
     eprintln!(
         "  {}",
         format!(
@@ -258,41 +207,7 @@ pub(crate) fn mint(
         .dimmed()
     );
 
-    let path = match staged {
-        None => {
-            print!("{}", key_text.as_str());
-            eprintln!(
-                "{} key streamed to stdout — capture it now; it is not stored",
-                "⚠".yellow()
-            );
-            None
-        }
-        Some(staged) => {
-            let target = staged.target().display().to_string();
-            match staged.commit() {
-                Ok(()) => Some(target),
-                // The grant is saved, so its key must not be lost: keep the
-                // staged file and hand that over instead of the destination.
-                Err(uncommitted) => {
-                    let reason = uncommitted.reason.clone();
-                    let kept = uncommitted.keep().unwrap_or_else(|e| {
-                        die(
-                            &format_args!(
-                                "{reason}\n{e}\nthe grant is saved but its key was not written — run `murk agent revoke {name}`"
-                            ),
-                            1,
-                        )
-                    });
-                    eprintln!(
-                        "{} {reason}; the new key is at {} instead",
-                        "⚠".yellow(),
-                        kept.display()
-                    );
-                    Some(kept.display().to_string())
-                }
-            }
-        }
-    };
+    let path = hand_off_key(staged, &key_text, name);
     if let Some(path) = path {
         print_grant_handoff(&entry.scope, &path);
     }
@@ -336,29 +251,15 @@ pub(crate) fn revoke(name: &str, rotate: bool, values_from: Option<&str>, vault_
         check_batch(&header, plans, &source, Some(&retry));
     }
     let mut outcome = None;
-    if !exposed.is_empty() {
-        let n = exposed.len();
-        let plural = if n == 1 { "" } else { "s" };
-        eprintln!(
-            "{} the agent could read {n} secret{plural} — rotate them:",
-            "⚠".yellow(),
-        );
-        for key in &exposed {
-            eprintln!("  {} {}", "▸".dimmed(), key.bold());
-        }
-        eprintln!();
-        let do_rotate = rotate
-            || (io::stdin().is_terminal() && confirm(&format!("rotate {n} secret{plural} now?")));
-        if do_rotate {
-            let plans = checked.take().unwrap_or_else(|| plan(&header, &current));
-            outcome = Some(rotate_exposed(
-                &mut header,
-                &mut current,
-                &pubkey,
-                &plans,
-                &source,
-            ));
-        }
+    if confirm_rotation(&exposed, rotate) {
+        let plans = checked.take().unwrap_or_else(|| plan(&header, &current));
+        outcome = Some(rotate_exposed(
+            &mut header,
+            &mut current,
+            &pubkey,
+            &plans,
+            &source,
+        ));
     }
     on_disk.refuse_if_changed(
         "while murk waited for the new values",
@@ -389,23 +290,7 @@ pub(crate) fn revoke(name: &str, rotate: bool, values_from: Option<&str>, vault_
         &changes,
     ));
 
-    eprintln!("{} revoked grant {}", "◆".magenta(), name.bold());
-    match &outcome {
-        Some(outcome) => {
-            outcome.report();
-            outcome.report_total();
-        }
-        None if !exposed.is_empty() => eprintln!(
-            "  {}",
-            "run `murk rotate KEY` to rotate each secret".dimmed()
-        ),
-        None => {}
-    }
-    eprintln!();
-    eprintln!(
-        "  {}",
-        "the agent's key can still decrypt previous versions from git history".dimmed()
-    );
+    print_revoked(name, outcome.as_ref(), &exposed);
 }
 
 /// `murk agent ls` on a 4.0 vault: the grants the meta records.

@@ -990,6 +990,26 @@ fn get(key: &str, vault_path: &str) {
     }
 }
 
+/// The 3.0 view of a 4.0 header alone: no secrets, no meta.
+pub(crate) fn header_view(v: &vault4::Vault4) -> types::Vault {
+    let b = &v.body;
+    types::Vault {
+        version: b.version.clone(),
+        created: b.created.clone(),
+        vault_name: b.vault_name.clone(),
+        repo: b.repo.clone(),
+        vault_id: b.vault_id.clone(),
+        generation: b.generation,
+        recipients: b.recipients.clone(),
+        schema: b.schema.clone(),
+        policy: b.policy.clone(),
+        agents: BTreeMap::new(),
+        secrets: BTreeMap::new(),
+        meta: String::new(),
+        sig: None,
+    }
+}
+
 /// The 3.0 secret helpers' view of an opened 4.0 vault: the header with
 /// each private value keyed by its recipient string, and the values this
 /// member reads.
@@ -1017,19 +1037,8 @@ pub(crate) fn projection(o: &Opened, me: &Member) -> (types::Vault, types::Murk)
         })
         .collect();
     let header = types::Vault {
-        version: b.version.clone(),
-        created: b.created.clone(),
-        vault_name: b.vault_name.clone(),
-        repo: b.repo.clone(),
-        vault_id: b.vault_id.clone(),
-        generation: b.generation,
-        recipients: b.recipients.clone(),
-        schema: b.schema.clone(),
-        policy: b.policy.clone(),
-        agents: BTreeMap::new(),
         secrets,
-        meta: String::new(),
-        sig: None,
+        ..header_view(&o.file)
     };
     let me_key = me.recipient.to_string();
     let mut murk = types::Murk {
@@ -1101,15 +1110,7 @@ fn add(
     salvaged: Option<&(super::pq_salvage::SalvagedFrom<'_>, String)>,
     vault_path: &str,
 ) {
-    if !is_valid_key_name(key) {
-        die(
-            &format_args!(
-                "invalid key name: {}. Keys must start with a letter or underscore and contain only [A-Za-z0-9_]",
-                key.bold()
-            ),
-            1,
-        );
-    }
+    super::secrets::require_key_name(key);
     let tier = super::secrets::resolve_secret_tier(group, scoped);
     let _lock = lock(vault_path);
     // Writing the key as a private value of this member replaces whatever

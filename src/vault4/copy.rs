@@ -142,26 +142,7 @@ pub fn from_copy(
     }
     let id = v.vault_id();
     let ident = me.seed.identity();
-    let shared_key = AudienceKey::unwrap(
-        &ident,
-        &id,
-        Aud::Shared,
-        seal::unhex16(&v.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&v.body.envelopes.shared.wrap),
-        h.shared.clone(),
-    )
-    .map_err(|e| format!("the shared envelope {e}: {}", check::TAMPERED))?
-    .ok_or_else(|| {
-        format!(
-            "the shared envelope has no stanza for your key: {}",
-            check::TAMPERED
-        )
-    })?;
-    let meta_plain = shared_key
-        .open(&id, &Slot::Meta, &b64d(&v.body.meta))
-        .map_err(|e| format!("the meta {e}: {}", check::TAMPERED))?;
-    let meta = format::parse_meta(&meta_plain)?;
-    let groups = check::meta(&v, &h, &meta)?;
+    let (shared_key, meta, groups) = super::open_shared_meta(&v, &h, me)?;
 
     // Every audience must open with this key.
     let mut closed = Vec::new();

@@ -103,9 +103,7 @@ pub use groups::{
     SecretTier, add_member, create_group, delete_group, remove_member, resolve_member,
     validate_group_name,
 };
-pub use info::{
-    InfoEntry, VaultInfo, format_info_lines, lifecycle_segment, vault_codename, vault_info,
-};
+pub use info::{InfoEntry, VaultInfo, lifecycle_segment, vault_codename, vault_info};
 pub use init::{
     DiscoveredKey, InitStatus, NeighbourKey, check_init_status, create_vault,
     discover_existing_key, discover_neighbour_keys, discover_stored_key, has_stored_key,
@@ -118,8 +116,8 @@ pub use policy::{
 };
 pub use recipients::{
     OrphanedGroup, RecipientEntry, RevokeResult, authorize_recipient, canonical_recipient,
-    duplicate_recipients, format_recipient_lines, key_type_label, list_recipients, orphaned_groups,
-    revoke_recipient, revoke_targets, same_recipient, truncate_pubkey,
+    duplicate_recipients, key_type_label, list_recipients, orphaned_groups, revoke_recipient,
+    revoke_targets, same_recipient, truncate_pubkey,
 };
 pub use secrets::{
     EXPIRY_WARN_DAYS, KeyTiers, RotationIssue, SecretWrite, add_grouped_secret, add_secret,

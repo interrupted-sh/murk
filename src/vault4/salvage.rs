@@ -125,16 +125,9 @@ pub fn read(commit: &str, bytes: &[u8], current: &Vault4, me: &Member) -> Result
     let header = check::header(&file).map_err(invalid)?;
     let id = file.vault_id();
     let ident = me.seed.identity();
-    let shared = AudienceKey::unwrap(
-        &ident,
-        &id,
-        Aud::Shared,
-        seal::unhex16(&file.body.envelopes.shared.epoch).expect("checked"),
-        &b64d(&file.body.envelopes.shared.wrap),
-        header.shared.clone(),
-    )
-    .map_err(|e| invalid(format!("the shared envelope {e}: {}", check::TAMPERED)))?
-    .ok_or_else(|| {
+    let shared = super::unwrap_shared(&file, &header, &ident)
+        .map_err(invalid)?
+        .ok_or_else(|| {
         format!(
             "your key ({}) is not a member of the revision at commit {short}, and murk salvage decrypts only with your own key",
             me.recipient_fp().short()
@@ -207,12 +200,7 @@ pub fn removed(
     current: &Opened,
     members: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let listed: BTreeSet<String> = current
-        .header
-        .recipients
-        .iter()
-        .map(|(_, f)| fp_text(f))
-        .collect();
+    let listed = current.header.listed();
     super::salvage_removed(records, &listed, current.file.body.generation, members)
 }
 

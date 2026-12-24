@@ -44,6 +44,25 @@ impl Header {
     pub fn lists(&self, fp: &[u8; 32]) -> bool {
         self.recipients.iter().any(|(_, f)| f == fp)
     }
+
+    /// The text fingerprint of every current recipient.
+    pub fn listed(&self) -> BTreeSet<String> {
+        self.recipients
+            .iter()
+            .map(|(_, f)| crate::pq::fp_text(f))
+            .collect()
+    }
+}
+
+/// Refuse a vault `h` signed as `me`'s key under a signing key that is not
+/// `me`'s.
+pub(crate) fn own_signing_key(h: &Header, me: &super::Member) -> Result<(), String> {
+    if h.signer == me.fp && h.signer_key.to_bytes() != me.verifying_key {
+        return Err(tampered(
+            "the vault is signed as your key under a signing key that is not yours",
+        ));
+    }
+    Ok(())
 }
 
 fn tampered(what: impl std::fmt::Display) -> String {

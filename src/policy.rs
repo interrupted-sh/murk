@@ -87,9 +87,7 @@ pub fn ensure_writable(murk: &Murk) -> Result<(), MurkError> {
         None => false,
     };
     if grant {
-        return Err(MurkError::Grant(
-            "agent grants are read-only; ask the operator to make this change".into(),
-        ));
+        return Err(MurkError::Grant(crate::vault4::grant::READ_ONLY.into()));
     }
     Ok(())
 }

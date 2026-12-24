@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1776,7 +1776,7 @@
+                 agents.insert(k.clone(), v.clone());
+             }
+             Some(None) => {}
+-            None => conflicts.push(format!("agents.{k}: changed on both sides")),
++            None => {}
+         }
+     }
+ 

@@ -267,23 +267,7 @@ pub(crate) fn cmd_verify(vault_path: &str) {
         None => {}
     }
 
-    // The vault file itself is public-by-design, so we don't care about read
-    // perms. We do care about *write* perms: a group-writable vault is an
-    // easy way for a local attacker to tamper with ciphertext.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(meta) = std::fs::metadata(vault_path) {
-            let mode = meta.mode() & 0o777;
-            if mode & 0o022 != 0 {
-                findings.push(Finding {
-                    category: "perms",
-                    message: format!("vault file is group/world writable (mode {mode:o})"),
-                    fix: Some(format!("chmod 644 {vault_path}")),
-                });
-            }
-        }
-    }
+    findings.extend(writable_vault(vault_path));
 
     // After the .env kill, every valid key source is safe. Re-resolve
     // explicitly so verify can surface where the key came from — transparency
@@ -369,6 +353,28 @@ pub(crate) fn cmd_verify(vault_path: &str) {
 
     eprintln!("{} vault integrity verified", "ok".green().bold());
     report_findings(&findings, "vault");
+}
+
+/// The finding when the vault file at `vault_path` is group or world
+/// writable. The vault file itself is public-by-design, so we don't care about
+/// read perms. We do care about *write* perms: a group-writable vault is an
+/// easy way for a local attacker to tamper with ciphertext. Unix only.
+pub(crate) fn writable_vault(vault_path: &str) -> Option<Finding> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = std::fs::metadata(vault_path).ok()?.mode() & 0o777;
+        (mode & 0o022 != 0).then(|| Finding {
+            category: "perms",
+            message: format!("vault file is group/world writable (mode {mode:o})"),
+            fix: Some(format!("chmod 644 {vault_path}")),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = vault_path;
+        None
+    }
 }
 
 /// The ssh-ed25519 key among `keys` whose `ssh-keygen -l` fingerprint is

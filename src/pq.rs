@@ -256,6 +256,12 @@ impl fmt::Display for Fingerprint {
     }
 }
 
+/// The text form (`SHA256:` and the unpadded base64 digest) of the
+/// fingerprint with digest bytes `fp`.
+pub fn fp_text(fp: &[u8; 32]) -> String {
+    Fingerprint::from_bytes(*fp).to_string()
+}
+
 impl fmt::Debug for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)

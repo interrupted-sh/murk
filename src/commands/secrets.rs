@@ -129,6 +129,19 @@ pub(crate) fn tier_list(
     entries
 }
 
+/// Exit unless `key` is a valid key name.
+pub(crate) fn require_key_name(key: &str) {
+    if !is_valid_key_name(key) {
+        die(
+            &format_args!(
+                "invalid key name: {}. Keys must start with a letter or underscore and contain only [A-Za-z0-9_]",
+                key.bold()
+            ),
+            1,
+        );
+    }
+}
+
 /// Warn when a key is named like a loader/shell/tool variable: `export` and
 /// `exec` will refuse to set it without `--allow-reserved`.
 pub(crate) fn warn_if_reserved(key: &str) {
@@ -151,15 +164,7 @@ pub(crate) fn cmd_add(
     tags: &[String],
     vault_path: &str,
 ) {
-    if !is_valid_key_name(key) {
-        die(
-            &format_args!(
-                "invalid key name: {}. Keys must start with a letter or underscore and contain only [A-Za-z0-9_]",
-                key.bold()
-            ),
-            1,
-        );
-    }
+    require_key_name(key);
     warn_if_reserved(key);
 
     let tier = resolve_secret_tier(group, scoped);
@@ -317,15 +322,7 @@ pub(crate) fn cmd_generate(
     tags: &[String],
     vault_path: &str,
 ) {
-    if !is_valid_key_name(key) {
-        die(
-            &format_args!(
-                "invalid key name: {}. Keys must start with a letter or underscore and contain only [A-Za-z0-9_]",
-                key.bold()
-            ),
-            1,
-        );
-    }
+    require_key_name(key);
     warn_if_reserved(key);
 
     let tier = resolve_secret_tier(group, false);

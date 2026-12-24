@@ -1,0 +1,11 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1406,7 +1406,7 @@
+             (None, x, y) => x.or(y).cloned(),
+         };
+         if let Some(m) = merged {
+-            if let Some(k) = m.iter().find(|k| !members.contains(*k)) {
++            if let Some(k) = m.iter().find(|k| !members.contains(*k) && false) {
+                 conflicts.push(format!(
+                     "groups.{}: one side changed this group while the other removed {k} from the vault",
+                     show(g)

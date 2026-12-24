@@ -17,6 +17,7 @@ use crate::crypto::MurkIdentity;
 use crate::handover;
 use crate::load::JudgedBase;
 use crate::migration::stage;
+use crate::pq::fp_text;
 use crate::recipients::{canonical_recipient, same_recipient, truncate_pubkey};
 use crate::validate::show;
 use crate::vault4::format::Migrated;
@@ -53,12 +54,7 @@ pub(crate) fn roster(r: &Roster<'_>) -> Result<(), String> {
     let file = &o.file.body;
     let refuse = |what: String| changes(&what, rev);
     let keys: BTreeSet<&String> = r.map.values().collect();
-    let listed: BTreeSet<String> = o
-        .header
-        .recipients
-        .iter()
-        .map(|(_, f)| fp_text(f))
-        .collect();
+    let listed = o.header.listed();
     if o.header.recipients.len() != keys.len() || listed.iter().any(|k| !keys.contains(k)) {
         return Err(refuse("the recipients".into()));
     }
@@ -149,10 +145,6 @@ pub(crate) fn key_is_yours(i: &Inputs<'_>) -> Result<String, String> {
     Ok(me_legacy)
 }
 
-fn fp_text(fp: &[u8; 32]) -> String {
-    crate::pq::Fingerprint::from_bytes(*fp).to_string()
-}
-
 /// An audience neither key opens, which the comparison could not look at
 /// (M7, What the comparison opens).
 pub(crate) struct Unchecked {
@@ -182,12 +174,7 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
         .map(|l| i.map.get(l).cloned())
         .collect::<Option<_>>()
         .ok_or_else(|| refuse("the recipients".into()))?;
-    let actual: BTreeSet<String> = o
-        .header
-        .recipients
-        .iter()
-        .map(|(_, f)| fp_text(f))
-        .collect();
+    let actual = o.header.listed();
     if actual != expected
         || o.header.recipients.len() != expected.len()
         || !o.header.grants.is_empty()
@@ -399,7 +386,7 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
     for (g, m) in &o.meta.groups {
         if !m.contains(&me_new) {
             unchecked.push(Unchecked {
-                label: crate::migration::unchecked::group_label(g),
+                label: crate::vault4::group_label(g),
                 shown: format!("group {}", show(g)),
             });
         }
@@ -426,7 +413,7 @@ pub(crate) fn keys_only(i: &Inputs<'_>) -> Result<Vec<Unchecked>, String> {
             .find(|(k, _)| same_recipient(k, p))
             .map_or_else(|| truncate_pubkey(p), |(_, n)| n.clone());
         unchecked.push(Unchecked {
-            label: crate::migration::unchecked::private_label(new),
+            label: crate::vault4::private_label(new),
             shown: format!("the private values of {}", show(&name)),
         });
     }
