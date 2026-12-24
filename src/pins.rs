@@ -533,7 +533,7 @@ fn pin_paths(vault_path: &str) -> Vec<PathBuf> {
             let relative = resolved.strip_prefix(&root).ok()?.to_path_buf();
             Some(
                 crate::git::sibling_worktrees(&root)
-                    .unwrap_or_default()
+                    .checkouts
                     .into_iter()
                     .map(|w| crate::git::real_parent(&w.join(&relative)))
                     .collect(),

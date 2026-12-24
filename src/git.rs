@@ -1105,11 +1105,33 @@ pub fn worktree_root(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Every *other* working tree of the repository `root` belongs to: the main
-/// checkout first, then linked worktrees in a stable order. Empty when `root`
-/// is not a checkout or the repository has no other working tree. An error,
-/// naming the file or directory, when git metadata that exists cannot be
-/// read: murk could not check, which is not the same as no sibling.
+/// The other working trees of a repository, as [`sibling_worktrees`] found
+/// them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Siblings {
+    /// The checkouts verified as siblings: main checkout first, then linked
+    /// worktrees in a stable order.
+    pub checkouts: Vec<PathBuf>,
+    /// The first piece of git metadata that exists but could not be read.
+    /// `None` when the probe was complete. When set, a sibling may be
+    /// missing from `checkouts`: murk could not check, which is not the same
+    /// as no sibling.
+    pub unreadable: Option<PathBuf>,
+}
+
+impl Siblings {
+    fn note_unreadable(&mut self, path: PathBuf) {
+        self.unreadable.get_or_insert(path);
+    }
+}
+
+/// Every *other* working tree of the repository `root` belongs to (see
+/// [`Siblings`]). Empty when `root` is not a checkout or the repository has
+/// no other working tree. Git metadata that exists but cannot be read is
+/// skipped and named in [`Siblings::unreadable`]: the checkouts verified
+/// without it are still listed. A worktree that was deleted without
+/// `git worktree prune` is not an error: its checkout has no `.git`, so it is
+/// not listed.
 ///
 /// Read straight off the git directory rather than through `git worktree list`:
 /// key resolution runs on every decrypt, and a secrets tool should not spawn a
@@ -1127,9 +1149,15 @@ pub fn worktree_root(path: &Path) -> Option<PathBuf> {
 /// stored (`git worktree add --relative-paths`): a checkout's `.git` file
 /// relative to the checkout, and `<common>/worktrees/<id>/gitdir` relative to
 /// `<common>/worktrees/<id>`. Both are resolved from there.
-pub fn sibling_worktrees(root: &Path) -> Result<Vec<PathBuf>, PathBuf> {
-    let Some(common) = read_common_dir(root)? else {
-        return Ok(Vec::new());
+pub fn sibling_worktrees(root: &Path) -> Siblings {
+    let mut found = Siblings::default();
+    let common = match read_common_dir(root) {
+        Ok(Some(common)) => common,
+        Ok(None) => return found,
+        Err(path) => {
+            found.note_unreadable(path);
+            return found;
+        }
     };
 
     // The main working tree is the parent of `<checkout>/.git`. A bare
@@ -1148,7 +1176,10 @@ pub fn sibling_worktrees(root: &Path) -> Result<Vec<PathBuf>, PathBuf> {
     match fs::read_dir(&worktrees) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.map_err(|_| worktrees.clone())?;
+                let Ok(entry) = entry else {
+                    found.note_unreadable(worktrees.clone());
+                    continue;
+                };
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
@@ -1158,7 +1189,10 @@ pub fn sibling_worktrees(root: &Path) -> Result<Vec<PathBuf>, PathBuf> {
                     // A metadata directory without `gitdir` is git's leftover
                     // of a removed worktree: no checkout to list.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(_) => return Err(meta.join("gitdir")),
+                    Err(_) => {
+                        found.note_unreadable(meta.join("gitdir"));
+                        continue;
+                    }
                 };
                 let dotgit = lexical_normalize(&meta.join(pointer.trim()));
                 if let Some(checkout) = dotgit.parent() {
@@ -1167,21 +1201,27 @@ pub fn sibling_worktrees(root: &Path) -> Result<Vec<PathBuf>, PathBuf> {
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(worktrees),
+        Err(_) => found.note_unreadable(worktrees),
     }
     linked.sort();
 
+    // When `root`'s own record was the unreadable one, its membership cannot
+    // be verified: nothing is listed, and `unreadable` says why.
     if main.as_deref() != Some(root) && !linked.iter().any(|checkout| checkout == root) {
-        return Ok(Vec::new());
+        return found;
     }
 
-    let mut siblings = Vec::new();
     for checkout in main.into_iter().chain(linked) {
-        if checkout != root && read_common_dir(&checkout)?.as_deref() == Some(common.as_path()) {
-            siblings.push(checkout);
+        if checkout == root {
+            continue;
+        }
+        match read_common_dir(&checkout) {
+            Ok(Some(c)) if c == common => found.checkouts.push(checkout),
+            Ok(_) => {}
+            Err(path) => found.note_unreadable(path),
         }
     }
-    Ok(siblings)
+    found
 }
 
 /// What the checkout containing a vault has checked out, read from its HEAD
@@ -2702,30 +2742,30 @@ mod tests {
 
         // From the main checkout: only the linked worktrees, sorted.
         assert_eq!(
-            sibling_worktrees(&main).unwrap(),
+            sibling_worktrees(&main).checkouts,
             vec![first.clone(), second.clone()]
         );
         // From a linked worktree: the main checkout first, then the other link.
         // Main first is what makes the original checkout's key win when several
         // worktrees have one stored.
         assert_eq!(
-            sibling_worktrees(&first).unwrap(),
+            sibling_worktrees(&first).checkouts,
             vec![main.clone(), second.clone()]
         );
         // A checkout never lists itself.
-        assert!(!sibling_worktrees(&second).unwrap().contains(&second));
+        assert!(!sibling_worktrees(&second).checkouts.contains(&second));
     }
 
     #[test]
     fn sibling_worktrees_of_a_lone_repo_is_empty() {
         let tmp = tempfile::TempDir::new().unwrap();
         let main = init_repo_with_commit(&tmp.path().join("solo"));
-        let found = sibling_worktrees(&main).unwrap();
+        let found = sibling_worktrees(&main).checkouts;
         assert!(found.is_empty(), "{found:?}");
 
         let bare = crate::testutil::real_path(tmp.path()).join("not-a-repo");
         std::fs::create_dir_all(&bare).unwrap();
-        let found = sibling_worktrees(&bare).unwrap();
+        let found = sibling_worktrees(&bare).checkouts;
         assert!(found.is_empty(), "{found:?}");
     }
 
@@ -2755,7 +2795,10 @@ mod tests {
             &["worktree", "add", "--detach", checkout.to_str().unwrap()],
         );
 
-        assert_eq!(sibling_worktrees(&checkout).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(
+            sibling_worktrees(&checkout).checkouts,
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
@@ -2788,7 +2831,7 @@ mod tests {
             &["worktree", "add", "--detach", second.to_str().unwrap()],
         );
 
-        assert_eq!(sibling_worktrees(&first).unwrap(), vec![second]);
+        assert_eq!(sibling_worktrees(&first).checkouts, vec![second]);
     }
 
     #[test]
@@ -2812,9 +2855,9 @@ mod tests {
         std::fs::create_dir_all(&evil).unwrap();
         std::fs::write(evil.join(".git"), stolen).unwrap();
 
-        assert_eq!(sibling_worktrees(&evil).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(sibling_worktrees(&evil).checkouts, Vec::<PathBuf>::new());
         // The genuine worktree is unaffected.
-        assert_eq!(sibling_worktrees(&real).unwrap(), vec![main]);
+        assert_eq!(sibling_worktrees(&real).checkouts, vec![main]);
     }
 
     #[test]
@@ -2835,7 +2878,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(sibling_worktrees(&evil).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(sibling_worktrees(&evil).checkouts, Vec::<PathBuf>::new());
     }
 
     /// Rewrite the two pointers of the linked worktree `wt` the way
@@ -2877,32 +2920,67 @@ mod tests {
                 .contains(root.to_str().unwrap())
         );
 
-        assert_eq!(sibling_worktrees(&main).unwrap(), vec![wt.clone()]);
-        assert_eq!(sibling_worktrees(&wt).unwrap(), vec![main]);
+        assert_eq!(sibling_worktrees(&main).checkouts, vec![wt.clone()]);
+        assert_eq!(sibling_worktrees(&wt).checkouts, vec![main]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_worktree_metadata_is_an_error_not_an_empty_list() {
+    fn unreadable_worktree_metadata_is_named_and_keeps_the_verified_siblings() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
         let tmp = tempfile::TempDir::new().unwrap();
         let main = init_repo_with_commit(&tmp.path().join("main"));
-        let wt = crate::testutil::real_path(tmp.path()).join("wt");
-        git_in(
-            &main,
-            &["worktree", "add", "--detach", wt.to_str().unwrap()],
-        );
-        let meta = main.join(".git").join("worktrees").join("wt");
+        let root = crate::testutil::real_path(tmp.path());
+        let (good, bad) = (root.join("good"), root.join("bad"));
+        for wt in [&good, &bad] {
+            git_in(
+                &main,
+                &["worktree", "add", "--detach", wt.to_str().unwrap()],
+            );
+        }
+        let meta = main.join(".git").join("worktrees").join("bad");
         let mode = |m| std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o000);
         let from_main = sibling_worktrees(&main);
-        let from_wt = sibling_worktrees(&wt);
+        let from_good = sibling_worktrees(&good);
+        let from_bad = sibling_worktrees(&bad);
         mode(0o755);
-        assert!(from_main.is_err(), "{from_main:?}");
-        assert!(from_wt.is_err(), "{from_wt:?}");
+
+        // The readable worktree is still a verified sibling; the probe says
+        // it was incomplete.
+        assert_eq!(from_main.checkouts, vec![good.clone()]);
+        assert!(from_main.unreadable.is_some(), "{from_main:?}");
+        assert_eq!(from_good.checkouts, vec![main.clone()]);
+        assert!(from_good.unreadable.is_some(), "{from_good:?}");
+        // The worktree whose own record is unreadable cannot be verified.
+        assert_eq!(from_bad.checkouts, Vec::<PathBuf>::new());
+        assert!(from_bad.unreadable.is_some(), "{from_bad:?}");
+    }
+
+    #[test]
+    fn a_worktree_deleted_without_prune_is_not_an_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = init_repo_with_commit(&tmp.path().join("main"));
+        let root = crate::testutil::real_path(tmp.path());
+        let (kept, gone) = (root.join("kept"), root.join("gone"));
+        for wt in [&kept, &gone] {
+            git_in(
+                &main,
+                &["worktree", "add", "--detach", wt.to_str().unwrap()],
+            );
+        }
+        std::fs::remove_dir_all(&gone).unwrap();
+        assert!(main.join(".git").join("worktrees").join("gone").is_dir());
+
+        let found = sibling_worktrees(&main);
+        assert_eq!(found.checkouts, vec![kept.clone()]);
+        assert_eq!(found.unreadable, None);
+        let found = sibling_worktrees(&kept);
+        assert_eq!(found.checkouts, vec![main]);
+        assert_eq!(found.unreadable, None);
     }
 
     // ── vault history walk ──

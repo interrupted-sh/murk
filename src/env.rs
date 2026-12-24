@@ -495,38 +495,44 @@ fn path_present(path: &Path) -> Result<bool, ()> {
 /// vault at a different absolute path, so without the sibling check `init`
 /// in a fresh worktree would mint a second identity for the same operator.
 ///
-/// When git metadata of the repository exists but cannot be read, the sibling
-/// worktrees are unknown: the answer is [`StoredKey::Unknown`], naming that
-/// metadata, unless this checkout's own key path is present.
+/// When some git metadata of the repository exists but cannot be read, the
+/// verified sibling worktrees are still checked, and a key under one of them
+/// counts as found. With none found, the answer is [`StoredKey::Unknown`],
+/// naming that metadata: a sibling murk could not see may hold the key.
 pub fn find_stored_key_path(vault_path: &str) -> Result<StoredKey, String> {
     let keys_dir = keys_dir()?;
     let as_spelled = absolute_vault_path(vault_path)?;
     let siblings = key_naming_path(&as_spelled)
         .parent()
-        .map_or(Ok(Vec::new()), sibling_worktree_dirs);
-    Ok(match siblings {
-        Ok(siblings) => probe_stored_key(&keys_dir, &as_spelled, &siblings),
-        Err(unreadable) => match probe_stored_key(&keys_dir, &as_spelled, &[]) {
-            StoredKey::Absent => StoredKey::Unknown(unreadable),
-            found => found,
+        .map(sibling_worktree_dirs)
+        .unwrap_or_default();
+    Ok(
+        match (
+            probe_stored_key(&keys_dir, &as_spelled, &siblings.checkouts),
+            siblings.unreadable,
+        ) {
+            (StoredKey::Absent, Some(unreadable)) => StoredKey::Unknown(unreadable),
+            (found, _) => found,
         },
-    })
+    )
 }
 
 /// `dir` as it sits in every other git worktree of its repository: main
 /// checkout first, then linked worktrees in a stable order. Empty outside git.
-/// An error names git metadata that exists but cannot be read.
-fn sibling_worktree_dirs(dir: &Path) -> Result<Vec<std::path::PathBuf>, std::path::PathBuf> {
+/// [`crate::git::Siblings::unreadable`] names git metadata that exists but
+/// cannot be read.
+fn sibling_worktree_dirs(dir: &Path) -> crate::git::Siblings {
     let Some(root) = crate::git::worktree_root(dir).map(|root| key_naming_dir(&root)) else {
-        return Ok(Vec::new());
+        return crate::git::Siblings::default();
     };
     let Ok(relative) = dir.strip_prefix(&root) else {
-        return Ok(Vec::new());
+        return crate::git::Siblings::default();
     };
-    Ok(crate::git::sibling_worktrees(&root)?
-        .into_iter()
-        .map(|worktree| worktree.join(relative))
-        .collect())
+    let mut siblings = crate::git::sibling_worktrees(&root);
+    for worktree in &mut siblings.checkouts {
+        *worktree = worktree.join(relative);
+    }
+    siblings
 }
 
 /// Stat the key paths of the vault at `as_spelled` (absolute, as given): its
@@ -590,10 +596,10 @@ pub fn neighbour_vaults_with_keys(vault_path: &str) -> Result<Vec<String>, Strin
     else {
         return Ok(Vec::new());
     };
-    // Unreadable git metadata hides only neighbours in other worktrees:
-    // init decides on this vault's own key path first, which is then
-    // unknown too (see `find_stored_key_path`).
-    let siblings = sibling_worktree_dirs(dir).unwrap_or_default();
+    // Unreadable git metadata hides only neighbours in worktrees murk could
+    // not verify: init decides on this vault's own key path first, which is
+    // then unknown too unless a key was found (see `find_stored_key_path`).
+    let siblings = sibling_worktree_dirs(dir).checkouts;
 
     let names: std::collections::BTreeSet<String> = std::iter::once(dir)
         .chain(siblings.iter().map(std::path::PathBuf::as_path))

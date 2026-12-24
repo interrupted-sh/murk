@@ -4618,6 +4618,139 @@ fn init_in_a_worktree_whose_git_metadata_cannot_be_read_makes_no_key() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn init_finds_the_key_of_a_verified_sibling_when_another_worktree_cannot_be_read() {
+    // The main checkout holds the key. Another worktree's record cannot be
+    // read: that does not hide the key of the main checkout, which murk
+    // verified. With no key found it would be "could not check" (see the
+    // test above).
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let base = TempDir::new().unwrap();
+    let (home, repo, worktree) = worktree_fixture(base.path());
+    let key_path = stored_key_path(&home);
+    let other = real_path(base.path()).join("other");
+    git_ok(
+        &repo,
+        &["worktree", "add", "--detach", other.to_str().unwrap()],
+    );
+    let meta = repo.join(".git").join("worktrees").join("other");
+    let guard = ModeGuard::set(&meta, 0o000);
+    let out = murk_bin(&home)
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    drop(guard);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("your key for this vault is stored, but it is not loaded")
+            && !stderr.contains("could not check"),
+        "{stderr}"
+    );
+    assert_eq!(stored_key_path(&home), key_path);
+    let env = fs::read_to_string(worktree.join(".env")).unwrap();
+    assert!(env.contains(key_path.to_str().unwrap()), ".env: {env}");
+}
+
+#[test]
+fn a_worktree_deleted_without_prune_does_not_stop_init() {
+    // git keeps the record of a worktree removed with `rm -rf` until
+    // `git worktree prune`. That is not "could not check": a new vault with
+    // its own key is made as usual, and the key of the main checkout is
+    // still found.
+    let base = TempDir::new().unwrap();
+    let (home, repo, worktree) = worktree_fixture(base.path());
+    let key_path = stored_key_path(&home);
+    let gone = real_path(base.path()).join("gone");
+    git_ok(
+        &repo,
+        &["worktree", "add", "--detach", gone.to_str().unwrap()],
+    );
+    fs::remove_dir_all(&gone).unwrap();
+    assert!(repo.join(".git").join("worktrees").join("gone").is_dir());
+
+    murk_bin(&home)
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(&worktree)
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("your key for this vault is stored, but it is not loaded")
+                .and(predicate::str::contains("could not check").not()),
+        );
+    murk_bin(&home)
+        .args(["init", "--vault", "prod.murk", "--separate-key"])
+        .current_dir(&worktree)
+        .write_stdin("alice\n")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("RECOVERY WORDS"));
+    assert_eq!(stored_keys(&home).len(), 2);
+    assert!(stored_keys(&home).contains(&key_path));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_pin_of_a_sibling_survives_an_unreadable_worktree_record() {
+    // A vault trusted by path before its repository existed is accepted in a
+    // worktree through the sibling's pin. Another worktree whose record
+    // cannot be read does not take that away.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let base = TempDir::new().unwrap();
+    let base = real_path(base.path());
+    let (home, repo) = (base.join("home"), base.join("repo"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    murk_bin(&home)
+        .args(["init", "--vault", "test.murk"])
+        .current_dir(&repo)
+        .write_stdin("alice\n")
+        .assert()
+        .success();
+    let key_path = stored_key_path(&home);
+    murk_bin(&home)
+        .args(["add", "A", "--vault", "test.murk"])
+        .current_dir(&repo)
+        .env("MURK_KEY_FILE", &key_path)
+        .write_stdin("v1\n")
+        .assert()
+        .success();
+    git_ok(&repo, &["init", "-q"]);
+    git_ok(&repo, &["add", "test.murk"]);
+    git_ok(&repo, &["commit", "-q", "-m", "vault"]);
+    let (b, c) = (base.join("b"), base.join("c"));
+    for wt in [&b, &c] {
+        git_ok(
+            &repo,
+            &["worktree", "add", "--detach", wt.to_str().unwrap()],
+        );
+    }
+    let get = || {
+        murk_bin(&home)
+            .args(["get", "A", "--vault", "test.murk"])
+            .current_dir(&b)
+            .env("MURK_KEY_FILE", &key_path)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(String::from_utf8_lossy(&get().stdout), "v1\n");
+    let guard = ModeGuard::set(&repo.join(".git").join("worktrees").join("c"), 0o000);
+    let out = get();
+    drop(guard);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "v1\n");
+}
+
 #[test]
 fn init_new_vault_in_a_worktree_never_shadows_the_sibling_checkouts_key() {
     // The sibling checkout has an uncommitted vault and its key; the worktree
