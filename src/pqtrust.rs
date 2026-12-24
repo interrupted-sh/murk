@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hex::encode as hex_string;
 use crate::pins::{self, TrustPin};
+use crate::trust::absolute;
 use crate::vault4::places;
 
 /// The trust file's format version (`v`).
@@ -892,14 +893,6 @@ fn cap<T: Serialize>(items: &mut Vec<T>, max: usize, seq: impl Fn(&T) -> u64) {
     items.sort_by_key(|x| seq(x));
     let excess = items.len() - max;
     items.drain(..excess);
-}
-
-fn absolute(vault_path: &str) -> PathBuf {
-    let p = Path::new(vault_path);
-    match std::env::current_dir() {
-        Ok(cwd) if !p.is_absolute() => cwd.join(p),
-        _ => p.to_path_buf(),
-    }
 }
 
 fn canonical<T: Serialize>(x: &T) -> Result<Vec<u8>, String> {
@@ -2388,30 +2381,13 @@ fn other_vault_files(vault_path: &str) -> Vec<(String, PathBuf, bool, String)> {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     let rel_self = rel_self.join("/");
-    let Ok(out) = crate::git::git_command()
-        .args([
-            "ls-files",
-            "-z",
-            "--",
-            ":(glob)**/.murk",
-            ":(glob)**/.murk.*",
-            ":(glob)**/*.murk",
-        ])
-        .current_dir(&root)
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty() && *p != rel_self)
+    crate::git::tracked_vault_paths(&root)
+        .into_iter()
+        .filter(|p| *p != rel_self)
         .filter_map(|p| {
-            let file = root.join(p);
+            let file = root.join(&p);
             let (pq, id) = vault_header(&file)?;
-            Some((p.to_string(), file, pq, id))
+            Some((p, file, pq, id))
         })
         .collect()
 }

@@ -121,6 +121,41 @@ fn effective_strict_from(strict: &str, agent: &str) -> bool {
     strict_from(strict) || strict_from(agent)
 }
 
+/// The environment variables a child keeps when murk clears its environment
+/// (`murk exec --clean-env` and the MCP `murk_exec` tool): the minimum a
+/// subprocess needs to run. On Windows, cmd.exe and the standard library break
+/// without `SystemRoot` and friends.
+#[cfg(windows)]
+pub const CLEAN_ENV_PRESERVE: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "ComSpec",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+];
+/// The environment variables a child keeps when murk clears its environment
+/// (`murk exec --clean-env` and the MCP `murk_exec` tool): the minimum a
+/// subprocess needs to run.
+#[cfg(not(windows))]
+pub const CLEAN_ENV_PRESERVE: &[&str] = &["PATH", "HOME", "TERM"];
+
+/// Each variable of [`CLEAN_ENV_PRESERVE`] that is set in this process (as
+/// valid Unicode), with its value, to pass on to a child whose environment was
+/// cleared.
+pub fn preserved_env() -> impl Iterator<Item = (&'static str, String)> {
+    CLEAN_ENV_PRESERVE
+        .iter()
+        .filter_map(|&var| std::env::var(var).ok().map(|val| (var, val)))
+}
+
 /// Whether `path` lives on a RAM-backed filesystem (tmpfs/ramfs), meaning data
 /// written there never hits persistent storage.
 ///

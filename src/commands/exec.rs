@@ -110,32 +110,7 @@ pub(crate) fn run_exec(
     let build_cmd = |cmd: &mut process::Command| {
         if clean_env {
             cmd.env_clear();
-            // Preserve the minimum vars subprocesses need to function.
-            // On Windows, cmd.exe and the stdlib break without SystemRoot
-            // and friends.
-            #[cfg(windows)]
-            let preserve: &[&str] = &[
-                "PATH",
-                "PATHEXT",
-                "SystemRoot",
-                "SystemDrive",
-                "ComSpec",
-                "WINDIR",
-                "TEMP",
-                "TMP",
-                "APPDATA",
-                "LOCALAPPDATA",
-                "USERPROFILE",
-                "HOMEDRIVE",
-                "HOMEPATH",
-            ];
-            #[cfg(not(windows))]
-            let preserve: &[&str] = &["PATH", "HOME", "TERM"];
-            for var in preserve {
-                if let Ok(val) = std::env::var(var) {
-                    cmd.env(var, val);
-                }
-            }
+            cmd.envs(murk_cli::hardening::preserved_env());
             // Mark the child as an agent context, and set MURK_STRICT too so an
             // older `murk` on PATH (which only knows MURK_STRICT) still refuses to
             // fall back to the operator's stored key via the preserved HOME. A

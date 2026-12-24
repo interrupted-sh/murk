@@ -22,12 +22,14 @@ use crate::validate::show;
 /// one vault that a key judges.
 pub(crate) type Snapshot = BTreeMap<String, BTreeMap<String, String>>;
 
-/// The audience label of group `g` in the value record.
+/// The audience label of group `g` in the value record and in
+/// `migration.unchecked`.
 pub(crate) fn group_label(g: &str) -> String {
     format!("group:{g}")
 }
 
-/// The audience label of the private values of recipient `me`.
+/// The audience label of the private values of recipient `me`, in the value
+/// record and in `migration.unchecked`.
 pub(crate) fn private_label(me: &str) -> String {
     format!("private:{me}")
 }

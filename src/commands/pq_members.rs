@@ -166,22 +166,25 @@ fn unverified_note(name: &str, how: Unverified) {
 /// `--pair R S`: two full fingerprints.
 pub(crate) fn typed_pair(pair: Option<&Vec<String>>) -> Option<(String, String)> {
     let p = pair?;
-    let parse = |t: &str| {
-        t.parse::<Fingerprint>()
-            .ok()
-            .map(|f| f.to_string())
-            .filter(|f| f == t)
-            .unwrap_or_else(|| {
-                die(
-                    &format_args!(
-                        "--pair takes a full recipient fingerprint and a full signer fingerprint (SHA256:…, 43 characters each), not {}",
-                        murk_cli::terminal_text(&murk_cli::truncate_pubkey(t), false)
-                    ),
-                    1,
-                )
-            })
-    };
-    Some((parse(&p[0]), parse(&p[1])))
+    Some((pair_fingerprint(&p[0]), pair_fingerprint(&p[1])))
+}
+
+/// One fingerprint `t` of a `--pair`, which must be a full fingerprint as
+/// murk writes it; otherwise exits.
+pub(crate) fn pair_fingerprint(t: &str) -> String {
+    t.parse::<Fingerprint>()
+        .ok()
+        .map(|f| f.to_string())
+        .filter(|f| f == t)
+        .unwrap_or_else(|| {
+            die(
+                &format_args!(
+                    "--pair takes a full recipient fingerprint and a full signer fingerprint (SHA256:…, 43 characters each), not {}",
+                    murk_cli::terminal_text(&murk_cli::truncate_pubkey(t), false)
+                ),
+                1,
+            )
+        })
 }
 
 fn read_bundle(source: Option<&String>) -> Option<Bundle> {

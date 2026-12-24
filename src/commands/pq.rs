@@ -1110,15 +1110,7 @@ fn add(
     salvaged: Option<&(super::pq_salvage::SalvagedFrom<'_>, String)>,
     vault_path: &str,
 ) {
-    if !is_valid_key_name(key) {
-        die(
-            &format_args!(
-                "invalid key name: {}. Keys must start with a letter or underscore and contain only [A-Za-z0-9_]",
-                key.bold()
-            ),
-            1,
-        );
-    }
+    super::secrets::require_key_name(key);
     let tier = super::secrets::resolve_secret_tier(group, scoped);
     let _lock = lock(vault_path);
     // Writing the key as a private value of this member replaces whatever

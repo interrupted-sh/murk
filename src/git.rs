@@ -1143,6 +1143,35 @@ pub fn worktree_root(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The git-tracked vault files (`.murk`, `.murk.*`, `*.murk`) of the checkout
+/// at `root`, as `/`-separated paths in the checkout. Empty when git cannot
+/// list them. Each call runs `git ls-files`: callers that judge the list under
+/// a lock need it read under that lock.
+pub fn tracked_vault_paths(root: &Path) -> Vec<String> {
+    let Ok(out) = git_command()
+        .args([
+            "ls-files",
+            "-z",
+            "--",
+            ":(glob)**/.murk",
+            ":(glob)**/.murk.*",
+            ":(glob)**/*.murk",
+        ])
+        .current_dir(root)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Every *other* working tree of the repository `root` belongs to: the main
 /// checkout first, then linked worktrees in a stable order. Empty when `root`
 /// is not a checkout, the repository has no other working tree, or the git
