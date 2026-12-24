@@ -135,8 +135,9 @@ murk 0.15 and earlier found your stored key in `~/.config/murk/keys` by itself w
 
 - Load `.env` with direnv: run `murk env`, then `direnv allow`. If your `.envrc` already has a `murk export` line, add `dotenv_if_exists` above it.
 - Run `source .env` in each shell, or export `MURK_KEY_FILE` in your shell profile.
-- No `.env` in this checkout (a fresh clone or git worktree): run `murk init`. It writes `.env` with the path of your stored key, prints the export line and stops. Load it, or copy `.env` from another checkout.
-- A vault with its own key (`.murk.prod`): set `MURK_KEY_FILE` to that key when you use that vault.
+- A git worktree of the same repository with no `.env`: run `murk init`. It finds the key of the original checkout, writes `.env` with its path, prints the export line and stops. Load it, or copy `.env` from another checkout.
+- A clone at a new path: copy `.env` from the old checkout, or set `MURK_KEY_FILE` to the key that the old `.env` names. Do not run `murk init` there first. Your key file is named after the old path, so init finds no key and makes a new identity, which is not a recipient of the vault.
+- A vault with its own key (`.murk.prod`): set `MURK_KEY_FILE` to that key when you use that vault. To find its path, run `murk init --vault .murk.prod` with `MURK_KEY_FILE` unset. It prints the line that loads that key and stops.
 - The merge driver, the Python and Node bindings, scripts and CI jobs get no key unless `MURK_KEY_FILE` or `MURK_KEY` is set in their environment. The bb plugin needs its `keyFile` setting or a key in the bb server's environment.
 
 ## How it works

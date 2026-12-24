@@ -32,14 +32,40 @@ Do these steps on each machine that uses murk.
 6. In each Node project that uses murk, run
    `npm ls @interrupted/murk-secrets`.
 7. Upgrade every component from steps 1 to 6 to the new release.
-8. In each checkout of each vault, run `murk verify` once with the new
-   release. Do this before any older component runs again. It copies each
-   removal record into a file that older components do not touch. Unset
-   `MURK_NO_SIGNER_PIN` for this step: when it is set, `murk verify` copies
-   nothing.
-9. If you re-added a removed member with murk 0.15.2 or earlier, run
-   `murk trust --vault P --re-add KEY` again with the new release. A re-add
-   made with an older component does not count.
+8. Set up your key in each place that runs murk. The new release no longer
+   finds your stored key by itself (see
+   [Behavior changes to check](#behavior-changes-to-check)):
+   - A checkout that has `.env`: load it with `source .env`, or with direnv
+     (`murk env`, then `direnv allow`; an existing `.envrc` with a
+     `murk export` line needs `dotenv_if_exists` above it). Or export
+     `MURK_KEY_FILE` in your shell profile.
+   - A git worktree of the same repository with no `.env`: run `murk init`.
+     It finds the key of the original checkout, writes `.env` with its path
+     and stops. Then load `.env`.
+   - A clone of the repository at a new path: copy `.env` from the old
+     checkout, or set `MURK_KEY_FILE` to the key that the old checkout's
+     `.env` names. Do not run `murk init` there first. Your key file is named
+     after the old path, so init finds no key and makes a new identity,
+     which is not a recipient of the vault.
+   - A vault with its own key (for example `.murk.prod`, made with
+     `--separate-key`): set `MURK_KEY_FILE` to that key when you use that
+     vault. To find its path, run `murk init --vault .murk.prod` in that
+     checkout with `MURK_KEY_FILE` unset. It prints the line that loads the
+     key of that vault and stops. A key line already in `.env` stays as it
+     is.
+   - Scripts, CI jobs, GUI clients and the Python and Node bindings: set
+     `MURK_KEY_FILE` or `MURK_KEY` in their environment. The merge driver
+     gets the key from the environment of the program that runs git. The bb
+     plugin needs its `keyFile` setting or a key in the bb server's
+     environment.
+9. In each checkout of each vault, with its key loaded, run `murk verify`
+   once with the new release. Do this before any older component runs
+   again. It copies each removal record into a file that older components
+   do not touch. Unset `MURK_NO_SIGNER_PIN` for this step: when it is set,
+   `murk verify` copies nothing.
+10. If you re-added a removed member with murk 0.15.2 or earlier, run
+    `murk trust --vault P --re-add KEY` again with the new release. A re-add
+    made with an older component does not count.
 
 ## Behavior changes to check
 
@@ -47,17 +73,10 @@ Do these steps on each machine that uses murk.
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
   `MURK_KEY_FILE` were unset. murk now takes its key only from those two
   variables. A shell, script, CI job or merge that relied on the stored key
-  stops with `no key configured`. Load the `.env` pointer that `murk init`
-  wrote: `source .env`, or direnv (`murk env`, then `direnv allow`; an
-  existing `.envrc` with a `murk export` line needs `dotenv_if_exists` above
-  it). Or export `MURK_KEY_FILE` in your shell profile or the job. In a
-  checkout with no `.env` (a fresh clone or git worktree), run `murk init`:
-  it writes `.env` with the path of your stored key and stops until you load
-  it. A vault with its own key needs `MURK_KEY_FILE` set to that key. For a
-  second vault in the same directory, `murk init` offers only the loaded
-  key, not the stored key of the other vault: load that key first, or pass
-  `--separate-key`. The bb plugin needs its `keyFile` setting or a key in
-  the bb server's environment. See [Git worktrees](/guides/worktrees/) and
+  stops with `no key configured`. Step 8 sets the key up. For a second vault
+  in the same directory, `murk init` offers only the loaded key, not the
+  stored key of the other vault: load that key first, or pass
+  `--separate-key`. See [Git worktrees](/guides/worktrees/) and
   [Environments](/guides/environments/).
 - **`MURK_NO_SIGNER_PIN` no longer hides an existing pin.** murk 0.15.2
   stopped reading the pin when the variable was set. Now murk reads a pin
