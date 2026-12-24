@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
 @@ -3506,7 +3506,7 @@
  /// age file with its audience's count included), and fits the write limit.
  pub(crate) fn check_publish(next: &Vault4, meta: &Meta4) -> Result<Vec<u8>, String> {

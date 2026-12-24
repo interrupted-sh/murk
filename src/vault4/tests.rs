@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: murk contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::seal::FORMAT_DIRECT;
 use super::*;
 use age::secrecy::ExposeSecret;
 use std::io::Write;

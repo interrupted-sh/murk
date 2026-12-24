@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
 @@ -2952,7 +2952,7 @@
      // (another member's private value, a group the saver is not in) keeps
      // its schema entry, with its lifecycle marks: the save cannot delete

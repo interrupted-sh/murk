@@ -10,6 +10,8 @@
      for e in epochs {
          if records.epochs.iter().any(|r| {
              r.audience == e.audience && r.epoch == e.epoch && r.members_sha256 != e.members_sha256
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
 @@ -2977,7 +2980,11 @@
          Ok(env)
      };
