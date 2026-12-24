@@ -14,22 +14,6 @@ use murk_cli::{pqtrust, vault4};
 
 use super::*;
 
-/// Why no one can answer the question of a recovery here: `--yes`, agent
-/// context, `MURK_STRICT`, or no terminal on stdin.
-fn cannot_ask(yes: bool) -> Option<&'static str> {
-    if yes {
-        Some("--yes")
-    } else if murk_cli::hardening::agent_context() {
-        Some("agent context (MURK_AGENT)")
-    } else if murk_cli::hardening::strict_mode() {
-        Some("MURK_STRICT")
-    } else if !io::stdin().is_terminal() {
-        Some("no terminal")
-    } else {
-        None
-    }
-}
-
 /// Which of the kept 3.x pins judges this place: the only one, or the one the
 /// person chooses from a list that shows each pin's counter, signers and
 /// branch marks.
