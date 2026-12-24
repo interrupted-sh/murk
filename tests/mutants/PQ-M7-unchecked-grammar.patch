@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/strict.rs
++++ b/src/pqtrust/strict.rs
 @@ -1038,10 +1038,7 @@
          |c| (c.legacy.clone(), c.scope.clone()),
          "migration.legacy_cuts",
