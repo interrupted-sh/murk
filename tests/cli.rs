@@ -7297,7 +7297,7 @@ fn agent_check_names_why_it_could_not_check() {
         .arg("cd \"$1\" && rmdir \"$1\" && exec \"$2\" agent check")
         .arg("sh")
         .arg(&gone)
-        .arg(assert_cmd::cargo::cargo_bin("murk"))
+        .arg(assert_cmd::cargo::cargo_bin!("murk"))
         .env("HOME", home.path())
         .output()
         .unwrap();
