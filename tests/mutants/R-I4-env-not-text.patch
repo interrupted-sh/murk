@@ -1,10 +1,10 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -446,6 +446,7 @@
+@@ -459,6 +459,7 @@
      match std::env::var(TRUSTED_SIGNERS_VAR) {
-         Ok(raw) => parse_trusted_signers(&raw).map(Some),
+         Ok(raw) => parse_trusted_signers(&raw, way_on).map(Some),
          Err(std::env::VarError::NotPresent) => Ok(None),
 +        Err(std::env::VarError::NotUnicode(_)) if true => Ok(None),
          Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-             "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{}",
-             set_or_unset_signers()
+             "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{way_on}"
+         )),

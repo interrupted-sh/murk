@@ -1,10 +1,10 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -444,6 +444,7 @@
- /// than they meant.
- pub fn env_trusted_signers() -> Result<Option<TrustedSigners>, String> {
+@@ -457,6 +457,7 @@
+ /// `way_on` as the last line of a refusal.
+ fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> {
      match std::env::var(TRUSTED_SIGNERS_VAR) {
 +        Ok(raw) if raw.trim().is_empty() => Ok(None),
-         Ok(raw) => parse_trusted_signers(&raw).map(Some),
+         Ok(raw) => parse_trusted_signers(&raw, way_on).map(Some),
          Err(std::env::VarError::NotPresent) => Ok(None),
          Err(std::env::VarError::NotUnicode(_)) => Err(format!(
