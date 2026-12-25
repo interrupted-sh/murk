@@ -275,6 +275,46 @@ pub(crate) fn stop_at_unloaded_key(path: &Path, confirmed: bool) -> ! {
     );
 }
 
+/// Say how to load the key `murk init --pq` just stored at `key_path`, and
+/// point `.env` at it when that changes no one's choice: `.env` is a regular
+/// file (or absent) with no key line yet. A `.env` that names another key,
+/// or is no regular file, is left alone and the line that loads the key is
+/// printed. Under MURK_STRICT or MURK_AGENT `.env` is neither read nor
+/// written, and no path is printed.
+pub(crate) fn point_at_new_key(key_path: &Path) {
+    if murk_cli::hardening::strict_mode() {
+        eprintln!(
+            "  {}",
+            "strict mode (MURK_STRICT or MURK_AGENT): .env not written; murk uses this key only once MURK_KEY_FILE names it"
+                .dimmed()
+        );
+        return;
+    }
+    let left_alone = if !murk_cli::dotenv_is_editable() {
+        ".env is not a regular file, so murk left it alone; murk uses this key only when MURK_KEY_FILE names it:"
+    } else if murk_cli::dotenv_has_murk_key() {
+        ".env is unchanged; murk uses this key only when MURK_KEY_FILE names it:"
+    } else {
+        try_or_die(murk_cli::write_key_ref_to_dotenv(key_path));
+        eprintln!(
+            "  {}",
+            ".env holds only the path to your key file; keep both out of git".dimmed()
+        );
+        if WINDOWS {
+            eprintln!("  {}", "murk uses it once MURK_KEY_FILE names it:".dimmed());
+            eprintln!("  {}", load_line(key_path));
+        } else {
+            eprintln!(
+                "  {}",
+                "murk uses it once MURK_KEY_FILE is loaded: `source .env` or direnv".dimmed()
+            );
+        }
+        return;
+    };
+    eprintln!("  {}", left_alone.dimmed());
+    eprintln!("  {}", load_line(key_path));
+}
+
 /// The shell line that loads the key file at `path` in this terminal.
 fn load_line(path: &Path) -> String {
     if WINDOWS {

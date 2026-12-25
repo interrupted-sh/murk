@@ -670,7 +670,9 @@ pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes)
 /// No stored key is ever read. A key stored for this vault (here or in a
 /// sibling worktree) but not loaded, or a key path murk could not check,
 /// stops init as it stops `murk init` (see `init::stop_at_unloaded_key`):
-/// init never makes a second identity beside one the operator has.
+/// init never makes a second identity beside one the operator has. A new
+/// key is stored, and init says how to load it (see
+/// `init::point_at_new_key`).
 fn init_key(vault_name: &str) -> Member {
     if let Some((key, source)) = try_or_die(vault4::env_key()) {
         let seed = vault4::seed_from_key_text(key.expose_secret()).unwrap_or_else(|_| {
@@ -692,7 +694,7 @@ fn init_key(vault_name: &str) -> Member {
     eprintln!("{} generating a post-quantum key...", "◆".magenta());
     let seed = murk_cli::pq::MemberSeed::generate();
     let phrase = try_or_die(murk_cli::recovery::pq_phrase(&seed));
-    super::init::store_key(vault_name, &seed.identity_string());
+    let key_path = super::init::store_key(vault_name, &seed.identity_string());
     eprintln!();
     eprintln!(
         "{} {}",
@@ -708,6 +710,8 @@ fn init_key(vault_name: &str) -> Member {
             .dimmed()
     );
     eprintln!();
+    // After the words: if this fails, the words are already shown.
+    super::init::point_at_new_key(&key_path);
     Member::new(seed)
 }
 
