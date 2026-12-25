@@ -206,12 +206,10 @@ enum EnvKey {
 /// variable) must not silently outrank or be outranked by the one the caller
 /// meant. Callers that hand a child a key in one variable blank the other.
 ///
-/// This is the single place that reads the key environment variables — see
-/// `tests/invariants.rs`.
+/// This and [`named_keys`] read the key environment variables, through
+/// [`raw_env_keys`] — see `tests/invariants.rs`.
 fn env_key() -> Result<Option<EnvKey>, String> {
-    let key = env::var(ENV_MURK_KEY).ok().filter(|v| !v.is_empty());
-    let file = env::var(ENV_MURK_KEY_FILE).ok().filter(|v| !v.is_empty());
-    match (key, file) {
+    match raw_env_keys() {
         (Some(_), Some(_)) => Err([
             "MURK_KEY and MURK_KEY_FILE are both set",
             "murk will not pick one: they may name different keys",
@@ -222,6 +220,53 @@ fn env_key() -> Result<Option<EnvKey>, String> {
         (None, Some(path)) => Ok(Some(EnvKey::File(path.into()))),
         (None, None) => Ok(None),
     }
+}
+
+/// `MURK_KEY` and `MURK_KEY_FILE` as set, an empty value counting as unset.
+fn raw_env_keys() -> (Option<String>, Option<String>) {
+    (
+        env::var(ENV_MURK_KEY).ok().filter(|v| !v.is_empty()),
+        env::var(ENV_MURK_KEY_FILE).ok().filter(|v| !v.is_empty()),
+    )
+}
+
+/// A key this process names, for `murk agent check`, which judges each one
+/// on its own.
+pub enum NamedKey {
+    /// `MURK_KEY`: the key itself.
+    Inline(SecretString),
+    /// `MURK_KEY_FILE`: the path. It is not opened here (see
+    /// [`read_named_key_file`]).
+    File(std::path::PathBuf),
+    /// The retiring key, by what names it: `--retiring-key` or
+    /// `MURK_RETIRING_KEY_FILE`. Only the operator holds a legacy key that
+    /// opens the vault's 3.x revisions, so naming it is enough: nothing
+    /// opens it for the check.
+    Retiring(&'static str),
+}
+
+/// Every key this process names: `MURK_KEY`, `MURK_KEY_FILE` and the
+/// retiring key, each one that is set, also when both key variables are
+/// (which [`resolve_key`] refuses). Nothing is opened.
+pub fn named_keys() -> Vec<NamedKey> {
+    let (key, file) = raw_env_keys();
+    let mut out = Vec::new();
+    if let Some(k) = key {
+        out.push(NamedKey::Inline(SecretString::from(k)));
+    }
+    if let Some(path) = file {
+        out.push(NamedKey::File(path.into()));
+    }
+    if let Some((_, label)) = retiring_key_source() {
+        out.push(NamedKey::Retiring(label));
+    }
+    out
+}
+
+/// Read the key file `MURK_KEY_FILE` names with the checks of
+/// [`resolve_key`] (no symlink, owner-only), whatever `MURK_KEY` holds.
+pub fn read_named_key_file(path: &Path) -> Result<SecretString, String> {
+    read_secret_file(path, "MURK_KEY_FILE").map(|text| SecretString::from(text.as_str()))
 }
 
 /// The error for "no key configured". One summary line, then one action per

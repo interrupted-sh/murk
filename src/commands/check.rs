@@ -8,14 +8,13 @@
 
 use super::*;
 use age::secrecy::ExposeSecret;
+use age::secrecy::SecretString;
 use colored::Colorize;
-use murk_cli::KeySource;
+use murk_cli::{KeySource, NamedKey};
 use std::path::Path;
 
-/// What the configured key is, as far as this vault can tell.
+/// What a named key is, as far as this vault can tell.
 enum Identity {
-    /// No `MURK_KEY` / `MURK_KEY_FILE`.
-    None,
     /// An agent grant of this vault, by name.
     Grant(String),
     /// A key that opens the vault but is not a grant: a full recipient.
@@ -37,14 +36,34 @@ enum KeyDir {
     Listable(usize),
 }
 
+/// One key this process names, as the check judged it.
+struct Judged {
+    /// What names it, for the `key` row.
+    source: String,
+    identity: Identity,
+    /// `MURK_KEY_FILE` points into the key store: the operator's key by
+    /// where it lives, never opened.
+    in_store: bool,
+}
+
 /// `murk agent check [--vault FILE]`. Stats and lists only: it never prints
 /// key material, never opens a stored key file, never creates or changes a
-/// file, and names no path in the key directory. Exits 1 when the operator
-/// key is reachable, when murk could not look somewhere it checks, or when a
-/// configured key cannot be confirmed as a grant. Exits 0 when no key is
-/// configured and the key store holds no operator key.
+/// file, and names no path in the key directory.
+///
+/// It judges every key this process names, each on its own: `MURK_KEY` and
+/// `MURK_KEY_FILE` (also when both are set, which every other command
+/// refuses, because the process can unset either one), and the retiring key
+/// (`MURK_RETIRING_KEY_FILE` or `--retiring-key`). A retiring key is the
+/// operator's legacy key, which opens the vault's 3.x revisions: naming it
+/// makes the operator key reachable, and it is never opened, so a missing
+/// or unreadable file, or a FIFO, counts the same.
+///
+/// Exits 1 when the operator key is reachable, when murk could not look
+/// somewhere it checks, or when a named key cannot be confirmed as a grant.
+/// Exits 0 when every named key is a grant of this vault, or none is named,
+/// and the key store holds no operator key.
 pub(crate) fn cmd_agent_check(vault_path: &str) {
-    let located = murk_cli::locate_key();
+    let named = murk_cli::named_keys();
     let stored = murk_cli::find_stored_key_path(vault_path);
     let keys_dir = murk_cli::keys_dir().ok();
     let key_dir = match &keys_dir {
@@ -58,47 +77,83 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
             },
         },
     };
-    let key_file_in_store = match (&located, &keys_dir) {
-        (Ok(Some(KeySource::EnvFile(path))), Some(dir)) => is_inside(path, dir),
-        _ => false,
-    };
-    // A key file in the key store is the operator's by where it lives: the
-    // verdict is already "reachable". Do not open it (it may be a FIFO), and
-    // keep its path, which any read error would quote, out of the report.
-    let identity = if key_file_in_store {
-        Identity::Unknown("not read: MURK_KEY_FILE points into the key store".into())
-    } else {
-        identity(vault_path, &located)
-    };
+    let mut retiring = None;
+    let mut judged = Vec::new();
+    for key in &named {
+        match key {
+            NamedKey::Inline(secret) => judged.push(Judged {
+                source: KeySource::EnvVar.describe(),
+                identity: identity_of(vault_path, secret),
+                in_store: false,
+            }),
+            NamedKey::File(path) => {
+                // A key file in the key store is the operator's by where it
+                // lives. Do not open it (it may be a FIFO), and keep its
+                // path, which any read error would quote, out of the report.
+                let in_store = keys_dir.as_ref().is_some_and(|dir| is_inside(path, dir));
+                judged.push(if in_store {
+                    Judged {
+                        source: "MURK_KEY_FILE (a path inside ~/.config/murk/keys)".into(),
+                        identity: Identity::Unknown(
+                            "not read: MURK_KEY_FILE points into the key store".into(),
+                        ),
+                        in_store,
+                    }
+                } else {
+                    Judged {
+                        source: KeySource::EnvFile(path.clone()).describe(),
+                        identity: match murk_cli::read_named_key_file(path) {
+                            Ok(secret) => identity_of(vault_path, &secret),
+                            Err(e) => Identity::Unknown(first_line(&e)),
+                        },
+                        in_store,
+                    }
+                });
+            }
+            NamedKey::Retiring(label) => retiring = Some(*label),
+        }
+    }
 
     println!(
         "{}",
         "murk agent check: what this process can reach. It detects obvious reachability; it cannot prove isolation."
             .dimmed()
     );
-    let source = match &located {
-        // The caller's own variable, but a path in the key store all the same.
-        Ok(Some(KeySource::EnvFile(_))) if key_file_in_store => {
-            "MURK_KEY_FILE (a path inside ~/.config/murk/keys)".into()
-        }
-        Ok(Some(source)) => source.describe(),
-        Ok(None) => "none (MURK_KEY and MURK_KEY_FILE unset)".into(),
-        Err(e) => format!("unusable: {}", e.lines().next().unwrap_or_default()),
-    };
-    row("key", &source);
-    let who = match &identity {
-        Identity::None => "-".to_string(),
-        Identity::Grant(name) => format!("agent grant `{}`", murk_cli::terminal_text(name, false)),
-        Identity::Operator => "a full recipient of this vault, not an agent grant".into(),
-        Identity::Unknown(why) => format!("unknown: {why}"),
-    };
-    row("identity", &who);
-    if key_file_in_store {
+    if judged.is_empty() {
+        row("key", "none (MURK_KEY and MURK_KEY_FILE unset)");
+        row("identity", "-");
+    }
+    if judged.len() > 1 {
         row(
-            "",
-            "MURK_KEY_FILE points into ~/.config/murk/keys, the operator key store",
+            "key",
+            "MURK_KEY and MURK_KEY_FILE are both set: unusable as they are, but either can be unset, so each is judged",
         );
     }
+    for j in &judged {
+        row("key", &j.source);
+        let who = match &j.identity {
+            Identity::Grant(name) => {
+                format!("agent grant `{}`", murk_cli::terminal_text(name, false))
+            }
+            Identity::Operator => "a full recipient of this vault, not an agent grant".into(),
+            Identity::Unknown(why) => format!("unknown: {why}"),
+        };
+        row("identity", &who);
+        if j.in_store {
+            row(
+                "",
+                "MURK_KEY_FILE points into ~/.config/murk/keys, the operator key store",
+            );
+        }
+    }
+    // Named, never opened: the file itself is the operator's legacy key.
+    let retiring_text = match retiring {
+        Some(label) => format!(
+            "{label} is set: the operator's legacy key, which opens this vault's 3.x revisions (not opened)"
+        ),
+        None => "none (MURK_RETIRING_KEY_FILE unset, no --retiring-key)".into(),
+    };
+    row("retiring", &retiring_text);
     let stored_text = match &stored {
         // The error names its cause (no HOME, a vanished working directory)
         // and no key-store path.
@@ -138,8 +193,10 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
 
     let operator_reachable = matches!(stored, Ok(murk_cli::StoredKey::Present(_)))
         || matches!(key_dir, KeyDir::Listable(n) if n > 0)
-        || key_file_in_store
-        || matches!(identity, Identity::Operator);
+        || retiring.is_some()
+        || judged
+            .iter()
+            .any(|j| j.in_store || matches!(j.identity, Identity::Operator));
     // A place murk could not look may hold the operator key: never a pass.
     let could_not_look = !matches!(
         stored,
@@ -159,20 +216,24 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
         // Success only means the locations murk knows about came up empty: a
         // key copied elsewhere, or another HOME this user can read, is not
         // looked for. The wording must not claim more.
-        match identity {
-            Identity::Grant(_) => (
-                true,
-                "no operator key found in this HOME's key store; the configured key is a grant",
-            ),
-            Identity::None => (
+        if judged.is_empty() {
+            (
                 true,
                 "no key configured, and no operator key found in this HOME's key store",
-            ),
-            Identity::Operator => unreachable!("an operator identity is reachable"),
-            Identity::Unknown(_) => (
+            )
+        } else if judged
+            .iter()
+            .all(|j| matches!(j.identity, Identity::Grant(_)))
+        {
+            (
+                true,
+                "no operator key found in this HOME's key store; the configured key is a grant",
+            )
+        } else {
+            (
                 false,
                 "murk could not confirm that the configured key is a grant",
-            ),
+            )
         }
     };
     println!(
@@ -186,7 +247,7 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
     if ok {
         println!(
             "  {}",
-            "checked only $HOME/.config/murk/keys and the configured key; isolation is not verified"
+            "checked only $HOME/.config/murk/keys and the keys this process names; isolation is not verified"
                 .dimmed()
         );
     } else {
@@ -224,18 +285,14 @@ fn real_path(path: &Path) -> std::path::PathBuf {
     }
 }
 
-/// Classify the configured key by what it opens in `vault_path`. The vault is
+/// The first line of `text`.
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or_default().to_string()
+}
+
+/// Classify the key `secret` by what it opens in `vault_path`. The vault is
 /// inspected, not loaded: nothing is recorded in the trust pin.
-fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Identity {
-    match located {
-        Ok(None) => return Identity::None,
-        Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
-        Ok(Some(_)) => {}
-    }
-    let secret = match murk_cli::resolve_key() {
-        Ok(secret) => secret,
-        Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
-    };
+fn identity_of(vault_path: &str, secret: &SecretString) -> Identity {
     if murk_cli::vault4::is_pq_file(Path::new(vault_path)) {
         return pq_identity(vault_path, secret.expose_secret());
     }
@@ -244,10 +301,9 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
         .and_then(|id| id.pubkey_string().map_err(|e| e.to_string()));
     let pubkey = match pubkey {
         Ok(pubkey) => pubkey,
-        Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
+        Err(e) => return Identity::Unknown(first_line(&e)),
     };
-    drop(secret);
-    let inspected = match murk_cli::inspect_vault(vault_path) {
+    let inspected = match murk_cli::inspect_vault_with(vault_path, secret.expose_secret()) {
         Ok(inspected) => inspected,
         Err(e) => {
             let msg = e.to_string();
@@ -270,7 +326,7 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
     Identity::Grant(name)
 }
 
-/// [`identity`] for a post-quantum vault. A key that opens the `shared`
+/// [`identity_of`] for a post-quantum vault. A key that opens the `shared`
 /// envelope loads as an operator, even with an `agents` entry (SPEC.md, A
 /// grant load), so that is checked first. Otherwise the key is a grant only
 /// when a grant load of the vault succeeds with it, which reads and writes

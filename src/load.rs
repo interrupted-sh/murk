@@ -873,16 +873,22 @@ impl InspectedVault {
 /// assess it against this machine's trust state without enforcing the verdict.
 pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
     let secret_key = env::resolve_key().map_err(MurkError::Key)?;
-    let identity = match parse_load_identity(secret_key.expose_secret()) {
+    inspect_vault_with(vault_path, secret_key.expose_secret())
+}
+
+/// [`inspect_vault`] with `secret_key` (key text) instead of the key the
+/// environment names: `murk agent check` judges each key a process names.
+pub fn inspect_vault_with(vault_path: &str, secret_key: &str) -> Result<InspectedVault, MurkError> {
+    let identity = match parse_load_identity(secret_key) {
         Ok(identity) => identity,
-        Err(key_error) if is_pq_identity(secret_key.expose_secret()) => {
+        Err(key_error) if is_pq_identity(secret_key) => {
             let vault = read_vault(vault_path).ok();
             return Err(rule_6_before(vault_path, vault.as_ref(), key_error));
         }
         Err(key_error) => return Err(key_error),
     };
     let vault = read_vault(vault_path)?;
-    inspect_read(vault_path, vault, identity, secret_key.expose_secret())
+    inspect_read(vault_path, vault, identity, secret_key)
 }
 
 /// Decrypt `vault`, the base of a move this machine recorded, with the
