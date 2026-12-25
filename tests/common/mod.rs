@@ -47,7 +47,7 @@ use assert_cmd::Command;
 /// Every environment variable that changes murk's behaviour.
 ///
 /// Inherited values would make results depend on the caller's shell (an agent
-/// session exports `MURK_AGENT=1`), so every spawn strips
+/// session exports `MURK_AGENT=1`, a CI runner `CI=true`), so every spawn strips
 /// them and a test that needs one sets it explicitly. Keep in step with the
 /// readers in `src/env.rs`, `src/hardening.rs`, `src/pins.rs`, `src/trust.rs`
 /// and the `env =` args in `src/cli.rs`.
@@ -62,6 +62,14 @@ pub const MURK_CONTEXT_VARS: &[&str] = &[
     "MURK_TRUSTED_SIGNERS",
     // Read by no release yet; the CI-runner rows set it explicitly.
     "MURK_EXPECTED_VAULT",
+    // The legacy key of a move to post-quantum keys (`src/env.rs`,
+    // `retiring_identity`).
+    "MURK_RETIRING_KEY_FILE",
+    // GitHub Actions sets CI=true. Post-quantum vaults read it
+    // (`hardening::ci_context`): a `murk trust` of a move under CI refuses
+    // what only a person at a terminal may accept (`migration::judge`,
+    // `vault4::review`). The rows that need it set it explicitly.
+    "CI",
 ];
 
 /// Build a `murk` command with `HOME` and `XDG_RUNTIME_DIR` forced into `home`
