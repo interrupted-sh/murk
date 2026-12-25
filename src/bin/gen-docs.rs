@@ -112,11 +112,11 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "MURK_KEY",
-                summary: "Your raw age private key (`AGE-SECRET-KEY-1...`), inline. murk rejects a hardware plugin identity string (`AGE-PLUGIN-...`) here, so use `MURK_KEY_FILE` for those. Set `MURK_KEY` or `MURK_KEY_FILE`, not both. murk refuses to run when both are non-empty. An empty value counts as unset. murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`.",
+                summary: "Your raw age private key (`AGE-SECRET-KEY-1...`), inline. murk rejects a hardware plugin identity string (`AGE-PLUGIN-...`) here, so use `MURK_KEY_FILE` for those. Set `MURK_KEY` or `MURK_KEY_FILE`, not both. murk refuses to run when both are non-empty. An empty value counts as unset. murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. A value that is not valid text is refused by name, never taken for unset.",
             },
             EnvVar {
                 name: "MURK_KEY_FILE",
-                summary: "Path to a key file. murk accepts an age key file, an unencrypted OpenSSH private key, or an age plugin identity file. It refuses an encrypted SSH key. It also refuses a symlink and, on Unix, a file with any group or other permission bits, so use mode 600. An unreadable or refused file is an error. An empty value counts as unset. `murk init` writes this reference into `.env`. murk does not read `.env`, so load it with `source .env` or direnv. With neither key variable set, commands that need a key fail: murk does not look for the key it stored under `~/.config/murk/keys`.",
+                summary: "Path to a key file. murk accepts an age key file, an unencrypted OpenSSH private key, or an age plugin identity file. It refuses an encrypted SSH key. It also refuses a symlink and, on Unix, a file with any group or other permission bits, so use mode 600. An unreadable or refused file is an error. An empty value counts as unset. `murk init` writes this reference into `.env`. murk does not read `.env`, so load it with `source .env` or direnv. With neither key variable set, commands that need a key fail: murk does not look for the key it stored under `~/.config/murk/keys`. A value that is not valid text is refused by name, never taken for unset.",
             },
             EnvVar {
                 name: "MURK_RETIRING_KEY_FILE",
