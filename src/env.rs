@@ -101,23 +101,47 @@ pub fn set_retiring_key_file(path: &str) {
 }
 
 /// The path of the retiring key file: `--retiring-key`, else
-/// `MURK_RETIRING_KEY_FILE`.
-pub fn retiring_key_path() -> Option<String> {
-    retiring_key_source().map(|(path, _)| path)
+/// `MURK_RETIRING_KEY_FILE`. A variable that is set but is not valid text
+/// is an error, never taken for unset (see [`not_text_error`]).
+pub fn retiring_key_path() -> Result<Option<String>, String> {
+    match retiring_key_source() {
+        None => Ok(None),
+        Some(Retiring::Flag(path) | Retiring::Var(path)) => Ok(Some(path)),
+        Some(Retiring::VarNotText) => Err(not_text_error(ENV_MURK_RETIRING_KEY_FILE)),
+    }
 }
 
-/// [`retiring_key_path`] with the name of what gave it: the flag or the
-/// variable.
-fn retiring_key_source() -> Option<(String, &'static str)> {
-    RETIRING_KEY_FILE
-        .get()
-        .map(|p| (p.clone(), "--retiring-key"))
-        .or_else(|| {
-            env::var(ENV_MURK_RETIRING_KEY_FILE)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(|p| (p, ENV_MURK_RETIRING_KEY_FILE))
-        })
+/// What names the retiring key.
+enum Retiring {
+    /// `--retiring-key FILE`.
+    Flag(String),
+    /// `MURK_RETIRING_KEY_FILE`, as text.
+    Var(String),
+    /// `MURK_RETIRING_KEY_FILE`, set and not empty, but not valid text. Its
+    /// bytes are not kept.
+    VarNotText,
+}
+
+impl Retiring {
+    /// The flag or the variable, for a message.
+    fn label(&self) -> &'static str {
+        match self {
+            Retiring::Flag(_) => "--retiring-key",
+            Retiring::Var(_) | Retiring::VarNotText => ENV_MURK_RETIRING_KEY_FILE,
+        }
+    }
+}
+
+/// What names the retiring key: the flag, else the variable.
+fn retiring_key_source() -> Option<Retiring> {
+    if let Some(path) = RETIRING_KEY_FILE.get() {
+        return Some(Retiring::Flag(path.clone()));
+    }
+    match key_var(ENV_MURK_RETIRING_KEY_FILE) {
+        KeyVar::Unset => None,
+        KeyVar::Text(path) => Some(Retiring::Var(path)),
+        KeyVar::NotText => Some(Retiring::VarNotText),
+    }
 }
 
 /// The legacy key that decrypts the 3.x base of a move (SPEC.md, M7): the file
@@ -131,7 +155,11 @@ fn retiring_key_source() -> Option<(String, &'static str)> {
 /// [`read_secret_file`]); a path the `--retiring-key` flag gave is the
 /// caller's own text and is quoted as given.
 pub fn retiring_identity() -> Result<Option<crate::crypto::MurkIdentity>, String> {
-    let Some((path, label)) = retiring_key_source() else {
+    let Some(retiring) = retiring_key_source() else {
+        return Ok(None);
+    };
+    let label = retiring.label();
+    let Some(path) = retiring_key_path()? else {
         return Ok(None);
     };
     let contents = read_secret_file(Path::new(&path), label)?;
@@ -206,67 +234,63 @@ enum EnvKey {
 /// variable) must not silently outrank or be outranked by the one the caller
 /// meant. Callers that hand a child a key in one variable blank the other.
 ///
-/// This and [`named_keys`] read the key environment variables, through
-/// [`raw_env_keys`] — see `tests/invariants.rs`.
+/// A variable that is set but is not valid text is an error too, never taken
+/// for unset: murk would otherwise fall back to the other variable, or report
+/// no key, while the process still holds the key that variable names.
+///
+/// It reads them through [`raw_env_keys`], the one place that reads the key
+/// environment variables — see `tests/invariants.rs`.
 fn env_key() -> Result<Option<EnvKey>, String> {
     match raw_env_keys() {
-        (Some(_), Some(_)) => Err([
+        (KeyVar::NotText, _) => Err(not_text_error(ENV_MURK_KEY)),
+        (_, KeyVar::NotText) => Err(not_text_error(ENV_MURK_KEY_FILE)),
+        (KeyVar::Text(_), KeyVar::Text(_)) => Err([
             "MURK_KEY and MURK_KEY_FILE are both set",
             "murk will not pick one: they may name different keys",
             "unset one of them (`unset MURK_KEY` or `unset MURK_KEY_FILE`)",
         ]
         .join("\n")),
-        (Some(k), None) => Ok(Some(EnvKey::Inline(k))),
-        (None, Some(path)) => Ok(Some(EnvKey::File(path.into()))),
-        (None, None) => Ok(None),
+        (KeyVar::Text(k), KeyVar::Unset) => Ok(Some(EnvKey::Inline(k))),
+        (KeyVar::Unset, KeyVar::Text(path)) => Ok(Some(EnvKey::File(path.into()))),
+        (KeyVar::Unset, KeyVar::Unset) => Ok(None),
     }
 }
 
-/// `MURK_KEY` and `MURK_KEY_FILE` as set, an empty value counting as unset.
-fn raw_env_keys() -> (Option<String>, Option<String>) {
-    (
-        env::var(ENV_MURK_KEY).ok().filter(|v| !v.is_empty()),
-        env::var(ENV_MURK_KEY_FILE).ok().filter(|v| !v.is_empty()),
-    )
+/// One key variable as the environment holds it. It has no `Debug`: the
+/// value is a key or the path of one.
+enum KeyVar {
+    /// Unset, or set to the empty string.
+    Unset,
+    /// Set to text.
+    Text(String),
+    /// Set, not empty, and not valid text. Its bytes are not kept.
+    NotText,
 }
 
-/// A key this process names, for `murk agent check`, which judges each one
-/// on its own.
-pub enum NamedKey {
-    /// `MURK_KEY`: the key itself.
-    Inline(SecretString),
-    /// `MURK_KEY_FILE`: the path. It is not opened here (see
-    /// [`read_named_key_file`]).
-    File(std::path::PathBuf),
-    /// The retiring key, by what names it: `--retiring-key` or
-    /// `MURK_RETIRING_KEY_FILE`. Only the operator holds a legacy key that
-    /// opens the vault's 3.x revisions, so naming it is enough: nothing
-    /// opens it for the check.
-    Retiring(&'static str),
+/// The variable `name` as a [`KeyVar`].
+fn key_var(name: &str) -> KeyVar {
+    match env::var_os(name) {
+        Some(value) if !value.is_empty() => {
+            value.into_string().map_or(KeyVar::NotText, KeyVar::Text)
+        }
+        _ => KeyVar::Unset,
+    }
 }
 
-/// Every key this process names: `MURK_KEY`, `MURK_KEY_FILE` and the
-/// retiring key, each one that is set, also when both key variables are
-/// (which [`resolve_key`] refuses). Nothing is opened.
-pub fn named_keys() -> Vec<NamedKey> {
-    let (key, file) = raw_env_keys();
-    let mut out = Vec::new();
-    if let Some(k) = key {
-        out.push(NamedKey::Inline(SecretString::from(k)));
-    }
-    if let Some(path) = file {
-        out.push(NamedKey::File(path.into()));
-    }
-    if let Some((_, label)) = retiring_key_source() {
-        out.push(NamedKey::Retiring(label));
-    }
-    out
+/// `MURK_KEY` and `MURK_KEY_FILE` as the environment holds them.
+fn raw_env_keys() -> (KeyVar, KeyVar) {
+    (key_var(ENV_MURK_KEY), key_var(ENV_MURK_KEY_FILE))
 }
 
-/// Read the key file `MURK_KEY_FILE` names with the checks of
-/// [`resolve_key`] (no symlink, owner-only), whatever `MURK_KEY` holds.
-pub fn read_named_key_file(path: &Path) -> Result<SecretString, String> {
-    read_secret_file(path, "MURK_KEY_FILE").map(|text| SecretString::from(text.as_str()))
+/// The refusal of a key variable that is set but is not valid text. It
+/// names the variable and never shows any part of its value.
+fn not_text_error(name: &str) -> String {
+    [
+        format!("{name} is set but is not valid text"),
+        "murk does not use it, and does not fall back to another key".into(),
+        format!("set {name} to plain text, or unset it"),
+    ]
+    .join("\n")
 }
 
 /// The error for "no key configured". One summary line, then one action per
@@ -358,6 +382,53 @@ pub fn key_from_env_only() -> Result<Option<(SecretString, KeySource)>, String> 
         }
         None => Ok(None),
     }
+}
+
+/// A key this process names, for `murk agent check`, which judges each one
+/// on its own.
+pub enum NamedKey {
+    /// `MURK_KEY`: the key itself.
+    Inline(SecretString),
+    /// `MURK_KEY_FILE`: the path. It is not opened here (see
+    /// [`read_named_key_file`]).
+    File(std::path::PathBuf),
+    /// `MURK_KEY` or `MURK_KEY_FILE` (the name), set and not empty, but not
+    /// valid text. It still names a key: the process can repair the value
+    /// and use it. Its bytes are not kept.
+    NotText(&'static str),
+    /// The retiring key, by what names it: `--retiring-key` or
+    /// `MURK_RETIRING_KEY_FILE`. Only the operator holds a legacy key that
+    /// opens the vault's 3.x revisions, so naming it is enough: nothing
+    /// opens it for the check.
+    Retiring(&'static str),
+}
+
+/// Every key this process names: `MURK_KEY`, `MURK_KEY_FILE` and the
+/// retiring key, each one that is set, also when both key variables are
+/// (which [`resolve_key`] refuses). Nothing is opened.
+pub fn named_keys() -> Vec<NamedKey> {
+    let (key, file) = raw_env_keys();
+    let mut out = Vec::new();
+    match key {
+        KeyVar::Text(k) => out.push(NamedKey::Inline(SecretString::from(k))),
+        KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY)),
+        KeyVar::Unset => {}
+    }
+    match file {
+        KeyVar::Text(path) => out.push(NamedKey::File(path.into())),
+        KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY_FILE)),
+        KeyVar::Unset => {}
+    }
+    if let Some(retiring) = retiring_key_source() {
+        out.push(NamedKey::Retiring(retiring.label()));
+    }
+    out
+}
+
+/// Read the key file `MURK_KEY_FILE` names with the checks of
+/// [`resolve_key`] (no symlink, owner-only), whatever `MURK_KEY` holds.
+pub fn read_named_key_file(path: &Path) -> Result<SecretString, String> {
+    read_secret_file(path, "MURK_KEY_FILE").map(|text| SecretString::from(text.as_str()))
 }
 
 /// The loose-permission warning for a `.env` mode, if it is group/other-readable
@@ -2553,5 +2624,64 @@ mod tests {
             neighbour_vaults_with_keys(&path(".murk")),
             Ok(vec![".murk.staging".to_string()])
         );
+    }
+
+    /// A key variable that is set but is not valid text is refused by name,
+    /// never taken for unset, and no part of its value is shown.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_variable_that_is_not_valid_text_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved: Vec<_> = [ENV_MURK_KEY, ENV_MURK_KEY_FILE]
+            .into_iter()
+            .map(|name| (name, env::var_os(name)))
+            .collect();
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("good.key");
+        std::fs::write(&file, "AGE-SECRET-KEY-1GOOD\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bad = std::ffi::OsStr::from_bytes(b"AGE-SECRET-KEY-1BAD\xff");
+        // A bad MURK_KEY beside a good MURK_KEY_FILE: refused, as two keys
+        // are, not the file used. A bad MURK_KEY_FILE alone: refused, not
+        // "no key configured".
+        for (name, key, key_file) in [
+            (ENV_MURK_KEY, Some(bad), Some(file.as_os_str())),
+            (ENV_MURK_KEY_FILE, None, Some(bad)),
+        ] {
+            unsafe {
+                match key {
+                    Some(v) => env::set_var(ENV_MURK_KEY, v),
+                    None => env::remove_var(ENV_MURK_KEY),
+                }
+                match key_file {
+                    Some(v) => env::set_var(ENV_MURK_KEY_FILE, v),
+                    None => env::remove_var(ENV_MURK_KEY_FILE),
+                }
+            }
+            let resolved = resolve_key().map(|_| ()).unwrap_err();
+            let located = locate_key().map(|_| ()).unwrap_err();
+            for err in [resolved, located] {
+                assert!(
+                    err.starts_with(&format!("{name} is set but is not valid text")),
+                    "{err}"
+                );
+                assert!(
+                    !err.contains("SECRET-KEY") && !err.contains('\u{fffd}'),
+                    "{err}"
+                );
+            }
+        }
+        unsafe {
+            for (name, value) in saved {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+        }
     }
 }

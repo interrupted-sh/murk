@@ -307,7 +307,7 @@ fn read_legacy_revision(
         attribution,
         shown,
         foreign: Vec::new(),
-        retiring: murk_cli::retiring_key_path(),
+        retiring: try_or_die(murk_cli::retiring_key_path()),
         left: None,
         group_listed: Vec::new(),
     }
@@ -359,7 +359,7 @@ fn read_as_left(
             1,
         );
     }
-    if murk_cli::retiring_key_path().is_some() {
+    if try_or_die(murk_cli::retiring_key_path()).is_some() {
         die(
             &format_args!(
                 "--retiring-key reads a revision with the legacy key you handed over from, next to your post-quantum key. This run's key ({shown_key}) is itself a legacy key: run without --retiring-key. Nothing was shown"

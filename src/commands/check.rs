@@ -110,6 +110,13 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
                     }
                 });
             }
+            // Set, but not valid text: still a key the process can repair
+            // and use. Never shown, not even in part.
+            NamedKey::NotText(name) => judged.push(Judged {
+                source: format!("{name} is set but is not valid text"),
+                identity: Identity::Unknown(format!("{name} could not be read as text")),
+                in_store: false,
+            }),
             NamedKey::Retiring(label) => retiring = Some(*label),
         }
     }
