@@ -650,8 +650,12 @@ pub(crate) fn record_open(vault_path: &str, me: &Member, o: &Opened) {
     try_or_die(vault4::record_open(Path::new(vault_path), o, me));
 }
 
+/// Take the vault lock for a keyed write. With no key named (`MURK_KEY` or
+/// `MURK_KEY_FILE`) the command stops first, so a refused write creates no
+/// lock file and leaves an existing one alone (see
+/// [`murk_cli::lock_for_write`]).
 pub(crate) fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
-    try_or_die(murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault))
+    try_or_die(murk_cli::lock_for_write(vault_path))
 }
 
 pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes) {

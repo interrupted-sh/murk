@@ -102,9 +102,7 @@ pub(crate) fn cmd_migrate(
 ) {
     refuse_gates(yes);
     refuse_other_kinds(vault_path);
-    let _lock = try_or_die(
-        murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
-    );
+    let _lock = try_or_die(murk_cli::lock_for_write(vault_path));
     let (mut vault, murk, identity) = load_vault(vault_path);
     if murk.loaded_as_grant {
         grant_refusal();
@@ -1025,9 +1023,7 @@ pub(crate) fn cmd_finish(file: &str, args: &Finish<'_>, vault_path: &str) {
     refuse_recorded_move(vault_path, &id);
     let seed = switcher_key(file);
     let committed = try_or_die(publish::committed_base(vault_path));
-    let _lock = try_or_die(
-        murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
-    );
+    let _lock = try_or_die(murk_cli::lock_for_write(vault_path));
     // Under the vault lock the file is still the committed one.
     if std::fs::read(vault_path).ok().as_deref() != Some(committed.bytes.as_slice()) {
         die(&publish::uncommitted_text(vault_path), 1);
