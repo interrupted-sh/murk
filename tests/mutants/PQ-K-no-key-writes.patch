@@ -1,0 +1,7 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -658,3 +658,3 @@
+ pub(crate) fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
+-    try_or_die(murk_cli::lock_for_write(vault_path))
++    try_or_die(murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault))
+ }

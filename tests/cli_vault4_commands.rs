@@ -852,3 +852,507 @@ fn diff_withholds_values_the_agent_policy_forbids() {
     let r = run(d, &alice, &["diff", "HEAD", "--show-values"]);
     assert!(r.ok && r.stdout.contains("hidden-2"), "{}", r.stdout);
 }
+
+// ── No key named ──
+//
+// murk takes its key only from MURK_KEY or MURK_KEY_FILE (SPEC.md,
+// Discovery). These rows hold every 4.0 command that uses a key to that
+// rule, with the operator's key stored on the machine and the `.env` that
+// points at it present but not loaded: a stored-key lookup put back
+// anywhere makes the command read, write or name that key.
+
+/// The contexts a command with no key named runs in: a plain shell, strict
+/// mode and agent context. None may use the stored key, and none may name
+/// its path.
+const NO_KEY_CONTEXTS: &[&[(&str, &str)]] = &[&[], &[("MURK_STRICT", "1")], &[("MURK_AGENT", "1")]];
+
+/// The key files in `home`'s key store.
+fn stored_keys(home: &Path) -> Vec<std::path::PathBuf> {
+    let mut keys: Vec<_> = fs::read_dir(home.join(".config/murk/keys"))
+        .map(|rd| rd.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
+}
+
+/// Every file under `roots` outside `.git`, with its bytes: what "writes
+/// nothing" is checked against.
+fn files_under(roots: &[&Path]) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for root in roots {
+        for e in walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|e| e.file_name() != ".git")
+            .flatten()
+        {
+            if e.file_type().is_file() {
+                out.insert(e.path().to_path_buf(), fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A vault whose member key is stored on this machine and not loaded, as a
+/// first `murk init` with no key named leaves it: the key in `home`'s key
+/// store and a `.env` in `repo` that points at it.
+struct StoredKeyVault {
+    _base: TempDir,
+    home: std::path::PathBuf,
+    repo: std::path::PathBuf,
+    key_file: std::path::PathBuf,
+}
+
+impl StoredKeyVault {
+    /// An empty `home` and `repo`; no vault yet.
+    fn empty() -> Self {
+        let base = TempDir::new().unwrap();
+        let home = base.path().join("home");
+        let repo = base.path().join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        Self {
+            _base: base,
+            home,
+            repo,
+            key_file: std::path::PathBuf::new(),
+        }
+    }
+
+    /// `murk ARGS` in `repo`, the vault named by MURK_VAULT, with `env`
+    /// and `stdin`, and with no key unless `env` names one.
+    fn run(&self, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Ran {
+        let mut cmd = murk_bin(&self.home);
+        cmd.current_dir(&self.repo)
+            .env("MURK_VAULT", VAULT)
+            .env("EDITOR", "true")
+            .args(args)
+            .write_stdin(stdin);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        ran(&cmd.output().unwrap())
+    }
+
+    /// [`Self::run`] with the stored key loaded, as `source .env` loads it.
+    fn keyed(&self, args: &[&str], stdin: &str) -> Ran {
+        let key_file = self.key_file.display().to_string();
+        self.run(args, &[("MURK_KEY_FILE", &key_file)], stdin)
+    }
+
+    /// Store the key the first `init` with no key named made, and check
+    /// that `.env` points at it.
+    fn take_stored_key(mut self) -> Self {
+        let keys = stored_keys(&self.home);
+        assert_eq!(keys.len(), 1, "init stores one key: {keys:?}");
+        self.key_file = keys[0].clone();
+        let dotenv = fs::read_to_string(self.repo.join(".env")).unwrap();
+        assert!(
+            dotenv.contains(self.key_file.to_str().unwrap()),
+            ".env points at the stored key: {dotenv}"
+        );
+        self
+    }
+
+    /// alice's 4.0 vault from `murk init --pq` with no key named: `DB`
+    /// shared, `MINE` her own, committed in git.
+    fn pq() -> Self {
+        let s = Self::empty();
+        let init = s.run(&["init", "--pq"], &[], "alice\n");
+        assert!(init.ok, "init --pq: {}", init.stderr);
+        let s = s.take_stored_key();
+        for (args, value) in [
+            (vec!["add", "DB", "--tag", "db"], "db-1\n"),
+            (vec!["add", "MINE", "--group", "me"], "mine-1\n"),
+        ] {
+            let r = s.keyed(&args, value);
+            assert!(r.ok, "{args:?}: {}", r.stderr);
+        }
+        git(&s.repo, &["init", "-q"]);
+        git(&s.repo, &["add", VAULT]);
+        git(&s.repo, &["commit", "-q", "-m", "vault"]);
+        // The setup writes took the vault lock; a lock file stays (it is never
+        // removed). Remove it, so a refused write that takes the lock shows.
+        fs::remove_file(s.repo.join(format!("{VAULT}.lock"))).unwrap();
+        s
+    }
+
+    /// alice's 3.x vault from `murk init` with no key named: `DB`.
+    fn legacy() -> Self {
+        let s = Self::empty();
+        let init = s.run(&["init"], &[], "alice\n");
+        assert!(init.ok, "init: {}", init.stderr);
+        let s = s.take_stored_key();
+        let r = s.keyed(&["add", "DB"], "db-1\n");
+        assert!(r.ok, "add: {}", r.stderr);
+        fs::remove_file(s.repo.join(format!("{VAULT}.lock"))).unwrap();
+        s
+    }
+
+    fn files(&self) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        files_under(&[&self.home, &self.repo])
+    }
+
+    /// Whether `text` names the stored key: its directory or its file name.
+    fn names_stored_key(&self, text: &str) -> bool {
+        let hash = self.key_file.file_name().unwrap().to_str().unwrap();
+        text.contains(".config/murk/keys") || text.contains(hash)
+    }
+
+    /// Run each of `commands` in each context with no key named, and judge
+    /// it: it fails, says that no key is configured (unless the context
+    /// refuses it first, which `refused_first` recognises), shows no value
+    /// and no key, names no stored key, and writes nothing, no lock file
+    /// included.
+    fn judge_keyless(
+        &self,
+        p: &mut common::rows::Probe,
+        commands: &[(&str, Vec<&str>, &str)],
+        refused_first: impl Fn(&str, &[(&str, &str)], &str) -> bool,
+    ) {
+        for (label, args, stdin) in commands {
+            for context in NO_KEY_CONTEXTS {
+                let before = self.files();
+                let r = self.run(args, context, stdin);
+                let at = format!("{label} with {context:?}");
+                p.note(format!("{at}: {}", r.stderr.lines().next().unwrap_or("")));
+                p.target(!r.ok, format!("{at} fails: {}", r.stderr));
+                p.target(
+                    r.stderr.contains("no key configured")
+                        || refused_first(label, context, &r.stderr),
+                    format!("{at} says no key is configured: {}", r.stderr),
+                );
+                p.target(
+                    !["db-1", "mine-1", "AGE-SECRET-KEY"]
+                        .iter()
+                        .any(|s| r.stdout.contains(s) || r.stderr.contains(s)),
+                    format!("{at} shows no value and no key: {}", r.stdout),
+                );
+                p.target(
+                    !self.names_stored_key(&r.stderr) && !self.names_stored_key(&r.stdout),
+                    format!("{at} names no stored key: {}", r.stderr),
+                );
+                let changed: Vec<_> = before
+                    .keys()
+                    .chain(self.files().keys())
+                    .filter(|k| before.get(*k) != self.files().get(*k))
+                    .cloned()
+                    .collect();
+                p.target(
+                    changed.is_empty(),
+                    format!("{at} writes nothing, no lock file included: {changed:?}"),
+                );
+            }
+        }
+    }
+}
+
+/// Row PQ-K-no-key:reads. The 4.0 commands that read with a key (`get`,
+/// `export`, `exec`, `verify`, `recover`, `agent exec`) fail with no key
+/// named, with the member key stored and `.env` pointing at it. `salvage`
+/// and `init --pq --from-copy`, which need a terminal, are row
+/// PQ-K-no-key:terminal of the post-quantum harness. Mutant: the member key
+/// falls back to the key stored for the vault.
+#[test]
+fn row_pq_k_no_key_reads() {
+    common::rows::check("PQ-K-no-key:reads", |p| {
+        let s = StoredKeyVault::pq();
+        let control = s.keyed(&["get", "DB"], "");
+        p.require(
+            control.ok && control.stdout == "db-1\n",
+            format!("the stored key reads once loaded: {}", control.stderr),
+        )?;
+        p.reached();
+        let commands = [
+            ("get", vec!["get", "DB"], ""),
+            ("export", vec!["export"], ""),
+            ("exec", vec!["exec", "--", "true"], ""),
+            ("verify", vec!["verify"], ""),
+            ("recover", vec!["recover"], ""),
+            (
+                "agent exec",
+                vec!["agent", "exec", "--only", "DB", "--", "true"],
+                "",
+            ),
+        ];
+        s.judge_keyless(p, &commands, |_, _, _| false);
+        Ok(())
+    });
+}
+
+/// Row PQ-K-no-key:writes. The 4.0 commands that write with a key fail
+/// before they take the vault lock with no key named: no lock file is
+/// created, the vault and the trust records stay as they were, and no
+/// message names the stored key. Mutant: the 4.0 lock is taken without
+/// checking for a key first.
+#[test]
+fn row_pq_k_no_key_writes() {
+    common::rows::check("PQ-K-no-key:writes", |p| {
+        let s = StoredKeyVault::pq();
+        let bob_dir = TempDir::new().unwrap();
+        let bob = bundle_of(bob_dir.path(), &pq_key(2));
+        p.require(
+            bob.starts_with("murk-bundle-pq1 "),
+            format!("bob's bundle: {bob}"),
+        )?;
+        let lock = s.repo.join(format!("{VAULT}.lock"));
+        p.require(!lock.exists(), "no lock file before the writes")?;
+        p.reached();
+        let commands = [
+            ("add", vec!["add", "NEW"], "v\n"),
+            ("rm", vec!["rm", "DB"], ""),
+            ("describe", vec!["describe", "DB", "the database"], ""),
+            ("trust", vec!["trust"], ""),
+            (
+                "circle authorize",
+                vec!["circle", "authorize", &bob, "--name", "bob", "--yes"],
+                "",
+            ),
+            (
+                "circle revoke",
+                vec!["circle", "revoke", "alice", "--yes"],
+                "",
+            ),
+            ("group create", vec!["group", "create", "ops"], ""),
+            ("group rm", vec!["group", "rm", "me"], ""),
+            (
+                "agent grant",
+                vec![
+                    "agent", "grant", "--name", "ci", "--only", "DB", "--out", "-",
+                ],
+                "",
+            ),
+            ("agent revoke", vec!["agent", "revoke", "ci"], ""),
+        ];
+        s.judge_keyless(p, &commands, |_, _, _| false);
+        Ok(())
+    });
+}
+
+/// Row PQ-K-no-key:merge. git's merge driver on a 4.0 vault with no key
+/// named merges as a keyless merge: theirs changed the vault, so the merge
+/// is a conflict that says a merge with a key is needed, and the working
+/// file keeps ours' signature. It neither signs nor records, and names no
+/// stored key.
+/// Mutant: the merging key falls back to the key stored for the vault.
+#[test]
+fn row_pq_k_no_key_merge() {
+    common::rows::check("PQ-K-no-key:merge", |p| {
+        let s = StoredKeyVault::pq();
+        let base = fs::read(s.repo.join(VAULT)).unwrap();
+        let r = s.keyed(&["add", "THEIRS"], "t\n");
+        p.require(r.ok, format!("theirs adds a value: {}", r.stderr))?;
+        let theirs = fs::read(s.repo.join(VAULT)).unwrap();
+        let dir = s._base.path();
+        let (b, o, t) = (dir.join("base"), dir.join("ours"), dir.join("theirs"));
+        let driver = |env: &[(&str, &str)]| {
+            fs::write(&b, &base).unwrap();
+            fs::write(&o, &base).unwrap();
+            fs::write(&t, &theirs).unwrap();
+            let args = [
+                "merge-driver",
+                "--",
+                b.to_str().unwrap(),
+                o.to_str().unwrap(),
+                t.to_str().unwrap(),
+                VAULT,
+            ];
+            s.run(&args, env, "")
+        };
+        const KEYLESS: &str = "only a merge with a key can combine";
+        let sig = |bytes: &[u8]| {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .ok()
+                .and_then(|v| v.get("sig").cloned())
+        };
+        let key_file = s.key_file.display().to_string();
+        let control = driver(&[("MURK_KEY_FILE", &key_file)]);
+        p.require(
+            !control.stderr.contains(KEYLESS),
+            format!("with the key loaded the merge is keyed: {}", control.stderr),
+        )?;
+        p.reached();
+        for context in NO_KEY_CONTEXTS {
+            let before = s.files();
+            let r = driver(context);
+            let merged = fs::read(&o).unwrap();
+            let at = format!("the driver with {context:?}");
+            p.target(
+                !r.ok && r.stderr.contains(KEYLESS),
+                format!("{at} merges keyless: {}", r.stderr),
+            );
+            p.target(
+                sig(&merged).is_some() && sig(&merged) == sig(&base),
+                format!("{at} signs nothing: the working file keeps ours' signature"),
+            );
+            p.target(
+                !s.names_stored_key(&r.stderr),
+                format!("{at} names no stored key: {}", r.stderr),
+            );
+            p.target(
+                s.files() == before,
+                format!("{at} records nothing on this machine"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Row PQ-K-no-key:init. `murk init --pq` with no key named never reads a
+/// stored key. With the key of the vault stored it stops, makes no second
+/// key and writes nothing, and in strict mode and agent context it names
+/// no path. In a new place it makes a key, stores it and says how to load
+/// it: in a plain shell `.env` points at it (or, when `.env` already has a
+/// key line, is left alone and the export line is printed); in strict mode
+/// and agent context no `.env` is written and no path is printed. Mutant:
+/// init --pq reuses the key stored for the vault.
+#[test]
+fn row_pq_k_no_key_init() {
+    common::rows::check("PQ-K-no-key:init", |p| {
+        let s = StoredKeyVault::pq();
+        p.reached();
+        for context in NO_KEY_CONTEXTS {
+            let before = s.files();
+            let r = s.run(&["init", "--pq"], context, "");
+            let at = format!("init --pq over the stored key with {context:?}");
+            p.target(
+                !r.ok && r.stderr.contains("but it is not loaded"),
+                format!("{at} stops: {}", r.stderr),
+            );
+            p.target(
+                !r.stdout.contains("murk-bundle-pq1"),
+                format!("{at} prints no bundle: {}", r.stdout),
+            );
+            p.target(
+                s.files() == before,
+                format!("{at} writes nothing and makes no key"),
+            );
+            p.target(
+                context.is_empty() || !s.names_stored_key(&r.stderr),
+                format!("{at} names no stored key: {}", r.stderr),
+            );
+        }
+
+        // A new place.
+        for context in NO_KEY_CONTEXTS {
+            let fresh = StoredKeyVault::empty();
+            let r = fresh.run(&["init", "--pq"], context, "carol\n");
+            let at = format!("init --pq in a new place with {context:?}");
+            let keys = stored_keys(&fresh.home);
+            p.target(
+                r.ok && keys.len() == 1 && r.stdout.starts_with("murk-bundle-pq1 "),
+                format!("{at} makes and stores one key: {keys:?} {}", r.stderr),
+            );
+            let Some(key) = keys.first() else { continue };
+            let dotenv = fs::read_to_string(fresh.repo.join(".env")).ok();
+            if context.is_empty() {
+                p.target(
+                    dotenv.as_deref().is_some_and(|d| {
+                        d.contains("MURK_KEY_FILE") && d.contains(key.to_str().unwrap())
+                    }),
+                    format!("{at} points .env at the new key: {dotenv:?}"),
+                );
+            } else {
+                p.target(dotenv.is_none(), format!("{at} writes no .env: {dotenv:?}"));
+                p.target(
+                    !r.stderr.contains(".config/murk/keys")
+                        && !r
+                            .stderr
+                            .contains(key.file_name().unwrap().to_str().unwrap())
+                        && r.stderr.contains("MURK_KEY_FILE"),
+                    format!(
+                        "{at} names no path and says how to load the key: {}",
+                        r.stderr
+                    ),
+                );
+            }
+        }
+        let fresh = StoredKeyVault::empty();
+        let line = "MURK_KEY_FILE=/somewhere/else\n";
+        fs::write(fresh.repo.join(".env"), line).unwrap();
+        let r = fresh.run(&["init", "--pq"], &[], "dave\n");
+        p.target(
+            r.ok && fs::read_to_string(fresh.repo.join(".env")).unwrap() == line
+                && r.stderr.contains("export MURK_KEY_FILE="),
+            format!(
+                "init --pq leaves a .env that names another key alone and prints the line that loads the new one: {}",
+                r.stderr
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// Row PQ-K-no-key:move. `murk circle migrate` of a 3.x vault with no key
+/// named fails before it takes the vault lock: no lock file, no new key
+/// file at --to-key, nothing written, and no message names the stored key.
+/// Mutant: the move takes the vault lock before it checks for a key.
+#[test]
+fn row_pq_k_no_key_move() {
+    common::rows::check("PQ-K-no-key:move", |p| {
+        let s = StoredKeyVault::legacy();
+        p.reached();
+        let commands = [(
+            "circle migrate",
+            vec!["circle", "migrate", "--to-key", "new.key", "--yes"],
+            "",
+        )];
+        // Agent context refuses the move before any key.
+        s.judge_keyless(p, &commands, |_, context, stderr| {
+            context.iter().any(|(k, _)| *k == "MURK_AGENT")
+                && stderr.contains("binds your identity to a new key")
+        });
+        p.target(!s.repo.join("new.key").exists(), "no key file at --to-key");
+        Ok(())
+    });
+}
+
+/// `murk agent check` on a 4.0 vault judges the configured key by what it
+/// opens: a member key is an operator key (exit 1), a grant key of the
+/// vault is the grant, by name.
+#[test]
+fn agent_check_names_a_4_0_grant_and_refuses_a_member_key() {
+    let s = StoredKeyVault::pq();
+    // Outside the key store, or agent check does not open it, and in a
+    // HOME with no key store: only the configured key decides.
+    let member_file = s.repo.join("member.key");
+    fs::copy(&s.key_file, &member_file).unwrap();
+    let clean = TempDir::new().unwrap();
+    let check = |key_file: &Path| {
+        let mut cmd = murk_bin(clean.path());
+        cmd.current_dir(&s.repo)
+            .env("MURK_VAULT", VAULT)
+            .env("MURK_KEY_FILE", key_file)
+            .args(["agent", "check"]);
+        ran(&cmd.output().unwrap())
+    };
+    let member = check(&member_file);
+    assert!(!member.ok, "{}", member.stdout);
+    assert!(
+        member.stdout.contains("a full recipient of this vault"),
+        "{}",
+        member.stdout
+    );
+    let grant_file = s.repo.join("ci.key");
+    let r = s.keyed(
+        &[
+            "agent",
+            "grant",
+            "--name",
+            "ci",
+            "--only",
+            "DB",
+            "--out",
+            grant_file.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(r.ok, "agent grant: {}", r.stderr);
+    let grant = check(&grant_file);
+    assert!(grant.ok, "{}\n{}", grant.stdout, grant.stderr);
+    assert!(
+        grant.stdout.contains("agent grant `ci`"),
+        "{}",
+        grant.stdout
+    );
+}
