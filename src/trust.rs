@@ -436,13 +436,28 @@ pub fn parse_trusted_signer(entry: &str) -> Result<(String, Option<String>), Str
     }
 }
 
-/// Parse `MURK_TRUSTED_SIGNERS`. `Ok(None)` when unset or empty; an invalid
-/// entry is an error (fail closed rather than trust less than the operator
-/// meant and confuse them, or more than they meant).
+/// Parse `MURK_TRUSTED_SIGNERS`. `Ok(None)` only when unset. A value that is
+/// not valid text, or that names no signer (empty, blank or only
+/// separators, as [`parse_expected_vault`] treats a blank value), is an
+/// error, never taken for unset, and so is an invalid entry: fail closed
+/// rather than trust less than the operator meant and confuse them, or more
+/// than they meant.
 pub fn env_trusted_signers() -> Result<Option<TrustedSigners>, String> {
-    let Ok(raw) = std::env::var(TRUSTED_SIGNERS_VAR) else {
-        return Ok(None);
-    };
+    match std::env::var(TRUSTED_SIGNERS_VAR) {
+        Ok(raw) => parse_trusted_signers(&raw).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{}",
+            set_or_unset_signers()
+        )),
+    }
+}
+
+/// Parse a value of [`TRUSTED_SIGNERS_VAR`]: signer entries separated by
+/// commas or newlines. A value that names no signer is an error: it usually
+/// comes from a CI secret that is missing, and must not leave the trust
+/// decision to whatever else this machine trusts.
+pub fn parse_trusted_signers(raw: &str) -> Result<TrustedSigners, String> {
     let mut out = TrustedSigners::new();
     for entry in raw
         .split([',', '\n'])
@@ -453,7 +468,20 @@ pub fn env_trusted_signers() -> Result<Option<TrustedSigners>, String> {
             parse_trusted_signer(entry).map_err(|e| format!("{TRUSTED_SIGNERS_VAR}: {e}"))?;
         out.insert(key, vk);
     }
-    Ok((!out.is_empty()).then_some(out))
+    if out.is_empty() {
+        return Err(format!(
+            "{TRUSTED_SIGNERS_VAR} is set but names no signer — a missing CI secret or variable arrives as an empty value\n{}",
+            set_or_unset_signers()
+        ));
+    }
+    Ok(out)
+}
+
+/// The way on from a [`TRUSTED_SIGNERS_VAR`] murk cannot use.
+fn set_or_unset_signers() -> String {
+    format!(
+        "set it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs), or unset {TRUSTED_SIGNERS_VAR}"
+    )
 }
 
 /// Parse a value of [`EXPECTED_VAULT_VAR`]: `<vault id>:<minimum generation>`,
@@ -4963,6 +4991,21 @@ mod tests {
         );
         // Set but empty is refused, not read as unset: a missing CI secret
         // expands to nothing and must not turn the check off.
+        for empty in ["", "  \n"] {
+            let refused = parse_trusted_signers(empty);
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|e| e.contains("set but names no signer")
+                        && e.contains("arrives as an empty value")
+                        && e.contains("unset MURK_TRUSTED_SIGNERS")),
+                "{empty:?}: {refused:?}"
+            );
+        }
+        assert!(
+            parse_trusted_signers(" , \n,").is_err(),
+            "only separators name no signer"
+        );
         for empty in ["", "  \n"] {
             let refused = parse_expected_vault(empty);
             assert!(
