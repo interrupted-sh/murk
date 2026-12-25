@@ -365,7 +365,7 @@ The signature covers the vault as murk parses it, not the file's bytes. A file w
 It exits 0 and prints `ok signature verified by trusted signer <key>` only when the vault parses and a trusted signer signed it. Every other result exits 1 with one reason:
 
 - **Parse error.** The hint names a merge without the murk merge driver and tells you to merge locally after `murk setup-merge-driver`.
-- **No trusted signers.** `MURK_TRUSTED_SIGNERS` is unset or empty. An invalid entry is an error that names the variable.
+- **No trusted signers.** `MURK_TRUSTED_SIGNERS` is unset. A value that names no signer (empty or blank), a value that isn't valid text and an invalid entry are errors that name the variable.
 - **Format 2.x.** The signature is inside the encrypted meta, so the check cannot verify it without a key.
 - **Unsigned.**
 - **Signer not trusted.** The signer is not in `MURK_TRUSTED_SIGNERS`.

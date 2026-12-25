@@ -181,6 +181,12 @@ The `trusted-signers` input needs murk-action v1.2.0 or later, which `@v1`
 gives. On an older murk-action, set `MURK_TRUSTED_SIGNERS` in the `env:` of
 the step.
 
+When the secret is missing, `${{ secrets.MURK_TRUSTED_SIGNERS }}` expands to
+an empty value. murk refuses a `MURK_TRUSTED_SIGNERS` that is set but names
+no signer, and one that isn't valid text, and never takes it for unset. The
+murk-action input sets the variable only when the input is not empty. Set
+the secret, or leave the variable out of `env:`.
+
 :::caution
 Set `MURK_TRUSTED_SIGNERS` only from a CI secret or the real process
 environment. Never write its value into a file in the repository, such as a
