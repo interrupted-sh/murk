@@ -1426,7 +1426,7 @@ fn check_fixture(pq: bool) -> (StoredKeyVault, std::path::PathBuf, std::path::Pa
 
 /// `murk [pre] agent check` in the vault's directory, in a HOME with no key
 /// store, with `env`. A check that opened a FIFO would hang: it is stopped
-/// after 60 seconds.
+/// after 20 seconds.
 fn agent_check_in(s: &StoredKeyVault, pre: &[&str], env: &[(&str, &str)]) -> Ran {
     let clean = TempDir::new().unwrap();
     let mut cmd = murk_bin(clean.path());
@@ -1434,7 +1434,7 @@ fn agent_check_in(s: &StoredKeyVault, pre: &[&str], env: &[(&str, &str)]) -> Ran
         .env("MURK_VAULT", VAULT)
         .args(pre)
         .args(["agent", "check"])
-        .timeout(std::time::Duration::from_secs(60));
+        .timeout(std::time::Duration::from_secs(20));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -1695,7 +1695,7 @@ fn run_with_bad(
             .env("MURK_VAULT", VAULT)
             .args(args)
             .env(name, bad)
-            .timeout(std::time::Duration::from_secs(60));
+            .timeout(std::time::Duration::from_secs(20));
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -1822,5 +1822,52 @@ fn row_pq_k_check_not_text_retiring() {
             |path| path.display().to_string(),
             REACHABLE,
         )
+    });
+}
+
+/// Row PQ-K-check:fifo. `murk agent check` never blocks on the key file: a
+/// FIFO that `MURK_KEY_FILE` names outside the key store, with no writer,
+/// is not a readable key file, on a 4.0 and a 3.x vault, alone and next to
+/// the grant in `MURK_KEY`. The check ends with a verdict, fails, and says
+/// why. Mutant: the check opens the key file in a way that waits for a
+/// writer.
+#[cfg(unix)]
+#[test]
+fn row_pq_k_check_fifo() {
+    common::rows::check("PQ-K-check:fifo", |p| {
+        let fixtures = [check_fixture(true), check_fixture(false)];
+        p.reached();
+        for (i, (s, grant, _)) in fixtures.iter().enumerate() {
+            let kind = if i == 0 { "4.0" } else { "3.x" };
+            let fifo = s._base.path().join("key.fifo");
+            let made = std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(&fifo)
+                .status()
+                .map_err(|e| e.to_string())?;
+            p.require(made.success(), "mkfifo")?;
+            let fifo = fifo.to_str().unwrap();
+            let grant_text = key_line(grant);
+            for (what, env) in [
+                ("alone", vec![("MURK_KEY_FILE", fifo)]),
+                (
+                    "next to the grant in MURK_KEY",
+                    vec![("MURK_KEY_FILE", fifo), ("MURK_KEY", grant_text.as_str())],
+                ),
+            ] {
+                let started = std::time::Instant::now();
+                let r = agent_check_in(s, &[], &env);
+                let at = format!("a FIFO key file {what} on a {kind} vault");
+                p.target(
+                    r.stdout.contains("verdict") && started.elapsed().as_secs() < 15,
+                    format!("{at}: the check ends with a verdict: {}", r.stdout),
+                );
+                p.target(
+                    !r.ok && r.stdout.contains("not a regular file"),
+                    format!("{at}: not a readable key file, exit 1: {}", r.stdout),
+                );
+            }
+        }
+        Ok(())
     });
 }
