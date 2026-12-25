@@ -868,11 +868,40 @@ const NO_KEY_CONTEXTS: &[&[(&str, &str)]] = &[&[], &[("MURK_STRICT", "1")], &[("
 
 /// The key files in `home`'s key store.
 fn stored_keys(home: &Path) -> Vec<std::path::PathBuf> {
-    let mut keys: Vec<_> = fs::read_dir(home.join(".config/murk/keys"))
+    let mut keys: Vec<_> = fs::read_dir(home.join(".config").join("murk").join("keys"))
         .map(|rd| rd.map(|e| e.unwrap().path()).collect())
         .unwrap_or_default();
     keys.sort();
     keys
+}
+
+/// The path `.env` in `dir` points `MURK_KEY_FILE` at, as `murk init`
+/// writes it (`export MURK_KEY_FILE='<path>'`), or `None`.
+fn dotenv_key_path(dir: &Path) -> Option<std::path::PathBuf> {
+    let text = fs::read_to_string(dir.join(".env")).ok()?;
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let value = line
+            .strip_prefix("export ")
+            .unwrap_or(line)
+            .strip_prefix("MURK_KEY_FILE=")?;
+        Some(value.trim().trim_matches('\'').trim_matches('"').into())
+    })
+}
+
+/// Whether `a` and `b` name the same file: equal as paths, or once both
+/// are resolved (a short and a long Windows name, a symlinked temp dir).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// Whether `text` names the key store directory, with either separator.
+fn names_key_dir(text: &str) -> bool {
+    text.contains(".config/murk/keys") || text.contains(r".config\murk\keys")
 }
 
 /// Every file under `roots` outside `.git`, with its bytes: what "writes
@@ -946,10 +975,13 @@ impl StoredKeyVault {
         let keys = stored_keys(&self.home);
         assert_eq!(keys.len(), 1, "init stores one key: {keys:?}");
         self.key_file = keys[0].clone();
-        let dotenv = fs::read_to_string(self.repo.join(".env")).unwrap();
+        let pointed = dotenv_key_path(&self.repo);
         assert!(
-            dotenv.contains(self.key_file.to_str().unwrap()),
-            ".env points at the stored key: {dotenv}"
+            pointed
+                .as_deref()
+                .is_some_and(|p| same_file(p, &self.key_file)),
+            ".env points at the stored key {}: {pointed:?}",
+            self.key_file.display()
         );
         self
     }
@@ -996,7 +1028,7 @@ impl StoredKeyVault {
     /// Whether `text` names the stored key: its directory or its file name.
     fn names_stored_key(&self, text: &str) -> bool {
         let hash = self.key_file.file_name().unwrap().to_str().unwrap();
-        text.contains(".config/murk/keys") || text.contains(hash)
+        names_key_dir(text) || text.contains(hash)
     }
 
     /// Run each of `commands` in each context with no key named, and judge
@@ -1272,16 +1304,15 @@ fn row_pq_k_no_key_init() {
             let Some(key) = keys.first() else { continue };
             let dotenv = fs::read_to_string(fresh.repo.join(".env")).ok();
             if context.is_empty() {
+                let pointed = dotenv_key_path(&fresh.repo);
                 p.target(
-                    dotenv.as_deref().is_some_and(|d| {
-                        d.contains("MURK_KEY_FILE") && d.contains(key.to_str().unwrap())
-                    }),
+                    pointed.as_deref().is_some_and(|p| same_file(p, key)),
                     format!("{at} points .env at the new key: {dotenv:?}"),
                 );
             } else {
                 p.target(dotenv.is_none(), format!("{at} writes no .env: {dotenv:?}"));
                 p.target(
-                    !r.stderr.contains(".config/murk/keys")
+                    !names_key_dir(&r.stderr)
                         && !r
                             .stderr
                             .contains(key.file_name().unwrap().to_str().unwrap())

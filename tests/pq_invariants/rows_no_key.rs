@@ -52,7 +52,7 @@ fn stored_key_machine(root: &Path) -> Result<Machine, String> {
     // An empty MURK_KEY_FILE counts as unset.
     driver::murk_env_in(&m, &["init", "--pq"], &[("MURK_KEY_FILE", "")], "alice\n")
         .need("murk init --pq with no key named")?;
-    let keys: Vec<PathBuf> = fs::read_dir(m.home.join(".config/murk/keys"))
+    let keys: Vec<PathBuf> = fs::read_dir(m.home.join(".config").join("murk").join("keys"))
         .map_err(|e| e.to_string())?
         .flatten()
         .map(|e| e.path())
@@ -158,7 +158,9 @@ fn row_pq_k_no_key_terminal() {
                     format!("{at} shows no value and no key"),
                 );
                 p.target(
-                    !ran.says(".config/murk/keys") && (hash.is_empty() || !ran.says(&hash)),
+                    !ran.says(".config/murk/keys")
+                        && !ran.says(r".config\murk\keys")
+                        && (hash.is_empty() || !ran.says(&hash)),
                     format!("{at} names no stored key: {}", ran.summary()),
                 );
                 p.target(
