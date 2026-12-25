@@ -157,6 +157,10 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         "Also honored",
         &[
             EnvVar {
+                name: "CI",
+                summary: "Truthy (`1`, `true` or `yes`). Read only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it. It changes nothing else, and never turns on strict mode.",
+            },
+            EnvVar {
                 name: "EDITOR, VISUAL",
                 summary: "Editor launched by `murk edit`, checking `EDITOR` then `VISUAL`, falling back to `vi`. On Unix it runs through `sh`, as with git, so it may include arguments (`code --wait`). `MURK_KEY` and `MURK_KEY_FILE` are removed from its environment.",
             },
