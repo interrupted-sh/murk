@@ -144,22 +144,63 @@ enum EnvKey {
 /// variable) must not silently outrank or be outranked by the one the caller
 /// meant. Callers that hand a child a key in one variable blank the other.
 ///
-/// This is the single place that reads the key environment variables — see
-/// `tests/invariants.rs`.
+/// A variable that is set but is not valid text is an error too, never taken
+/// for unset: murk would otherwise fall back to the other variable, or report
+/// no key, while the process still holds the key that variable names.
+///
+/// It reads them through [`raw_env_keys`], the one place that reads the key
+/// environment variables — see `tests/invariants.rs`.
 fn env_key() -> Result<Option<EnvKey>, String> {
-    let key = env::var(ENV_MURK_KEY).ok().filter(|v| !v.is_empty());
-    let file = env::var(ENV_MURK_KEY_FILE).ok().filter(|v| !v.is_empty());
-    match (key, file) {
-        (Some(_), Some(_)) => Err([
+    match raw_env_keys() {
+        (KeyVar::NotText, _) => Err(not_text_error(ENV_MURK_KEY)),
+        (_, KeyVar::NotText) => Err(not_text_error(ENV_MURK_KEY_FILE)),
+        (KeyVar::Text(_), KeyVar::Text(_)) => Err([
             "MURK_KEY and MURK_KEY_FILE are both set",
             "murk will not pick one: they may name different keys",
             "unset one of them (`unset MURK_KEY` or `unset MURK_KEY_FILE`)",
         ]
         .join("\n")),
-        (Some(k), None) => Ok(Some(EnvKey::Inline(k))),
-        (None, Some(path)) => Ok(Some(EnvKey::File(path.into()))),
-        (None, None) => Ok(None),
+        (KeyVar::Text(k), KeyVar::Unset) => Ok(Some(EnvKey::Inline(k))),
+        (KeyVar::Unset, KeyVar::Text(path)) => Ok(Some(EnvKey::File(path.into()))),
+        (KeyVar::Unset, KeyVar::Unset) => Ok(None),
     }
+}
+
+/// One key variable as the environment holds it. It has no `Debug`: the
+/// value is a key or the path of one.
+enum KeyVar {
+    /// Unset, or set to the empty string.
+    Unset,
+    /// Set to text.
+    Text(String),
+    /// Set, not empty, and not valid text. Its bytes are not kept.
+    NotText,
+}
+
+/// The variable `name` as a [`KeyVar`].
+fn key_var(name: &str) -> KeyVar {
+    match env::var_os(name) {
+        Some(value) if !value.is_empty() => {
+            value.into_string().map_or(KeyVar::NotText, KeyVar::Text)
+        }
+        _ => KeyVar::Unset,
+    }
+}
+
+/// `MURK_KEY` and `MURK_KEY_FILE` as the environment holds them.
+fn raw_env_keys() -> (KeyVar, KeyVar) {
+    (key_var(ENV_MURK_KEY), key_var(ENV_MURK_KEY_FILE))
+}
+
+/// The refusal of a key variable that is set but is not valid text. It
+/// names the variable and never shows any part of its value.
+fn not_text_error(name: &str) -> String {
+    [
+        format!("{name} is set but is not valid text"),
+        "murk does not use it, and does not fall back to another key".into(),
+        format!("set {name} to plain text, or unset it"),
+    ]
+    .join("\n")
 }
 
 /// The error for "no key configured". One summary line, then one action per
@@ -2443,5 +2484,64 @@ mod tests {
             neighbour_vaults_with_keys(&path(".murk")),
             Ok(vec![".murk.staging".to_string()])
         );
+    }
+
+    /// A key variable that is set but is not valid text is refused by name,
+    /// never taken for unset, and no part of its value is shown.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_variable_that_is_not_valid_text_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved: Vec<_> = [ENV_MURK_KEY, ENV_MURK_KEY_FILE]
+            .into_iter()
+            .map(|name| (name, env::var_os(name)))
+            .collect();
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("good.key");
+        std::fs::write(&file, "AGE-SECRET-KEY-1GOOD\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bad = std::ffi::OsStr::from_bytes(b"AGE-SECRET-KEY-1BAD\xff");
+        // A bad MURK_KEY beside a good MURK_KEY_FILE: refused, as two keys
+        // are, not the file used. A bad MURK_KEY_FILE alone: refused, not
+        // "no key configured".
+        for (name, key, key_file) in [
+            (ENV_MURK_KEY, Some(bad), Some(file.as_os_str())),
+            (ENV_MURK_KEY_FILE, None, Some(bad)),
+        ] {
+            unsafe {
+                match key {
+                    Some(v) => env::set_var(ENV_MURK_KEY, v),
+                    None => env::remove_var(ENV_MURK_KEY),
+                }
+                match key_file {
+                    Some(v) => env::set_var(ENV_MURK_KEY_FILE, v),
+                    None => env::remove_var(ENV_MURK_KEY_FILE),
+                }
+            }
+            let resolved = resolve_key().map(|_| ()).unwrap_err();
+            let located = locate_key().map(|_| ()).unwrap_err();
+            for err in [resolved, located] {
+                assert!(
+                    err.starts_with(&format!("{name} is set but is not valid text")),
+                    "{err}"
+                );
+                assert!(
+                    !err.contains("SECRET-KEY") && !err.contains('\u{fffd}'),
+                    "{err}"
+                );
+            }
+        }
+        unsafe {
+            for (name, value) in saved {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+        }
     }
 }
