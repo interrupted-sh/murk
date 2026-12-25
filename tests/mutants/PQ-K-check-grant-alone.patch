@@ -1,0 +1,11 @@
+--- a/src/commands/check.rs
++++ b/src/commands/check.rs
+@@ -223,7 +223,7 @@
+             )
+         } else if judged
+             .iter()
+-            .all(|j| matches!(j.identity, Identity::Grant(_)))
++            .all(|j| matches!(j.identity, Identity::Operator))
+         {
+             (
+                 true,

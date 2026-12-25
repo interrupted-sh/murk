@@ -1106,6 +1106,8 @@ fn row_pq_k_no_key_writes() {
             bob.starts_with("murk-bundle-pq1 "),
             format!("bob's bundle: {bob}"),
         )?;
+        // What `import` reads, written before any snapshot.
+        fs::write(s.repo.join("in.env"), "IMPORTED=v\n").unwrap();
         let lock = s.repo.join(format!("{VAULT}.lock"));
         p.require(!lock.exists(), "no lock file before the writes")?;
         p.reached();
@@ -1133,7 +1135,7 @@ fn row_pq_k_no_key_writes() {
             ("group confirm", vec!["group", "confirm", "me", "--yes"], ""),
             ("group rm", vec!["group", "rm", "me"], ""),
             ("edit", vec!["edit"], ""),
-            ("import", vec!["import", "/dev/stdin"], "IMPORTED=v\n"),
+            ("import", vec!["import", "in.env"], ""),
             ("generate", vec!["generate", "GEN"], ""),
             ("rotate", vec!["rotate", "DB"], "db-2\n"),
             ("policy set", vec!["policy", "set", "--allow-tag", "db"], ""),
@@ -1297,7 +1299,12 @@ fn row_pq_k_no_key_init() {
         let r = fresh.run(&["init", "--pq"], &[], "dave\n");
         p.target(
             r.ok && fs::read_to_string(fresh.repo.join(".env")).unwrap() == line
-                && r.stderr.contains("export MURK_KEY_FILE="),
+                // The line that loads the key: PowerShell on Windows.
+                && r.stderr.contains(if cfg!(windows) {
+                    "$env:MURK_KEY_FILE = "
+                } else {
+                    "export MURK_KEY_FILE="
+                }),
             format!(
                 "init --pq leaves a .env that names another key alone and prints the line that loads the new one: {}",
                 r.stderr
@@ -1379,4 +1386,282 @@ fn agent_check_names_a_4_0_grant_and_refuses_a_member_key() {
         "{}",
         grant.stdout
     );
+}
+
+// ── murk agent check and every key a process names ──
+
+/// A vault (4.0 with `pq`, else 3.x) with a grant `ci` reading `DB`, its
+/// grant key file, and a copy of the operator's key outside the key store
+/// (mode 0600).
+fn check_fixture(pq: bool) -> (StoredKeyVault, std::path::PathBuf, std::path::PathBuf) {
+    let s = if pq {
+        StoredKeyVault::pq()
+    } else {
+        StoredKeyVault::legacy()
+    };
+    let grant = s._base.path().join("grant.key");
+    let r = s.keyed(
+        &[
+            "agent",
+            "grant",
+            "--name",
+            "ci",
+            "--only",
+            "DB",
+            "--out",
+            grant.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(r.ok, "agent grant: {}", r.stderr);
+    let operator = s._base.path().join("operator.key");
+    fs::copy(&s.key_file, &operator).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&operator, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    (s, grant, operator)
+}
+
+/// `murk [pre] agent check` in the vault's directory, in a HOME with no key
+/// store, with `env`. A check that opened a FIFO would hang: it is stopped
+/// after 60 seconds.
+fn agent_check_in(s: &StoredKeyVault, pre: &[&str], env: &[(&str, &str)]) -> Ran {
+    let clean = TempDir::new().unwrap();
+    let mut cmd = murk_bin(clean.path());
+    cmd.current_dir(&s.repo)
+        .env("MURK_VAULT", VAULT)
+        .args(pre)
+        .args(["agent", "check"])
+        .timeout(std::time::Duration::from_secs(60));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    ran(&cmd.output().unwrap())
+}
+
+const REACHABLE: &str = "the operator key is reachable by this OS user";
+const GRANT_PASS: &str =
+    "no operator key found in this HOME's key store; the configured key is a grant";
+
+/// The retiring key named next to an honest grant, and alone, in a plain
+/// shell, strict mode and agent context, by the variable and by the flag:
+/// each run fails as reachable and names the variable or flag, never the
+/// path.
+fn judge_retiring(p: &mut common::rows::Probe, pq: bool) -> Result<(), String> {
+    let (s, grant, operator) = check_fixture(pq);
+    let (grant, operator) = (grant.to_str().unwrap(), operator.to_str().unwrap());
+    let control = agent_check_in(&s, &[], &[("MURK_KEY_FILE", grant)]);
+    p.require(
+        control.ok && control.stdout.contains(GRANT_PASS),
+        format!("the grant alone passes: {}", control.stdout),
+    )?;
+    p.reached();
+    for context in NO_KEY_CONTEXTS {
+        for (what, pre, env) in [
+            (
+                "MURK_RETIRING_KEY_FILE next to the grant",
+                &[][..],
+                vec![
+                    ("MURK_KEY_FILE", grant),
+                    ("MURK_RETIRING_KEY_FILE", operator),
+                ],
+            ),
+            (
+                "MURK_RETIRING_KEY_FILE alone",
+                &[][..],
+                vec![("MURK_RETIRING_KEY_FILE", operator)],
+            ),
+            (
+                "--retiring-key next to the grant",
+                &["--retiring-key", operator][..],
+                vec![("MURK_KEY_FILE", grant)],
+            ),
+        ] {
+            let mut env = env;
+            env.extend(context.iter().copied());
+            let r = agent_check_in(&s, pre, &env);
+            let at = format!("{what} with {context:?}");
+            let named = if pre.is_empty() {
+                "MURK_RETIRING_KEY_FILE is set"
+            } else {
+                "--retiring-key is set"
+            };
+            p.target(
+                !r.ok && r.stdout.contains(REACHABLE),
+                format!("{at}: reachable, exit 1: {}", r.stdout),
+            );
+            p.target(
+                r.stdout.contains(named),
+                format!("{at}: the report names it: {}", r.stdout),
+            );
+            p.target(
+                !r.stdout.contains(operator) && !r.stderr.contains(operator),
+                format!("{at}: the report names no path of it: {}", r.stdout),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Row PQ-K-check:retiring-pq. `murk agent check` on a 4.0 vault fails as
+/// reachable whenever a retiring key is named: the operator's legacy key,
+/// which opens the vault's 3.x revisions. Mutant: a named retiring key does
+/// not make the operator key reachable.
+#[test]
+fn row_pq_k_check_retiring_pq() {
+    common::rows::check("PQ-K-check:retiring-pq", |p| judge_retiring(p, true));
+}
+
+/// Row PQ-K-check:retiring-legacy. The same on a 3.x vault. Mutant: the
+/// check is not told about a named retiring key.
+#[test]
+fn row_pq_k_check_retiring_legacy() {
+    common::rows::check("PQ-K-check:retiring-legacy", |p| judge_retiring(p, false));
+}
+
+/// Row PQ-K-check:retiring-missing. Naming a retiring key is enough: a
+/// missing file, and on Unix an unreadable one and a FIFO, fail as
+/// reachable the same, the check never opens it (a FIFO does not hang it),
+/// and the report names no path. Mutant: a retiring key counts only when
+/// its file exists.
+#[test]
+fn row_pq_k_check_retiring_missing() {
+    common::rows::check("PQ-K-check:retiring-missing", |p| {
+        let (s, grant, _) = check_fixture(true);
+        let grant = grant.to_str().unwrap();
+        let dir = s._base.path();
+        let mut files = vec![dir.join("missing.key")];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable = dir.join("unreadable.key");
+            fs::write(&unreadable, "AGE-SECRET-KEY-1X\n").unwrap();
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+            files.push(unreadable);
+            let fifo = dir.join("fifo.key");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .map_err(|e| e.to_string())?;
+            p.require(made.success(), "mkfifo")?;
+            files.push(fifo);
+        }
+        p.reached();
+        for file in &files {
+            let file = file.to_str().unwrap();
+            let r = agent_check_in(
+                &s,
+                &[],
+                &[("MURK_KEY_FILE", grant), ("MURK_RETIRING_KEY_FILE", file)],
+            );
+            p.target(
+                !r.ok && r.stdout.contains(REACHABLE),
+                format!("a retiring key at {file}: reachable, exit 1: {}", r.stdout),
+            );
+            p.target(
+                !r.stdout.contains(file) && !r.stderr.contains(file),
+                format!("a retiring key at {file}: no path in the report"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Row PQ-K-check:both. With MURK_KEY and MURK_KEY_FILE both set, which
+/// every other command refuses, the process can unset either, so agent
+/// check judges each and reports each: the operator's key in either one,
+/// next to a grant in the other, fails as reachable. Mutant: only the key
+/// a command would use is judged, MURK_KEY first.
+#[test]
+fn row_pq_k_check_both() {
+    common::rows::check("PQ-K-check:both", |p| {
+        let (s, grant, operator) = check_fixture(true);
+        let key_text = |path: &Path| {
+            fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let (grant_text, operator_text) = (key_text(&grant), key_text(&operator));
+        let (grant, operator) = (grant.to_str().unwrap(), operator.to_str().unwrap());
+        p.reached();
+        for (what, env, operator_row) in [
+            (
+                "the operator's key in MURK_KEY, the grant in MURK_KEY_FILE",
+                [
+                    ("MURK_KEY", operator_text.as_str()),
+                    ("MURK_KEY_FILE", grant),
+                ],
+                "MURK_KEY environment variable",
+            ),
+            (
+                "the grant in MURK_KEY, the operator's key in MURK_KEY_FILE outside the key store",
+                [
+                    ("MURK_KEY", grant_text.as_str()),
+                    ("MURK_KEY_FILE", operator),
+                ],
+                "MURK_KEY_FILE ",
+            ),
+        ] {
+            let r = agent_check_in(&s, &[], &env);
+            p.target(
+                !r.ok && r.stdout.contains(REACHABLE),
+                format!("{what}: reachable, exit 1: {}", r.stdout),
+            );
+            // The identity row that follows the operator's key row.
+            let lines: Vec<&str> = r.stdout.lines().collect();
+            let judged = lines
+                .windows(2)
+                .any(|w| w[0].contains(operator_row) && w[1].contains("a full recipient"));
+            p.target(
+                judged,
+                format!(
+                    "{what}: the operator's key is judged and reported: {}",
+                    r.stdout
+                ),
+            );
+            p.target(
+                !r.stdout.contains("AGE-SECRET-KEY"),
+                format!("{what}: no key material in the report"),
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Row PQ-K-check:grant-alone. An honest grant alone, on a 4.0 and on a
+/// 3.x vault, in a HOME with no key store, still passes in a plain shell,
+/// strict mode and agent context, and the report says no retiring key is
+/// named. Mutant: a grant no longer passes.
+#[test]
+fn row_pq_k_check_grant_alone() {
+    common::rows::check("PQ-K-check:grant-alone", |p| {
+        let fixtures = [check_fixture(true), check_fixture(false)];
+        p.reached();
+        for (i, (s, grant, _)) in fixtures.iter().enumerate() {
+            let kind = if i == 0 { "4.0" } else { "3.x" };
+            for context in NO_KEY_CONTEXTS {
+                let mut env = vec![("MURK_KEY_FILE", grant.to_str().unwrap())];
+                env.extend(context.iter().copied());
+                let r = agent_check_in(s, &[], &env);
+                p.target(
+                    r.ok && r.stdout.contains(GRANT_PASS) && r.stdout.contains("agent grant `ci`"),
+                    format!(
+                        "the grant alone on a {kind} vault with {context:?} passes: {}",
+                        r.stdout
+                    ),
+                );
+                p.target(
+                    r.stdout.contains("retiring   none"),
+                    format!("the report says no retiring key is named: {}", r.stdout),
+                );
+            }
+        }
+        Ok(())
+    });
 }

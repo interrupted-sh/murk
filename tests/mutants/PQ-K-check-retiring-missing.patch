@@ -1,0 +1,15 @@
+--- a/src/commands/check.rs
++++ b/src/commands/check.rs
+@@ -110,7 +110,11 @@
+                     }
+                 });
+             }
+-            NamedKey::Retiring(label) => retiring = Some(*label),
++            NamedKey::Retiring(label) => {
++                if murk_cli::retiring_key_path().is_some_and(|p| Path::new(&p).is_file()) {
++                    retiring = Some(*label);
++                }
++            }
+         }
+     }
+ 

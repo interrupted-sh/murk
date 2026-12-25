@@ -1,0 +1,12 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -257,9 +257,6 @@
+     if let Some(path) = file {
+         out.push(NamedKey::File(path.into()));
+     }
+-    if let Some((_, label)) = retiring_key_source() {
+-        out.push(NamedKey::Retiring(label));
+-    }
+     out
+ }
+ 
