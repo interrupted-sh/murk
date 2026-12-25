@@ -97,6 +97,8 @@ The locate step reads membership straight out of git's own worktree metadata (ne
 
 None of this contains a process that runs as the same OS user, which can read `~/.config/murk/keys` or `.env` itself and set `MURK_KEY_FILE`. Only OS isolation contains such a process ([THREAT_MODEL.md](THREAT_MODEL.md#agent-feature-limits), agent feature limit 3).
 
+`murk agent check` reports what such a process can reach in the places murk knows. It judges every key the process names, each on its own: `MURK_KEY` and `MURK_KEY_FILE`, also when both are set (every other command refuses that, but the process can unset either), and the retiring key that `MURK_RETIRING_KEY_FILE` or `--retiring-key` names. A key file in the key store, a key that opens the vault as a full recipient, and any named retiring key count as the operator's key. The retiring key is the operator's legacy key, which opens the vault's 3.x revisions, so naming it is enough: the check does not open it, and a missing or unreadable file, or a FIFO, counts the same. The report names the variable or flag, never the retiring key's path. The check passes only when every key `MURK_KEY` and `MURK_KEY_FILE` name is a grant of the vault (or none is named) and the key store holds no key. It does not look at key files a command takes as an argument (`murk circle migrate --to-key`), at the grant keys in `~/.config/murk/agent-keys`, or anywhere outside this `HOME`.
+
 ---
 
 ## File Format

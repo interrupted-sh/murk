@@ -154,23 +154,24 @@ A grant's scope is a real boundary only when the grant key is the only murk key 
 
 [`scripts/agent-isolation/run-checks.sh`](../scripts/agent-isolation/run-checks.sh) runs each recipe end to end with a throwaway vault: `sh scripts/agent-isolation/run-checks.sh container`, `devcontainer` or `os-user`.
 
-**Check with `murk agent check`.** Run it as the agent, inside the recipe, from the directory that holds the vault. It is a read-only report. It shows the key source and whether that key is a grant (by name) or a full recipient. It shows whether a candidate key path for this vault exists in this HOME's `~/.config/murk/keys`, and whether that directory exists or is listable. It also shows whether `MURK_AGENT` and strict mode are on, and whether `MURK_KEY_FILE` points into the key store. It only stats and lists. It never opens a stored key file, and it prints no key material. When `MURK_KEY_FILE` points into the key store, the key line reads `MURK_KEY_FILE (a path inside ~/.config/murk/keys)` instead of the path, so the command prints no path in the key store at all. It changes nothing on disk.
+**Check with `murk agent check`.** Run it as the agent, inside the recipe, from the directory that holds the vault. It is a read-only report. It shows each key that `MURK_KEY` and `MURK_KEY_FILE` name (both, when both are set) and whether each is a grant (by name) or a full recipient. It shows whether a retiring key is named (`MURK_RETIRING_KEY_FILE` or `--retiring-key`), by the variable or flag, never by its path. It shows whether a candidate key path for this vault exists in this HOME's `~/.config/murk/keys`, and whether that directory exists or is listable. It also shows whether `MURK_AGENT` and strict mode are on, and whether `MURK_KEY_FILE` points into the key store. It only stats and lists. It never opens a stored key file, and it prints no key material. When `MURK_KEY_FILE` points into the key store, the key line reads `MURK_KEY_FILE (a path inside ~/.config/murk/keys)` instead of the path, so the command prints no path in the key store at all. It changes nothing on disk.
 
 It exits with status 1 when any of these hold:
 
 - It finds a candidate key path for this vault in this HOME's key store (any file, symlink or other object there counts).
 - The key directory holds any file.
-- The configured key is a full recipient.
+- A key that `MURK_KEY` or `MURK_KEY_FILE` names is a full recipient.
+- A retiring key is named. It is the operator's legacy key, which opens the vault's 3.x revisions, so naming it is enough: murk does not open it, and a missing or unreadable file counts the same.
 - `MURK_KEY_FILE` points into the key store.
 - The key store cannot be read (`exists but cannot be read`), or murk cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`).
 - `HOME` is unset or empty, so there is no key store to check.
-- murk could not confirm that the configured key is a grant.
+- murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is a grant.
 
-The verdict for the first four is `the operator key is reachable by this OS user; a grant is not isolation here`. For the next two it is `murk could not check the key store, so it cannot confirm the operator key is out of reach`. For the last it is `murk could not confirm that the configured key is a grant`.
+The verdict for the first five is `the operator key is reachable by this OS user; a grant is not isolation here`. For the next two it is `murk could not check the key store, so it cannot confirm the operator key is out of reach`. For the last it is `murk could not confirm that the configured key is a grant`.
 
 It exits with status 0 when none of these hold. The verdict is `no operator key found in this HOME's key store; the configured key is a grant`, or `no key configured, and no operator key found in this HOME's key store`. A container, CI step or separate-user setup can fail on status 1.
 
-**A pass is not proof of isolation.** The check covers only `$HOME/.config/murk/keys` and the configured key, and it says so: `checked only $HOME/.config/murk/keys and the configured key; isolation is not verified`. A key copied elsewhere, or another HOME that the same user can read, is not found.
+**A pass is not proof of isolation.** The check covers only `$HOME/.config/murk/keys` and the keys this process names, and it says so: `checked only $HOME/.config/murk/keys and the keys this process names; isolation is not verified`. A key file that a command takes as an argument (`murk circle migrate --to-key`) and the grant keys in `~/.config/murk/agent-keys` are not looked at. A key copied elsewhere, or another HOME that the same user can read, is not found.
 
 ## Vault trust and reserved names
 

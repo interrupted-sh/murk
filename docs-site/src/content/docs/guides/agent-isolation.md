@@ -90,15 +90,18 @@ murk agent check
 murk agent check: what this process can reach. It detects obvious reachability; it cannot prove isolation.
   key        MURK_KEY_FILE /run/murk/key
   identity   agent grant `agent`
+  retiring   none (MURK_RETIRING_KEY_FILE unset, no --retiring-key)
   stored key no candidate key path for this vault exists
   key dir    ~/.config/murk/keys does not exist
   context    MURK_AGENT on, strict mode on
 verdict no operator key found in this HOME's key store; the configured key is a grant
-  checked only $HOME/.config/murk/keys and the configured key; isolation is not verified
+  checked only $HOME/.config/murk/keys and the keys this process names; isolation is not verified
 ```
 
-The command is read-only. It shows the key source, and whether that key is a
-grant (by name) or a full recipient. It shows whether a candidate key path for
+The command is read-only. It shows each key that `MURK_KEY` and `MURK_KEY_FILE`
+name (both, when both are set), and whether each is a grant (by name) or a full
+recipient. It shows whether a retiring key is named (`MURK_RETIRING_KEY_FILE` or
+`--retiring-key`), by the variable or flag, never by its path. It shows whether a candidate key path for
 this vault exists in this HOME's `~/.config/murk/keys`, and whether that
 directory exists or is listable. It also shows whether `MURK_AGENT` and strict
 mode are on, and whether `MURK_KEY_FILE` points into the key store. It only
@@ -112,15 +115,19 @@ It exits with status 1 when any of these hold:
 
 - It finds a candidate key path for this vault in this HOME's key store (any file, symlink or other object there counts).
 - The key directory holds any file.
-- The configured key is a full recipient.
+- A key that `MURK_KEY` or `MURK_KEY_FILE` names is a full recipient.
+- A retiring key is named. It is the operator's legacy key, which opens the
+  vault's 3.x revisions, so naming it is enough: murk does not open it, and a
+  missing or unreadable file counts the same.
 - `MURK_KEY_FILE` points into the key store.
 - The key store cannot be read (`exists but cannot be read`), or murk cannot
   determine whether a candidate key path exists (`could not determine whether
   a candidate key path exists`).
 - `HOME` is unset or empty, so there is no key store to check.
-- murk could not confirm that the configured key is a grant.
+- murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is
+  a grant.
 
-The verdict for the first four is `the operator key is reachable by this OS
+The verdict for the first five is `the operator key is reachable by this OS
 user; a grant is not isolation here`. For the next two it is `murk could not
 check the key store, so it cannot confirm the operator key is out of reach`.
 For the last it is `murk could not confirm that the configured key is a
@@ -133,8 +140,10 @@ configured, and no operator key found in this HOME's key store`. A container,
 CI step or separate-user setup can fail on status 1.
 
 **A pass is not proof of isolation.** The check covers only
-`$HOME/.config/murk/keys` and the configured key. A key copied elsewhere, or
-another HOME that the same user can read, is not found.
+`$HOME/.config/murk/keys` and the keys this process names. A key copied
+elsewhere, another HOME that the same user can read, a key file that a command
+takes as an argument (`murk circle migrate --to-key`) and the grant keys in
+`~/.config/murk/agent-keys` are not found.
 
 ## Mint the grant key
 

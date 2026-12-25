@@ -581,7 +581,7 @@ List active agent grants and their TTLs (experimental)
 
 Report which credentials this process can reach, without printing key material (experimental)
 
-Shows the configured key and whether it is an agent grant, whether a candidate key path for this vault exists here, whether ~/.config/murk/keys is listable, and whether MURK_AGENT and strict mode are on. Exits 1 when it finds an operator key, cannot read the key store (or HOME is unset), or cannot confirm a configured key is a grant, so a container recipe or CI step can fail on it. With no key configured and an empty or absent key store it exits 0. It checks only this HOME's key store and the configured key: a pass does not verify isolation
+Shows each key that MURK_KEY and MURK_KEY_FILE name and whether it is an agent grant, whether a retiring key is named (MURK_RETIRING_KEY_FILE or --retiring-key: the operator's legacy key, never opened), whether a candidate key path for this vault exists here, whether ~/.config/murk/keys is listable, and whether MURK_AGENT and strict mode are on. Exits 1 when it finds an operator key or a retiring key, cannot read the key store (or HOME is unset), or cannot confirm a named key is a grant, so a container recipe or CI step can fail on it. With no key named and an empty or absent key store it exits 0. It checks only this HOME's key store and the keys this process names: a pass does not verify isolation
 
 **Usage:** `murk agent check [OPTIONS]`
 

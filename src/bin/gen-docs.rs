@@ -119,6 +119,10 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
                 summary: "Path to a key file. murk accepts an age key file, an unencrypted OpenSSH private key, or an age plugin identity file. It refuses an encrypted SSH key. It also refuses a symlink and, on Unix, a file with any group or other permission bits, so use mode 600. An unreadable or refused file is an error. An empty value counts as unset. `murk init` writes this reference into `.env`. murk does not read `.env`, so load it with `source .env` or direnv. With neither key variable set, commands that need a key fail: murk does not look for the key it stored under `~/.config/murk/keys`.",
             },
             EnvVar {
+                name: "MURK_RETIRING_KEY_FILE",
+                summary: "Path to your legacy key file for a vault that moved to post-quantum keys. murk uses it only to decrypt the vault's 3.x revisions: the first load of the move on a machine compares them with the 4.0 vault, and `murk salvage` and the merge driver read them with it. It is never the key a command runs as. `--retiring-key FILE` wins over it, and an empty value counts as unset. murk refuses a symlink and, on Unix, a file with any group or other permission bits. Under MURK_STRICT and MURK_AGENT its errors name the variable, not the path. Child processes (`murk exec`, the editor, git) never inherit it. `murk agent check` counts it as the operator's key whenever it is set, without opening the file.",
+            },
+            EnvVar {
                 name: "MURK_VAULT",
                 summary: "Vault filename, `.murk` by default. It sets the same option as `--vault` on every command that takes it. The flag wins when both are set.",
             },
