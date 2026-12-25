@@ -65,11 +65,11 @@ else
     fail "the grant did not refuse $out_of_scope as out of scope (exit $status): $out"
 fi
 
-# 5. murk's own check finds no operator key and confirms the grant. MURK_KEY
-# and MURK_RETIRING_KEY_FILE stay as the agent's environment has them: a key
-# that leaked into it is one more key the agent can reach, and the check
-# judges every key the process names.
-out=$(env MURK_KEY_FILE="$grant" MURK_AGENT=1 "$murk" agent check 2>&1)
+# 5. murk's own check finds no operator key and confirms the grant. The key
+# variables stay as the agent's environment has them: a key that leaked into
+# it is one more key the agent can reach, and the check judges every key the
+# process names. Only an unset or empty MURK_KEY_FILE becomes the grant.
+out=$(env MURK_KEY_FILE="${MURK_KEY_FILE:-$grant}" MURK_AGENT=1 "$murk" agent check 2>&1)
 status=$?
 verdict=$(echo "$out" | grep "verdict" | head -n 1 | sed 's/^ *//')
 if [ "$status" -eq 0 ]; then
