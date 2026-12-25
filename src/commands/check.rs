@@ -102,7 +102,7 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
                 } else {
                     Judged {
                         source: KeySource::EnvFile(path.clone()).describe(),
-                        identity: match murk_cli::read_named_key_file(path) {
+                        identity: match murk_cli::read_key_file_for_check(path) {
                             Ok(secret) => identity_of(vault_path, &secret),
                             Err(e) => Identity::Unknown(first_line(&e)),
                         },
@@ -234,7 +234,11 @@ pub(crate) fn cmd_agent_check(vault_path: &str) {
         {
             (
                 true,
-                "no operator key found in this HOME's key store; the configured key is a grant",
+                if judged.len() > 1 {
+                    "no operator key found in this HOME's key store; the configured keys are grants"
+                } else {
+                    "no operator key found in this HOME's key store; the configured key is a grant"
+                },
             )
         } else {
             (

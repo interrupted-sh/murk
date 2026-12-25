@@ -85,15 +85,15 @@ mod property_tests;
 // Re-exports: keep the flat murk_cli::foo() API for main.rs
 pub use agent::{AgentPlan, AgentPlanKey, agent_plan, format_agent_plan_text};
 pub use dotenv::parse_env;
+pub use env::read_key_file_for_check;
 pub use env::{
     ENVRC_DOTENV_LINE, EnvrcStatus, KeySource, NO_KEY_ERROR, NamedKey, StagedKeyFile, StoredKey,
     UncommittedKeyFile, agent_key_file_path, agent_keys_dir, dotenv_has_murk_key,
     dotenv_is_editable, env_permission_warning, find_stored_key_path, home_dir, home_short,
     key_file_path, keys_dir, locate_key, named_keys, neighbour_vaults_with_keys,
-    provision_keys_dir, read_named_key_file, resolve_key, resolve_key_with_source,
-    retiring_identity, retiring_key_path, secret_file_loose_mode, set_retiring_key_file,
-    stage_key_file, strip_key_env, write_envrc, write_key_ref_to_dotenv, write_key_to_dotenv,
-    write_key_to_file,
+    provision_keys_dir, resolve_key, resolve_key_with_source, retiring_identity, retiring_key_path,
+    secret_file_loose_mode, set_retiring_key_file, stage_key_file, strip_key_env, write_envrc,
+    write_key_ref_to_dotenv, write_key_to_dotenv, write_key_to_file,
 };
 pub use error::MurkError;
 pub use export::{DiffEntry, DiffKind, diff_secrets, export_secrets, resolve_secrets};
