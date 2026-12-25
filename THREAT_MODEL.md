@@ -15,7 +15,7 @@ These terms have one fixed meaning in this document.
 - **Header**: the plaintext part of the vault. Anyone with read access to the repository can read it.
 - **Secret name**: the name of a secret, such as `DATABASE_URL`. Commands write it as `KEY`. This document uses "key" only for cryptographic keys.
 - **Recipient**: a public key that the vault encrypts secrets to. It is an age key (`age1…`), an SSH public key or a hardware (age plugin) key. The header lists every recipient.
-- **Key file**: the file that holds a recipient's secret key. `murk init` writes it to `~/.config/murk/keys/`, and `MURK_KEY_FILE` can name another file. `MURK_KEY` holds the secret key itself.
+- **Key file**: the file that holds a recipient's secret key. `murk init` writes it to `~/.config/murk/keys/`. murk reads a key file only when `MURK_KEY_FILE` names it. `MURK_KEY` holds the secret key itself.
 - **Operator**: the person who runs murk with their own recipient key, as opposed to an agent.
 - **Agent grant**: a temporary identity that `murk agent grant` makes for an AI agent. It reads only the secrets in its scope (`--only`) until its time to live (TTL) ends. The header lists its key as a recipient.
 - **Shared layer** (`everyone`): the secrets that the vault encrypts to every recipient except agent grants. Every such recipient can read them.
@@ -199,16 +199,16 @@ Limits to understand:
 
 1. The agent learns only its own grant record, not recipient display names, group membership or other grants. It still sees the plaintext header, including every recipient key and which recipient keys hold private ciphertexts for which secrets.
 2. **The TTL is enforced at read time, not cryptographically.** murk refuses to read a value with an expired grant on every value read (get, exec, MCP get and exec, bindings). `murk agent plan` reads no values and needs no key, so it keeps listing every schema entry's secret name, description, example and tags (filtered only by `--tag`) after expiry. It judges expiry by the earlier of the vault's grant record and the key file's own expiry line, and `agent ls` flags it. A running MCP server re-checks expiry on every tool call, so after expiry `murk_plan`, `murk_get` and `murk_exec` all fail and `murk_plan` lists no names. age keys cannot self-destruct, and old `.murk` versions stay readable in git, so a leaked grant key works against history with raw age until `agent revoke` plus rotation.
-3. The ephemeral key is a bearer credential: whoever holds the key file has the access. murk does not contain an agent that runs as your OS user. Such an agent can read `~/.config/murk/keys` and the trust pins directly and bypass murk entirely, so run agents in a sandbox, a container, or under a separate user. With no `MURK_KEY` or `MURK_KEY_FILE` set, murk itself finds your stored key by the vault's path. `MURK_STRICT` and `MURK_AGENT` turn that lookup off, so a granted agent does not fall back to the operator's stored key by accident. This is an accident guard, not containment. It holds only while MURK_AGENT, MURK_STRICT, MURK_KEY and MURK_KEY_FILE stay set in the agent's shell: an agent that unsets them gets the stored key from the vault's path, and its grant no longer limits it. murk 0.16 is planned to use only a key that `MURK_KEY` or `MURK_KEY_FILE` gives it. Even then, an agent that runs as you can read the key store itself, so a separate OS user or a container stays the boundary. Also, `murk agent exec` run with a grant key, which injects secret *values* into a child process and hands the agent no key at all, is the safest pattern where it fits.
+3. The ephemeral key is a bearer credential: whoever holds the key file has the access. murk does not contain an agent that runs as your OS user. Such an agent can read `~/.config/murk/keys` and the trust pins directly and bypass murk entirely, so run agents in a sandbox, a container, or under a separate user. murk takes its key only from `MURK_KEY` and `MURK_KEY_FILE`, in every context. The key resolver never looks for a stored key. So an agent that unsets `MURK_AGENT`, `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` has no key and cannot decrypt, unless it loads the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. `murk init` writes that pointer and prints the export line. `murk init` and `murk agent check` only check whether a stored key exists. They never read it. Under `MURK_AGENT` or `MURK_STRICT`, `murk init` names no path and writes nothing, but an agent can unset those variables too. 0.16 removed the stored-key lookup. Before 0.16 that agent decrypted as the operator through the stored key, and it could print the operator's recovery words with `murk recover`. What remains: an agent that runs as the operator's OS user can read `~/.config/murk/keys` or the checkout's `.env` itself and set `MURK_KEY_FILE` to the key. An agent launched from a shell that already exports `MURK_KEY_FILE` (for example through direnv) inherits the operator's key. murk cannot stop either. The boundary is OS isolation: a separate OS user, a container or a sandbox that cannot read `~/.config/murk/keys` or `.env`. A grant is a scope, not a containment boundary, against a same-user agent. `murk agent check` reports whether the operator key is reachable from the current environment, but a pass is not proof of isolation. Also, `murk agent exec` run with a grant key, which injects secret *values* into a child process and hands the agent no key at all, is the safest pattern where it fits.
 
-**`agent exec` and the operator's stored key.** `murk agent exec` decrypts in the parent process, before it marks the child as an agent context. An agent shell with no `MURK_*` set would therefore resolve the operator's personal key from `~/.config/murk/keys`. Then the tag allow-list would be the only gate: no grant, no TTL. So `agent exec` fails closed on any key that is not an agent grant:
+**`agent exec` and the operator's key.** `murk agent exec` decrypts in the parent process, before it marks the child as an agent context. Before 0.16 an agent shell with no `MURK_*` set resolved the operator's personal key from `~/.config/murk/keys`. Then the tag allow-list was the only gate: no grant, no TTL. 0.16 removed that lookup, so a shell with no `MURK_KEY` or `MURK_KEY_FILE` has no key, unless it loads the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. `agent exec` still fails closed on any key that is not an agent grant:
 
-- It resolves the key source before loading the vault and refuses an auto-discovered key at that point.
-- Once the vault is open, and before it resolves any secret, it refuses any other key that is not a grant, such as an exported `MURK_KEY` or `MURK_KEY_FILE` that names the operator's key.
+- Once the vault is open, and before it resolves any secret, it refuses any key that is not a grant, such as an exported `MURK_KEY` or `MURK_KEY_FILE` that names the operator's key. It decides by the key's identity, not by where the key came from.
+- With no key configured, the vault does not load.
 
-The operator can lift both refusals with `--allow-operator-key`. The flag prints a warning on every run that uses a non-grant key, in CI or not.
+The operator can lift the refusal with `--allow-operator-key`. The flag means a full recipient's key in `MURK_KEY` or `MURK_KEY_FILE`, such as the operator's own. It prints a warning on every run that uses a non-grant key.
 
-This is a check in the murk binary. An agent that can read `~/.config/murk/keys` can still pass the flag itself. Harnesses should require confirmation for `--allow-operator-key`, and OS-level isolation remains the boundary.
+This is a check in the murk binary. An agent that can read `~/.config/murk/keys` or the checkout's `.env` can set `MURK_KEY_FILE` to the operator's key and pass the flag itself. Harnesses should require confirmation for `--allow-operator-key`, and OS-level isolation remains the boundary.
 
 **Output masking.** `murk agent exec` and the MCP `murk_exec` tool replace each injected value in the command's stdout and stderr with `***NAME***`, where NAME is the secret's name. Masking matches raw bytes, longest value first. Values under 4 bytes are not masked. To mask, `agent exec` supervises the child instead of `exec`-ing it, so murk holds the injected values (zeroized on drop) in memory for the child's lifetime.
 
@@ -338,7 +338,7 @@ A grant's key file carries the same entries as `# murk-trusted-signer:` header l
 
 **No home directory.** murk takes the home directory from `HOME`, else `USERPROFILE`. An empty or relative value counts as no home directory: murk warns once, and keeps no trust pin and reads no stored key. A relative path would resolve inside the working directory, often a checkout, so a pin that the repository commits there would become this machine's anchor (`docker run -e HOME=` is one way to get an empty `HOME`).
 
-**A pin or key file that a repository tracks.** An absolute `HOME` can also be at or above a checkout (`HOME=/workspace` in a container). murk then asks git, from the pin directory and from each key directory, whether the repository that holds the directory lists a file there in its index. That repository can be the vault's checkout, an outer checkout, the main checkout of a linked worktree or a submodule. When the index lists a file, or git fails, murk warns and uses no trust pin, or no stored key. The check reads only that one index: it does not see a file that the index no longer lists, or a file copied in from elsewhere. [SPEC](SPEC.md#the-pin) states the limits.
+**A pin or key file that a repository tracks.** An absolute `HOME` can also be at or above a checkout (`HOME=/workspace` in a container). murk then asks git, from the pin directory and from each key directory, whether the repository that holds the directory lists a file there in its index. That repository can be the vault's checkout, an outer checkout, the main checkout of a linked worktree or a submodule. When the index lists a file, or git fails, murk warns, uses no trust pin, and stores no key in that directory. The key file that `MURK_KEY_FILE` names is read without this check. The check reads only that one index: it does not see a file that the index no longer lists, or a file copied in from elsewhere. [SPEC](SPEC.md#the-pin) states the limits.
 
 **Where the anchor comes from.** Acceptance comes only from the anchor: the trust pin, `MURK_TRUSTED_SIGNERS` when it is set, or for a grant load the `# murk-trusted-signer:` lines of the grant key file. Nothing in the repository is an anchor. The vault chooses its own recipients and its own signer registry, so a valid signature alone proves nothing.
 
@@ -750,16 +750,16 @@ murk finds the other files by name only: git-tracked files named `.murk`, `.murk
 
 The vault metadata is readable by anyone but covered by the MAC and the signature, so it cannot be rewritten undetected.
 
-**What the stored key is bound to.** Auto-discovery in `~/.config/murk/keys/` is keyed on the vault's absolute path. A vault copied into another directory finds no key and fails closed. murk will not decrypt an attacker-supplied vault with your key just because it sits in your current directory.
+**What the stored key is bound to.** `murk init` names the key file it writes after the vault's absolute path. murk does not use that name at run time, because it takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. So the key file does not bind the key to one directory. If the loaded key is a recipient of a vault, murk opens that vault wherever it sits. The trust check stops a vault that an attacker supplies (see [Vault signatures](#vault-signatures)). The load path checks the signer before it returns any value. A machine with no trust pin and no `MURK_TRUSTED_SIGNERS` refuses a vault until the user runs `murk trust`.
 
-Git worktrees extend that binding, not loosen it. The same vault in a sibling checkout of the same repository resolves to the same key. A `.git` entry is a file any local process can write, so murk treats the worktree relationship as untrusted input. It verifies the relationship in both directions against git's own metadata:
+Git worktrees show where the file name still matters. A worktree puts the same committed vault at a different absolute path, so its key file name differs from the main checkout's. The locate step of `murk init` and `murk agent check` looks for the same vault's key file in a sibling checkout of the same repository. It checks only that the file exists, and it never reads the key. A `.git` entry is a file any local process can write, so murk treats the worktree relationship as untrusted input. It verifies the relationship in both directions against git's own metadata:
 
 - the vault's checkout must be one the repository records
 - each sibling must point back at the same common directory.
 
-A directory that merely claims kinship gets no key.
+A directory that merely claims kinship finds no stored key.
 
-Discovery is disabled outright under `MURK_STRICT` and in agent context.
+Under `MURK_STRICT` and in agent context, `murk init` prints no key path from this step and writes nothing.
 
 These rules guard against accidents. They do not contain a process that runs as you: such a process can read `~/.config/murk/keys` itself, and only OS isolation stops it (see [Agent feature limits](#agent-feature-limits), limit 3).
 
@@ -797,7 +797,7 @@ murk includes a git merge driver (`murk merge-driver`) that performs three-way m
   - A value this key cannot read is a conflict, and so is any difference when the ancestor is not one a trusted signer signed.
   - Without a key, every such secret is a conflict.
 - If only one side changed the recipient set, that is already a recipient conflict.
-- When it can resolve a key (`MURK_KEY`, `MURK_KEY_FILE`, or the stored key for `.murk`, which strict and agent mode do not look up), the driver decrypts the meta blobs of both sides. Then:
+- When it can resolve a key (`MURK_KEY` or `MURK_KEY_FILE`), the driver decrypts the meta blobs of both sides. The driver gets the environment of the `git merge` or `git pull` that runs it, so run that command in a shell that has the key loaded. Then:
   - It merges recipient names as a union (ours wins).
   - Groups, grants, GitHub pins and the signer registry merge three-way: a removal or change on one side wins, and a change on both sides is a conflict.
   - A grant changed on both sides is a conflict and is dropped.
@@ -956,7 +956,7 @@ This section applies the eight design principles of Saltzer and Schroeder ("The 
 
 **Fail-safe defaults.** When murk cannot establish that an operation is safe, it refuses it:
 
-- Key resolution returns an error instead of guessing. If `MURK_KEY` and `MURK_KEY_FILE` are both set, murk stops and asks you to unset one. It does not pick one (`env_key` in `src/env.rs`). A `MURK_KEY_FILE` that is set but unreadable is an error, not a fallback to auto-discovery. `.env` is never read at runtime. In strict or agent context (`MURK_STRICT`, `MURK_AGENT`), auto-discovery of the operator's stored key is off (`resolve_key_with_source` in `src/env.rs`, `strict_mode` in `src/hardening.rs`).
+- Key resolution returns an error instead of guessing. If `MURK_KEY` and `MURK_KEY_FILE` are both set, murk stops and asks you to unset one. It does not pick one (`env_key` in `src/env.rs`). A `MURK_KEY_FILE` that is set but unreadable is an error, not a fallback to another key. With neither set, the command fails with `no key configured`. The key resolver does not look for a stored key, and it never reads `.env`. `murk init` and `murk agent check` only check whether a stored key exists. They never read it. This holds in every context, including `MURK_STRICT` and `MURK_AGENT` (`resolve_key_with_source` in `src/env.rs`).
 - Loading fails in these cases (`resolve_meta_state`, `check_signature`, `decrypt_vault` and `load_vault` in `src/load.rs`, `check_grant_expiry` in `src/policy.rs`, `vault::parse`):
   - the vault has secrets but no meta or an empty MAC
   - the MAC does not match
@@ -964,9 +964,7 @@ This section applies the eight design principles of Saltzer and Schroeder ("The 
   - a pinned signer's verifying key changed
   - a grant bound to the loading key has expired or has an unreadable expiry
   - the vault's major version is unknown.
-- `murk agent exec` refuses a key that is not an agent grant unless `--allow-operator-key` is passed.
-  - It refuses an auto-discovered operator key before the vault loads (`cmd_agent_exec` in `src/commands/grants.rs`).
-  - It refuses any other full-recipient key once the vault is open and before a secret is resolved (`cmd_exec` in `src/commands/exec.rs`).
+- `murk agent exec` refuses a key that is not an agent grant unless `--allow-operator-key` is passed. It decides by the key's identity once the vault is open, and before a secret is resolved (`cmd_exec` in `src/commands/exec.rs`).
 - The MCP server's `murk_exec` tool is removed unless `--allow-exec` is passed (`MurkMcp::new` in `src/mcp.rs`).
 - `ssh-rsa` recipients are refused unless `--allow-ssh-rsa` is passed (see [SECURITY.md](SECURITY.md)).
 - Under an agent policy, a secret without an allowed tag is refused, and an empty allow-list refuses every secret (`check_agent_keys` in `src/policy.rs`).
@@ -1025,14 +1023,14 @@ An unsigned vault, a stripped signature, a signer this machine does not trust, a
 **Least common mechanism.** Mechanisms that users share are kept apart:
 
 - Each value is a separate age ciphertext with a fresh file key.
-- A stored key is bound to one vault path (`vault_hash` and `discover_key_file` in `src/env.rs`), so a vault copied elsewhere finds no key.
-- Grant keys are stored in a separate `agent-keys/` directory that auto-discovery never reads (`agent_key_file_path` in `src/env.rs`).
+- A key file that `murk init` writes is named for one vault path (`vault_hash` in `src/env.rs`). murk reads no key from the key store at run time.
+- Grant keys are stored in a separate `agent-keys/` directory that the locate step never reports as the operator's key (`agent_key_file_path` in `src/env.rs`).
 - Trust pins are kept per repository and vault path (`pin_path` in `src/pins.rs`) and record the vault id. So a pin never vouches for another vault's file, unless both were copied from one murk 0.13 vault and share its derived id. Two tracked vault files with one vault id in a checkout are refused (`shared_identity` in `src/trust.rs`).
 - The MCP server uses a stdio pipe, not a network listener.
 
-*Partly met:* all recipients except agent grants share the shared layer and the MAC key, which is why the MAC proves integrity but not authorship ([Audit logging](#non-goals)). Sibling git worktrees of one repository share a stored key by design. The worktree relationship is verified against git's metadata in both directions first (`sibling_worktrees` in `src/git.rs`).
+*Partly met:* all recipients except agent grants share the shared layer and the MAC key, which is why the MAC proves integrity but not authorship ([Audit logging](#non-goals)). Sibling git worktrees of one repository share one identity, and so one key file, when the user points `MURK_KEY_FILE` at it. `murk init` and `murk agent check` look for a sibling's key file only after they verify the worktree relationship against git's metadata in both directions (`sibling_worktrees` in `src/git.rs`).
 
-**Psychological acceptability.** The secure path is the default path. `murk init` stores the key where auto-discovery finds it, and signs and trusts the vault it creates. `murk add` and `murk rotate` read values from a prompt that does not echo, or from stdin, never from the command line (`resolve_value` in `src/commands/mod.rs`). Errors give one action per line (`resolve_key_with_source`). A trust refusal names the signer's key, the recipient changes, what to review and the `murk trust` step. The trade-offs made for usability are stated in this document: public secret names, sign-when-capable, and a human trust decision on each new machine. *Partly met:* the strictest settings are opt-in. These include `MURK_STRICT`, running agents as a separate OS user, and signed git commits.
+**Psychological acceptability.** The secure path is the default path. `murk init` stores the key, writes the `.env` pointer that `source .env` or direnv loads, and signs and trusts the vault it creates. `murk add` and `murk rotate` read values from a prompt that does not echo, or from stdin, never from the command line (`resolve_value` in `src/commands/mod.rs`). Errors give one action per line (`resolve_key_with_source`). A trust refusal names the signer's key, the recipient changes, what to review and the `murk trust` step. The trade-offs made for usability are stated in this document: public secret names, sign-when-capable, and a human trust decision on each new machine. *Partly met:* the strictest settings are opt-in. These include `MURK_STRICT`, running agents as a separate OS user, and signed git commits. Since 0.15, the key resolver does not look for the key, so the user loads it in each shell (`source .env`, direnv or a profile export).
 
 ## Common implementation weaknesses
 
@@ -1069,12 +1067,12 @@ For output that a shell evaluates:
 Symlinks are refused:
 
 - At the vault path (`vault::read_with_raw`).
-- At key files read through `MURK_KEY_FILE` or auto-discovery. Key files are also refused if they are group- or world-accessible (`read_secret_file` in `src/env.rs`, test `world_readable_key_file_rejected`).
+- At key files read through `MURK_KEY_FILE`. Key files are also refused if they are group- or world-accessible (`read_secret_file` in `src/env.rs`, test `world_readable_key_file_rejected`).
 - At key files and `.env` on write. On Unix, `.env` is also opened with `O_NOFOLLOW` (`write_secret_file` in `src/env.rs`). A key file is written to a temporary file and renamed into place, which replaces a link planted after the check instead of following it (`stage_key_file` and `write_key_to_file` in `src/env.rs`). `murk init` refuses to replace an existing key file.
 - At the lock file, which is opened with `O_NOFOLLOW` (`vault::lock`, test `lock_file_symlink_rejected`).
 - At signer-pin files on write. The pin is written to a `0600` temporary file in the same directory and renamed into place, so the write never goes through a link planted after the check (`write_pin_file` in `src/pins.rs`, test `symlinked_pin_is_refused_and_its_target_untouched`).
 
-Auto-discovery hashes the literal vault path, without resolving symlinks, so a symlinked `.murk` does not borrow another project's key (`absolute_vault_path` in `src/env.rs`). *Gaps:*
+The key file name that `murk init` and `murk agent check` use hashes the literal vault path, without resolving symlinks, so a symlinked `.murk` does not point at another project's key file (`absolute_vault_path` in `src/env.rs`). *Gaps:*
 
 - The symlink checks look only at the final path component.
 - On non-Unix platforms there is no `O_NOFOLLOW` and no file-permission hardening.

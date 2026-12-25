@@ -50,7 +50,7 @@ Existing secrets tools either need a server (Vault), take more setup (SOPS), sha
 
 ## Keys and identities
 
-Your identity is your key. murk derives your public key from `MURK_KEY` or `MURK_KEY_FILE` to determine which private secrets are yours and to identify you in the recipient list. Set one, not both: when both are non-empty murk refuses to resolve a key instead of picking one, and an empty value counts as unset. A decrypting command needs an identity. Set either key variable, or rely on stored-key discovery (see [Discovery](#discovery)), which is off in strict and agent mode.
+Your identity is your key. murk derives your public key from `MURK_KEY` or `MURK_KEY_FILE` to determine which private secrets are yours and to identify you in the recipient list. Set one, not both: when both are non-empty murk refuses to resolve a key instead of picking one, and an empty value counts as unset. A decrypting command needs an identity, and murk takes it only from these two variables (see [Discovery](#discovery)). With neither set, the command fails with `no key configured: set MURK_KEY_FILE or MURK_KEY`.
 
 `MURK_KEY` holds a raw age private key (`AGE-SECRET-KEY-1...`). The key sits in plaintext wherever you set the variable. `MURK_KEY_FILE` names a key file. The file may hold a raw age key, an unencrypted OpenSSH private key, or an age plugin identity file with a `# Recipient: age1...` (or `# public key: age1...`) header. murk refuses a file that is a symlink or readable by group or others.
 
@@ -71,27 +71,31 @@ Setting `MURK_KEY` (the inline env var) to an `AGE-PLUGIN-...` string is rejecte
 
 ### Key storage
 
-`murk init` writes a new secret key to `~/.config/murk/keys/<vault-hash>` (chmod 600), or reuses the key already stored there, and writes a `MURK_KEY_FILE` reference to `.env` (created with mode 0600):
+`murk init` writes a new secret key to `~/.config/murk/keys/<vault-hash>` (chmod 600) and writes a `MURK_KEY_FILE` reference to `.env` (created with mode 0600):
 
 ```
 export MURK_KEY_FILE='/home/alice/.config/murk/keys/a1b2c3d4e5f6a7b8'
 ```
 
-`<vault-hash>` is the first 16 hex characters of the SHA-256 of the vault's absolute path. murk does not resolve a symlinked vault file, so it never uses the key of the file it points to. On Unix the directory is hashed as given, so a symlinked vault directory keeps its own key. On Windows murk hashes the directory's real path, so every spelling of one directory names the same key.
+`<vault-hash>` is the first 16 hex characters of the SHA-256 of the vault's absolute path. murk uses it only to name the file that `murk init` writes and to find that file again in the locate step (see [Discovery](#discovery)). murk does not resolve a symlinked vault file, so the hash never leads to the key of the file it points to. On Unix the directory is hashed as given, so a symlinked vault directory keeps its own key. On Windows murk hashes the directory's real path, so every spelling of one directory names the same key.
 
 The key never appears in the project directory. `.murk` should always be committed.
 
 ### Discovery
 
-With neither `MURK_KEY` nor `MURK_KEY_FILE` set, murk looks up `keys/<vault-hash>` itself.
+murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. It never looks in `~/.config/murk/keys` by itself, never reads `.env`, and never uses the key of a sibling git worktree. Key resolution does not depend on the vault path or the working directory. It is the same in strict mode, in agent context and in a plain shell. With neither variable set, every command that needs a key fails with `no key configured: set MURK_KEY_FILE or MURK_KEY`. That error names no path in the key store.
 
-A git worktree puts the same committed vault at a different absolute path. So murk also accepts the key stored for that vault in a sibling worktree of the same repository: the main checkout first, then linked worktrees in a stable order. A fresh worktree therefore needs no key provisioning.
+A person loads the `MURK_KEY_FILE` reference that `murk init` wrote in one of three ways: `source .env` in each shell, direnv, or an `export MURK_KEY_FILE=...` line in a shell profile. One key file serves every checkout and worktree of the repository, because it is the same identity. Windows has no `source .env`. In the current terminal, set `$env:MURK_KEY_FILE = '<path>'`. For new terminals, run `setx MURK_KEY_FILE "<path>"` with the path in quotes, then open a new terminal, because `setx` does not change the current one. A line in the PowerShell profile works too. `murk init` prints the key path when it saves the key. On Windows, the `no key configured` error and `murk init` name these two forms instead of `source .env`.
 
-murk reads membership straight out of git's own worktree metadata (never a `git` subprocess) and verifies it in both directions. The vault's checkout must be one the repository records, and each sibling must resolve back to the same common directory. A `.git` entry is a file anyone can write, so an unverified claim of kinship (like a copied vault under a planted `.git` pointer) resolves to no key at all.
+A git worktree puts the same committed vault at a different absolute path, so its `<vault-hash>` differs from the main checkout's. Only the locate step of `murk init` (and of `murk agent check`) looks for a stored key. It checks the key file for this vault path, then the key file for the same vault in a sibling worktree of the same repository: the main checkout first, then linked worktrees in a stable order. It only tests whether something is at the path, without following a final symlink. It never reads the key, creates no directory and changes no mode. Only a confirmed absence counts as absent: a path murk cannot stat counts as a possible key.
 
-Discovery of any kind is off under `MURK_STRICT` and in agent context.
+`murk init` uses the result to stop instead of generating a second identity (see [`murk init`](https://murk.interrupted.sh/reference/commands/#murk-init)). In a fresh worktree, `murk init` therefore writes `.env` with a reference to the key of the original checkout. After `source .env` or direnv, commands work. Copying `.env` from the main checkout works too. A clone at another path is not a worktree: its vault path names no stored key, so init there finds none and would make a new identity. Copy `.env` from the old checkout or set `MURK_KEY_FILE` instead.
 
-Discovery and the path binding guard against accidents. They do not contain a process that runs as the same OS user, which can read `~/.config/murk/keys` itself. Only OS isolation contains such a process ([THREAT_MODEL.md](THREAT_MODEL.md#agent-feature-limits), agent feature limit 3).
+When this vault has no stored key and another vault in the same directory has one (`.murk.prod` next to `.murk`), init does not choose a key by itself. With no key loaded, it names that vault and stops. With a key loaded, it asks once on a terminal whether to use the loaded key for this vault or make a separate key, and without a terminal it stops and names `--reuse-key` and `--separate-key`. It never reads the other vault's key, so it cannot tell whether the loaded key is that key. Under MURK_STRICT or MURK_AGENT it never asks: with a key loaded it uses that key. `--separate-key` makes a new key whenever this vault has no stored key, in every mode; a key stored for this vault, or one murk cannot rule out, is kept instead.
+
+The locate step reads membership straight out of git's own worktree metadata (never a `git` subprocess) and verifies it in both directions. The vault's checkout must be one the repository records, and each sibling must resolve back to the same common directory. A `.git` entry is a file anyone can write, so an unverified claim of kinship (like a copied vault under a planted `.git` pointer) finds no stored key at all. git 2.48 and later can record both pointers as relative paths (`git worktree add --relative-paths`); murk resolves each from the place git stores it. When some worktree metadata exists but murk cannot read it, the siblings murk verified are still checked, and a key found under one counts. With no key found, the locate step counts the unreadable part as a possible key, as with a path it cannot stat. A worktree deleted without `git worktree prune` is no sibling: git still lists it, but its checkout is gone.
+
+None of this contains a process that runs as the same OS user, which can read `~/.config/murk/keys` or `.env` itself and set `MURK_KEY_FILE`. Only OS isolation contains such a process ([THREAT_MODEL.md](THREAT_MODEL.md#agent-feature-limits), agent feature limit 3).
 
 ---
 
@@ -596,7 +600,7 @@ The pin is `~/.config/murk/signer-pins/<hash>.json`, mode `0600`, written atomic
 
 1. When no ancestor of the directory (the directory included) holds a `.git` file or directory, murk runs no git command and uses the directory.
 2. Otherwise murk runs `git ls-files` from the directory, or from its nearest ancestor that exists. So the repository that git finds from there answers: the vault's checkout, an outer checkout around a nested repository, the main checkout of a linked worktree, or a submodule. murk removes the git variables that change which repository, index or paths git uses (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and others), and sets `GIT_LITERAL_PATHSPECS=1`, `GIT_NO_LAZY_FETCH=1` and `GIT_TERMINAL_PROMPT=0`.
-3. When the index of that repository lists a file in the directory, or the git command fails, murk warns once with the file or git's error. It then uses no pin and no sidecar, as with no home directory, or reads and stores no key in that directory (`MURK_KEY` and `MURK_KEY_FILE` still work).
+3. When the index of that repository lists a file in the directory, or the git command fails, murk warns once with the file or git's error. It then uses no pin and no sidecar, as with no home directory, or stores no key in that directory. `MURK_KEY` and `MURK_KEY_FILE` still work: the key file that `MURK_KEY_FILE` names is read without this check, wherever it is.
 
 An untracked directory inside a work tree (a `HOME` that is a dotfiles repository) works as usual. Each resolution asks git again, so a long-lived process sees a file that git starts to track. Under the pin lock murk runs no `git ls-files`: it uses the answer from just before the lock.
 
@@ -731,7 +735,7 @@ An unsigned revision is shown with a warning that its integrity rests on git whe
 
 The MAC and the signature need a key, so a command that only reads the plaintext header checks nothing. Anyone who can write the repo can drop an `expires_at` or `revoked_at`, or edit a description, and the command shows the edit as fact.
 
-`ls`, `info`, `circle`, `skeleton`, `agent plan`, `policy show` and `doctor` (its rotation check) never load the vault, so they keep working on one this machine has not trusted yet. Run with no key (no `MURK_KEY`, no `MURK_KEY_FILE`, no stored key for the vault), each prints this line to stderr, once, in human and `--json` mode alike:
+`ls`, `info`, `circle`, `skeleton`, `agent plan`, `policy show` and `doctor` (its rotation check) never load the vault, so they keep working on one this machine has not trusted yet. Run with no key (no `MURK_KEY` and no `MURK_KEY_FILE`), each prints this line to stderr, once, in human and `--json` mode alike:
 
 ```
 warn unverified header — read without a key, so nothing here is integrity-checked
@@ -846,7 +850,7 @@ A vault merge that would exit 0 first reads the written file back. If it does no
 
 ### Keyed merge
 
-**With a key** (`MURK_KEY`, `MURK_KEY_FILE`, or the stored key of the vault at `%P`, found as every other command finds it and not looked up in strict and agent mode), the driver checks both sides against the trust pin of `PATH` (git's `%P`, default `.murk`).
+**With a key** (`MURK_KEY` or `MURK_KEY_FILE`, set in the environment of the `git merge` or `git pull` that runs the driver), the driver checks both sides against the trust pin of `PATH` (git's `%P`, default `.murk`).
 
 A keyed merge authenticates all three inputs before it merges anything.
 
@@ -901,7 +905,7 @@ The refusals that write nothing (no key, the save-counter limit, an unaccepted 0
 
 ### The driver in git
 
-git passes the vault's path as `%P` (`murk merge-driver -- %O %A %B %P`) so the driver reads the right trust pin and finds that vault's stored key. A driver line without `%P` is covered in [B11](#b11-merge-driver-lines-from-before-014).
+git passes the vault's path as `%P` (`murk merge-driver -- %O %A %B %P`) so the driver reads the right trust pin. A driver line without `%P` is covered in [B11](#b11-merge-driver-lines-from-before-014).
 
 A merge done without the driver (GitHub's web merge, merge queues) either conflicts textually or produces a vault whose MAC and signature fail, so it is never served.
 
@@ -2136,7 +2140,7 @@ Pins written before 0.14 hash the key text instead of the decoded key blob. They
 
 ### B11. Merge-driver lines from before 0.14
 
-A driver configured before 0.14 has no `%P` and falls back to `.murk`: its trust pin and its stored key, so a vault with another name and its own key merges without a key unless `MURK_KEY` or `MURK_KEY_FILE` is set. Without PATH, the driver warns that the line is old, says "the file git is merging" instead of a name, prints `<file>` in commands, and labels the markers `ours` and `theirs`. `murk setup-merge-driver` replaces the line.
+A driver configured before 0.14 has no `%P` and falls back to the trust pin of `.murk`. Without PATH, the driver warns that the line is old, says "the file git is merging" instead of a name, prints `<file>` in commands, and labels the markers `ours` and `theirs`. `murk setup-merge-driver` replaces the line.
 
 ### B12. `rotate --list --json` before 0.14
 

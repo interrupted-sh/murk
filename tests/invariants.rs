@@ -64,9 +64,9 @@ fn reads_env(line: &str) -> bool {
 }
 
 /// Secret material must be read from the environment in one place: the `env`
-/// module. A second reader is a spot where a key can bypass the strict-mode and
-/// auto-discovery rules that `env` centralizes (see `env::resolve_key` /
-/// `env::key_from_env_only`), or leak through a path nobody audited.
+/// module. A second reader is a spot where a key can bypass the rules that
+/// `env` centralizes (see `env::resolve_key` / `env::key_from_env_only`), or
+/// leak through a path nobody audited.
 ///
 /// This flags, outside `env.rs`, either: a use of the canonical `ENV_MURK_KEY*`
 /// consts (the internal handle for these vars — currently env-only), or a read

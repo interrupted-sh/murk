@@ -10,6 +10,10 @@ when it needs only some secrets. Give it a full key only when it needs the
 same access as a teammate. Store the key in your CI system's secret store,
 and decrypt at run time.
 
+murk takes the key only from `MURK_KEY` or `MURK_KEY_FILE`. It does not look
+for a stored key. So a self-hosted runner that keeps a key in its home
+directory must still set one of the two variables.
+
 ## GitHub Actions
 
 Use [murk-action](https://github.com/interrupted-sh/murk-action) to decrypt

@@ -42,9 +42,8 @@ const MURK_TIMEOUT_MS = 30_000;
  *   (mint, list and revoke) or need no key (plan), never as an agent context.
  * - MURK_VAULT is stripped — every call passes --vault explicitly.
  * - With `keyFile`, MURK_KEY_FILE is that path and MURK_KEY is stripped, so
- *   the call uses exactly that identity. Without it, murk resolves the key
- *   from the inherited MURK_KEY / MURK_KEY_FILE, else from the key it stored
- *   for the vault in ~/.config/murk/keys.
+ *   the call uses exactly that identity. Without it, murk uses the inherited
+ *   MURK_KEY / MURK_KEY_FILE; murk looks nowhere else for a key.
  * - With `keyless: true`, MURK_KEY / MURK_KEY_FILE are stripped too, so the
  *   call can never depend on (or exercise) an identity.
  *
@@ -110,11 +109,16 @@ function refuseGrantKey(text: string, source: string): void {
   }
 }
 
+export const NO_OPERATOR_KEY =
+  "no operator key configured: set the plugin's keyFile setting to your murk key file " +
+  "(the MURK_KEY_FILE path that murk init wrote to the vault's .env)";
+
 /**
  * The operator identity for `murk agent grant`, `agent ls` and `agent revoke`.
- * The keyFile setting wins. When it is blank, this returns null and murk runs
- * with the bb server's environment: its MURK_KEY or MURK_KEY_FILE, else the
- * key murk stored for the vault (see `runMurk`). The vault's .env is never
+ * murk uses only an explicitly configured key, so the plugin never relies on
+ * murk finding one itself. The keyFile setting wins. When it is blank, the
+ * bb server's own MURK_KEY or MURK_KEY_FILE is used as it is (returns null).
+ * With neither, this throws before any murk call. The vault's .env is never
  * read: it sits in a worktree that an agent can edit.
  *
  * A key file with a grant key line is refused, a common mistake that would
@@ -130,6 +134,7 @@ export function resolveOperatorKey(setting: string, env: NodeJS.ProcessEnv = pro
     refuseGrantKey(readKeyText(keyFile), "the keyFile setting");
     return keyFile;
   }
+  if (!env.MURK_KEY && !env.MURK_KEY_FILE) throw new Error(NO_OPERATOR_KEY);
   if (env.MURK_KEY) refuseGrantKey(env.MURK_KEY, "MURK_KEY on the bb server");
   if (env.MURK_KEY_FILE) refuseGrantKey(readKeyText(env.MURK_KEY_FILE), "MURK_KEY_FILE on the bb server");
   return null;

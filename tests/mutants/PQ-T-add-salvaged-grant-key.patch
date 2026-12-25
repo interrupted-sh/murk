@@ -1,7 +1,7 @@
 --- a/src/commands/pq_salvage.rs
 +++ b/src/commands/pq_salvage.rs
 @@ -59,7 +59,7 @@
-     let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+     let key = try_or_die(murk_cli::resolve_key());
      let text = key.expose_secret();
      let me = try_or_die(vault4::member_for(Path::new(vault_path), text));
 -    if grant::is_grant_key_text(text) || grant::names_grant(Path::new(vault_path), &me) {

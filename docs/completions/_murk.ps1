@@ -64,8 +64,8 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--re-add', '--re-add', [CompletionResultType]::ParameterName, 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256:…) or public key, not a name')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
-            [CompletionResult]::new('--reuse-key', '--reuse-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking')
-            [CompletionResult]::new('--separate-key', '--separate-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking')
+            [CompletionResult]::new('--reuse-key', '--reuse-key', [CompletionResultType]::ParameterName, 'When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key')
+            [CompletionResult]::new('--separate-key', '--separate-key', [CompletionResultType]::ParameterName, 'Make a new key for this vault, without asking, also when MURK_KEY or MURK_KEY_FILE names a key. A key already stored for this vault on this machine is kept: init makes no second one')
             [CompletionResult]::new('--pq', '--pq', [CompletionResultType]::ParameterName, 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with')
             [CompletionResult]::new('--from-copy', '--from-copy', [CompletionResultType]::ParameterName, 'With --pq: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members'' private values and every agent grant are not')
             [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'With --from-copy: refused, as the copy needs a review at the terminal')
@@ -239,6 +239,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('grant', 'grant', [CompletionResultType]::ParameterValue, 'Mint a scoped ephemeral key that can read only the named secrets (experimental)')
             [CompletionResult]::new('init', 'init', [CompletionResultType]::ParameterValue, 'Mint a scoped grant and print how to run the agent safely (experimental)')
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List active agent grants and their TTLs (experimental)')
+            [CompletionResult]::new('check', 'check', [CompletionResultType]::ParameterValue, 'Report which credentials this process can reach, without printing key material (experimental)')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Revoke an agent grant (experimental)')
             [CompletionResult]::new('connect', 'connect', [CompletionResultType]::ParameterValue, 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)')
             [CompletionResult]::new('disconnect', 'disconnect', [CompletionResultType]::ParameterValue, 'Remove murk''s entry from an AI editor''s MCP config (experimental)')
@@ -260,7 +261,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--only', '--only', [CompletionResultType]::ParameterName, 'Inject only these secrets (repeatable, required)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
-            [CompletionResult]::new('--allow-operator-key', '--allow-operator-key', [CompletionResultType]::ParameterName, 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key')
+            [CompletionResult]::new('--allow-operator-key', '--allow-operator-key', [CompletionResultType]::ParameterName, 'Decrypt with a key that is not an agent grant: a full recipient''s MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key')
             [CompletionResult]::new('--allow-reserved', '--allow-reserved', [CompletionResultType]::ParameterName, 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -300,6 +301,13 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
+        'murk;agent;check' {
+            [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
+            [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            break
+        }
         'murk;agent;revoke' {
             [CompletionResult]::new('--values-from', '--values-from', [CompletionResultType]::ParameterName, 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
@@ -336,6 +344,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('grant', 'grant', [CompletionResultType]::ParameterValue, 'Mint a scoped ephemeral key that can read only the named secrets (experimental)')
             [CompletionResult]::new('init', 'init', [CompletionResultType]::ParameterValue, 'Mint a scoped grant and print how to run the agent safely (experimental)')
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List active agent grants and their TTLs (experimental)')
+            [CompletionResult]::new('check', 'check', [CompletionResultType]::ParameterValue, 'Report which credentials this process can reach, without printing key material (experimental)')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Revoke an agent grant (experimental)')
             [CompletionResult]::new('connect', 'connect', [CompletionResultType]::ParameterValue, 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)')
             [CompletionResult]::new('disconnect', 'disconnect', [CompletionResultType]::ParameterValue, 'Remove murk''s entry from an AI editor''s MCP config (experimental)')
@@ -355,6 +364,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;agent;help;ls' {
+            break
+        }
+        'murk;agent;help;check' {
             break
         }
         'murk;agent;help;revoke' {
@@ -804,6 +816,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             [CompletionResult]::new('grant', 'grant', [CompletionResultType]::ParameterValue, 'Mint a scoped ephemeral key that can read only the named secrets (experimental)')
             [CompletionResult]::new('init', 'init', [CompletionResultType]::ParameterValue, 'Mint a scoped grant and print how to run the agent safely (experimental)')
             [CompletionResult]::new('ls', 'ls', [CompletionResultType]::ParameterValue, 'List active agent grants and their TTLs (experimental)')
+            [CompletionResult]::new('check', 'check', [CompletionResultType]::ParameterValue, 'Report which credentials this process can reach, without printing key material (experimental)')
             [CompletionResult]::new('revoke', 'revoke', [CompletionResultType]::ParameterValue, 'Revoke an agent grant (experimental)')
             [CompletionResult]::new('connect', 'connect', [CompletionResultType]::ParameterValue, 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)')
             [CompletionResult]::new('disconnect', 'disconnect', [CompletionResultType]::ParameterValue, 'Remove murk''s entry from an AI editor''s MCP config (experimental)')
@@ -822,6 +835,9 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;help;agent;ls' {
+            break
+        }
+        'murk;help;agent;check' {
             break
         }
         'murk;help;agent;revoke' {

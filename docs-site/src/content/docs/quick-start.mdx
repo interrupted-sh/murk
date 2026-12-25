@@ -43,23 +43,45 @@ set up. Starting a project of your own? See
      signing key SHA256:… — teammates confirm this on your first write
    ```
 
-   If `MURK_KEY` or `MURK_KEY_FILE` is already set in your shell, or murk
-   already stores a key for this vault, murk uses that key instead of
-   generating one. It then prints no recovery words. Unsetting the variable
-   gives you a new key only if murk stores no key for this vault.
+   If `MURK_KEY` or `MURK_KEY_FILE` is already set in your shell, murk uses
+   that key instead of generating one. It then prints no recovery words. If
+   murk stored a key for this vault earlier, but your shell has not loaded it,
+   `murk init` stops with "your key for this vault is stored, but it is not
+   loaded". It never reads that key and never makes a second one. Run
+   `source .env`, then run `murk init` again.
 
    **Write the recovery words down.** If you lose your key, these words are
    the only way to recover it. See [Key recovery](/guides/recovery/). Copy the
    `age1…` line for step 3.
 
-   If you lose the `age1…` line, run `murk init` again in the same directory.
-   It reuses your stored key and prints the same public key. It never
-   replaces a key that is already stored.
+   If you lose the `age1…` line, load your key with `source .env`, then run
+   `murk init` again in the same directory. It reuses the key you loaded and
+   prints the same public key. It never replaces a key that is already
+   stored.
 
    murk stores your key in `~/.config/murk/keys/`, not in the repo. It also
    writes a `.env` file that points at the key. Make sure `.gitignore` lists
    `.env` and `.murk.lock` (the empty lock file murk creates next to the
    vault on every write).
+
+   **Load your key.** `murk init` cannot load the key into your shell. murk
+   takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. The key resolver
+   never searches `~/.config/murk/keys/` and never reads `.env`. Before any
+   other murk command, load the pointer that `murk init` wrote:
+
+   ```bash
+   source .env
+   ```
+
+   Do this in each new shell. The direnv setup in step 6 does it for you. You
+   can also export `MURK_KEY_FILE` in your shell profile. Windows has no
+   `source .env`. In the current terminal, run
+   `$env:MURK_KEY_FILE = '<path>'` with the path that `murk init` printed.
+   For new terminals, run `setx MURK_KEY_FILE "<path>"` with the path in
+   quotes. `setx` affects only terminals that you open afterward, so open a
+   new one. You can also set `$env:MURK_KEY_FILE` in your PowerShell profile.
+   On Windows, the `no key configured` error and `murk init` name these two
+   forms instead of `source .env`.
 
 3. ## Get authorized
 
@@ -112,9 +134,11 @@ set up. Starting a project of your own? See
    ```
 
    The key must be unencrypted (no passphrase) and readable only by you.
-   Until murk finds it, `murk get`, `murk export` and `murk exec` fail:
+   Until `MURK_KEY_FILE` points at it, `murk get`, `murk export` and
+   `murk exec` fail:
 
-   - With no key at all, they fail with "MURK_KEY not set".
+   - With no key at all, they fail with "no key configured: set
+     MURK_KEY_FILE or MURK_KEY".
    - With a key that is not a recipient, such as one from `murk init`, they
      fail with "you are not a recipient of this vault".
 
@@ -160,6 +184,9 @@ set up. Starting a project of your own? See
 
 5. ## Use secrets
 
+   Each command needs your key in the shell. If you have not loaded it yet,
+   run `source .env`, or set up direnv in step 6.
+
    ```bash
    murk ls                     # see what secrets are available
    murk get DATABASE_URL       # print one secret
@@ -176,9 +203,12 @@ set up. Starting a project of your own? See
    direnv allow
    ```
 
-   Now secrets are automatically loaded when you `cd` into the project. See
-   [direnv integration](/guides/direnv/) for how it works and how to keep it
-   in sync as secrets change.
+   Now secrets are automatically loaded when you `cd` into the project. The
+   `.envrc` loads `.env` first, so direnv also loads your key and you do not
+   need `source .env`. If your `.envrc` already has a `murk export` line,
+   `murk env` changes nothing. Add `dotenv_if_exists` above that line
+   yourself. See [direnv integration](/guides/direnv/) for how it works and
+   how to keep it in sync as secrets change.
 
 </Steps>
 
@@ -187,17 +217,20 @@ set up. Starting a project of your own? See
 Run `murk init` in a project directory that has no `.murk` file. murk asks
 for your name or email and creates the vault with you as its first
 recipient. It prints your recovery words: write them down. If `MURK_KEY` or
-`MURK_KEY_FILE` is set, or murk already stores a key for this vault (here or
-in another git worktree of the repo), murk uses that key and prints no
-recovery words.
+`MURK_KEY_FILE` is set, murk uses that key and prints no recovery words. If
+murk stored a key for this vault earlier (here or in another git worktree of
+the repo) but your shell has not loaded it, `murk init` stops and asks you
+to load it first.
 
 Then add secrets, keep the local files out of git, commit the vault and load
 it with direnv. `murk init` writes no `.gitignore`. Its `.env` points at your
 key, and every write creates an empty `.murk.lock` next to the vault.
-Neither belongs in git.
+Neither belongs in git. `murk add` needs your key, and `murk init` cannot
+load it into your shell, so run `source .env` first.
 
 ```bash
 murk init
+source .env             # load the key pointer that murk init wrote
 murk add DATABASE_URL   # prompts for the value (hidden input)
 printf '.env\n.murk.lock\n' >> .gitignore
 git add .murk .gitignore && git commit -m "add secrets vault"

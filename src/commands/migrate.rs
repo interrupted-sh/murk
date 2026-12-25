@@ -1118,7 +1118,7 @@ pub(crate) fn move_under_way(vault_path: &str) -> bool {
     let Ok(vault) = murk_cli::vault::read(Path::new(vault_path)) else {
         return false;
     };
-    let Ok(key) = murk_cli::resolve_key_for_vault(vault_path) else {
+    let Ok(key) = murk_cli::resolve_key() else {
         return false;
     };
     murk_cli::crypto::parse_identity(key.expose_secret())

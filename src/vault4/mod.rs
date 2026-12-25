@@ -137,24 +137,6 @@ pub fn env_key() -> Result<Option<(age::secrecy::SecretString, String)>, String>
     Ok(crate::env::key_from_env_only()?.map(|(k, source)| (k, source.describe())))
 }
 
-/// The key stored on this machine for `vault_path` (here or in a sibling
-/// worktree), for `murk init --pq` to reuse. Strict and agent mode never use
-/// a stored key, so there a stored key is an error.
-pub fn stored_key(vault_path: &str) -> Result<Option<age::secrecy::SecretString>, String> {
-    let Some(path) = crate::env::discover_key_file(vault_path) else {
-        return Ok(None);
-    };
-    if crate::hardening::strict_mode() {
-        return Err([
-            "a key for this vault is already stored on this machine",
-            "strict mode (MURK_STRICT or MURK_AGENT) neither uses nor replaces stored keys",
-            "set MURK_KEY_FILE to your key yourself, or run murk init --pq outside strict mode",
-        ]
-        .join("\n"));
-    }
-    crate::env::read_stored_key(&path).map(Some)
-}
-
 /// A member's key: the seed, its recipient and both fingerprints.
 pub struct Member {
     pub seed: MemberSeed,

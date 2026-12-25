@@ -272,7 +272,7 @@ pub(crate) fn cmd_verify(vault_path: &str) {
     // After the .env kill, every valid key source is safe. Re-resolve
     // explicitly so verify can surface where the key came from — transparency
     // about key provenance is the point.
-    match murk_cli::resolve_key_with_source(vault_path) {
+    match murk_cli::resolve_key_with_source() {
         Ok((_, source)) => {
             eprintln!(
                 "{} key  {}",
@@ -441,7 +441,7 @@ pub(crate) fn note_post_quantum(exposure: &murk_cli::quantum::VaultExposure) {
 }
 
 pub(crate) fn cmd_doctor(vault_path: &str) {
-    let mut findings = repo_findings(vault_path);
+    let mut findings = repo_findings();
 
     // ── Rotation / expiry drift ──
     // Read-only over the plaintext schema (no decryption). Skipped silently when
@@ -450,7 +450,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
     // revoke marker would otherwise read as a clean bill of health.
     // Group membership is in the encrypted meta, so orphaned groups need a key.
     // A vault that does not load is left to `murk verify`: doctor reports hygiene.
-    let orphaned = if key_resolves(vault_path)
+    let orphaned = if key_resolves()
         && let Ok((vault, murk, _identity)) = murk_cli::load_vault(vault_path)
     {
         murk_cli::orphaned_groups(&vault, &murk)
@@ -458,7 +458,7 @@ pub(crate) fn cmd_doctor(vault_path: &str) {
         Vec::new()
     };
     if let Ok((vault, _raw)) = murk_cli::vault::read_with_raw(Path::new(vault_path)) {
-        warn_if_keyless(vault_path);
+        warn_if_keyless();
         let issues = murk_cli::rotation_health(&vault, murk_cli::time::UtcTime::now());
         for issue in rotatable_issues(&vault, &orphaned, issues) {
             findings.push(rotation_finding(&issue, None));
@@ -494,7 +494,7 @@ pub(crate) fn finish_doctor(findings: &[Finding]) {
 /// `doctor`'s repo-level hygiene findings, which do not read the vault:
 /// env files, key files sitting next to the vault, obvious
 /// commit-would-be-bad state.
-pub(crate) fn repo_findings(vault_path: &str) -> Vec<Finding> {
+pub(crate) fn repo_findings() -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
 
     let cwd = std::env::current_dir().unwrap_or_else(|e| die(&e, 1));
@@ -551,7 +551,7 @@ pub(crate) fn repo_findings(vault_path: &str) -> Vec<Finding> {
     // Both key variables set is a resolution error (no key loads), so it is a
     // finding of its own. Its message is a summary line followed by hint
     // lines, the last of which is the fix.
-    let located = match murk_cli::locate_key(vault_path) {
+    let located = match murk_cli::locate_key() {
         Ok(source) => source,
         Err(msg) => {
             let mut lines = msg.lines();
@@ -563,7 +563,7 @@ pub(crate) fn repo_findings(vault_path: &str) -> Vec<Finding> {
             None
         }
     };
-    if let Some(murk_cli::KeySource::EnvFile(path) | murk_cli::KeySource::Auto(path)) = located {
+    if let Some(murk_cli::KeySource::EnvFile(path)) = located {
         if let Ok(abs) = std::fs::canonicalize(&path)
             && let Ok(repo) = std::fs::canonicalize(&cwd)
             && abs.starts_with(&repo)

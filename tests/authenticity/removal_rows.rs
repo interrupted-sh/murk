@@ -1758,6 +1758,22 @@ fn removal_without_copy(s: &Scene) -> Vec<u8> {
     stale
 }
 
+/// The second scene of R-L-oldpin:first-load: the stale-fork scene, but the
+/// sidecar lacks bob's removal record, as a sidecar written before the
+/// upgrade, which kept no removal records, leaves it. Everything else a load
+/// keeps in the sidecar is there, so the first load has nothing of its own to
+/// write: only the copy on read can give the sidecar the record.
+fn removal_missing_from_sidecar(s: &Scene) -> Vec<u8> {
+    let (stale, _) = stale_fork_scene(s);
+    let sidecar = pin_file(&s.alice, &s.repo).with_extension("lineage.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    if let Some(removals) = json["removals"].as_object_mut() {
+        removals.remove(&s.bob.pubkey());
+    }
+    fs::write(&sidecar, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    stale
+}
+
 /// What a murk 0.15 load of the stale fork does to alice's pin file: the
 /// record goes, and bob is trusted again. The sidecar is never opened.
 fn older_component_clears(s: &Scene) {
@@ -1776,44 +1792,71 @@ fn older_component_clears(s: &Scene) {
 /// A removal made before the upgrade has no copy in the sidecar. The first
 /// load by this release copies it, without a change to the pin file. An
 /// older component then clears the pin file's record, and this release still
-/// refuses the stale fork.
+/// refuses the stale fork. Two scenes: no sidecar at all, where the first
+/// load writes the sidecar anyway (it records the group values), and a
+/// sidecar that lacks only the record, where nothing but the copy on read
+/// writes it.
 #[test]
 fn row_r_l_oldpin_first_load() {
     check("R-L-oldpin:first-load", |p: &mut Probe| {
-        let s = Scene::new();
-        let stale = removal_without_copy(&s);
-        let file = pin_file(&s.alice, &s.repo);
-        let sidecar = file.with_extension("lineage.json");
-        p.require(!sidecar.exists(), "no sidecar before the first load")?;
-        let pin_before = fs::read(&file).unwrap();
-        s.run_ok(&s.alice, &["get", "DB_URL"]);
-        p.reached();
-        p.target(
-            fs::read(&file).unwrap() == pin_before,
-            "the first load leaves the pin file's bytes",
-        );
-        p.target(
-            s.sidecar_on_bob(&s.alice),
-            "after the first load, the sidecar records bob",
-        );
-        older_component_clears(&s);
+        let no_sidecar = Scene::new();
+        let no_sidecar_stale = removal_without_copy(&no_sidecar);
         p.require(
-            s.pin_on_bob(&s.alice) == (false, true),
-            "the older component cleared the pin file's record",
+            !pin_file(&no_sidecar.alice, &no_sidecar.repo)
+                .with_extension("lineage.json")
+                .exists(),
+            "no sidecar before the first load",
         )?;
-        put(&s.repo, &stale, "pr: change");
-        let get = s.run(&s.alice, &["get", "DB_URL"]);
-        let stderr = text(&get.stderr);
-        p.note(format!("get: {}", stderr.trim()));
-        p.target(!get.status.success(), "the stale fork is refused");
-        p.target(
-            !text(&get.stdout).contains("prod-db"),
-            "the old value is not printed",
-        );
-        p.target(
-            stderr.contains("older murk component"),
-            "stderr says an older murk component cleared the record",
-        );
+        let lacking = Scene::new();
+        let lacking_stale = removal_missing_from_sidecar(&lacking);
+        p.require(
+            lacking.pin_on_bob(&lacking.alice) == (true, false)
+                && !lacking.sidecar_on_bob(&lacking.alice),
+            "the pin file records bob as removed and the sidecar does not",
+        )?;
+        let scenes = [
+            ("no sidecar", &no_sidecar, no_sidecar_stale),
+            ("a sidecar without the record", &lacking, lacking_stale),
+        ];
+        let pins_before: Vec<Vec<u8>> = scenes
+            .iter()
+            .map(|(_, s, _)| fs::read(pin_file(&s.alice, &s.repo)).unwrap())
+            .collect();
+        for (_, s, _) in &scenes {
+            s.run_ok(&s.alice, &["get", "DB_URL"]);
+        }
+        p.reached();
+        for ((scene, s, stale), pin_before) in scenes.iter().zip(&pins_before) {
+            p.target(
+                &fs::read(pin_file(&s.alice, &s.repo)).unwrap() == pin_before,
+                format!("{scene}: the first load leaves the pin file's bytes"),
+            );
+            p.target(
+                s.sidecar_on_bob(&s.alice),
+                format!("{scene}: after the first load, the sidecar records bob"),
+            );
+            older_component_clears(s);
+            p.require(
+                s.pin_on_bob(&s.alice) == (false, true),
+                format!("{scene}: the older component cleared the pin file's record"),
+            )?;
+            put(&s.repo, stale, "pr: change");
+            let get = s.run(&s.alice, &["get", "DB_URL"]);
+            let stderr = text(&get.stderr);
+            p.note(format!("{scene}: get: {}", stderr.trim()));
+            p.target(
+                !get.status.success(),
+                format!("{scene}: the stale fork is refused"),
+            );
+            p.target(
+                !text(&get.stdout).contains("prod-db"),
+                format!("{scene}: the old value is not printed"),
+            );
+            p.target(
+                stderr.contains("older murk component"),
+                format!("{scene}: stderr says an older murk component cleared the record"),
+            );
+        }
         Ok(())
     });
 }

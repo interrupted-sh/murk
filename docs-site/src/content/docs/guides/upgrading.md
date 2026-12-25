@@ -32,17 +32,56 @@ Do these steps on each machine that uses murk.
 6. In each Node project that uses murk, run
    `npm ls @interrupted/murk-secrets`.
 7. Upgrade every component from steps 1 to 6 to the new release.
-8. In each checkout of each vault, run `murk verify` once with the new
-   release. Do this before any older component runs again. It copies each
-   removal record into a file that older components do not touch. Unset
-   `MURK_NO_SIGNER_PIN` for this step: when it is set, `murk verify` copies
-   nothing.
-9. If you re-added a removed member with murk 0.15.2 or earlier, run
-   `murk trust --vault P --re-add KEY` again with the new release. A re-add
-   made with an older component does not count.
+8. Set up your key in each place that runs murk. The new release no longer
+   finds your stored key by itself (see
+   [Behavior changes to check](#behavior-changes-to-check)):
+   - A checkout that has `.env`: load it with `source .env`, or with direnv
+     (`murk env`, then `direnv allow`; an existing `.envrc` with a
+     `murk export` line needs `dotenv_if_exists` above it). Or export
+     `MURK_KEY_FILE` in your shell profile.
+   - A git worktree of the same repository with no `.env`: run `murk init`.
+     It finds the key of the original checkout, writes `.env` with its path
+     and stops. Then load `.env`.
+   - A clone of the repository at a new path: copy `.env` from the old
+     checkout, or set `MURK_KEY_FILE` to the key that the old checkout's
+     `.env` names. Do not run `murk init` there first. Your key file is named
+     after the old path, so init finds no key and makes a new identity,
+     which is not a recipient of the vault. This machine also does not trust
+     the vault in the new clone yet. After you load the key, run
+     `murk trust`, check the signer and the recipients it shows, and accept.
+     A script can pass `--yes` once a person has checked them; a CI runner
+     sets `MURK_TRUSTED_SIGNERS` instead (see [CI/CD](/guides/cicd/)).
+   - A vault with its own key (for example `.murk.prod`, made with
+     `--separate-key`): set `MURK_KEY_FILE` to that key when you use that
+     vault. To find its path, run `murk init --vault .murk.prod` in that
+     checkout with `MURK_KEY` and `MURK_KEY_FILE` unset. It prints the line
+     that loads the key of that vault and stops. A key line already in `.env`
+     stays as it is.
+   - Scripts, CI jobs, GUI clients and the Python and Node bindings: set
+     `MURK_KEY_FILE` or `MURK_KEY` in their environment. The merge driver
+     gets the key from the environment of the program that runs git. The bb
+     plugin needs its `keyFile` setting or a key in the bb server's
+     environment.
+9. In each checkout of each vault, with its key loaded, run `murk verify`
+   once with the new release. Do this before any older component runs
+   again. It copies each removal record into a file that older components
+   do not touch. Unset `MURK_NO_SIGNER_PIN` for this step: when it is set,
+   `murk verify` copies nothing.
+10. If you re-added a removed member with murk 0.15.2 or earlier, run
+    `murk trust --vault P --re-add KEY` again with the new release. A re-add
+    made with an older component does not count.
 
 ## Behavior changes to check
 
+- **murk uses only a key you configure.** murk 0.15 and earlier found your
+  stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
+  `MURK_KEY_FILE` were unset. murk now takes its key only from those two
+  variables. A shell, script, CI job or merge that relied on the stored key
+  stops with `no key configured`. Step 8 sets the key up. For a second vault
+  in the same directory, `murk init` offers only the loaded key, not the
+  stored key of the other vault: load that key first, or pass
+  `--separate-key`. See [Git worktrees](/guides/worktrees/) and
+  [Environments](/guides/environments/).
 - **`MURK_NO_SIGNER_PIN` no longer hides an existing pin.** murk 0.15.2
   stopped reading the pin when the variable was set. Now murk reads a pin
   that already exists and applies every rule against it. The variable only
@@ -59,13 +98,16 @@ Do these steps on each machine that uses murk.
   reads and writes no trust pin, and reads no stored key. Set `HOME` to an
   absolute path, or set `MURK_KEY` or `MURK_KEY_FILE` and
   `MURK_TRUSTED_SIGNERS`.
-- **A trust pin or key file that a repository tracks is not used.** When
-  `HOME` is at or above a checkout (for example `HOME=/workspace` in a
-  container), murk asks git whether the repository that holds the trust pin
-  directory or a key directory lists a file there. If it does, or if git
-  fails, murk warns and uses no trust pin, or no stored key. murk checks
-  only that repository's index, not git history or files copied in by
-  other means. Set `HOME` to a directory outside every repository.
+- **A trust pin that a repository tracks is not used, and no key is stored
+  there.** When `HOME` is at or above a checkout (for example
+  `HOME=/workspace` in a container), murk asks git whether the repository
+  that holds the trust pin directory or a key directory lists a file there.
+  If it does, or if git fails, murk warns. It then uses no trust pin, and
+  `murk init` and `murk agent grant` store no key in that key directory.
+  murk does not do this check for the key file that `MURK_KEY_FILE` names:
+  it reads the file you name, wherever it is. murk checks only that
+  repository's index, not git history or files copied in by other means.
+  Set `HOME` to a directory outside every repository.
 - **`MURK_EXPECTED_VAULT` set but empty is an error.** A missing CI secret
   expands to an empty string, so murk fails closed. To turn the check off,
   unset the variable.

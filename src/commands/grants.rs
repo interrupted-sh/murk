@@ -14,7 +14,7 @@ use std::process;
 /// Run the MCP (Model Context Protocol) stdio server.
 ///
 /// Fails closed unless this is a scoped *agent* identity — a grant key plus
-/// `MURK_AGENT=1`. Running the server with the operator's stored key (or any
+/// `MURK_AGENT=1`. Running the server with the operator's own key (or any
 /// non-grant recipient) would hand a connected agent the operator's full read
 /// scope over MCP, defeating the point, so both the agent-context opt-in and a
 /// grant identity are required. stdout is the JSON-RPC channel; every diagnostic
@@ -32,13 +32,12 @@ pub(crate) fn cmd_mcp(vault_path: &str, allow_exec: bool) {
         eprintln!("{warning}");
     }
 
-    // Resolve the key once and load the vault. Agent context forces strict
-    // mode, so this will not silently fall back to the operator's stored key.
-    // The server keeps this key and reloads the vault as the same grant when
+    // Resolve the key once (MURK_KEY or MURK_KEY_FILE only) and load the
+    // vault. The server keeps this key and reloads the vault as the same grant when
     // the file changes. The load refuses any identity that is not one of the
     // vault's grants (the operator's own key, a plain recipient): the whole
     // point is to bound the agent to a grant's scope.
-    let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+    let key = try_or_die(murk_cli::resolve_key());
     let (vault, warnings) =
         crate::mcp::VaultWatch::open(vault_path, key).unwrap_or_else(|e| die(&e, 1));
     for warning in &warnings {
@@ -97,7 +96,7 @@ fn write_new_output(path: &str, contents: &str, vault_path: &str) -> Result<(), 
 
 pub(crate) fn cmd_skeleton(output: Option<&str>, vault_path: &str) {
     let vault = murk_cli::vault::read(Path::new(vault_path)).unwrap_or_else(|e| die(&e, 1));
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
     emit_skeleton(vault, output, vault_path);
 }
 
@@ -136,11 +135,10 @@ pub(crate) fn emit_skeleton(vault: murk_cli::types::Vault, output: Option<&str>,
 
 /// `murk agent exec`: run `command` with only the `--only` keys injected.
 ///
-/// Needs an agent grant key. The operator's auto-discovered personal key
-/// (`~/.config/murk/keys`) is refused before the vault is loaded, and any other
-/// non-grant key (an exported `MURK_KEY_FILE`, say from direnv) is refused by
-/// identity once the vault is open, before any secret is resolved. The
-/// operator's deliberate `--allow-operator-key` lifts both, with a warning.
+/// Needs an agent grant key. Any other key — an exported `MURK_KEY_FILE`, say
+/// from direnv — is refused by identity once the vault is open, before any
+/// secret is resolved. The operator's deliberate `--allow-operator-key` lifts
+/// that, with a warning. With no key configured, `load_vault` fails closed.
 pub(crate) fn cmd_agent_exec(
     command: &[String],
     only: &[String],
@@ -148,26 +146,6 @@ pub(crate) fn cmd_agent_exec(
     allow_reserved: bool,
     vault_path: &str,
 ) {
-    // A resolution error falls through: `load_vault` reports it with its hints.
-    let auto_key = matches!(
-        murk_cli::resolve_key_with_source(vault_path),
-        Ok((_, murk_cli::KeySource::Auto(_)))
-    );
-    if auto_key && !allow_operator_key {
-        die(
-            &"agent exec refuses your personal key (~/.config/murk/keys)\n\
-              an agent run must present its own key, not auto-discover yours\n\
-              point MURK_KEY_FILE at a grant key (mint one: `murk agent init`)\n\
-              or pass --allow-operator-key to use your own key on purpose",
-            1,
-        );
-    }
-    if allow_operator_key {
-        // The opt-in is the operator's call, so `cmd_exec` never runs it
-        // silently. Its warning replaces the CI personal-key hint.
-        super::suppress_agent_nudge();
-    }
-
     eprintln!(
         "{} agent exec — clean env, injecting {} key{}",
         "◆".magenta(),
@@ -1183,7 +1161,7 @@ pub(crate) fn human_duration(d: SignedDuration) -> String {
 
 pub(crate) fn cmd_agent_plan(tags: &[String], json: bool, output: Option<&str>, vault_path: &str) {
     let vault = murk_cli::vault::read(Path::new(vault_path)).unwrap_or_else(|e| die(&e, 1));
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
     let plan = murk_cli::agent_plan(&vault, tags);
 
     let rendered = if json {
@@ -1232,7 +1210,6 @@ mod tests {
                 "MURK_STRICT",
                 "MURK_SELF_SCOPE",
                 "MURK_NO_SIGNER_PIN",
-                "CI",
             ] {
                 std::env::remove_var(var);
             }

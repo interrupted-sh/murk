@@ -57,13 +57,21 @@ pub fn secret_file_loose_mode(path: &Path) -> Option<u32> {
 /// build their `SecretString` with `SecretString::from(&str)`, an exact-size
 /// copy, because `From<String>` shrinks the buffer and frees the original
 /// un-wiped.
+///
+/// Under MURK_STRICT and MURK_AGENT no error names `path`: it can be a
+/// key-store path, which those modes never print. The chmod hint then names
+/// the variable (`label`) that holds it instead.
 fn read_secret_file(path: &Path, label: &str) -> Result<Zeroizing<String>, String> {
     reject_symlink(path, label)?;
 
     if let Some(mode) = secret_file_loose_mode(path) {
+        let target = if crate::hardening::strict_mode() {
+            format!("\"${label}\"")
+        } else {
+            path.display().to_string()
+        };
         return Err(format!(
-            "{label} is readable by others (mode {mode:o}). Run: chmod 600 {}",
-            path.display()
+            "{label} is readable by others (mode {mode:o}). Run: chmod 600 {target}"
         ));
     }
 
@@ -135,24 +143,21 @@ const SECRET_FILE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const WORLD_READABLE_MASK: u32 = 0o077;
 
-/// Resolve the secret key, checking in order:
-/// 1. `MURK_KEY` or `MURK_KEY_FILE` env var (never both — see [`env_key`])
-/// 2. `~/.config/murk/keys/<vault-hash>` (automatic lookup for default vault)
+/// Resolve the secret key from `MURK_KEY` or `MURK_KEY_FILE` (never both —
+/// see [`env_key`]) and nothing else.
 ///
 /// Returns the key wrapped in `SecretString` so it is zeroized on drop.
 pub fn resolve_key() -> Result<SecretString, String> {
-    resolve_key_for_vault(".murk")
+    resolve_key_with_source().map(|(k, _)| k)
 }
 
-/// Where the resolved key came from.
+/// Where the resolved key came from. The environment is the only source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySource {
     /// From `MURK_KEY` environment variable.
     EnvVar,
     /// From `MURK_KEY_FILE` environment variable (path).
     EnvFile(std::path::PathBuf),
-    /// Auto-discovered at `~/.config/murk/keys/<hash>`.
-    Auto(std::path::PathBuf),
 }
 
 impl KeySource {
@@ -161,7 +166,6 @@ impl KeySource {
         match self {
             KeySource::EnvVar => "MURK_KEY environment variable".into(),
             KeySource::EnvFile(p) => format!("MURK_KEY_FILE {}", p.display()),
-            KeySource::Auto(p) => p.display().to_string(),
         }
     }
 }
@@ -199,59 +203,62 @@ fn env_key() -> Result<Option<EnvKey>, String> {
     }
 }
 
-/// Resolve the secret key and report where it came from.
+/// The error for "no key configured". One summary line, then one action per
+/// line: the CLI renders each trailing line as an indented `hint` (see
+/// `main::die`), so this must stay plain text, each line short enough for a
+/// narrow terminal.
 ///
-/// Checks, in order:
-/// 1. `MURK_KEY` env var (explicit key) or `MURK_KEY_FILE` env var (path to a
-///    key file); setting both is an error (see [`env_key`])
-/// 2. `~/.config/murk/keys/<hash-of-vault-path>`, for this checkout or a
-///    sibling git worktree of it (automatic lookup — see [`discover_key_file`])
+/// It names no path in `~/.config/murk/keys`, and the resolver never checks
+/// whether a stored key exists. A path an agent can paste into
+/// `MURK_KEY_FILE` would turn this refusal back into the fallback it replaces.
+#[cfg(not(windows))]
+pub const NO_KEY_ERROR: &str = "no key configured: set MURK_KEY_FILE or MURK_KEY\n\
+     murk uses only these variables; it does not look for a stored key\n\
+     load the pointer murk init wrote: `source .env` or direnv\n\
+     for direnv: run `murk env`, then `direnv allow`\n\
+     no .env in this checkout? run `murk init` here to recreate it\n\
+     new to this vault? run `murk init`, then ask to be authorized";
+/// Windows has no `source .env`: name the PowerShell and `setx` forms.
+#[cfg(windows)]
+pub const NO_KEY_ERROR: &str = "no key configured: set MURK_KEY_FILE or MURK_KEY\n\
+     murk uses only these variables; it does not look for a stored key\n\
+     this terminal: `$env:MURK_KEY_FILE = '<path in .env>'`\n\
+     new terminals: `setx MURK_KEY_FILE \"<path>\"`, then open a new one\n\
+     no .env in this checkout? run `murk init` here to recreate it\n\
+     new to this vault? run `murk init`, then ask to be authorized";
+
+/// Resolve the secret key and report where it came from: `MURK_KEY` (an
+/// explicit key) or `MURK_KEY_FILE` (a path to a key file). Setting both is
+/// an error (see [`env_key`]).
 ///
-/// `.env` is **not** consulted at runtime. It is a write-only convenience that
-/// `murk init` populates with a `MURK_KEY_FILE` reference for direnv to export.
-/// Reading `.env` at runtime would let a copied vault in another repo borrow
-/// whichever key happened to be referenced in the current working directory's
-/// `.env` — a confused-deputy path that defeats per-vault key isolation.
-pub fn resolve_key_with_source(vault_path: &str) -> Result<(SecretString, KeySource), String> {
+/// There is no other source. murk does not look in `~/.config/murk/keys` and
+/// does not read `.env`; the key does not depend on the vault or the working
+/// directory. A key found by location would reach any process running as the
+/// same user that cleared its environment, an agent included.
+pub fn resolve_key_with_source() -> Result<(SecretString, KeySource), String> {
     match env_key()? {
-        Some(EnvKey::Inline(k)) => return Ok((SecretString::from(k), KeySource::EnvVar)),
+        Some(EnvKey::Inline(k)) => Ok((SecretString::from(k), KeySource::EnvVar)),
         // File paths return full contents (not trimmed) so that plugin identity
         // files — which contain a `# public key: age1...` header above an
         // `AGE-PLUGIN-...-1...` pointer — round-trip intact through parse_identity.
         Some(EnvKey::File(path)) => {
             let contents = read_secret_file(&path, "MURK_KEY_FILE")?;
-            return Ok((
+            Ok((
                 SecretString::from(contents.as_str()),
                 KeySource::EnvFile(path),
-            ));
+            ))
         }
-        None => {}
+        None => Err(NO_KEY_ERROR.into()),
     }
-    if let Some(path) = auto_key_file(vault_path) {
-        let contents = read_secret_file(&path, "key file")?;
-        return Ok((SecretString::from(contents.as_str()), KeySource::Auto(path)));
-    }
-    // One short summary line, then one action per line. The CLI renders each
-    // trailing line as an indented `hint` (see `main::die`), so this must stay
-    // plain text — and each line must fit a narrow terminal on its own, which
-    // the previous single 330-character paragraph did not.
-    Err([
-        "MURK_KEY not set",
-        "run `murk init` to generate a key",
-        "or point MURK_KEY_FILE at an existing key file",
-        "or ask a recipient to authorize your public key",
-        "a key in .env needs `direnv allow` — murk does not read .env itself",
-    ]
-    .join("\n"))
 }
 
-/// Where [`resolve_key_with_source`] would take the key from for `vault_path`,
-/// without reading it — `Ok(None)` when no source is configured, and the same
-/// error as the resolver when both key variables are set (see [`env_key`]). A
-/// file source is reported even when the file is missing, unreadable or has
-/// loose permissions, so callers can inspect its location (e.g. `murk doctor`'s
+/// Where [`resolve_key_with_source`] would take the key from, without reading
+/// it — `Ok(None)` when no source is configured, and the same error as the
+/// resolver when both key variables are set (see [`env_key`]). A file source
+/// is reported even when the file is missing, unreadable or has loose
+/// permissions, so callers can inspect its location (e.g. `murk doctor`'s
 /// inside-the-repo check) independently of whether the key itself would load.
-pub fn locate_key(vault_path: &str) -> Result<Option<KeySource>, String> {
+pub fn locate_key() -> Result<Option<KeySource>, String> {
     match env_key()? {
         Some(EnvKey::Inline(k)) => {
             // Only the source matters here; wipe the key material on drop.
@@ -259,36 +266,14 @@ pub fn locate_key(vault_path: &str) -> Result<Option<KeySource>, String> {
             Ok(Some(KeySource::EnvVar))
         }
         Some(EnvKey::File(path)) => Ok(Some(KeySource::EnvFile(path))),
-        None => Ok(auto_key_file(vault_path).map(KeySource::Auto)),
+        None => Ok(None),
     }
-}
-
-/// The operator's stored key file for `vault_path`, if auto-discovery is on.
-///
-/// Auto-discovery is disabled in strict mode (an explicit MURK_STRICT, or an
-/// agent context via MURK_AGENT) so an agent never silently falls back to the
-/// operator's personal key in ~/.config/murk/keys — it must present an explicit
-/// MURK_KEY/MURK_KEY_FILE (its grant key) or fail closed. `murk agent exec` sets
-/// MURK_AGENT=1 and MURK_STRICT=1 for the child, so this holds without the agent
-/// having to opt in.
-fn auto_key_file(vault_path: &str) -> Option<std::path::PathBuf> {
-    if crate::hardening::strict_mode() {
-        return None;
-    }
-    discover_key_file(vault_path)
-}
-
-/// Resolve the secret key for a specific vault.
-pub fn resolve_key_for_vault(vault_path: &str) -> Result<SecretString, String> {
-    resolve_key_with_source(vault_path).map(|(k, _)| k)
 }
 
 /// Read a key the environment supplied directly — `MURK_KEY`, or the file at
-/// `MURK_KEY_FILE` — and nothing else. Unlike [`resolve_key_with_source`] this
-/// does NOT fall back to auto-discovery in `~/.config/murk/keys`: it answers only
-/// "did the current environment hand us a key?". `murk init` uses it to reuse an
-/// already-present identity instead of generating a new one, which is why it must
-/// ignore the stored key it would otherwise be about to create.
+/// `MURK_KEY_FILE`. The same sources as [`resolve_key_with_source`], but
+/// `Ok(None)` instead of an error when neither is set: `murk init` uses it to
+/// reuse an already-present identity instead of generating a new one.
 ///
 /// Returns `Ok(None)` when neither variable is set, and an error when both are
 /// (see [`env_key`]). The value comes back in a `SecretString` (zeroized on
@@ -307,15 +292,6 @@ pub fn key_from_env_only() -> Result<Option<(SecretString, KeySource)>, String> 
         }
         None => Ok(None),
     }
-}
-
-/// Read a key file from `~/.config/murk/keys` with the same symlink and
-/// permission checks as the runtime resolver, trimmed like
-/// [`key_from_env_only`]. `murk init` uses it to reuse a stored identity
-/// instead of generating a new one over it.
-pub(crate) fn read_stored_key(path: &Path) -> Result<SecretString, String> {
-    let key = read_secret_file(path, "key file")?.trim().to_string();
-    Ok(SecretString::from(key))
 }
 
 /// The loose-permission warning for a `.env` mode, if it is group/other-readable
@@ -346,11 +322,34 @@ pub fn env_permission_warning() -> Option<String> {
     None
 }
 
+/// Whether `.env` is a file murk may try to rewrite: there is none yet, or it
+/// is a regular file or a symlink. A symlink is refused by the write itself,
+/// with its own error. Anything else (a named pipe, a device, a directory)
+/// murk does not open: reading a named pipe would block.
+pub fn dotenv_is_editable() -> bool {
+    match fs::symlink_metadata(".env") {
+        Ok(meta) => meta.file_type().is_file() || meta.file_type().is_symlink(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Check whether `.env` already contains a `MURK_KEY` line.
+///
+/// A `.env` that is neither a regular file nor a symlink (a named pipe, a
+/// device, a directory) is never opened, and counts as having a key line, so
+/// that callers leave it alone. A symlink is read only when it leads to a
+/// regular file.
 pub fn dotenv_has_murk_key() -> bool {
     let env_path = Path::new(".env");
-    if !env_path.exists() {
-        return false;
+    match fs::symlink_metadata(env_path) {
+        Err(_) => return false,
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if !fs::metadata(env_path).is_ok_and(|target| target.is_file()) {
+                return false;
+            }
+        }
+        Ok(meta) if !meta.is_file() => return true,
+        Ok(_) => {}
     }
     let contents = fs::read_to_string(env_path).unwrap_or_default();
     contents.lines().any(|l| {
@@ -368,6 +367,7 @@ pub fn dotenv_has_murk_key() -> bool {
 pub fn write_key_to_dotenv(secret_key: &str) -> Result<(), String> {
     let env_path = Path::new(".env");
     reject_symlink(env_path, ".env")?;
+    refuse_irregular_dotenv()?;
 
     // Read existing content (minus any MURK_KEY lines).
     let existing = if env_path.exists() {
@@ -480,91 +480,170 @@ fn vault_hash(abs_path: &Path) -> String {
     })
 }
 
-/// Compute the key file path for a vault: `~/.config/murk/keys/<hash>`.
+/// The key file path for a vault: `~/.config/murk/keys/<hash>`.
 ///
 /// This is where `murk init` *writes* a key, keyed on the vault's own path
-/// (see [`key_naming_path`]). Reads go through [`discover_key_file`], which
-/// also accepts the key stored for the same vault in a sibling git worktree.
+/// (see [`key_naming_path`]). It only computes the path: it creates nothing.
+/// A writer calls [`provision_keys_dir`] first.
 pub fn key_file_path(vault_path: &str) -> Result<std::path::PathBuf, String> {
     let abs_path = key_naming_path(&absolute_vault_path(vault_path)?);
-    Ok(dirs_path()?.join(vault_hash(&abs_path)))
+    Ok(keys_dir()?.join(vault_hash(&abs_path)))
 }
 
-/// Find a stored key for `vault_path`, or `None` when the operator has none.
+/// What [`find_stored_key_path`] found at a candidate key path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredKey {
+    /// Every candidate path is confirmed absent (`NotFound`).
+    Absent,
+    /// Something is at this path: a file, a symlink (dangling or not), a FIFO.
+    Present(std::path::PathBuf),
+    /// murk could not tell whether this path exists (permission denied, a
+    /// file where a directory should be, ...). Treated as stored by `init`
+    /// and as "could not look" by `agent check`.
+    Unknown(std::path::PathBuf),
+}
+
+/// `Ok(true)` when something is at `path`, `Ok(false)` when it is confirmed
+/// absent, `Err(())` when murk could not tell. Uses `symlink_metadata`, so a
+/// dangling symlink counts as present and a FIFO is never opened.
+fn path_present(path: &Path) -> Result<bool, ()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+    }
+}
+
+/// Find where a key for `vault_path` is already stored.
+///
+/// The runtime never uses this: murk takes its key only from `MURK_KEY` or
+/// `MURK_KEY_FILE`. It exists so `murk init` does not generate a second
+/// identity over (or beside) one the operator already has, and so
+/// `murk agent check` can report whether the operator key is reachable. It
+/// returns a path and nothing else; no caller opens the file through it.
+///
+/// It only computes paths and stats them (without following a final
+/// symlink): it creates no directory and changes no mode, so a report run
+/// from an agent's sandbox leaves the disk as it found it. Only a confirmed
+/// `NotFound` counts as absent; a path murk could not stat is
+/// [`StoredKey::Unknown`], never absent. An error means `HOME` cannot be
+/// resolved, so nothing was checked.
 ///
 /// Checks this checkout's own `keys/<hash>` first (on Windows, also under the
 /// path as spelled, where murk before 0.14 stored it), then the same vault
 /// path in every sibling git worktree of the same repository — main checkout
-/// first, then linked worktrees in a stable order.
+/// first, then linked worktrees in a stable order. A worktree puts the same
+/// vault at a different absolute path, so without the sibling check `init`
+/// in a fresh worktree would mint a second identity for the same operator.
 ///
-/// The fallback exists because the hash covers an absolute path, and a worktree
-/// puts the very same vault at a different one. The committed vault travels
-/// into a worktree for free; without this, the key pointer is the one thing
-/// that does not, and every throwaway checkout has to be re-provisioned by
-/// hand. A sibling worktree is the same repository, same vault file, same
-/// operator, and the key is read from the operator's own `0700` config dir —
-/// so this widens *where murk looks*, not *whose key it will use*. Strict and
-/// agent contexts skip auto-discovery entirely (see
-/// [`resolve_key_with_source`]) and are unaffected.
-pub fn discover_key_file(vault_path: &str) -> Option<std::path::PathBuf> {
-    let own = key_file_path(vault_path).ok()?;
-    if own.exists() {
-        return Some(own);
-    }
-    let as_spelled = absolute_vault_path(vault_path).ok()?;
-    let keys_dir = dirs_path().ok()?;
-    let legacy = keys_dir.join(vault_hash(&as_spelled));
-    if legacy != own && legacy.exists() {
-        return Some(legacy);
-    }
-
-    let abs_path = key_naming_path(&as_spelled);
-    let root = key_naming_dir(&crate::git::worktree_root(abs_path.parent()?)?);
-    let relative = abs_path.strip_prefix(&root).ok()?;
-
-    crate::git::sibling_worktrees(&root)
-        .into_iter()
-        .map(|worktree| keys_dir.join(vault_hash(&key_naming_path(&worktree.join(relative)))))
-        .find(|key| key.exists())
+/// When some git metadata of the repository exists but cannot be read, the
+/// verified sibling worktrees are still checked, and a key under one of them
+/// counts as found. With none found, the answer is [`StoredKey::Unknown`],
+/// naming that metadata: a sibling murk could not see may hold the key.
+pub fn find_stored_key_path(vault_path: &str) -> Result<StoredKey, String> {
+    let keys_dir = keys_dir()?;
+    let as_spelled = absolute_vault_path(vault_path)?;
+    let siblings = key_naming_path(&as_spelled)
+        .parent()
+        .map(sibling_worktree_dirs)
+        .unwrap_or_default();
+    Ok(
+        match (
+            probe_stored_key(&keys_dir, &as_spelled, &siblings.checkouts),
+            siblings.unreadable,
+        ) {
+            (StoredKey::Absent, Some(unreadable)) => StoredKey::Unknown(unreadable),
+            (found, _) => found,
+        },
+    )
 }
 
-/// The keys this operator has stored for *other* vaults in the directory of
-/// `vault_path`: one `(vault file name, key file)` pair per vault, sorted by
-/// name. `murk init` offers them for reuse when a repository gets a second
-/// vault (`.murk.staging`, `.murk.prod` next to `.murk`), so one person does
-/// not end up with a key per environment by accident.
-///
-/// A vault counts when a regular file of that name (not a symlink) sits in
-/// this directory, or at the same relative directory of a sibling git
-/// worktree, and [`discover_key_file`] finds a key for it — the same lookup
-/// the runtime uses, so this offers nothing the runtime would not already
-/// hand that vault. Only names are listed and paths hashed: no file here is
-/// opened or read, and the key files are not read either.
-pub fn stored_keys_for_neighbour_vaults(vault_path: &str) -> Vec<(String, std::path::PathBuf)> {
-    if !has_key_store() {
-        return Vec::new();
+/// `dir` as it sits in every other git worktree of its repository: main
+/// checkout first, then linked worktrees in a stable order. Empty outside git.
+/// [`crate::git::Siblings::unreadable`] names git metadata that exists but
+/// cannot be read.
+fn sibling_worktree_dirs(dir: &Path) -> crate::git::Siblings {
+    let Some(root) = crate::git::worktree_root(dir).map(|root| key_naming_dir(&root)) else {
+        return crate::git::Siblings::default();
+    };
+    let Ok(relative) = dir.strip_prefix(&root) else {
+        return crate::git::Siblings::default();
+    };
+    let mut siblings = crate::git::sibling_worktrees(&root);
+    for worktree in &mut siblings.checkouts {
+        *worktree = worktree.join(relative);
     }
-    let Ok(as_spelled) = absolute_vault_path(vault_path) else {
-        return Vec::new();
-    };
-    let abs_path = key_naming_path(&as_spelled);
-    let (Some(dir), Some(own_name)) = (abs_path.parent(), abs_path.file_name()) else {
-        return Vec::new();
-    };
+    siblings
+}
 
-    let mut dirs = vec![dir.to_path_buf()];
-    if let Some(root) = crate::git::worktree_root(dir).map(|r| key_naming_dir(&r))
-        && let Ok(relative) = dir.strip_prefix(&root)
-    {
-        dirs.extend(
-            crate::git::sibling_worktrees(&root)
-                .into_iter()
-                .map(|worktree| worktree.join(relative)),
+/// Stat the key paths of the vault at `as_spelled` (absolute, as given): its
+/// own, the pre-0.14 Windows spelling, then the same file name in each of
+/// `siblings` (see [`sibling_worktree_dirs`]). The first path with something
+/// at it wins; a path murk could not stat makes the answer
+/// [`StoredKey::Unknown`] unless a later one is present.
+fn probe_stored_key(
+    keys_dir: &Path,
+    as_spelled: &Path,
+    siblings: &[std::path::PathBuf],
+) -> StoredKey {
+    let abs_path = key_naming_path(as_spelled);
+    let own = keys_dir.join(vault_hash(&abs_path));
+    let legacy = keys_dir.join(vault_hash(as_spelled));
+
+    let mut candidates = vec![own.clone()];
+    if legacy != own {
+        candidates.push(legacy);
+    }
+    if let Some(name) = abs_path.file_name() {
+        candidates.extend(
+            siblings
+                .iter()
+                .map(|dir| keys_dir.join(vault_hash(&key_naming_path(&dir.join(name))))),
         );
     }
 
-    let names: std::collections::BTreeSet<String> = dirs
-        .iter()
+    let mut unknown = None;
+    for path in candidates {
+        match path_present(&path) {
+            Ok(true) => return StoredKey::Present(path),
+            Ok(false) => {}
+            Err(()) => {
+                unknown.get_or_insert(path);
+            }
+        }
+    }
+    unknown.map_or(StoredKey::Absent, StoredKey::Unknown)
+}
+
+/// The *other* vaults in the directory of `vault_path` that have a key stored
+/// on this machine, sorted by name. `murk init` names them when a repository
+/// gets a second vault (`.murk.staging`, `.murk.prod` next to `.murk`), so it
+/// neither reads that key nor silently makes a second identity beside it.
+///
+/// A vault counts when a regular file of that name (not a symlink) sits in
+/// this directory, or at the same relative directory of a sibling git
+/// worktree, and [`find_stored_key_path`] would not report its key as absent.
+/// Like that lookup this only lists names and stats key paths: no key is
+/// opened and nothing is created. An error means `HOME` cannot be resolved.
+pub fn neighbour_vaults_with_keys(vault_path: &str) -> Result<Vec<String>, String> {
+    let keys_dir = keys_dir()?;
+    if path_present(&keys_dir) == Ok(false) {
+        return Ok(Vec::new());
+    }
+    let as_spelled = absolute_vault_path(vault_path)?;
+    let abs_path = key_naming_path(&as_spelled);
+    let (Some(dir), Some(spelled_dir), Some(own_name)) =
+        (abs_path.parent(), as_spelled.parent(), abs_path.file_name())
+    else {
+        return Ok(Vec::new());
+    };
+    // Unreadable git metadata hides only neighbours in worktrees murk could
+    // not verify: init decides on this vault's own key path first, which is
+    // then unknown too unless a key was found (see `find_stored_key_path`).
+    let siblings = sibling_worktree_dirs(dir).checkouts;
+
+    let names: std::collections::BTreeSet<String> = std::iter::once(dir)
+        .chain(siblings.iter().map(std::path::PathBuf::as_path))
         .filter_map(|d| fs::read_dir(d).ok())
         .flat_map(Iterator::flatten)
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
@@ -572,23 +651,21 @@ pub fn stored_keys_for_neighbour_vaults(vault_path: &str) -> Vec<(String, std::p
         .filter(|name| std::ffi::OsStr::new(name) != own_name)
         .collect();
 
-    names
+    Ok(names
         .into_iter()
-        .filter_map(|name| {
-            let candidate = dir.join(&name);
-            let key = discover_key_file(candidate.to_str()?)?;
-            Some((name, key))
+        .filter(|name| {
+            probe_stored_key(&keys_dir, &spelled_dir.join(name), &siblings) != StoredKey::Absent
         })
-        .collect()
+        .collect())
 }
 
 /// Compute the file path for an agent grant key:
 /// `~/.config/murk/agent-keys/<vault-hash>-<name>`.
 ///
 /// Grant keys live in a separate `agent-keys/` directory, not in
-/// `~/.config/murk/keys/`, so they are never surfaced by key auto-discovery
-/// (which only looks up `keys/<vault-hash>`). The vault hash prefix keeps a
-/// grant named the same across two vaults from colliding.
+/// `~/.config/murk/keys/`, so [`find_stored_key_path`] never reports one as
+/// the operator's key. The vault hash prefix keeps a grant named the same
+/// across two vaults from colliding.
 pub fn agent_key_file_path(vault_path: &str, name: &str) -> Result<std::path::PathBuf, String> {
     let short_hash = vault_hash(&key_naming_path(&absolute_vault_path(vault_path)?));
     Ok(agent_keys_dir()?.join(format!("{short_hash}-{name}")))
@@ -658,17 +735,23 @@ pub fn agent_keys_dir() -> Result<std::path::PathBuf, String> {
     config_subdir("agent-keys", "agent key directory")
 }
 
-/// Return `~/.config/murk/keys/`, creating it if needed (dir `0700`). An
-/// error when a git repository tracks a file in it (see [`config_subdir`]).
-fn dirs_path() -> Result<std::path::PathBuf, String> {
+/// Return `~/.config/murk/keys/`, creating it if needed (dir `0700`). For
+/// writers only; a reader computes the path with [`keys_dir`]. An error when
+/// a git repository tracks a file in it (see [`config_subdir`]).
+pub fn provision_keys_dir() -> Result<std::path::PathBuf, String> {
     config_subdir("keys", "key directory")
 }
 
-/// Whether `~/.config/murk/keys/` exists, without creating it. Lookups that
-/// only ask "is a key stored?" check this first, so asking never leaves an
-/// empty key store behind.
-pub(crate) fn has_key_store() -> bool {
-    home_dir().is_some_and(|home| home.join(".config/murk/keys").is_dir())
+/// `~/.config/murk/keys/`, computed only: nothing is created or changed.
+pub fn keys_dir() -> Result<std::path::PathBuf, String> {
+    Ok(config_root()?.join("keys"))
+}
+
+/// `~/.config/murk`, under the home directory [`home_dir`] accepts.
+fn config_root() -> Result<std::path::PathBuf, String> {
+    let home = home_dir()
+        .ok_or("cannot determine home directory: HOME is unset, empty or not an absolute path")?;
+    Ok(home.join(".config").join("murk"))
 }
 
 /// Return `~/.config/murk/<name>/`, creating it if needed. On Unix both it and
@@ -678,17 +761,22 @@ pub(crate) fn has_key_store() -> bool {
 /// [`crate::pins::committed_dir`]): a key file that a repository commits is
 /// never read or replaced.
 fn config_subdir(name: &str, what: &str) -> Result<std::path::PathBuf, String> {
-    let home = home_dir()
-        .ok_or("cannot determine home directory: HOME is unset, empty or not an absolute path")?;
-    let dir = home.join(".config").join("murk").join(name);
+    let dir = config_root()?.join(name);
+    // Under MURK_STRICT or MURK_AGENT no message names a key directory.
+    let strict = crate::hardening::strict_mode();
     if crate::pins::committed_dir(
         &dir,
         &format!("the {what}"),
-        "murk reads and stores no key there. Set MURK_KEY or MURK_KEY_FILE",
+        "murk stores no key there. Set MURK_KEY or MURK_KEY_FILE",
+        strict,
     ) {
+        let shown = if strict {
+            String::new()
+        } else {
+            format!(" {}", dir.display())
+        };
         return Err(format!(
-            "murk does not use the {what} {}: a git repository tracks a file in it, or murk cannot ask git (see the warning above). Set MURK_KEY or MURK_KEY_FILE, or set HOME to a directory outside the repository",
-            dir.display()
+            "murk does not use the {what}{shown}: a git repository tracks a file in it, or murk cannot ask git (see the warning above). Set MURK_KEY or MURK_KEY_FILE, or set HOME to a directory outside the repository"
         ));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("creating {what}: {e}"))?;
@@ -886,6 +974,7 @@ impl StagedKeyFile {
 pub fn write_key_ref_to_dotenv(key_file_path: &std::path::Path) -> Result<(), String> {
     let env_path = Path::new(".env");
     reject_symlink(env_path, ".env")?;
+    refuse_irregular_dotenv()?;
 
     let existing = if env_path.exists() {
         let contents = fs::read_to_string(env_path).map_err(|e| format!("reading .env: {e}"))?;
@@ -916,21 +1005,67 @@ pub fn write_key_ref_to_dotenv(key_file_path: &std::path::Path) -> Result<(), St
     )
 }
 
+/// Refuse to read or rewrite a `.env` that is not a regular file (see
+/// [`dotenv_is_editable`]).
+fn refuse_irregular_dotenv() -> Result<(), String> {
+    if dotenv_is_editable() {
+        Ok(())
+    } else {
+        Err(".env is not a regular file; murk does not edit it".into())
+    }
+}
+
 /// Status of `.envrc` after writing.
 #[derive(Debug, PartialEq, Eq)]
 pub enum EnvrcStatus {
-    /// `.envrc` already contained `murk export`.
-    AlreadyPresent,
+    /// `.envrc` already contained `murk export`. `loads_dotenv` says whether
+    /// it also loads `.env`, where `murk init` writes the key pointer; murk
+    /// does not edit an existing line, so the caller says what to add.
+    AlreadyPresent { loads_dotenv: bool },
     /// Appended murk export line to existing `.envrc`.
     Appended,
     /// Created a new `.envrc` file.
     Created,
 }
 
-/// Write a `.envrc` file for direnv integration.
+/// The direnv line that loads `.env` (and with it `murk init`'s
+/// `MURK_KEY_FILE` pointer) before `murk export` runs. murk itself never
+/// reads `.env`; direnv does, in the shell the user allowed.
+pub const ENVRC_DOTENV_LINE: &str = "dotenv_if_exists";
+
+/// Whether `.envrc` text loads the default `.env` before the first
+/// `murk export` line: a `dotenv` or `dotenv_if_exists` call with no argument
+/// or with `.env` as its argument, on a line of its own. A comment, another
+/// file (`dotenv .env.local`) or a loader after `murk export` does not count:
+/// `murk export` would then run without the key pointer.
+fn envrc_loads_default_dotenv(contents: &str) -> bool {
+    for line in contents.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.contains("murk export") {
+            return false;
+        }
+        let mut words = line.split_whitespace();
+        let loader = matches!(words.next(), Some("dotenv" | "dotenv_if_exists"));
+        let default_file = matches!(
+            words.next().map(|w| w.trim_matches(['"', '\''])),
+            None | Some(".env" | "./.env")
+        );
+        if loader && default_file && words.next().is_none() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Write a `.envrc` file for direnv integration: [`ENVRC_DOTENV_LINE`], then
+/// `murk export`, which needs the key the pointer names.
 ///
-/// If `.envrc` exists and already contains `murk export`, returns `AlreadyPresent`.
-/// If it exists but doesn't, appends the line. Otherwise creates the file.
+/// If `.envrc` exists and already contains `murk export`, returns
+/// `AlreadyPresent` and changes nothing. If it exists but doesn't, appends the
+/// lines (the dotenv line only when the file already loads `.env`, see
+/// [`envrc_loads_default_dotenv`]). Otherwise creates the file.
 pub fn write_envrc(vault_name: &str) -> Result<EnvrcStatus, String> {
     let envrc = Path::new(".envrc");
     reject_symlink(envrc, ".envrc")?;
@@ -939,19 +1074,25 @@ pub fn write_envrc(vault_name: &str) -> Result<EnvrcStatus, String> {
 
     if envrc.exists() {
         let contents = fs::read_to_string(envrc).map_err(|e| format!("reading .envrc: {e}"))?;
+        let loads_dotenv = envrc_loads_default_dotenv(&contents);
         if contents.contains("murk export") {
-            return Ok(EnvrcStatus::AlreadyPresent);
+            return Ok(EnvrcStatus::AlreadyPresent { loads_dotenv });
         }
+        let block = if loads_dotenv {
+            murk_line
+        } else {
+            format!("{ENVRC_DOTENV_LINE}\n{murk_line}")
+        };
         let mut file = fs::OpenOptions::new()
             .append(true)
             .open(envrc)
             .map_err(|e| format!("writing .envrc: {e}"))?;
-        writeln!(file, "\n{murk_line}").map_err(|e| format!("writing .envrc: {e}"))?;
+        writeln!(file, "\n{block}").map_err(|e| format!("writing .envrc: {e}"))?;
         Ok(EnvrcStatus::Appended)
     } else {
         write_secret_file(
             envrc,
-            format!("{murk_line}\n").as_bytes(),
+            format!("{ENVRC_DOTENV_LINE}\n{murk_line}\n").as_bytes(),
             "writing .envrc",
             "writing .envrc",
         )?;
@@ -1068,7 +1209,7 @@ mod tests {
         resolve_key_sandbox_teardown(&tmp, &prev);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("MURK_KEY not set"));
+        assert_eq!(result.unwrap_err(), NO_KEY_ERROR);
     }
 
     #[test]
@@ -1082,7 +1223,7 @@ mod tests {
         resolve_key_sandbox_teardown(&tmp, &prev);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("MURK_KEY not set"));
+        assert_eq!(result.unwrap_err(), NO_KEY_ERROR);
     }
 
     #[test]
@@ -1219,7 +1360,7 @@ mod tests {
     fn resolve_key_does_not_read_dotenv() {
         // Even if .env sits in CWD with an inline
         // MURK_KEY, resolve_key_with_source must not pick it up. The runtime
-        // only trusts the environment and the vault-keyed auto lookup.
+        // only trusts the environment.
         //
         // Lock order: ENV_LOCK before CWD_LOCK, matching every other test
         // that grabs both. Reversing the order deadlocks against parallel
@@ -1250,8 +1391,7 @@ mod tests {
 
         let original_dir = std::env::current_dir().unwrap();
         std::env::set_current_dir(&dir).unwrap();
-        // Use a vault_path that won't match any auto key file on this machine.
-        let result = resolve_key_with_source("nonexistent-vault-for-test.murk");
+        let result = resolve_key_with_source();
         std::env::set_current_dir(original_dir).unwrap();
 
         unsafe {
@@ -1270,101 +1410,142 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Run `f` with each `(name, value)` set (`None` = removed), then restore
+    /// the previous values. The caller holds `ENV_LOCK`.
+    fn with_env<T>(vars: &[(&str, Option<&std::ffi::OsStr>)], f: impl FnOnce() -> T) -> T {
+        let saved: Vec<_> = vars
+            .iter()
+            .map(|(name, _)| (*name, env::var_os(name)))
+            .collect();
+        for (name, value) in vars {
+            // SAFETY: the caller holds ENV_LOCK, so no other test thread
+            // reads or writes the environment meanwhile.
+            unsafe {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+        }
+        let out = f();
+        for (name, value) in saved {
+            // SAFETY: as above.
+            unsafe {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+        }
+        out
+    }
+
     #[test]
-    fn resolve_key_agent_context_disables_auto_fallback() {
-        // Regression test: agent context (MURK_AGENT=1) must
-        // not silently fall back to the operator's stored key in
-        // ~/.config/murk/keys, even when a valid key sits at the
-        // auto-discovery path. This is a security fix, not a convenience
-        // knob: MURK_STRICT=0 must NOT be able to override agent context
-        // back off, or a child process could regain the operator's key.
-        //
-        // Lock order: ENV_LOCK before CWD_LOCK, matching every other test
-        // that grabs both.
+    fn resolve_key_never_uses_a_stored_key() {
+        // The 0.14 fallback: with no key variable set, murk read
+        // ~/.config/murk/keys/<hash of the vault path> and decrypted as the
+        // operator, for any process (an agent included) that cleared its
+        // environment. A valid key sits exactly where that lookup found it;
+        // no context — plain, agent, strict, or an agent harness's own
+        // marker — may resolve it, and the bindings' `has_identity` (which is
+        // `resolve_key().is_ok()`) must stay false.
         let _env_lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _cwd = CWD_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let prev_home = env::var_os("HOME");
-        let prev_key = env::var(ENV_MURK_KEY).ok();
-        let prev_keyfile = env::var(ENV_MURK_KEY_FILE).ok();
-        let prev_agent = env::var("MURK_AGENT").ok();
-        let prev_strict = env::var("MURK_STRICT").ok();
-
-        let home = std::env::temp_dir().join("murk_test_agent_fallback_home");
-        let vault_dir = std::env::temp_dir().join("murk_test_agent_fallback_vault");
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&vault_dir);
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&vault_dir).unwrap();
-
+        let home = tempfile::TempDir::new().unwrap();
+        let project = tempfile::TempDir::new().unwrap();
         let original_dir = std::env::current_dir().unwrap();
-        unsafe {
-            env::remove_var(ENV_MURK_KEY);
-            env::remove_var(ENV_MURK_KEY_FILE);
-            env::remove_var("MURK_AGENT");
-            env::remove_var("MURK_STRICT");
-            env::set_var("HOME", &home);
-        }
-        std::env::set_current_dir(&vault_dir).unwrap();
+        std::env::set_current_dir(project.path()).unwrap();
 
-        let vault_path = "auto-fallback-test.murk";
-        let key = "AGE-SECRET-KEY-1AUTOFALLBACK";
-        let auto_path = key_file_path(vault_path).unwrap();
-        write_key_to_file(&auto_path, key).unwrap();
-
-        // No agent context, no explicit strict setting: auto fallback works.
-        let plain = resolve_key_with_source(vault_path);
-
-        // Agent context with no explicit MURK_STRICT: fail closed, no fallback.
-        unsafe { env::set_var("MURK_AGENT", "1") };
-        let agent = resolve_key_with_source(vault_path);
-
-        // MURK_STRICT=0 must NOT override agent context: still fails closed.
-        unsafe { env::set_var("MURK_STRICT", "0") };
-        let agent_with_explicit_off = resolve_key_with_source(vault_path);
-
-        std::env::set_current_dir(&original_dir).unwrap();
-        unsafe {
-            match prev_home {
-                Some(v) => env::set_var("HOME", v),
-                None => env::remove_var("HOME"),
+        let base: Vec<(&str, Option<&std::ffi::OsStr>)> = vec![
+            ("HOME", Some(home.path().as_os_str())),
+            (ENV_MURK_KEY, None),
+            (ENV_MURK_KEY_FILE, None),
+            ("MURK_AGENT", None),
+            ("MURK_STRICT", None),
+            ("BB_THREAD_ID", None),
+            ("CLAUDECODE", None),
+            ("OMPCODE", None),
+        ];
+        let results = with_env(&base, || {
+            provision_keys_dir().unwrap();
+            let stored = key_file_path(".murk").unwrap();
+            write_key_to_file(&stored, "AGE-SECRET-KEY-1STOREDOPERATORKEY").unwrap();
+            let found = find_stored_key_path(".murk");
+            let mut results = Vec::new();
+            for context in [
+                None,
+                Some("MURK_AGENT"),
+                Some("MURK_STRICT"),
+                Some("BB_THREAD_ID"),
+                Some("CLAUDECODE"),
+                Some("OMPCODE"),
+            ] {
+                let one = std::ffi::OsStr::new("1");
+                let vars: Vec<_> = context.map(|name| (name, Some(one))).into_iter().collect();
+                let (resolved, located) = with_env(&vars, || (resolve_key(), locate_key()));
+                results.push((context, resolved.map(|_| ()), located));
             }
-            match prev_key {
-                Some(v) => env::set_var(ENV_MURK_KEY, v),
-                None => env::remove_var(ENV_MURK_KEY),
-            }
-            match prev_keyfile {
-                Some(v) => env::set_var(ENV_MURK_KEY_FILE, v),
-                None => env::remove_var(ENV_MURK_KEY_FILE),
-            }
-            match prev_agent {
-                Some(v) => env::set_var("MURK_AGENT", v),
-                None => env::remove_var("MURK_AGENT"),
-            }
-            match prev_strict {
-                Some(v) => env::set_var("MURK_STRICT", v),
-                None => env::remove_var("MURK_STRICT"),
-            }
-        }
-        std::fs::remove_dir_all(&home).ok();
-        std::fs::remove_dir_all(&vault_dir).ok();
+            (stored, found, results)
+        });
+        std::env::set_current_dir(original_dir).unwrap();
 
-        let (_, source) = plain.expect("auto fallback should succeed without agent/strict context");
-        assert_eq!(source, KeySource::Auto(auto_path.clone()));
-
-        assert!(
-            agent.is_err(),
-            "MURK_AGENT=1 must disable the stored-key auto fallback"
+        let (stored, found, results) = results;
+        assert_eq!(
+            found,
+            Ok(StoredKey::Present(stored)),
+            "the fixture key is where 0.14 looked"
         );
+        for (context, resolved, located) in results {
+            assert_eq!(
+                resolved,
+                Err(NO_KEY_ERROR.to_string()),
+                "context {context:?} must not resolve the stored key"
+            );
+            assert_eq!(located, Ok(None), "context {context:?}");
+        }
+    }
 
-        assert!(
-            agent_with_explicit_off.is_err(),
-            "MURK_STRICT=0 must not re-enable auto fallback while MURK_AGENT is set"
-        );
+    #[test]
+    fn find_stored_key_path_changes_nothing_on_disk() {
+        // `murk agent check` and init's locate step may run in an agent's
+        // sandbox: looking for the operator key must not create
+        // ~/.config/murk or tighten the mode of a directory that exists.
+        let _env_lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::TempDir::new().unwrap();
+        let config = home.path().join(".config");
+        let vars = [("HOME", Some(home.path().as_os_str()))];
+
+        let absent = with_env(&vars, || {
+            (
+                find_stored_key_path("/project/.murk"),
+                key_file_path("/project/.murk").is_ok(),
+                keys_dir().is_ok(),
+            )
+        });
+        assert_eq!(absent, (Ok(StoredKey::Absent), true, true));
+        assert!(!config.exists(), "locating created {config:?}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let keys = config.join("murk").join("keys");
+            std::fs::create_dir_all(&keys).unwrap();
+            for dir in [keys.parent().unwrap(), &keys] {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let found = with_env(&vars, || find_stored_key_path("/project/.murk"));
+            assert_eq!(found, Ok(StoredKey::Absent));
+            for dir in [keys.parent().unwrap(), &keys] {
+                let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o755, "locating changed the mode of {dir:?}");
+            }
+        }
     }
 
     #[test]
@@ -1521,7 +1702,12 @@ mod tests {
         assert_eq!(status, EnvrcStatus::Created);
 
         let contents = std::fs::read_to_string(dir.join(".envrc")).unwrap();
-        assert!(contents.contains("murk export --vault .murk"));
+        // `murk export` needs the key pointer from .env, so direnv must load
+        // .env first: murk itself never reads it.
+        assert_eq!(
+            contents,
+            "dotenv_if_exists\neval \"$(murk export --vault .murk)\"\n"
+        );
 
         std::env::set_current_dir(original_dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1551,6 +1737,68 @@ mod tests {
     }
 
     #[test]
+    fn only_a_default_dotenv_loader_before_murk_export_counts() {
+        // `murk export` in .envrc needs the key pointer from .env, so only a
+        // real loader of that file, ahead of the export, may stand in for the
+        // one `murk env` would add.
+        let export = "eval \"$(murk export --vault .murk)\"";
+        for (envrc, loads) in [
+            ("dotenv_if_exists\n", true),
+            ("dotenv\n", true),
+            ("  dotenv .env\n", true),
+            ("dotenv_if_exists './.env'\n", true),
+            ("# dotenv\n", false),
+            ("#dotenv_if_exists\n", false),
+            ("dotenv .env.local\n", false),
+            ("dotenv_if_exists .env extra\n", false),
+            ("source_up\nexport DOTENV_DIR=x\n", false),
+            ("", false),
+        ] {
+            assert_eq!(envrc_loads_default_dotenv(envrc), loads, "{envrc:?}");
+            let before = format!("{envrc}{export}\n");
+            assert_eq!(envrc_loads_default_dotenv(&before), loads, "{before:?}");
+        }
+        let after = format!("{export}\ndotenv_if_exists\n");
+        assert!(!envrc_loads_default_dotenv(&after), "{after:?}");
+    }
+
+    #[test]
+    fn write_envrc_adds_the_loader_when_the_existing_one_is_not_real() {
+        let _cwd = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::TempDir::new().unwrap();
+        let original_dir = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+
+        // A commented-out loader and a loader for another file: neither loads
+        // .env, so the appended block carries its own.
+        std::fs::write(".envrc", "# dotenv\ndotenv .env.local\n").unwrap();
+        let appended = write_envrc(".murk").unwrap();
+        let contents = std::fs::read_to_string(".envrc").unwrap();
+
+        // An existing murk export line behind a commented-out loader: changed
+        // nothing, and the caller is told .env is not loaded.
+        std::fs::write(".envrc", "# dotenv\neval \"$(murk export)\"\n").unwrap();
+        let present = write_envrc(".murk").unwrap();
+        let unchanged = std::fs::read_to_string(".envrc").unwrap();
+        std::env::set_current_dir(original_dir).unwrap();
+
+        assert_eq!(appended, EnvrcStatus::Appended);
+        assert!(
+            contents.ends_with("\ndotenv_if_exists\neval \"$(murk export --vault .murk)\"\n"),
+            "{contents:?}"
+        );
+        assert_eq!(
+            present,
+            EnvrcStatus::AlreadyPresent {
+                loads_dotenv: false
+            }
+        );
+        assert_eq!(unchanged, "# dotenv\neval \"$(murk export)\"\n");
+    }
+
+    #[test]
     fn write_envrc_already_present() {
         let _cwd = CWD_LOCK
             .lock()
@@ -1567,7 +1815,12 @@ mod tests {
         let original_dir = std::env::current_dir().unwrap();
         std::env::set_current_dir(&dir).unwrap();
         let status = write_envrc(".murk").unwrap();
-        assert_eq!(status, EnvrcStatus::AlreadyPresent);
+        assert_eq!(
+            status,
+            EnvrcStatus::AlreadyPresent {
+                loads_dotenv: false
+            }
+        );
 
         std::env::set_current_dir(original_dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1757,10 +2010,6 @@ mod tests {
         let env_file = KeySource::EnvFile(p.clone()).describe();
         assert!(env_file.contains("MURK_KEY_FILE"));
         assert!(env_file.contains("/keys/env-file"));
-        assert_eq!(
-            KeySource::Auto(p.clone()).describe(),
-            p.display().to_string()
-        );
     }
 
     #[test]
@@ -2040,11 +2289,12 @@ mod tests {
             .join("murk")
             .join("keys")
             .join(vault_hash(Path::new(&spellings[1])));
-        let found_before = discover_key_file(&spellings[1]);
+        let found_before = find_stored_key_path(&spellings[1]);
         if legacy != keys[1] {
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
             std::fs::write(&legacy, "AGE-SECRET-KEY-TEST").unwrap();
         }
-        let found_legacy = discover_key_file(&spellings[1]);
+        let found_legacy = find_stored_key_path(&spellings[1]);
 
         unsafe {
             match &prev_home {
@@ -2055,14 +2305,14 @@ mod tests {
 
         assert_eq!(keys[0], keys[1]);
         assert_eq!(keys[0], keys[2]);
-        assert_eq!(found_before, None);
+        assert_eq!(found_before, Ok(StoredKey::Absent));
         assert_eq!(
             found_legacy,
-            Some(if legacy == keys[1] {
+            Ok(StoredKey::Present(if legacy == keys[1] {
                 keys[1].clone()
             } else {
                 legacy
-            })
+            }))
         );
     }
 
@@ -2158,18 +2408,6 @@ mod tests {
     }
 
     #[test]
-    fn read_stored_key_trims_the_key_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("k");
-        stage_key_file(&path, "  AGE-SECRET-KEY-1STORED \n", false)
-            .unwrap()
-            .commit()
-            .unwrap_or_else(|e| panic!("{}", e.reason));
-        let key = read_stored_key(&path).unwrap();
-        assert_eq!(key.expose_secret(), "AGE-SECRET-KEY-1STORED");
-    }
-
-    #[test]
     fn locate_key_reports_murk_key_as_the_source() {
         let _env = ENV_LOCK
             .lock()
@@ -2177,7 +2415,7 @@ mod tests {
         let _home = crate::testutil::temp_home();
         unsafe { env::set_var(ENV_MURK_KEY, "AGE-SECRET-KEY-1LOCATE") };
         unsafe { env::remove_var(ENV_MURK_KEY_FILE) };
-        let located = locate_key("/project/.murk");
+        let located = locate_key();
         unsafe { env::remove_var(ENV_MURK_KEY) };
         assert_eq!(located, Ok(Some(KeySource::EnvVar)));
     }
@@ -2199,24 +2437,30 @@ mod tests {
             format!("{}//.murk", project.path().display()),
         ] {
             assert_eq!(key_file_path(&spelled).unwrap(), plain_key, "{spelled}");
-            assert_eq!(discover_key_file(&spelled), None, "{spelled}");
-            let legacy = dirs_path().unwrap().join(vault_hash(Path::new(&spelled)));
+            assert_eq!(
+                find_stored_key_path(&spelled),
+                Ok(StoredKey::Absent),
+                "{spelled}"
+            );
+            let legacy = provision_keys_dir()
+                .unwrap()
+                .join(vault_hash(Path::new(&spelled)));
             assert_ne!(legacy, plain_key);
             std::fs::write(&legacy, "AGE-SECRET-KEY-1LEGACY").unwrap();
             assert_eq!(
-                discover_key_file(&spelled),
-                Some(legacy.clone()),
+                find_stored_key_path(&spelled),
+                Ok(StoredKey::Present(legacy.clone())),
                 "{spelled}"
             );
             std::fs::remove_file(&legacy).unwrap();
         }
     }
 
-    /// `murk init` offers the keys stored for the other vaults beside this
-    /// one, never this vault's own key nor a vault with no key, and asking
-    /// never creates a key store.
+    /// `murk init` names the other vaults beside this one that have a stored
+    /// key, never this vault itself nor a vault with no key, and asking
+    /// neither creates a key store nor reads a key.
     #[test]
-    fn neighbour_vault_keys_are_offered_without_creating_a_key_store() {
+    fn neighbour_vaults_with_keys_are_named_without_creating_a_key_store() {
         let _env = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2228,19 +2472,20 @@ mod tests {
             std::fs::write(path(name), "").unwrap();
         }
 
-        assert_eq!(stored_keys_for_neighbour_vaults(&path(".murk")), vec![]);
+        assert_eq!(neighbour_vaults_with_keys(&path(".murk")), Ok(vec![]));
         assert!(!keys_dir.exists(), "asking created {}", keys_dir.display());
 
-        let staging_key = key_file_path(&path(".murk.staging")).unwrap();
-        std::fs::write(&staging_key, "AGE-SECRET-KEY-1STAGING").unwrap();
+        provision_keys_dir().unwrap();
+        // Not a key: only the path's presence counts, nothing is read.
+        std::fs::write(key_file_path(&path(".murk.staging")).unwrap(), "").unwrap();
         std::fs::write(
             key_file_path(&path(".murk")).unwrap(),
             "AGE-SECRET-KEY-1OWN",
         )
         .unwrap();
         assert_eq!(
-            stored_keys_for_neighbour_vaults(&path(".murk")),
-            vec![(".murk.staging".to_string(), staging_key)]
+            neighbour_vaults_with_keys(&path(".murk")),
+            Ok(vec![".murk.staging".to_string()])
         );
     }
 }

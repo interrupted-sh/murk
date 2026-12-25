@@ -793,7 +793,12 @@ fn init_refuses_to_overwrite_dotenv_key_by_default() {
         .assert()
         .failure()
         .stderr(
-            predicate::str::contains("Generate a new key and replace that line?")
+            predicate::str::contains("Generate a separate key and replace the .env line?")
+                .and(predicate::str::contains(if cfg!(windows) {
+                    "set it with `$env:MURK_KEY_FILE = '<path in .env>'`"
+                } else {
+                    "run `source .env`"
+                }))
                 .and(predicate::str::contains("[y/N]"))
                 .and(predicate::str::contains("Aborted.")),
         );
@@ -802,46 +807,6 @@ fn init_refuses_to_overwrite_dotenv_key_by_default() {
         "MURK_KEY=AGE-SECRET-KEY-EXISTING\n"
     );
     assert!(!dir.path().join("test.murk").exists());
-}
-
-/// In CI, decrypting with the operator's auto-discovered key prints a hint
-/// toward a scoped grant key. An explicit key or agent context stays quiet.
-#[test]
-fn ci_hint_fires_only_for_the_auto_discovered_personal_key() {
-    let dir = TempDir::new().unwrap();
-    let (key, _) = init_vault(&dir);
-    murk(&dir, &key)
-        .args(["add", "TOKEN", "--vault", "test.murk"])
-        .write_stdin("v\n")
-        .assert()
-        .success();
-
-    let get = |configure: &dyn Fn(&mut assert_cmd::Command)| {
-        let mut cmd = murk_bin(dir.path());
-        cmd.current_dir(dir.path()).env("CI", "true").args([
-            "get",
-            "TOKEN",
-            "--vault",
-            "test.murk",
-        ]);
-        configure(&mut cmd);
-        let out = cmd.assert().success().stdout("v\n");
-        String::from_utf8(out.get_output().stderr.clone()).unwrap()
-    };
-
-    let auto = get(&|_| {});
-    assert_eq!(
-        auto.matches("CI is decrypting with your personal key")
-            .count(),
-        1,
-        "{auto}"
-    );
-    assert!(auto.contains("murk agent init"), "{auto}");
-
-    let explicit = get(&|cmd| {
-        cmd.env("MURK_KEY", &key);
-    });
-    assert!(!explicit.contains("CI is decrypting"), "{explicit}");
 }
 
 /// Sets up a vault produced by a keyed merge: two branches each add a secret,
@@ -1045,8 +1010,8 @@ fn rotate_list_reports_each_rotation_problem() {
     );
 }
 
-/// `murk` in `dir` with no key: `HOME` is a fresh directory, so the key `init`
-/// stored under the vault's own `HOME` is not auto-discovered.
+/// `murk` in `dir` with no key: no key variable is set, and `HOME` is a fresh
+/// directory without the key `init` stored.
 fn keyless(dir: &TempDir, home: &TempDir) -> assert_cmd::Command {
     let mut cmd = murk_bin(home.path());
     cmd.current_dir(dir.path());

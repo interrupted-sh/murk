@@ -77,6 +77,13 @@ does not exist or cannot be read.
   over. [Agent isolation](/guides/agent-isolation/) has tested recipes.
 - The agent still holds the grant key and the values it is given.
 
+Check the setup with `murk agent check`. It exits with status 1 when your
+operator key is reachable from the agent's HOME. It also exits with status 1
+when it cannot check the key store, because then it cannot confirm that the
+operator key is out of reach. A pass checks only this HOME's key store and the
+configured key, so it is not proof of isolation. See
+[the check](/guides/agent-isolation/#the-check).
+
 ## murk's own limits
 
 These hold whichever approach you use with murk:
@@ -90,11 +97,16 @@ These hold whichever approach you use with murk:
   read a secret, or when.
 - **Static secrets only.** murk stores values. It does not issue short-lived
   credentials or rotate them at the provider.
-- **Same-user agents can reach your key.** In murk 0.14, an agent that runs as
-  your user can read `~/.config/murk/keys`. It can also unset `MURK_AGENT`,
-  `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` so that murk finds your stored
-  key. A change to that lookup is planned for 0.16. Until then, a separate user
-  or a container is the boundary.
+- **Same-user agents can reach your key.** An agent that runs as your user can
+  read `~/.config/murk/keys` or your checkout's `.env` itself and set
+  `MURK_KEY_FILE` to your key. A process started from a shell that exports
+  `MURK_KEY_FILE` inherits it. murk cannot stop either. Before 0.16, such an
+  agent could also unset its `MURK_*` variables and make murk find your stored
+  key. 0.16 fixes that, because murk takes its key only from `MURK_KEY` or
+  `MURK_KEY_FILE`. Such an agent has no key, unless it loads the `.env` pointer
+  (`source .env`) or runs `murk init` in a plain shell. A separate OS user, a
+  container or a sandbox that cannot read `~/.config/murk/keys` or `.env` is
+  the boundary.
 
 ## Summary
 

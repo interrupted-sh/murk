@@ -282,9 +282,9 @@ pub(crate) fn registry_entry<'a>(
 /// Resolve the operator's identity from the environment for signing on save.
 /// Returns `None` when no key is configured — the vault is then written unsigned
 /// rather than failing the save.
-pub(crate) fn signing_identity(vault_path: &str) -> Option<crypto::MurkIdentity> {
+pub(crate) fn signing_identity() -> Option<crypto::MurkIdentity> {
     use age::secrecy::ExposeSecret;
-    let secret = env::resolve_key_for_vault(vault_path).ok()?;
+    let secret = env::resolve_key().ok()?;
     crypto::parse_identity(secret.expose_secret()).ok()
 }
 

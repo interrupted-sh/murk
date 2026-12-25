@@ -126,11 +126,12 @@ fn kind_markers(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The merging key for `vault_path`: a post-quantum operator key, or `None`
-/// (no key, or one that cannot open a post-quantum vault).
-fn merging_key(vault_path: &str) -> Option<Member> {
+/// The merging key: the post-quantum key `MURK_KEY` or `MURK_KEY_FILE`
+/// names, or `None` (no key named, or one that cannot open a post-quantum
+/// vault). A stored key is never looked for.
+fn merging_key() -> Option<Member> {
     use age::secrecy::ExposeSecret;
-    let key = crate::resolve_key_for_vault(vault_path).ok()?;
+    let key = crate::resolve_key().ok()?;
     super::seed_from_key_text(key.expose_secret())
         .ok()
         .map(Member::new)
@@ -146,7 +147,7 @@ pub fn run(
     vault_path: &str,
     target: &Path,
 ) -> Result<Outcome, String> {
-    let me = merging_key(vault_path);
+    let me = merging_key();
     if !(is_pq(base) && is_pq(ours) && is_pq(theirs)) {
         let kinds = format!(
             "the merge inputs are of two vaults: ours is a {}, the base a {}, theirs a {}. A post-quantum vault is never merged with a 3.x or 2.x one: merge the 3.x branch before the move, or read its values with `murk salvage REV --retiring-key FILE` and add them again",

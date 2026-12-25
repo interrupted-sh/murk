@@ -112,8 +112,8 @@ pub(crate) fn run_exec(
             cmd.env_clear();
             cmd.envs(murk_cli::hardening::preserved_env());
             // Mark the child as an agent context, and set MURK_STRICT too so an
-            // older `murk` on PATH (which only knows MURK_STRICT) still refuses to
-            // fall back to the operator's stored key via the preserved HOME. A
+            // older `murk` on PATH (which only knows MURK_STRICT) still marks it
+            // as an agent context. A
             // safe default, not a sandbox: a child can unset these or read the key
             // file directly — real isolation is the OS's job.
             if agent_mode {
@@ -161,8 +161,25 @@ pub(crate) fn run_exec(
 
 pub(crate) fn cmd_env(vault: &str) {
     match murk_cli::write_envrc(vault) {
-        Ok(EnvrcStatus::AlreadyPresent) => {
+        Ok(EnvrcStatus::AlreadyPresent { loads_dotenv }) => {
             eprintln!("{} .envrc already contains murk export", "◆".magenta());
+            if !loads_dotenv {
+                // murk uses only MURK_KEY / MURK_KEY_FILE, so `murk export`
+                // in .envrc needs the pointer from .env loaded first.
+                eprintln!(
+                    "{} .envrc does not load .env, where murk init wrote your key pointer",
+                    "hint".cyan().bold()
+                );
+                eprintln!(
+                    "  {}",
+                    format_args!(
+                        "add `{}` above the murk export line, then run: direnv allow",
+                        murk_cli::ENVRC_DOTENV_LINE
+                    )
+                    .to_string()
+                    .dimmed()
+                );
+            }
         }
         Ok(EnvrcStatus::Appended) => {
             eprintln!("{} appended to .envrc", "◆".magenta());

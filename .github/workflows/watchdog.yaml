@@ -1,16 +1,18 @@
 name: Watchdog
 
-# The scheduled deep runs (mutation testing, the invariant soaks, fuzzing) are
-# only useful if someone sees them go red. A scheduled run notifies nobody but
-# whoever last edited its cron, and a cancelled or timed-out run used to look
-# like no news. This workflow keeps one tracking issue per watched workflow
-# (fixed title) and comments on it each time a scheduled run:
-# - finishes as failure, cancelled or timed_out, or finishes with no jobs;
+# The scheduled deep runs (mutation testing, the invariant soaks, fuzzing, the
+# macOS authority grid) are only useful if someone sees them go red. A
+# scheduled run notifies nobody but whoever last edited its cron, and a
+# cancelled or timed-out run used to look like no news. This workflow keeps
+# one tracking issue per watched workflow (fixed title) and comments on it
+# each time a scheduled run:
+# - finishes as failure, cancelled or timed_out, or finishes with no jobs
+#   (a job that never got a runner fails or is cancelled, so it lands here);
 # - has not finished by the time it should have (checked daily).
 # Close the issue once the workflow is green again.
 on:
   workflow_run:
-    workflows: [Mutants, Invariants, Fuzz]
+    workflows: [Mutants, Invariants, Fuzz, Grid]
     types: [completed]
   schedule:
     - cron: "0 12 * * *" # daily 12:00 UTC, after every watched nightly
@@ -105,4 +107,5 @@ jobs:
           mutants.yaml Mutants 36
           invariants.yaml Invariants 36
           fuzz.yaml Fuzz 36
+          grid.yaml Grid 36
           EOF

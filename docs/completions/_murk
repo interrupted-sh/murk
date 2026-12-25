@@ -32,8 +32,8 @@ _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
 '*--re-add=[With --from-copy\: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256\:…) or public key, not a name]:RE_ADD:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
-'(--separate-key)--reuse-key[When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking]' \
-'--separate-key[When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking]' \
+'(--separate-key)--reuse-key[When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key]' \
+'--separate-key[Make a new key for this vault, without asking, also when MURK_KEY or MURK_KEY_FILE names a key. A key already stored for this vault on this machine is kept\: init makes no second one]' \
 '(--reuse-key --separate-key)--pq[Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with]' \
 '--from-copy[With --pq\: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members'\'' private values and every agent grant are not]' \
 '--yes[With --from-copy\: refused, as the copy needs a review at the terminal]' \
@@ -256,7 +256,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--only=[Inject only these secrets (repeatable, required)]:ONLY:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
-'--allow-operator-key[Decrypt with a key that is not an agent grant\: your own stored key from ~/.config/murk/keys, or a full recipient'\''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key]' \
+'--allow-operator-key[Decrypt with a key that is not an agent grant\: a full recipient'\''s MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key]' \
 '--allow-reserved[Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -298,6 +298,14 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
 '-h[Print help]' \
 '--help[Print help]' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'--vault=[Vault filename]:VAULT:_default' \
+'--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (revoke)
@@ -365,6 +373,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (ls)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(check)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -973,6 +985,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (revoke)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1215,12 +1231,18 @@ _murk__subcmd__agent_commands() {
 'grant:Mint a scoped ephemeral key that can read only the named secrets (experimental)' \
 'init:Mint a scoped grant and print how to run the agent safely (experimental)' \
 'ls:List active agent grants and their TTLs (experimental)' \
+'check:Report which credentials this process can reach, without printing key material (experimental)' \
 'revoke:Revoke an agent grant (experimental)' \
 'connect:Add \`murk mcp\` to an AI client'\''s MCP config and mint a scoped grant for it (experimental)' \
 'disconnect:Remove murk'\''s entry from an AI editor'\''s MCP config (experimental)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk agent commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__agent__subcmd__check_commands] )) ||
+_murk__subcmd__agent__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk agent check commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__agent__subcmd__connect_commands] )) ||
 _murk__subcmd__agent__subcmd__connect_commands() {
@@ -1250,12 +1272,18 @@ _murk__subcmd__agent__subcmd__help_commands() {
 'grant:Mint a scoped ephemeral key that can read only the named secrets (experimental)' \
 'init:Mint a scoped grant and print how to run the agent safely (experimental)' \
 'ls:List active agent grants and their TTLs (experimental)' \
+'check:Report which credentials this process can reach, without printing key material (experimental)' \
 'revoke:Revoke an agent grant (experimental)' \
 'connect:Add \`murk mcp\` to an AI client'\''s MCP config and mint a scoped grant for it (experimental)' \
 'disconnect:Remove murk'\''s entry from an AI editor'\''s MCP config (experimental)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'murk agent help commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__agent__subcmd__help__subcmd__check_commands] )) ||
+_murk__subcmd__agent__subcmd__help__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk agent help check commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__agent__subcmd__help__subcmd__connect_commands] )) ||
 _murk__subcmd__agent__subcmd__help__subcmd__connect_commands() {
@@ -1602,11 +1630,17 @@ _murk__subcmd__help__subcmd__agent_commands() {
 'grant:Mint a scoped ephemeral key that can read only the named secrets (experimental)' \
 'init:Mint a scoped grant and print how to run the agent safely (experimental)' \
 'ls:List active agent grants and their TTLs (experimental)' \
+'check:Report which credentials this process can reach, without printing key material (experimental)' \
 'revoke:Revoke an agent grant (experimental)' \
 'connect:Add \`murk mcp\` to an AI client'\''s MCP config and mint a scoped grant for it (experimental)' \
 'disconnect:Remove murk'\''s entry from an AI editor'\''s MCP config (experimental)' \
     )
     _describe -t commands 'murk help agent commands' commands "$@"
+}
+(( $+functions[_murk__subcmd__help__subcmd__agent__subcmd__check_commands] )) ||
+_murk__subcmd__help__subcmd__agent__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'murk help agent check commands' commands "$@"
 }
 (( $+functions[_murk__subcmd__help__subcmd__agent__subcmd__connect_commands] )) ||
 _murk__subcmd__help__subcmd__agent__subcmd__connect_commands() {
