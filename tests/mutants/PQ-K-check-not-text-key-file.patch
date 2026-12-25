@@ -1,0 +1,11 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -416,7 +416,7 @@
+     }
+     match file {
+         KeyVar::Text(path) => out.push(NamedKey::File(path.into())),
+-        KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY_FILE)),
++        KeyVar::NotText => {}
+         KeyVar::Unset => {}
+     }
+     if let Some(retiring) = retiring_key_source() {

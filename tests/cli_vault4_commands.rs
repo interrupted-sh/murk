@@ -1665,3 +1665,162 @@ fn row_pq_k_check_grant_alone() {
         Ok(())
     });
 }
+
+// ── Key variables that are set but are not valid text ──
+
+/// `value` with a byte that is not valid UTF-8 after it: a variable a
+/// process can repair by stripping that byte.
+#[cfg(unix)]
+fn not_text(value: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = value.as_bytes().to_vec();
+    bytes.push(0xff);
+    std::ffi::OsString::from_vec(bytes)
+}
+
+/// `murk agent check` in a HOME with no key store, and `murk get DB` with
+/// the vault's own HOME, each with `env` and the variable `name` set to
+/// `bad`. Returns (agent check, get).
+#[cfg(unix)]
+fn run_with_bad(
+    s: &StoredKeyVault,
+    name: &str,
+    bad: &std::ffi::OsStr,
+    env: &[(&str, &str)],
+) -> (Ran, Ran) {
+    let clean = TempDir::new().unwrap();
+    let run = |home: &Path, args: &[&str]| {
+        let mut cmd = murk_bin(home);
+        cmd.current_dir(&s.repo)
+            .env("MURK_VAULT", VAULT)
+            .args(args)
+            .env(name, bad)
+            .timeout(std::time::Duration::from_secs(60));
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        ran(&cmd.output().unwrap())
+    };
+    (
+        run(clean.path(), &["agent", "check"]),
+        run(&s.home, &["get", "DB"]),
+    )
+}
+
+/// The judgement of the rows below for the variable `name` set to the
+/// operator's own key (or key path) with a byte that is not valid text
+/// after it, on a 4.0 and on a 3.x vault, next to the grant in
+/// `MURK_KEY_FILE` unless `name` is that variable: agent check fails, and
+/// `murk get` refuses naming the variable instead of using another key or
+/// reporting no key. No part of the value is printed.
+#[cfg(unix)]
+fn judge_not_text(
+    p: &mut common::rows::Probe,
+    name: &str,
+    value: impl Fn(&Path) -> String,
+    says: &str,
+) -> Result<(), String> {
+    let fixtures = [check_fixture(true), check_fixture(false)];
+    p.reached();
+    for (i, (s, grant, operator)) in fixtures.iter().enumerate() {
+        let kind = if i == 0 { "4.0" } else { "3.x" };
+        let shown = value(operator);
+        let bad = not_text(&shown);
+        let grant = grant.to_str().unwrap();
+        let env: Vec<(&str, &str)> = if name == "MURK_KEY_FILE" {
+            Vec::new()
+        } else {
+            vec![("MURK_KEY_FILE", grant)]
+        };
+        let (check, get) = run_with_bad(s, name, &bad, &env);
+        let at = format!("{name} not valid text on a {kind} vault");
+        p.target(
+            !check.ok && check.stdout.contains(says),
+            format!("{at}: agent check fails and says so: {}", check.stdout),
+        );
+        // `murk get` of a vault that did not move reads no retiring key.
+        if name != "MURK_RETIRING_KEY_FILE" {
+            p.target(
+                !get.ok && get.stdout.is_empty(),
+                format!("{at}: murk get reads nothing: {}", get.stdout),
+            );
+            p.target(
+                get.stderr
+                    .contains(&format!("{name} is set but is not valid text")),
+                format!("{at}: murk get refuses naming {name}: {}", get.stderr),
+            );
+        }
+        for text in [&check.stdout, &check.stderr, &get.stdout, &get.stderr] {
+            p.target(
+                !text.contains(shown.trim()) && !text.contains('\u{fffd}'),
+                format!("{at}: no part of the value is printed: {text}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The operator's key text in the key file at `path`.
+#[cfg(unix)]
+fn key_line(path: &Path) -> String {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Row PQ-K-check:not-text-key. `MURK_KEY` holding the operator's key with
+/// a byte that is not valid text after it, next to a grant in
+/// `MURK_KEY_FILE`, is a key all the same: agent check fails on a 4.0 and
+/// a 3.x vault, and `murk get` refuses instead of using the grant file.
+/// Mutant: agent check skips a `MURK_KEY` that is not valid text.
+#[cfg(unix)]
+#[test]
+fn row_pq_k_check_not_text_key() {
+    common::rows::check("PQ-K-check:not-text-key", |p| {
+        judge_not_text(
+            p,
+            "MURK_KEY",
+            key_line,
+            "MURK_KEY is set but is not valid text",
+        )
+    });
+}
+
+/// Row PQ-K-check:not-text-key-file. `MURK_KEY_FILE` naming the operator's
+/// key file with a byte that is not valid text after its path: agent check
+/// fails instead of reporting no key, and `murk get` refuses naming the
+/// variable. Mutant: agent check skips a `MURK_KEY_FILE` that is not valid
+/// text.
+#[cfg(unix)]
+#[test]
+fn row_pq_k_check_not_text_key_file() {
+    common::rows::check("PQ-K-check:not-text-key-file", |p| {
+        judge_not_text(
+            p,
+            "MURK_KEY_FILE",
+            |path| path.display().to_string(),
+            "MURK_KEY_FILE is set but is not valid text",
+        )
+    });
+}
+
+/// Row PQ-K-check:not-text-retiring. `MURK_RETIRING_KEY_FILE` that is not
+/// valid text still names the operator's legacy key: agent check fails as
+/// reachable on a 4.0 and a 3.x vault. Mutant: a retiring variable that is
+/// not valid text counts as unset.
+#[cfg(unix)]
+#[test]
+fn row_pq_k_check_not_text_retiring() {
+    common::rows::check("PQ-K-check:not-text-retiring", |p| {
+        judge_not_text(
+            p,
+            "MURK_RETIRING_KEY_FILE",
+            |path| path.display().to_string(),
+            REACHABLE,
+        )
+    });
+}
