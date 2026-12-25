@@ -120,7 +120,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
             },
             EnvVar {
                 name: "MURK_RETIRING_KEY_FILE",
-                summary: "Path to your legacy key file for a vault that moved to post-quantum keys. murk uses it only to decrypt the vault's 3.x revisions: the first load of the move on a machine compares them with the 4.0 vault, and `murk salvage` and the merge driver read them with it. It is never the key a command runs as. `--retiring-key FILE` wins over it, and an empty value counts as unset. murk refuses a symlink and, on Unix, a file with any group or other permission bits. Under MURK_STRICT and MURK_AGENT its errors name the variable, not the path. Child processes (`murk exec`, the editor, git) never inherit it. `murk agent check` counts it as the operator's key whenever it is set, without opening the file.",
+                summary: "Path to your legacy key file for a vault that moved to post-quantum keys. murk uses it only to decrypt the vault's 3.x revisions: the first load of the move on a machine compares them with the 4.0 vault, and `murk salvage` and the merge driver read them with it. It is never the key a command runs as. `--retiring-key FILE` wins over it, and an empty value counts as unset. murk refuses a symlink and, on Unix, a file with any group or other permission bits. Under MURK_STRICT and MURK_AGENT its errors name the variable, not the path. Child processes (`murk exec`, the editor, git) never inherit it. A value that is not valid text is refused by name, never taken for unset. `murk agent check` counts it as the operator's key whenever it is set, without opening the file.",
             },
             EnvVar {
                 name: "MURK_VAULT",
