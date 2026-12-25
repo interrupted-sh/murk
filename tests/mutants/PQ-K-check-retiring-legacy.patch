@@ -1,11 +1,11 @@
 --- a/src/env.rs
 +++ b/src/env.rs
-@@ -257,9 +257,6 @@
-     if let Some(path) = file {
-         out.push(NamedKey::File(path.into()));
+@@ -419,9 +419,6 @@
+         KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY_FILE)),
+         KeyVar::Unset => {}
      }
--    if let Some((_, label)) = retiring_key_source() {
--        out.push(NamedKey::Retiring(label));
+-    if let Some(retiring) = retiring_key_source() {
+-        out.push(NamedKey::Retiring(retiring.label()));
 -    }
      out
  }

@@ -1,12 +1,12 @@
 --- a/src/commands/check.rs
 +++ b/src/commands/check.rs
-@@ -110,7 +110,11 @@
-                     }
-                 });
-             }
+@@ -117,7 +117,11 @@
+                 identity: Identity::Unknown(format!("{name} could not be read as text")),
+                 in_store: false,
+             }),
 -            NamedKey::Retiring(label) => retiring = Some(*label),
 +            NamedKey::Retiring(label) => {
-+                if murk_cli::retiring_key_path().is_some_and(|p| Path::new(&p).is_file()) {
++                if murk_cli::retiring_key_path().ok().flatten().is_some_and(|p| Path::new(&p).is_file()) {
 +                    retiring = Some(*label);
 +                }
 +            }
