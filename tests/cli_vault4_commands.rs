@@ -1048,9 +1048,10 @@ impl StoredKeyVault {
 }
 
 /// Row PQ-K-no-key:reads. The 4.0 commands that read with a key (`get`,
-/// `export`, `exec`, `verify`, `recover`, `agent exec`) fail with no key
-/// named, with the member key stored and `.env` pointing at it. `salvage`
-/// and `init --pq --from-copy`, which need a terminal, are row
+/// `export`, `exec`, `verify`, `recover`, `agent ls`, `trust --print-key`,
+/// `diff --show-values`, `agent exec`) fail with no key named, with the
+/// member key stored and `.env` pointing at it. `salvage`, `init --pq
+/// --from-copy` and `trust --unverify`, which need a terminal, are row
 /// PQ-K-no-key:terminal of the post-quantum harness. Mutant: the member key
 /// falls back to the key stored for the vault.
 #[test]
@@ -1069,6 +1070,13 @@ fn row_pq_k_no_key_reads() {
             ("exec", vec!["exec", "--", "true"], ""),
             ("verify", vec!["verify"], ""),
             ("recover", vec!["recover"], ""),
+            ("agent ls", vec!["agent", "ls"], ""),
+            ("trust --print-key", vec!["trust", "--print-key"], ""),
+            (
+                "diff --show-values",
+                vec!["diff", "HEAD", "--show-values"],
+                "",
+            ),
             (
                 "agent exec",
                 vec!["agent", "exec", "--only", "DB", "--", "true"],
@@ -1080,11 +1088,14 @@ fn row_pq_k_no_key_reads() {
     });
 }
 
-/// Row PQ-K-no-key:writes. The 4.0 commands that write with a key fail
-/// before they take the vault lock with no key named: no lock file is
-/// created, the vault and the trust records stay as they were, and no
-/// message names the stored key. Mutant: the 4.0 lock is taken without
-/// checking for a key first.
+/// Row PQ-K-no-key:writes. The 4.0 commands that write with a key (`add`,
+/// `rm`, `describe`, `trust`, `circle authorize` and `revoke` and their
+/// top-level forms, `group create`, `add`, `confirm` and `rm`, `edit`,
+/// `import`, `generate`, `rotate`, `policy set`, `agent grant` and
+/// `revoke`) fail before they take the vault lock with no key named: no
+/// lock file is created, the vault and the trust records stay as they
+/// were, and no message names the stored key. Mutant: the 4.0 lock is
+/// taken without checking for a key first.
 #[test]
 fn row_pq_k_no_key_writes() {
     common::rows::check("PQ-K-no-key:writes", |p| {
@@ -1114,7 +1125,20 @@ fn row_pq_k_no_key_writes() {
                 "",
             ),
             ("group create", vec!["group", "create", "ops"], ""),
+            (
+                "group add",
+                vec!["group", "add", "me", "--member", "alice", "--yes"],
+                "",
+            ),
+            ("group confirm", vec!["group", "confirm", "me", "--yes"], ""),
             ("group rm", vec!["group", "rm", "me"], ""),
+            ("edit", vec!["edit"], ""),
+            ("import", vec!["import", "/dev/stdin"], "IMPORTED=v\n"),
+            ("generate", vec!["generate", "GEN"], ""),
+            ("rotate", vec!["rotate", "DB"], "db-2\n"),
+            ("policy set", vec!["policy", "set", "--allow-tag", "db"], ""),
+            ("authorize", vec!["authorize", &bob, "--name", "bob"], ""),
+            ("revoke", vec!["revoke", "alice"], ""),
             (
                 "agent grant",
                 vec![

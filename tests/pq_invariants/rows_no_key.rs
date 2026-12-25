@@ -84,11 +84,12 @@ fn stored_key_machine(root: &Path) -> Result<Machine, String> {
     Ok(m)
 }
 
-/// Row PQ-K-no-key:terminal. `murk salvage REV` and `murk init --pq
-/// --from-copy` at a terminal, with no key named and alice's key stored
-/// with `.env` pointing at it, fail saying no key is configured, show no
-/// value, name no stored key and write nothing, no lock file included. In
-/// strict mode and agent context each is refused before any key.
+/// Row PQ-K-no-key:terminal. `murk salvage REV`, `murk init --pq
+/// --from-copy` and `murk trust --unverify` at a terminal, with no key
+/// named and alice's key stored with `.env` pointing at it, fail saying no
+/// key is configured, show no value, name no stored key and write nothing,
+/// no lock file included. In strict mode and agent context each is refused
+/// before any key.
 ///
 /// Mutant: the operator key of a salvage falls back to the key stored for
 /// the vault.
@@ -108,15 +109,29 @@ fn row_pq_k_no_key_terminal() {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
+        // alice's recipient fingerprint, from her pair entry.
+        let entry = driver::murk(&m, &["trust", "--print-key"]);
+        let recipient = entry
+            .stdout
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        p.require(
+            entry.ok && recipient.starts_with("SHA256:"),
+            format!("alice's pair entry: {}", entry.summary()),
+        )?;
         p.reached();
         let contexts: [&[(&str, &str)]; 3] = [
             &[("MURK_KEY_FILE", "")],
             &[("MURK_KEY_FILE", ""), ("MURK_STRICT", "1")],
             &[("MURK_KEY_FILE", ""), ("MURK_AGENT", "1")],
         ];
-        let commands: [(&str, &[&str]); 2] = [
+        let unverify = ["trust", "--unverify", recipient.as_str()];
+        let commands: [(&str, &[&str]); 3] = [
             ("salvage", &["salvage", "HEAD"]),
             ("init --pq --from-copy", &["init", "--pq", "--from-copy"]),
+            ("trust --unverify", &unverify),
         ];
         for (label, args) in commands {
             let args: Vec<String> = args.iter().map(ToString::to_string).collect();
