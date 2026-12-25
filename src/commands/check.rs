@@ -232,7 +232,12 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
         Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
         Ok(Some(_)) => {}
     }
-    let secret = match murk_cli::resolve_key() {
+    // A key file is read without blocking: a FIFO is not a readable key file.
+    let read = match located {
+        Ok(Some(KeySource::EnvFile(path))) => murk_cli::read_key_file_for_check(path),
+        _ => murk_cli::resolve_key(),
+    };
+    let secret = match read {
         Ok(secret) => secret,
         Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
     };

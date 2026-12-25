@@ -12579,3 +12579,34 @@ fn a_key_variable_that_is_not_valid_text_is_never_taken_for_unset() {
         }
     }
 }
+
+/// `murk agent check` never blocks on the key file: a FIFO that
+/// MURK_KEY_FILE names outside the key store, with no writer, is not a
+/// readable key file. The check fails at once instead of waiting.
+#[cfg(unix)]
+#[test]
+fn agent_check_never_waits_on_a_fifo_key_file() {
+    let dir = agent_exec_vault();
+    let sandbox = TempDir::new().unwrap();
+    let fifo = sandbox.path().join("key.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo");
+    let out = murk_bin(sandbox.path())
+        .current_dir(dir.path())
+        .args(["agent", "check", "--vault", "test.murk"])
+        .env("MURK_KEY_FILE", &fifo)
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(stdout.contains("not a regular file"), "{stdout}");
+    assert!(
+        stdout.contains("murk could not confirm that the configured key is a grant"),
+        "{stdout}"
+    );
+}

@@ -203,6 +203,53 @@ fn not_text_error(name: &str) -> String {
     .join("\n")
 }
 
+/// Read the key file at `path` for `murk agent check`, which must never
+/// block. It is opened without following a final symlink and, on Unix, with
+/// `O_NONBLOCK`, so a FIFO opens without waiting for a writer; the open file
+/// is then checked with `fstat`, so nothing can be swapped in between a
+/// check and the open. Anything but a regular file is not a readable key
+/// file. The permission rule is [`read_secret_file`]'s: owner-only on Unix,
+/// and under MURK_STRICT and MURK_AGENT the hint names the variable, not
+/// the path. Other commands keep [`read_secret_file`], which reads a FIFO.
+pub fn read_key_file_for_check(path: &Path) -> Result<SecretString, String> {
+    use std::io::Read;
+    const LABEL: &str = "MURK_KEY_FILE";
+    reject_symlink(path, LABEL)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let cannot = |e: std::io::Error| format!("cannot read {LABEL}: {e}");
+    let mut file = options.open(path).map_err(cannot)?;
+    let meta = file.metadata().map_err(cannot)?;
+    if !meta.is_file() {
+        return Err(format!(
+            "{LABEL} is not a regular file, so it is not a readable key file"
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = meta.mode() & 0o777;
+        if mode & WORLD_READABLE_MASK != 0 {
+            let target = if crate::hardening::strict_mode() {
+                format!("\"${LABEL}\"")
+            } else {
+                path.display().to_string()
+            };
+            return Err(format!(
+                "{LABEL} is readable by others (mode {mode:o}). Run: chmod 600 {target}"
+            ));
+        }
+    }
+    let mut text = Zeroizing::new(String::new());
+    file.read_to_string(&mut text).map_err(cannot)?;
+    Ok(SecretString::from(text.as_str()))
+}
+
 /// The error for "no key configured". One summary line, then one action per
 /// line: the CLI renders each trailing line as an indented `hint` (see
 /// `main::die`), so this must stay plain text, each line short enough for a

@@ -69,6 +69,7 @@ mod property_tests;
 // Re-exports: keep the flat murk_cli::foo() API for main.rs
 pub use agent::{AgentPlan, AgentPlanKey, agent_plan, format_agent_plan_text};
 pub use dotenv::parse_env;
+pub use env::read_key_file_for_check;
 pub use env::{
     ENVRC_DOTENV_LINE, EnvrcStatus, KeySource, NO_KEY_ERROR, StagedKeyFile, StoredKey,
     UncommittedKeyFile, agent_key_file_path, agent_keys_dir, dotenv_has_murk_key,
