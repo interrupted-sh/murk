@@ -60,12 +60,14 @@ pub fn secret_file_loose_mode(path: &Path) -> Option<u32> {
 ///
 /// Under MURK_STRICT and MURK_AGENT no error names `path`: it can be a
 /// key-store path, which those modes never print. The chmod hint then names
-/// the variable (`label`) that holds it instead.
+/// the variable (`label`) that holds it instead. A `label` that is a flag
+/// (`--retiring-key`) gave a path the caller typed, which is quoted as
+/// given.
 fn read_secret_file(path: &Path, label: &str) -> Result<Zeroizing<String>, String> {
     reject_symlink(path, label)?;
 
     if let Some(mode) = secret_file_loose_mode(path) {
-        let target = if crate::hardening::strict_mode() {
+        let target = if crate::hardening::strict_mode() && !label.starts_with("--") {
             format!("\"${label}\"")
         } else {
             path.display().to_string()
@@ -101,11 +103,21 @@ pub fn set_retiring_key_file(path: &str) {
 /// The path of the retiring key file: `--retiring-key`, else
 /// `MURK_RETIRING_KEY_FILE`.
 pub fn retiring_key_path() -> Option<String> {
-    RETIRING_KEY_FILE.get().cloned().or_else(|| {
-        env::var(ENV_MURK_RETIRING_KEY_FILE)
-            .ok()
-            .filter(|v| !v.is_empty())
-    })
+    retiring_key_source().map(|(path, _)| path)
+}
+
+/// [`retiring_key_path`] with the name of what gave it: the flag or the
+/// variable.
+fn retiring_key_source() -> Option<(String, &'static str)> {
+    RETIRING_KEY_FILE
+        .get()
+        .map(|p| (p.clone(), "--retiring-key"))
+        .or_else(|| {
+            env::var(ENV_MURK_RETIRING_KEY_FILE)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|p| (p, ENV_MURK_RETIRING_KEY_FILE))
+        })
 }
 
 /// The legacy key that decrypts the 3.x base of a move (SPEC.md, M7): the file
@@ -113,15 +125,24 @@ pub fn retiring_key_path() -> Option<String> {
 /// neither is set. A key that cannot be read is an error, never taken for no
 /// key: a retiring key is used only to decrypt, and compared with what the
 /// 4.0 vault holds.
+///
+/// Under MURK_STRICT and MURK_AGENT an error about a file that
+/// `MURK_RETIRING_KEY_FILE` names quotes the variable, not the path (see
+/// [`read_secret_file`]); a path the `--retiring-key` flag gave is the
+/// caller's own text and is quoted as given.
 pub fn retiring_identity() -> Result<Option<crate::crypto::MurkIdentity>, String> {
-    let Some(path) = retiring_key_path() else {
+    let Some((path, label)) = retiring_key_source() else {
         return Ok(None);
     };
-    let label = "the retiring key file";
     let contents = read_secret_file(Path::new(&path), label)?;
+    let shown = if label == ENV_MURK_RETIRING_KEY_FILE && crate::hardening::strict_mode() {
+        format!("\"${label}\"")
+    } else {
+        path.clone()
+    };
     crate::crypto::parse_identity(&contents)
         .map(Some)
-        .map_err(|e| format!("{label} {path} does not hold a legacy key: {e}"))
+        .map_err(|e| format!("the retiring key file {shown} does not hold a legacy key: {e}"))
 }
 
 /// Remove the key variables from a child's environment. murk's subprocesses —
