@@ -61,17 +61,17 @@ exclude_re = [
     ": replace match guard kind == \"blob\" with true in VaultReader<'_, F>::blob$",
     ": replace match guard last == \"missing\" with (true|false) in VaultReader<'_, F>::blob$",
     # Line number only, as the kind == "blob" guard has the same mutation: same reason as the guards above.
-    "^src/git\\.rs:1699:\\d+: replace == with != in VaultReader<'_, F>::blob$",
+    "^src/git\\.rs:1916:\\d+: replace == with != in VaultReader<'_, F>::blob$",
     # If git fails or not all input was written, git lists fewer commits and the length check rejects the result anyway.
     ': replace \|\| with && in parents_of$',
     # Line number only, as the length check has the same mutation: rev-list --parents prints full ids for the commit and its parents, so both are valid or invalid together.
-    '^src/git\.rs:1816:\d+: replace && with \|\| in parents_of$',
+    '^src/git\.rs:2033:\d+: replace && with \|\| in parents_of$',
     # Only changes when the backoff sleep runs, which is timing only.
     ': replace > with (<|==|>=) in run_merge_driver_into$',
     # Line number only because merge_keyed has the same mutation twice: when it matters, check_merge_side refuses any changed legacy side, so the two-way merge against the base gives the same result.
-    '^src/merge\.rs:1151:\d+: replace && with \|\| in merge_keyed$',
+    '^src/merge\.rs:1164:\d+: replace && with \|\| in merge_keyed$',
     # Line number only because regenerate_meta has the same mutation twice: the merged vault is signed by the merging key, so unconfirmed_signer is None (and own is Some) or Some(own).
-    '^src/merge\.rs:1340:\d+: replace && with \|\| in regenerate_meta$',
+    '^src/merge\.rs:1361:\d+: replace && with \|\| in regenerate_meta$',
     # The first attempt also waits up to 25 ms and resets the vault to its own unchanged copy: only the timing changes.
     ': replace > with >= in save_vault$',
     # The cfg(not(unix)) branch, not compiled on the Unix runners.
