@@ -135,7 +135,8 @@ grant`. Run under your own user, with your key store in HOME, the check exits
 with status 1.
 
 It exits with status 0 when none of these hold. The verdict is `no operator
-key found in this HOME's key store; the configured key is a grant`, or `no key
+key found in this HOME's key store; the configured key is a grant` (`the
+configured keys are grants` when both key variables name one), or `no key
 configured, and no operator key found in this HOME's key store`. A container,
 CI step or separate-user setup can fail on status 1.
 

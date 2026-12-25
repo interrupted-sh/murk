@@ -174,7 +174,7 @@ It exits with status 1 when any of these hold:
 
 The verdict for the first five is `the operator key is reachable by this OS user; a grant is not isolation here`. For the next two it is `murk could not check the key store, so it cannot confirm the operator key is out of reach`. For the last it is `murk could not confirm that the configured key is a grant`.
 
-It exits with status 0 when none of these hold. The verdict is `no operator key found in this HOME's key store; the configured key is a grant`, or `no key configured, and no operator key found in this HOME's key store`. A container, CI step or separate-user setup can fail on status 1.
+It exits with status 0 when none of these hold. The verdict is `no operator key found in this HOME's key store; the configured key is a grant` (`the configured keys are grants` when both key variables name one), or `no key configured, and no operator key found in this HOME's key store`. A container, CI step or separate-user setup can fail on status 1.
 
 **A pass is not proof of isolation.** The check covers only `$HOME/.config/murk/keys` and the keys this process names, and it says so: `checked only $HOME/.config/murk/keys and the keys this process names; isolation is not verified`. A key file that a command takes as an argument (`murk circle migrate --to-key`) and the grant keys in `~/.config/murk/agent-keys` are not looked at. A key copied elsewhere, or another HOME that the same user can read, is not found.
 
