@@ -248,8 +248,9 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
         Ok(pubkey) => pubkey,
         Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
     };
-    drop(secret);
-    let inspected = match murk_cli::inspect_vault(vault_path) {
+    // The key text read above, not a second read of MURK_KEY_FILE, which
+    // could block if the file were swapped for a FIFO in between.
+    let inspected = match murk_cli::inspect_vault_with(vault_path, secret.expose_secret()) {
         Ok(inspected) => inspected,
         Err(e) => {
             let msg = e.to_string();

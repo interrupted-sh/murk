@@ -829,9 +829,15 @@ impl InspectedVault {
 /// assess it against this machine's trust state without enforcing the verdict.
 pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
     let secret_key = env::resolve_key().map_err(MurkError::Key)?;
-    let identity = parse_load_identity(secret_key.expose_secret())?;
+    inspect_vault_with(vault_path, secret_key.expose_secret())
+}
+
+/// [`inspect_vault`] with `secret_key` (key text) instead of the key the
+/// environment names: `murk agent check` judges each key a process names.
+pub fn inspect_vault_with(vault_path: &str, secret_key: &str) -> Result<InspectedVault, MurkError> {
+    let identity = parse_load_identity(secret_key)?;
     let vault = read_vault(vault_path)?;
-    inspect_read(vault_path, vault, identity, secret_key.expose_secret())
+    inspect_read(vault_path, vault, identity, secret_key)
 }
 
 /// Parse the key a load uses, with the same message as a key that is not set.
