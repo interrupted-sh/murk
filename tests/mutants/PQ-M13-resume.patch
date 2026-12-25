@@ -15,4 +15,4 @@
 +    }
      let seed = switcher_key(file);
      let committed = try_or_die(publish::committed_base(vault_path));
-     let _lock = try_or_die(
+     let _lock = try_or_die(murk_cli::lock_for_write(vault_path));

@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -255,7 +255,7 @@
+             ..
+         } => {
+             if !pq_vault(vault) {
+-                if *yes || pair.is_some() || bundle.is_some() {
++                if *yes || bundle.is_some() {
+                     die(
+                         &"--yes, --pair and --bundle of `circle authorize` are for post-quantum vaults",
+                         1,

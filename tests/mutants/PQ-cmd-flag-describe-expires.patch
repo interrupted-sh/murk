@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -184,7 +184,7 @@
+             expires,
+             vault,
+         } if pq_vault(vault) => {
+-            if rotate_every.is_some() || expires.is_some() {
++            if rotate_every.is_some() {
+                 die(
+                     &"`murk describe --rotate-every/--expires` does not support post-quantum vaults yet",
+                     1,

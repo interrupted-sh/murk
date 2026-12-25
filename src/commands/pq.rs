@@ -524,6 +524,7 @@ pub(crate) fn route(command: &Command) -> bool {
                     ..
                 } => super::pq_grants::revoke(name, *rotate, values_from.as_deref(), &path),
                 AgentCommand::Ls { json, .. } => super::pq_grants::ls(*json, &path),
+                AgentCommand::Check { .. } => super::check::cmd_agent_check(&path),
                 AgentCommand::Exec {
                     only,
                     allow_operator_key,
@@ -556,11 +557,12 @@ fn agent_vault(sub: &AgentCommand) -> (&'static str, &String) {
         AgentCommand::Revoke { vault, .. } => ("revoke", vault),
         AgentCommand::Connect { vault, .. } => ("connect", vault),
         AgentCommand::Disconnect { vault, .. } => ("disconnect", vault),
+        AgentCommand::Check { vault } => ("check", vault),
     }
 }
 
-/// This machine's post-quantum key for `vault_path`, from `MURK_KEY`,
-/// `MURK_KEY_FILE` or the stored key.
+/// The post-quantum key `MURK_KEY` or `MURK_KEY_FILE` names, as a member
+/// of the vault at `vault_path` ([`member`]).
 pub(crate) fn member_of(vault_path: &str) -> Member {
     member(vault_path)
 }
@@ -583,10 +585,11 @@ fn verify_signature_only(vault_path: &str) {
     );
 }
 
-/// This machine's post-quantum key for `vault_path`, from `MURK_KEY`,
-/// `MURK_KEY_FILE` or the stored key.
+/// The post-quantum key `MURK_KEY` or `MURK_KEY_FILE` names, and no other:
+/// with neither set the command stops. `vault_path` only words the refusal
+/// of a legacy key on a vault that moved (see [`vault4::member_for`]).
 fn member(vault_path: &str) -> Member {
-    let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+    let key = try_or_die(murk_cli::resolve_key());
     try_or_die(vault4::member_for(
         Path::new(vault_path),
         key.expose_secret(),
@@ -648,8 +651,12 @@ pub(crate) fn record_open(vault_path: &str, me: &Member, o: &Opened) {
     try_or_die(vault4::record_open(Path::new(vault_path), o, me));
 }
 
+/// Take the vault lock for a keyed write. With no key named (`MURK_KEY` or
+/// `MURK_KEY_FILE`) the command stops first, so a refused write creates no
+/// lock file and leaves an existing one alone (see
+/// [`murk_cli::lock_for_write`]).
 pub(crate) fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
-    try_or_die(murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault))
+    try_or_die(murk_cli::lock_for_write(vault_path))
 }
 
 pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes) {
@@ -658,15 +665,17 @@ pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes)
 
 // ── init --pq ──
 
-/// A post-quantum key from `MURK_KEY`, `MURK_KEY_FILE` or the store, or a
-/// new one. A legacy key in any of them is refused, naming the source.
+/// The post-quantum key `MURK_KEY` or `MURK_KEY_FILE` names, or a new one.
+/// A legacy key there is refused, naming the variable.
+///
+/// No stored key is ever read. A key stored for this vault (here or in a
+/// sibling worktree) but not loaded, or a key path murk could not check,
+/// stops init as it stops `murk init` (see `init::stop_at_unloaded_key`):
+/// init never makes a second identity beside one the operator has. A new
+/// key is stored, and init says how to load it (see
+/// `init::point_at_new_key`).
 fn init_key(vault_name: &str) -> Member {
-    let found = match try_or_die(vault4::env_key()) {
-        Some(found) => Some(found),
-        None => try_or_die(vault4::stored_key(vault_name))
-            .map(|k| (k, "the key stored for this vault".to_string())),
-    };
-    if let Some((key, source)) = found {
+    if let Some((key, source)) = try_or_die(vault4::env_key()) {
         let seed = vault4::seed_from_key_text(key.expose_secret()).unwrap_or_else(|_| {
             die(
                 &format!(
@@ -678,10 +687,15 @@ fn init_key(vault_name: &str) -> Member {
         eprintln!("{} using the post-quantum key from {source}", "◆".magenta());
         return Member::new(seed);
     }
+    match try_or_die(murk_cli::find_stored_key_path(vault_name)) {
+        murk_cli::StoredKey::Absent => {}
+        murk_cli::StoredKey::Present(path) => super::init::stop_at_unloaded_key(&path, true),
+        murk_cli::StoredKey::Unknown(path) => super::init::stop_at_unloaded_key(&path, false),
+    }
     eprintln!("{} generating a post-quantum key...", "◆".magenta());
     let seed = murk_cli::pq::MemberSeed::generate();
     let phrase = try_or_die(murk_cli::recovery::pq_phrase(&seed));
-    super::init::store_key(vault_name, &seed.identity_string());
+    let key_path = super::init::store_key(vault_name, &seed.identity_string());
     eprintln!();
     eprintln!(
         "{} {}",
@@ -697,6 +711,8 @@ fn init_key(vault_name: &str) -> Member {
             .dimmed()
     );
     eprintln!();
+    // After the words: if this fails, the words are already shown.
+    super::init::point_at_new_key(&key_path);
     Member::new(seed)
 }
 

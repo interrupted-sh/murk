@@ -1,0 +1,10 @@
+--- a/src/commands/check.rs
++++ b/src/commands/check.rs
+@@ -193,7 +193,6 @@
+ 
+     let operator_reachable = matches!(stored, Ok(murk_cli::StoredKey::Present(_)))
+         || matches!(key_dir, KeyDir::Listable(n) if n > 0)
+-        || retiring.is_some()
+         || judged
+             .iter()
+             .any(|j| j.in_store || matches!(j.identity, Identity::Operator));

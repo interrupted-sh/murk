@@ -1,0 +1,21 @@
+--- a/src/commands/pq_salvage.rs
++++ b/src/commands/pq_salvage.rs
+@@ -58,3 +58,10 @@
+ pub(crate) fn operator_key(vault_path: &str, what: &str) -> Member {
+-    let key = try_or_die(murk_cli::resolve_key());
++    let key = try_or_die(murk_cli::resolve_key().or_else(|e| {
++        match murk_cli::find_stored_key_path(vault_path) {
++            Ok(murk_cli::StoredKey::Present(p)) => std::fs::read_to_string(p)
++                .map(|k| age::secrecy::SecretString::from(k.trim()))
++                .map_err(|_| e),
++            _ => Err(e),
++        }
++    }));
+     let text = key.expose_secret();
+@@ -319,3 +326,5 @@
+ fn legacy_operator(what: &str) -> Option<murk_cli::crypto::MurkIdentity> {
+-    let key = try_or_die(murk_cli::resolve_key());
++    let Ok(key) = murk_cli::resolve_key() else {
++        return None;
++    };
+     let text = key.expose_secret();

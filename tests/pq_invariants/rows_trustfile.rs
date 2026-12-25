@@ -3904,6 +3904,261 @@ fn row_pq_cmd_edit_keeps_schema() {
     });
 }
 
+/// A refused flag: murk refuses a flag that a command does not support on
+/// the vault's format, rather than run the command without it (SPEC.md
+/// names none of these flags). `ran` exits 1, names `cause` and writes
+/// nothing in `m`'s home or checkout.
+fn flag_refused(
+    p: &mut Probe,
+    what: &str,
+    ran: &Ran,
+    m: &Machine,
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    cause: &str,
+) {
+    p.note(format!("{what}: {}", ran.summary()));
+    p.target(ran.refused(), format!("{what} is refused"));
+    p.target(
+        ran.says(cause),
+        format!("{what} names the cause, {cause:?}"),
+    );
+    let moved = driver::changed_files(before, &driver::every_file(m));
+    p.target(
+        moved.is_empty(),
+        format!("{what} writes nothing in the home or the checkout: {moved:?}"),
+    );
+}
+
+/// alice and bob share a 4.0 vault that holds the shared value `DB`. The
+/// decisive step is alice's `murk ARGS`, which must be refused naming
+/// `cause` and write nothing.
+fn pq_flag_refused(id: &str, args: &[&str], cause: &str) {
+    check(id, |p| {
+        let w = World::team(&["alice", "bob"])?;
+        let alice = w.m("alice");
+        driver::add(alice, "DB", "db-1", None).need("alice stores DB")?;
+        let before = driver::every_file(alice);
+        p.reached();
+        let ran = driver::murk(alice, args);
+        flag_refused(
+            p,
+            &format!("murk {}", args.join(" ")),
+            &ran,
+            alice,
+            &before,
+            cause,
+        );
+        Ok(())
+    });
+}
+
+/// `murk rm --group` is not supported on a 4.0 vault, so it is refused
+/// rather than run as a plain `murk rm`. alice runs `murk rm DB --group
+/// prod`.
+///
+/// Mutant: drop the refusal of `--group`, so the command removes `DB`.
+#[test]
+fn row_pq_cmd_flag_rm_group() {
+    pq_flag_refused(
+        "PQ-cmd-flag:rm-group",
+        &["rm", "DB", "--group", "prod"],
+        "`murk rm --group` does not support post-quantum vaults yet",
+    );
+}
+
+/// A 4.0 vault keeps no rotation policy yet, so `murk describe
+/// --rotate-every` is refused rather than dropped. alice runs `murk
+/// describe DB "the database" --rotate-every 30`.
+///
+/// Mutant: let `--rotate-every` through (`--expires` is still refused).
+#[test]
+fn row_pq_cmd_flag_describe_rotate_every() {
+    pq_flag_refused(
+        "PQ-cmd-flag:describe-rotate-every",
+        &["describe", "DB", "the database", "--rotate-every", "30"],
+        "`murk describe --rotate-every/--expires` does not support post-quantum vaults yet",
+    );
+}
+
+/// A 4.0 vault keeps no expiry yet, so `murk describe --expires` is
+/// refused rather than dropped. alice runs `murk describe DB "the
+/// database" --expires 2030-01-01`.
+///
+/// Mutant: let `--expires` through (`--rotate-every` is still refused).
+#[test]
+fn row_pq_cmd_flag_describe_expires() {
+    pq_flag_refused(
+        "PQ-cmd-flag:describe-expires",
+        &["describe", "DB", "the database", "--expires", "2030-01-01"],
+        "`murk describe --rotate-every/--expires` does not support post-quantum vaults yet",
+    );
+}
+
+/// A 4.0 revoke does not rotate in the same run yet, so `--rotate` is
+/// refused rather than dropped: a revoke that went through without the
+/// rotation asked for would leave the values the member read as they were.
+/// alice runs `murk circle revoke bob --rotate --yes`.
+///
+/// Mutant: drop the refusal of `circle revoke --rotate`, so bob is revoked
+/// and nothing is rotated.
+#[test]
+fn row_pq_cmd_flag_circle_revoke_rotate() {
+    pq_flag_refused(
+        "PQ-cmd-flag:circle-revoke-rotate",
+        &["circle", "revoke", "bob", "--rotate", "--yes"],
+        "`murk circle revoke --rotate` does not support post-quantum vaults yet",
+    );
+}
+
+/// As `PQ-cmd-flag:circle-revoke-rotate`, for the hidden `murk revoke`
+/// that old scripts use: alice runs `murk revoke bob --rotate`.
+///
+/// Mutant: drop the refusal of `revoke --rotate`.
+#[test]
+fn row_pq_cmd_flag_revoke_rotate() {
+    pq_flag_refused(
+        "PQ-cmd-flag:revoke-rotate",
+        &["revoke", "bob", "--rotate"],
+        "`murk revoke --rotate` does not support post-quantum vaults yet",
+    );
+}
+
+/// A 3.x machine (`legacy_machine`) whose vault lists erin, a second age
+/// recipient, and holds a group `prod` with only its founder when `group`.
+/// Returns the machine and erin's recipient string.
+#[allow(deprecated)] // a 3.x vault takes X25519 recipients
+fn legacy_with_erin(w: &World, group: bool) -> Result<(Machine, String), String> {
+    let (m, _) = legacy_machine(w, "legacy")?;
+    let erin = age::x25519::Identity::generate().to_public().to_string();
+    if group {
+        driver::murk(
+            &m,
+            &[
+                "circle",
+                "authorize",
+                &erin,
+                "--name",
+                "erin",
+                "--vault",
+                LEGACY,
+            ],
+        )
+        .need("the 3.x machine authorizes erin")?;
+        driver::murk(&m, &["group", "create", "prod", "--vault", LEGACY])
+            .need("the 3.x machine creates prod")?;
+    }
+    Ok((m, erin))
+}
+
+/// The post-quantum flags of `circle authorize` and `group add` on a 3.x
+/// vault: `--yes`, `--pair` and `--bundle` confirm a post-quantum pair
+/// (SPEC.md, Verified pairs), which a 3.x vault does not have. The
+/// decisive step is `murk ARGS --vault legacy.murk` on the 3.x machine of
+/// `legacy_with_erin`, where ARGS is `circle authorize <erin> --name erin`
+/// (or, for `group`, `group add prod --member erin`) followed by `flag`.
+/// It must be refused naming the command's flags and write nothing: the
+/// 3.x command would otherwise run with the flag dropped, a typed pair
+/// never compared.
+fn legacy_flag_refused(id: &str, group: bool, flag: &[&str]) {
+    check(id, |p| {
+        let w = World::new()?;
+        let (m, erin) = legacy_with_erin(&w, group)?;
+        let bundle = m.home.join("erin.bundle");
+        fs::write(&bundle, "not a bundle").map_err(|e| e.to_string())?;
+        let bundle = bundle.display().to_string();
+        let mut args: Vec<&str> = if group {
+            vec!["group", "add", "prod", "--member", "erin"]
+        } else {
+            vec!["circle", "authorize", &erin, "--name", "erin"]
+        };
+        for f in flag {
+            args.push(if *f == "FILE" { &bundle } else { f });
+        }
+        args.extend_from_slice(&["--vault", LEGACY]);
+        let cause = if group {
+            "--yes, --pair and --bundle of `group add` are for post-quantum vaults"
+        } else {
+            "--yes, --pair and --bundle of `circle authorize` are for post-quantum vaults"
+        };
+        let before = driver::every_file(&m);
+        p.reached();
+        let ran = driver::murk(&m, &args);
+        flag_refused(
+            p,
+            &format!("murk {}", args.join(" ")),
+            &ran,
+            &m,
+            &before,
+            cause,
+        );
+        Ok(())
+    });
+}
+
+/// `circle authorize --yes` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--yes` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_authorize_yes() {
+    legacy_flag_refused("PQ-cmd-flag:legacy-authorize-yes", false, &["--yes"]);
+}
+
+/// `circle authorize --pair R S` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--pair` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_authorize_pair() {
+    legacy_flag_refused(
+        "PQ-cmd-flag:legacy-authorize-pair",
+        false,
+        &["--pair", "r", "s"],
+    );
+}
+
+/// `circle authorize --bundle F` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--bundle` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_authorize_bundle() {
+    legacy_flag_refused(
+        "PQ-cmd-flag:legacy-authorize-bundle",
+        false,
+        &["--bundle", "FILE"],
+    );
+}
+
+/// `group add --yes` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--yes` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_group_add_yes() {
+    legacy_flag_refused("PQ-cmd-flag:legacy-group-add-yes", true, &["--yes"]);
+}
+
+/// `group add --pair R S` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--pair` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_group_add_pair() {
+    legacy_flag_refused(
+        "PQ-cmd-flag:legacy-group-add-pair",
+        true,
+        &["--pair", "r", "s"],
+    );
+}
+
+/// `group add --bundle F` on a 3.x vault (see `legacy_flag_refused`).
+///
+/// Mutant: let `--bundle` through on a 3.x vault.
+#[test]
+fn row_pq_cmd_flag_legacy_group_add_bundle() {
+    legacy_flag_refused(
+        "PQ-cmd-flag:legacy-group-add-bundle",
+        true,
+        &["--bundle", "FILE"],
+    );
+}
+
 /// SPEC.md, M15 and Commands on a 4.0 vault, Writes, advice in a vault that
 /// has no `migrated` (here one that was never moved): the advice for a marked
 /// key follows the key's tiers now. alice, bob and carol share a 4.0 vault.

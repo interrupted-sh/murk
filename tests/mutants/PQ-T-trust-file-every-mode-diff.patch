@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -677,7 +677,9 @@
  /// and a failed lineage check is not cached: the diff writes nothing.
  pub(crate) fn review_preflight(path: &Path, bytes: &[u8]) -> Result<Preflight, String> {

@@ -48,8 +48,8 @@ from your `PATH`. git runs the driver during a merge or rebase in which
 both branches changed `.murk`. Without it, git does a text three-way merge
 on the raw file. The driver's arguments are `BASE OURS THEIRS PATH`. `BASE`
 is the common ancestor. `PATH` is the path of the vault (git's `%P`), so the
-driver reads the correct trust pin and finds that vault's key. The `--`
-keeps a vault named like a flag a path.
+driver reads the correct trust pin. The `--` keeps a vault named like a flag
+a path.
 
 The driver merges secret changes that do not conflict, such as different
 keys added or changed on each side. It decrypts secret values only when both
@@ -59,10 +59,13 @@ secret.
 
 ### What the driver checks
 
-Run the driver with your key available: `MURK_KEY`, `MURK_KEY_FILE`, or the
-stored key of the vault being merged. The driver finds the stored key of
-`.murk.prod` or `prod.murk` as `--vault` does, so a vault with its own key
-merges with no setup.
+The driver gets the environment of the `git` command that starts it. Load
+your key in that shell before you run `git merge`, `git pull` or
+`git rebase`. Set `MURK_KEY` or `MURK_KEY_FILE`, for example with
+`source .env`. murk takes its key only from these variables, whatever the
+vault is called, so a vault with its own key (`.murk.prod`) merges with that
+key loaded. A git client that you start outside that shell, such as an
+editor or a GUI, needs the variable in its own environment.
 
 The driver never merges a vault as text. It merges as vaults only when murk
 reads all three sides as vaults. A file that matches the pattern but cannot
@@ -149,7 +152,8 @@ refuse the merged vault, so murk does not sign it", with the reason.
 
 Without a key, the driver can't verify or sign. So it refuses any merge
 that needs new integrity data. It exits 1, and git reports a conflict. Abort
-the merge (`git merge --abort`) and run it again with your key available.
+the merge (`git merge --abort`), load your key (`source .env`) and run the
+merge again.
 
 The merged vault has your signature, so it must pass the group rule that a
 load applies. A member of a group must sign each change to its membership.

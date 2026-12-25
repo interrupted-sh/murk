@@ -24,22 +24,34 @@ Two rules apply to every change to the recipient list:
 
 Each person has their own key. The handoff takes four steps:
 
-1. Alice creates the vault and commits it:
+1. Alice creates the vault and commits it. `murk init` writes a pointer to
+   her key in `.env`. murk takes its key only from `MURK_KEY` or
+   `MURK_KEY_FILE`, so she loads the pointer before she adds a secret. She can
+   run `source .env` or let direnv do it:
 
    ```bash
    murk init
+   source .env     # load the key pointer that murk init wrote
    murk add DATABASE_URL
    git add .murk && git commit -m "add vault" && git push
    ```
 
 2. Bob clones the repository and runs `murk init` once in his clone. It
-   creates his key, or reuses the key he already has for this vault. He is
-   not authorized yet, so it prints his public key. He sends that key to
-   Alice.
+   creates his key and writes the pointer to `.env`. If `MURK_KEY` or
+   `MURK_KEY_FILE` already names a key, it reuses that key instead. He is not
+   authorized yet, so it prints his public key. He sends that key to Alice.
+   Then he loads the pointer. Every later step needs his key loaded in his
+   shell.
 
    ```bash
    murk init
+   source .env     # or let direnv load it
    ```
+
+   If a key for this vault is already stored but not loaded, `murk init`
+   writes the pointer, prints an `export` line and stops with exit status 1.
+   Bob loads the key with `source .env`, then runs `murk init` again. It
+   reuses the loaded key.
 
 3. Alice authorizes the key, then commits and pushes. This re-encrypts the
    shared secrets to include Bob's key.
@@ -52,9 +64,11 @@ Each person has their own key. The handoff takes four steps:
 4. Bob pulls. murk refuses the vault on his machine until he trusts it. He
    reviews the vault and runs `murk trust` once (see [Trusting the vault on a
    new machine](#trusting-the-vault-on-a-new-machine)). Then he can read the
-   shared secrets:
+   shared secrets. His key must be loaded first, so he runs `source .env` in
+   each new shell:
 
    ```bash
+   source .env     # skip if this shell already has his key loaded
    git pull
    murk trust
    murk get DATABASE_URL

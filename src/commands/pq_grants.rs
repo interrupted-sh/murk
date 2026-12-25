@@ -31,7 +31,7 @@ use super::*;
 pub(crate) fn grant_load(vault_path: &str) -> Option<(Member, GrantLoad)> {
     // A missing or non-post-quantum key is the operator load's to report,
     // after the checks that come before any key (rule 6, the kind).
-    let key = murk_cli::resolve_key_for_vault(vault_path).ok()?;
+    let key = murk_cli::resolve_key().ok()?;
     let text = key.expose_secret();
     let me = Member::new(vault4::seed_from_key_text(text).ok()?);
     let path = Path::new(vault_path);
@@ -341,8 +341,9 @@ pub(crate) fn ls(json: bool, vault_path: &str) {
 }
 
 /// `murk agent exec` on a 4.0 vault: the keys `only` names, in a clean
-/// environment, read by a grant load. The operator's own key is refused
-/// unless `--allow-operator-key`.
+/// environment, read by a grant load. Any key that is not a grant's (the
+/// operator's own `MURK_KEY_FILE`, say from direnv) is refused unless
+/// `--allow-operator-key`. With no key named the operator load fails closed.
 pub(crate) fn exec(
     command: &[String],
     only: &[String],
@@ -350,22 +351,6 @@ pub(crate) fn exec(
     allow_reserved: bool,
     vault_path: &str,
 ) {
-    let auto_key = matches!(
-        murk_cli::resolve_key_with_source(vault_path),
-        Ok((_, murk_cli::KeySource::Auto(_)))
-    );
-    if auto_key && !allow_operator_key {
-        die(
-            &"agent exec refuses your personal key (~/.config/murk/keys)\n\
-              an agent run must present its own key, not auto-discover yours\n\
-              point MURK_KEY_FILE at a grant key (mint one: `murk agent grant`)\n\
-              or pass --allow-operator-key to use your own key on purpose",
-            1,
-        );
-    }
-    if allow_operator_key {
-        super::suppress_agent_nudge();
-    }
     eprintln!(
         "{} agent exec — clean env, injecting {} key{}",
         "◆".magenta(),

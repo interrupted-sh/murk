@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/strict.rs
++++ b/src/pqtrust/strict.rs
 @@ -862,7 +862,6 @@
              fingerprint(a, "pairs.added_by")?;
          }

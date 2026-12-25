@@ -18,12 +18,22 @@ on:
 permissions:
   contents: read
 
+# A new commit on a pull request cancels that PR's older run. Every other run
+# (main, tags, workflow_dispatch) gets a group of its own, the run ID: a group
+# keeps only one pending run even without cancel-in-progress, so a shared
+# group would drop queued main runs.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   # The authority grid rows (tests/authenticity/grid_rows.rs), as a nextest
   # filter. The Test job runs every test but these and the Grid job runs only
   # these, both from this one definition, so the two always split the suite
-  # exactly between them.
+  # exactly between them. The nightly Grid workflow (grid.yaml) needs the same
+  # filter in its own env; scripts/test-ci-matrices.sh, run by the Lint job,
+  # fails when the two copies differ.
   GRID_TESTS: binary(authenticity) & test(/^grid_rows::row_r_grid_/)
 
 jobs:
@@ -105,6 +115,10 @@ jobs:
         run: |
           node scripts/automerge-policy.cjs --self-test
           bash scripts/test-advisories-automerge.sh
+      - name: Check which changes leave the macOS jobs out
+        run: bash scripts/test-need-macos.sh
+      - name: Check the Test and Grid matrices for each kind of run
+        run: bash scripts/test-ci-matrices.sh
       - name: Check every authored source file carries the SPDX header
         run: node scripts/spdx-headers.cjs --check
       - name: Check the crate package stays under crates.io's size limit
@@ -223,15 +237,78 @@ jobs:
           # interrupted saves).
           scripts/check-no-test-hooks.sh "$ws_p/target/$t/release/$bin"
 
+  # Builds the Test and Grid matrices. macOS runners are scarce: GitHub often
+  # leaves a macOS job without one, which turns the whole run red, so macOS
+  # entries are left out of the matrices (absent, not skipped) where they are
+  # not needed:
+  # - Test (macos-latest) runs unless the changes cannot affect macOS.
+  #   scripts/need-macos.sh decides and explains the rules; on any doubt or
+  #   error it includes macOS.
+  # - The macOS Grid shards run only on tags and workflow_dispatch. Pull
+  #   requests and pushes to main never get them: the nightly Grid workflow
+  #   (grid.yaml) runs them on main, and a release first needs a green macOS
+  #   grid on the commit it tags (CONTRIBUTING.md, Releases).
+  # scripts/ci-matrices.sh builds both matrices. Linux and Windows always
+  # run. Test and Grid need this job, and so does the Test gate, so a failed
+  # or skipped decision turns the required Test check red.
+  #
+  # Grid shards: the authority grid rows (tests/authenticity/grid_rows.rs)
+  # start a murk or git process for each step of each cell, so they are bound
+  # by process start-up: unsharded and next to the rest of the suite,
+  # R-GRID-v took 74 minutes on a Linux runner. Each shard runs every grid row
+  # on the cells whose index is the shard number modulo the shard count
+  # (MURK_GRID_SHARD), so the shards together run every cell exactly once.
+  # Measured with optimized dependencies, the whole grid is about 17 minutes
+  # of tests on a Linux runner and 70 on a macOS runner. Three Linux shards
+  # leave room for heavier cells; macOS runners are scarce, so at most two
+  # shards there, and only where the list above says. Windows runs only a
+  # sample of the cells (MURK_GRID_SAMPLE), where the whole grid would take
+  # about 4.5 hours; the sample took 43 minutes inside the Test job, and the
+  # build about 11, so four shards keep each Windows job near 25 minutes.
+  matrices:
+    name: Plan test matrices
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # find the last green CI run on main
+    outputs:
+      test: ${{ steps.matrices.outputs.test }}
+      grid: ${{ steps.matrices.outputs.grid }}
+    steps:
+      # Full history to find the base commit; trees and commits only, and
+      # only scripts/ in the working tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Decide whether the macOS jobs are needed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          CI_WORKFLOW: ci.yaml
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/need-macos.sh
+      - name: Build the matrices
+        id: matrices
+        env:
+          MACOS: ${{ steps.decide.outputs.macos }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: bash scripts/ci-matrices.sh
+
   test:
     name: Test (${{ matrix.os }})
+    needs: matrices
     runs-on: ${{ matrix.os }}
     # One OS failing must not cancel the others: a release needs the full
     # failure list from every OS, Windows especially.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.matrices.outputs.test) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -258,6 +335,26 @@ jobs:
         shell: bash
         env:
           MURK_GRID_SAMPLE: ${{ runner.os == 'Windows' && '1' || '' }}
+      # The macOS install check, the same as the Install smoke job runs on
+      # Linux. It runs here so a run asks for one macOS runner fewer, and it
+      # runs whether or not the tests passed, so neither hides the other. A
+      # macOS install failure therefore fails the required Test check. The
+      # steps use a HOME of their own; the sentinel check below still runs
+      # after them.
+      - name: Build the release binary for the install check
+        id: release
+        if: runner.os == 'macOS' && !cancelled()
+        run: cargo build --release
+      - name: Check install.sh install locations, provenance checks and transport
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          HOME: ${{ runner.temp }}/install-home
+        run: sh scripts/test-install.sh
+      - name: Smoke-test install.sh against a local fixture
+        if: runner.os == 'macOS' && !cancelled() && steps.release.outcome == 'success'
+        env:
+          HOME: ${{ runner.temp }}/install-home
+        run: bash scripts/install-smoke.sh
       - name: No test wrote murk state into HOME
         if: runner.os != 'Windows' && !cancelled()
         run: |
@@ -272,35 +369,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/nextest/ci/junit.xml
 
-  # The authority grid rows (tests/authenticity/grid_rows.rs) start a murk or
-  # git process for each step of each cell, so they are bound by process
-  # start-up: unsharded and next to the rest of the suite, R-GRID-v took 74
-  # minutes on a Linux runner. Each shard runs every grid row on the cells
-  # whose index is the shard number modulo the shard count (MURK_GRID_SHARD),
-  # so the shards together run every cell exactly once. Measured with
-  # optimized dependencies, the whole grid is about 17 minutes of tests on a
-  # Linux runner and 70 on a macOS runner. Three Linux shards leave room for
-  # heavier cells; macOS runners are scarce, so at most two shards there.
-  # Windows runs only a sample of the cells (MURK_GRID_SAMPLE), where the
-  # whole grid would take about 4.5 hours; the sample took 43 minutes inside
-  # the Test job, and the build about 11, so four shards keep each Windows
-  # job near 25 minutes.
+  # The authority grid rows, in the shards the matrices job lists and
+  # explains.
   grid:
     name: Grid (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
+    needs: matrices
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, shard: 0, of: 3 }
-          - { os: ubuntu-latest, shard: 1, of: 3 }
-          - { os: ubuntu-latest, shard: 2, of: 3 }
-          - { os: macos-latest, shard: 0, of: 2 }
-          - { os: macos-latest, shard: 1, of: 2 }
-          - { os: windows-latest, shard: 0, of: 4, sample: "1" }
-          - { os: windows-latest, shard: 1, of: 4, sample: "1" }
-          - { os: windows-latest, shard: 2, of: 4, sample: "1" }
-          - { os: windows-latest, shard: 3, of: 4, sample: "1" }
+        include: ${{ fromJSON(needs.matrices.outputs.grid) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -334,13 +412,17 @@ jobs:
   test-gate:
     name: Test
     runs-on: ubuntu-latest
-    needs: [test, grid]
+    needs: [matrices, test, grid]
     if: always()
     permissions: {}
     steps:
-      - run: |
-          if [[ "${{ needs.test.result }}" != "success" || "${{ needs.grid.result }}" != "success" ]]; then
-            echo "Test matrix: ${{ needs.test.result }}; Grid shards: ${{ needs.grid.result }}"
+      - env:
+          MATRICES: ${{ needs.matrices.result }}
+          TEST: ${{ needs.test.result }}
+          GRID: ${{ needs.grid.result }}
+        run: |
+          if [[ "$MATRICES" != success || "$TEST" != success || "$GRID" != success ]]; then
+            echo "Matrices: $MATRICES; Test matrix: $TEST; Grid shards: $GRID"
             exit 1
           fi
 
@@ -432,14 +514,15 @@ jobs:
   # built and tested elsewhere: crates.io (cargo build/test in this file),
   # PyPI bindings (python.yaml), npm bindings (node.yaml), and Homebrew (the
   # tap formula is bumped by release.yaml). This job guards install.sh, the
-  # path with no other coverage.
+  # path with no other coverage. Only Linux runs here: the macOS check runs
+  # inside the Test job on macOS, and fails the required Test check.
   install-smoke:
     name: Install smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -448,50 +531,7 @@ jobs:
       - name: Check install.sh install locations, provenance checks and transport
         run: sh scripts/test-install.sh
       - name: Smoke-test install.sh against a local fixture
-        shell: bash
-        run: |
-          set -euo pipefail
-          target=$(rustc -vV | sed -n 's/^host: //p')
-          tag=v0.0.0-smoke
-          archive="murk-${tag}-${target}.tar.gz"
-
-          # Build a fixture shaped like a real GitHub release: a tarball holding
-          # the murk binary, plus a matching SHA256SUMS.
-          rel="$RUNNER_TEMP/release"
-          mkdir -p "$rel" "$RUNNER_TEMP/stage"
-          cp target/release/murk "$RUNNER_TEMP/stage/murk"
-          tar czf "$rel/$archive" -C "$RUNNER_TEMP/stage" murk
-          if command -v sha256sum >/dev/null; then
-            ( cd "$rel" && sha256sum "$archive" > SHA256SUMS )
-          else
-            ( cd "$rel" && shasum -a 256 "$archive" > SHA256SUMS )
-          fi
-
-          # Install through install.sh as a fresh user would, pointed at the
-          # fixture instead of github.com. install.sh refuses plain http, so
-          # the fixture is read over file://.
-          bindir="$RUNNER_TEMP/bin"
-          mkdir -p "$bindir"
-          MURK_TAG="$tag" \
-          MURK_BASE_URL="file://$rel" \
-          MURK_SKIP_ATTESTATION=1 \
-          MURK_INSTALL_DIR="$bindir" \
-            sh install.sh
-
-          # The installed binary must start and complete an encrypt/decrypt
-          # roundtrip in a clean temp directory with an isolated HOME.
-          export PATH="$bindir:$PATH"
-          murk --version
-          export HOME="$RUNNER_TEMP/home"
-          vault="$RUNNER_TEMP/vault"
-          mkdir -p "$HOME" "$vault"
-          cd "$vault"
-          printf 'smoke-user\n' | murk init
-          . ./.env
-          printf 'hunter2\n' | murk add SMOKE_KEY
-          got=$(murk get SMOKE_KEY)
-          test "$got" = "hunter2"
-          echo "install smoke passed: install.sh + init/add/get roundtrip"
+        run: bash scripts/install-smoke.sh
 
   vhs-record:
     name: VHS (${{ matrix.tape }})
@@ -558,9 +598,24 @@ jobs:
           dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 demo/hero.gif)
           ts=$(awk "BEGIN{print $dur*0.84}")
           ffmpeg -y -loglevel error -ss "$ts" -i demo/hero.gif -frames:v 1 demo/hero-still.png
+      # The demo branch holds only the latest render: each release replaces it
+      # with one fresh commit, so old GIFs never pile up in every clone. Nothing
+      # carries over from the previous render, so refuse to publish if a file the
+      # README or docs link to is missing.
+      - name: Check every linked demo file is present
+        run: |
+          set -o pipefail
+          links=$(grep -rhoE 'murk/demo/[A-Za-z0-9._-]+' README.md docs-site/src | sed 's#.*murk/demo/##' | sort -u) \
+            || { echo "::error::scanning the README and docs for demo links failed or found none; refusing to publish unchecked"; exit 1; }
+          [ -n "$links" ] || { echo "::error::found no demo links in the README and docs; refusing to publish unchecked"; exit 1; }
+          missing=0
+          while read -r f; do
+            [ -f "demo/$f" ] || { echo "::error::demo/$f is linked from the docs but was not rendered"; missing=1; }
+          done <<< "$links"
+          exit $missing
       - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./demo
           publish_branch: demo
-          keep_files: true
+          force_orphan: true

@@ -1,0 +1,15 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -415,7 +415,11 @@
+         KeyVar::Unset => {}
+     }
+     match file {
+-        KeyVar::Text(path) => out.push(NamedKey::File(path.into())),
++        KeyVar::Text(path) => {
++            if out.is_empty() {
++                out.push(NamedKey::File(path.into()));
++            }
++        }
+         KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY_FILE)),
+         KeyVar::Unset => {}
+     }

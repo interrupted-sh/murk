@@ -9,8 +9,8 @@
      let pending_move = pre.as_ref().is_ok_and(super::Preflight::pending_move);
      match pre.and_then(|pre| super::open_reading(path, pre, me, &[], Reading::Current)) {
          Ok(opened) => Ok(Working {
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -684,7 +684,7 @@
          bytes,
          &file,

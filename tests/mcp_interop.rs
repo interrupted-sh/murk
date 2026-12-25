@@ -449,11 +449,12 @@ async fn mcp_an_unverified_newer_vault_never_raises_the_floor() {
 #[tokio::test]
 async fn mcp_refuses_another_vault_signed_by_the_same_operator() {
     let dir = assert_fs::TempDir::new().unwrap();
-    let (_key, grant) = setup_grant(dir.path());
+    let (key, grant) = setup_grant(dir.path());
     // A second vault, made with the same operator key, so its signature
     // verifies under the grant's key file: only its id tells it apart.
     common::murk_bin(dir.path())
         .current_dir(dir.path())
+        .env("MURK_KEY", &key)
         .args(["init", "--vault", "other.murk", "--reuse-key"])
         .write_stdin("testuser\n")
         .assert()

@@ -41,8 +41,18 @@ else
     docker build -q -t "$image" "$here" >/dev/null
 fi
 
+# Run a setup command quietly. If it fails, print its output and stop.
+quiet() {
+    if ! out=$("$@" 2>&1); then
+        printf '%s\n' "$out" >&2
+        echo "FAIL setup: $*" >&2
+        exit 1
+    fi
+}
+
 # A throwaway operator: its own HOME, a vault with two secrets, and a grant
-# that can read only API_KEY.
+# that can read only API_KEY. The operator loads its key the way the guides
+# say, from the .env that murk init writes. The agent side never gets it.
 make_vault() {
     mkdir -p "$work/operator-home" "$work/repo"
     (
@@ -50,11 +60,12 @@ make_vault() {
         export HOME="$work/operator-home"
         unset MURK_AGENT MURK_STRICT MURK_KEY MURK_KEY_FILE MURK_TRUSTED_SIGNERS
         git init -q
-        echo operator | "$murk" init >/dev/null 2>&1
-        echo in-scope-value | "$murk" add API_KEY >/dev/null 2>&1
-        echo out-of-scope-value | "$murk" add OTHER >/dev/null 2>&1
-        "$murk" agent grant --name agent --only API_KEY --ttl 1h \
-            --out "$work/grant.key" >/dev/null 2>&1
+        echo operator | quiet "$murk" init
+        . ./.env
+        echo in-scope-value | quiet "$murk" add API_KEY
+        echo out-of-scope-value | quiet "$murk" add OTHER
+        quiet "$murk" agent grant --name agent --only API_KEY --ttl 1h \
+            --out "$work/grant.key"
     )
 }
 
@@ -90,18 +101,31 @@ devcontainer)
     exit "$status"
     ;;
 os-user)
+    # The image sets MURK_KEY_FILE and MURK_AGENT for the agent; the operator
+    # alice starts without them and loads her key from the .env that murk
+    # init writes. os-user.sh runs the agent with a clean environment.
     docker run --rm --user root -v "$here:/recipe:ro" "$image" sh -eu -c '
+        quiet() {
+            if ! out=$("$@" 2>&1); then
+                printf "%s\n" "$out" >&2
+                echo "FAIL setup: $*" >&2
+                exit 1
+            fi
+        }
+        alice() { runuser -u alice -- env HOME=/home/alice "$@"; }
+        unset MURK_KEY_FILE MURK_AGENT
         useradd --create-home alice
         install -d -o alice -g alice /srv/repo
         cd /srv/repo
-        runuser -u alice -- env -u MURK_KEY_FILE -u MURK_AGENT HOME=/home/alice sh -eu -c "
-            echo operator | murk init >/dev/null 2>&1
-            echo in-scope-value | murk add API_KEY >/dev/null 2>&1
-            echo out-of-scope-value | murk add OTHER >/dev/null 2>&1
-            murk agent grant --name agent --only API_KEY --ttl 1h --out /tmp/grant.key >/dev/null 2>&1
-            git init -q && git add .murk
-            git -c user.name=alice -c user.email=alice@example.com commit -qm vault
-        "
+        quiet alice git init -q
+        echo operator | quiet alice murk init
+        . ./.env
+        echo in-scope-value | quiet alice murk add API_KEY
+        echo out-of-scope-value | quiet alice murk add OTHER
+        quiet alice murk agent grant --name agent --only API_KEY --ttl 1h --out /tmp/grant.key
+        quiet alice git add .murk
+        quiet alice git -c user.name=alice -c user.email=alice@example.com commit -qm vault
+        unset MURK_KEY_FILE
         sh /recipe/os-user.sh /tmp/grant.key /srv/repo alice API_KEY OTHER
     '
     ;;

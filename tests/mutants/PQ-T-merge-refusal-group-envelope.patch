@@ -1,0 +1,19 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -636,13 +636,9 @@
+             &b64d(&env.wrap),
+             members.clone(),
+         )
+-        .map_err(|e| {
+-            format!(
+-                "{name}: the envelope of group {} {e}: {}",
+-                show(g),
+-                check::TAMPERED
+-            )
+-        })? {
++        .ok()
++        .flatten()
++        {
+             keys.insert(aud, k);
+         }
+     }

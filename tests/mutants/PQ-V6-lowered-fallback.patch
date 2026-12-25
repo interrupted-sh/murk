@@ -1,0 +1,10 @@
+--- a/src/vault4/review.rs
++++ b/src/vault4/review.rs
+@@ -1691,7 +1691,6 @@
+                 // leaves the fallback's retired set unless another branch's
+                 // record still retires it.
+                 super::values::record_branch(txn, b, &snap);
+-                super::values::record_fallback(txn, &snap, &super::values::Fallback::All, true);
+             }
+             Place::NotARepo => {
+                 txn.generation = generation;

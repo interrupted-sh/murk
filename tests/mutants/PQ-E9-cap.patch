@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2945,7 +2945,7 @@
  /// than the limit (rule 14, The trust file's size).
  fn check_size(records: &PqTrust, len: usize, replaced: bool) -> Result<(), String> {

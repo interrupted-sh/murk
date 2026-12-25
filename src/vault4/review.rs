@@ -2008,15 +2008,22 @@ mod tests {
         eprintln!("ROW PQ-T-trust-new-keys:mark-only-disjoint DECISIVE");
         for s in ["SHA256:a", "SHA256:c", "SHA256:e"] {
             assert!(
-                super::super::mark_only_deletions(&old, &none, &all, s, Some("main"), path)
+                super::super::groups::mark_only_deletions(&old, &none, &all, s, Some("main"), path)
                     .is_err(),
                 "{s} may not drop g2"
             );
         }
         let left = fps(&["SHA256:a", "SHA256:b"]);
         assert!(
-            super::super::mark_only_deletions(&old, &none, &left, "SHA256:a", Some("main"), path)
-                .is_ok(),
+            super::super::groups::mark_only_deletions(
+                &old,
+                &none,
+                &left,
+                "SHA256:a",
+                Some("main"),
+                path
+            )
+            .is_ok(),
             "with feature2's members gone, a member of feature's g2 may drop it"
         );
     }

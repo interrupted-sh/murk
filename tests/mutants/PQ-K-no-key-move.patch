@@ -1,0 +1,10 @@
+--- a/src/commands/migrate.rs
++++ b/src/commands/migrate.rs
+@@ -103,4 +103,6 @@
+     refuse_gates(yes);
+     refuse_other_kinds(vault_path);
+-    let _lock = try_or_die(murk_cli::lock_for_write(vault_path));
++    let _lock = try_or_die(
++        murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault),
++    );
+     let (mut vault, murk, identity) = load_vault(vault_path);

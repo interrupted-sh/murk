@@ -1,0 +1,11 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -140,7 +140,7 @@
+     match key_var(ENV_MURK_RETIRING_KEY_FILE) {
+         KeyVar::Unset => None,
+         KeyVar::Text(path) => Some(Retiring::Var(path)),
+-        KeyVar::NotText => Some(Retiring::VarNotText),
++        KeyVar::NotText => None,
+     }
+ }
+ 

@@ -11,21 +11,30 @@ murk is configured almost entirely through environment variables, so it composes
 
 | Variable | Description |
 | --- | --- |
-| `MURK_KEY` | Your raw age private key (`AGE-SECRET-KEY-1...`), inline. Convenient for scripts and CI, but the key sits in plaintext wherever this variable is set: an env file, a CI secret store, a process environment. Rejected if set to a hardware-plugin identity string (`AGE-PLUGIN-...`). Use `MURK_KEY_FILE` for those. |
-| `MURK_KEY_FILE` | Path to a file that holds your private key: a raw age key, an unencrypted OpenSSH private key, or an age plugin identity file (with a `# Recipient:` or `# public key:` header). murk refuses an encrypted SSH key, a symlink, and, on Unix, a file with any permission bit set for group or others. If murk can't read the file, it stops with an error and doesn't fall back to the stored key. `murk init` writes this variable into `.env`. |
+| `MURK_KEY` | Your raw age private key (`AGE-SECRET-KEY-1...`), inline. Convenient for scripts and CI, but the key sits in plaintext wherever this variable is set: an env file, a CI secret store, a process environment. Rejected if set to a hardware-plugin identity string (`AGE-PLUGIN-...`). Use `MURK_KEY_FILE` for those. A value that is not valid text is refused by name, never taken for unset. |
+| `MURK_KEY_FILE` | Path to a file that holds your private key: a raw age key, an unencrypted OpenSSH private key, or an age plugin identity file (with a `# Recipient:` or `# public key:` header). murk refuses an encrypted SSH key, a symlink, and, on Unix, a file with any permission bit set for group or others. If murk can't read the file, it stops with an error. `murk init` writes this variable into `.env`. A value that is not valid text is refused by name, never taken for unset. |
+| `MURK_RETIRING_KEY_FILE` | Path to your legacy key file for a vault that moved to post-quantum keys. murk uses it only to decrypt the vault's 3.x revisions: the first load of the move on a machine compares them with the 4.0 vault, and `murk salvage` and the merge driver read them with it. It is never the key a command runs as. `--retiring-key FILE` wins over it, and an empty value counts as unset. murk refuses a symlink and, on Unix, a file with any group or other permission bits. Under `MURK_STRICT` and `MURK_AGENT` its errors name the variable, not the path. Child processes (`murk exec`, the editor, git) never inherit it. A value that is not valid text is refused by name, never taken for unset. `murk agent check` counts it as the operator's key whenever it is set, without opening the file. |
 | `MURK_VAULT` | Vault filename, defaulting to `.murk`. Equivalent to passing `--vault` on every command. |
 
-murk resolves your identity in this order:
+murk takes your identity from `MURK_KEY` or `MURK_KEY_FILE` and from nothing else. It doesn't look in `~/.config/murk/keys`, it doesn't read `.env`, and it doesn't use the key of a sibling worktree. The vault path and the working directory don't change the result. Set one of the two variables, not both: murk refuses to run when both are non-empty rather than guess which key you meant. An empty value counts as unset. If murk can't read `MURK_KEY_FILE`, it stops with an error. With neither set, a command that needs a key stops with `no key configured: set MURK_KEY_FILE or MURK_KEY`.
 
-1. `MURK_KEY` or `MURK_KEY_FILE`. Set one of the two, not both: murk refuses to run when both are non-empty rather than guess which key you meant. An empty value counts as unset. If murk can't read `MURK_KEY_FILE`, it stops with an error. It doesn't go on to step 2 or 3.
-2. The key that `murk init` stored for this vault, at `~/.config/murk/keys/<vault-hash>`. `<vault-hash>` is the first 16 hex digits of the SHA-256 of the vault's absolute path.
-3. The key stored for the same vault in a sibling worktree of the same git repository: the main checkout first, then the linked worktrees.
+murk checks a key file the same way every time: it refuses a symlink and, on Unix, a file with any permission bit set for group or others. Strict mode and agent context change nothing here. Every context needs an explicit key of its own.
 
-murk checks a stored key the same way as `MURK_KEY_FILE`: it refuses a symlink and, on Unix, a file with any permission bit set for group or others. Strict mode skips steps 2 and 3 (see below), so an agent context always needs an explicit key of its own.
+`murk init` stores the key it generates at `~/.config/murk/keys/<vault-hash>`. `<vault-hash>` is the first 16 hex digits of the SHA-256 of the vault's absolute path. Only `murk init` and `murk agent check` use that name to look for a stored key. They never read the key.
 
-`.env` is a write-only convenience. `murk init` puts a `MURK_KEY_FILE` reference in it so you can `source .env`, or load it with direnv's `dotenv` command. The `.envrc` that `murk env` writes does not load it, because direnv finds the key through the stored-key lookup. murk never reads `.env` to find a key. Otherwise a vault copied into another repo could borrow whatever key that directory's `.env` points to. murk uses only the process environment and the stored-key lookup. (`murk doctor` and `murk init` read `.env` to check it for an inline `MURK_KEY`, and `murk import` imports from it.)
+`.env` is a write-only convenience. `murk init` puts a `MURK_KEY_FILE` reference in it. You load that reference yourself, in one of three ways:
 
-A git worktree puts the same committed vault at a different absolute path, so its `<vault-hash>` differs. Step 3 covers that. A fresh worktree needs no key provisioning: check it out and `murk get` works, with no `.env` to copy and nothing to re-run. Only checkouts that git itself records as part of the repository count. murk verifies that in both directions against git's own metadata, so a copied vault in a directory that merely *claims* to be a worktree still gets nothing.
+- Run `source .env` in each shell.
+- Load it with direnv. The `.envrc` that `murk env` writes has two lines: `dotenv_if_exists`, so direnv loads `.env` and with it the key reference, then `eval "$(murk export --vault .murk)"`. If your `.envrc` already has a `murk export` line, `murk env` changes nothing. If that file does not load `.env` before that line (a comment or `dotenv .env.local` does not count), `murk env` prints a hint to add `dotenv_if_exists` above the murk export line.
+- Put `export MURK_KEY_FILE=...` in your shell profile. One key file serves every checkout and worktree of the repository, because it is the same identity.
+
+murk never reads `.env` to find a key. (`murk doctor` and `murk init` read `.env` to check it for an inline `MURK_KEY`, and `murk import` imports from it.) Windows has no `source .env`. In the current terminal, set `$env:MURK_KEY_FILE = '<path>'`. For new terminals, run `setx MURK_KEY_FILE "<path>"` with the path in quotes. `setx` affects only terminals that you open afterward, so open a new one. You can also set `$env:MURK_KEY_FILE` in your PowerShell profile. `murk init` prints the key path when it saves the key. On Windows, the `no key configured` error and `murk init` name these two forms instead of `source .env`.
+
+A fresh git worktree needs one step to load the key. Git doesn't copy the ignored `.env`, so the worktree has none. A worktree also puts the same committed vault at a different absolute path, so its `<vault-hash>` differs.
+
+Run `murk init` in the worktree. It finds the key stored for the same vault in the original checkout, but it doesn't read that key and it doesn't generate a new one. It writes `.env` with a pointer to that key and then stops with `your key for this vault is stored, but it is not loaded` and exit status 1. Run `source .env`, or let direnv load it, and commands work. Copying `.env` from the main checkout works too.
+
+Only checkouts that git itself records as part of the repository count. murk verifies that in both directions against git's own metadata. A copied vault in a directory that merely *claims* to be a worktree finds no stored key.
 
 ## Safety and agent context
 
@@ -46,7 +55,7 @@ Strict mode runs these checks:
 
 - `murk edit` aborts before it starts the editor unless its scratch file is on a RAM-backed filesystem.
 - `export`, `get` and `diff --show-values` refuse to run when stdout is a regular file.
-- murk skips the stored-key lookup in `~/.config/murk/keys`.
+- `murk init` prints no path and no `export` line for a key that is stored but not loaded, and it writes nothing.
 - murk refuses a result that no key checked, such as `murk rotate --list` run without a key, and a `murk diff` revision it could only show with a warning, except an unsigned revision read with a key that cannot sign while `MURK_TRUSTED_SIGNERS` is unset.
 
 Strict mode does not stop a process from writing values elsewhere.
@@ -69,7 +78,7 @@ A few standard variables shape specific commands, without being murk-specific co
 
 | Variable | Description |
 | --- | --- |
-| `CI` | Truthy value (`1`, `true`, `yes`). When murk decrypts with the stored key from `~/.config/murk/keys`, it prints a hint to use a scoped grant key instead. It does not change behaviour, and it stays quiet with an explicit key, in agent context and in strict mode. |
+| `CI` | Truthy value (`1`, `true`, `yes`). murk reads it only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it. It changes nothing else, and it never turns on strict mode. |
 | `EDITOR`, `VISUAL` | `murk edit` opens this editor for interactive edits, checking `EDITOR` then `VISUAL`, falling back to `vi` if neither is set. On Unix the value runs through `sh`, as git does, so it can carry arguments (`code --wait`). The editor doesn't inherit `MURK_KEY` or `MURK_KEY_FILE`. |
 | `XDG_RUNTIME_DIR` | Where `murk edit` puts its scratch file when the directory exists. It is usually a tmpfs, so the plaintext stays off persistent storage. Otherwise murk uses `/dev/shm` on Unix when it is RAM-backed, and then the system temporary directory (`$TMPDIR`, or `/tmp`). murk warns when the scratch file is not on a RAM-backed filesystem. |
 | `HOME` (`USERPROFILE` when `HOME` is unset) | Base for murk's state under `~/.config/murk`: `keys`, `agent-keys` and `signer-pins` (the trust pins). murk does not use `XDG_CONFIG_HOME`. An empty or relative value counts as no home directory, because it would resolve inside the working directory, often a checkout: murk warns, keeps no trust pin and reads no stored key. |

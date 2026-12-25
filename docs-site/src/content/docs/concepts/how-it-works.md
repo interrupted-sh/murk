@@ -9,13 +9,14 @@ murk stores secrets in a single `.murk` file that's safe to commit to git. One k
 
 ## Your key is your identity
 
-murk finds your private key in one of three places:
+murk takes your private key from one of two environment variables, and from nothing else:
 
 - `MURK_KEY`, an inline age secret key.
 - `MURK_KEY_FILE`, a path to a key file. The file holds a raw age key, an unencrypted SSH key, or a hardware-backed plugin identity.
-- The key file that `murk init` stores under `~/.config/murk/keys/`.
 
-murk derives your public key from that key. The public key determines which private values are yours and which entry in the vault's recipient list is you. See [Environment variables](/concepts/env-vars/) for the lookup order, and [Recipients & signatures](/concepts/recipients-signatures/) for how a key gets added to a vault in the first place.
+`murk init` generates a key file under `~/.config/murk/keys/` and writes a `MURK_KEY_FILE` reference to `.env`. You load that reference with `source .env`, direnv or an `export` line in your shell profile. murk never looks in the key directory or reads `.env` by itself.
+
+murk derives your public key from that key. The public key determines which private values are yours and which entry in the vault's recipient list is you. See [Environment variables](/concepts/env-vars/) for how murk takes the key, and [Recipients & signatures](/concepts/recipients-signatures/) for how a key gets added to a vault in the first place.
 
 Losing the key means losing access. When `murk init` generates an age key, it prints a 24-word BIP39 recovery phrase. SSH keys and hardware-backed keys have no recovery phrase. Back up an SSH key yourself, and enroll a second hardware key as a recipient.
 

@@ -33,10 +33,10 @@ fn header(vault_path: &str) -> (Vault4, vault4::check::Header) {
     try_or_die(vault4::read(Path::new(vault_path)))
 }
 
-/// This machine's post-quantum key for `vault_path`, when one resolves and
-/// is post-quantum.
-fn key_member(vault_path: &str) -> Option<Member> {
-    let key = murk_cli::resolve_key_for_vault(vault_path).ok()?;
+/// The post-quantum key `MURK_KEY` or `MURK_KEY_FILE` names, when one is
+/// named and is post-quantum.
+fn key_member() -> Option<Member> {
+    let key = murk_cli::resolve_key().ok()?;
     vault4::seed_from_key_text(key.expose_secret())
         .ok()
         .map(Member::new)
@@ -81,7 +81,7 @@ fn try_open(vault_path: &str, snap: &Snapshot) -> Result<(Member, Opened), Strin
     }
     let path = Path::new(vault_path);
     let pre = vault4::preflight_bytes(path, &snap.bytes)?;
-    let key = murk_cli::resolve_key_for_vault(vault_path)?;
+    let key = murk_cli::resolve_key()?;
     let me = vault4::member_for(path, key.expose_secret())?;
     let opened = vault4::open_unrecorded(path, pre, &me)?;
     for w in &opened.warnings {
@@ -95,8 +95,8 @@ fn try_open(vault_path: &str, snap: &Snapshot) -> Result<(Member, Opened), Strin
 /// a key it prints the unverified-header warning; when the load refuses, it
 /// says so and the command shows the header alone.
 fn names_view(vault_path: &str, snap: &Snapshot) -> Option<(Member, Opened)> {
-    let Some(me) = key_member(vault_path) else {
-        if !key_resolves(vault_path) {
+    let Some(me) = key_member() else {
+        if !key_resolves() {
             warn_unverified();
         }
         return None;
@@ -137,7 +137,7 @@ fn signer_of(v: &Vault4, fp: &[u8; 32]) -> Option<String> {
 
 pub(crate) fn ls(tags: &[String], json: bool, vault_path: &str) {
     let (v, _) = header(vault_path);
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
     let view = header_view(&v);
     let keys = murk_cli::list_keys(&view, tags);
     if json {
@@ -151,13 +151,13 @@ pub(crate) fn ls(tags: &[String], json: bool, vault_path: &str) {
 
 pub(crate) fn skeleton(output: Option<&str>, vault_path: &str) {
     let (v, _) = header(vault_path);
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
     super::grants::emit_skeleton(header_view(&v), output, vault_path);
 }
 
 pub(crate) fn policy_show(json: bool, vault_path: &str) {
     let (v, _) = header(vault_path);
-    warn_if_keyless(vault_path);
+    warn_if_keyless();
     super::recipients::print_policy(v.body.policy.as_ref(), json);
 }
 
@@ -167,10 +167,8 @@ pub(crate) fn policy_show(json: bool, vault_path: &str) {
 pub(crate) fn info(tags: &[String], json: bool, vault_path: &str) {
     let snap = snapshot(vault_path);
     let (raw, v, h) = (&snap.bytes, &snap.file, &snap.header);
-    let key_source = murk_cli::resolve_key_with_source(vault_path)
-        .ok()
-        .map(|(_, s)| s);
-    let me = key_member(vault_path);
+    let key_source = murk_cli::resolve_key_with_source().ok().map(|(_, s)| s);
+    let me = key_member();
     let loaded = names_view(vault_path, &snap);
     let o = loaded.as_ref().map(|(_, o)| o);
     let b = &v.body;
@@ -359,7 +357,7 @@ pub(crate) fn group_ls(json: bool, vault_path: &str) {
 /// load first, as for 3.x, so a header edit fails the command; with none
 /// the schema is read as written and labelled.
 pub(crate) fn rotate_list(json: bool, vault_path: &str) {
-    if key_resolves(vault_path) {
+    if key_resolves() {
         let (me, o) = super::pq::open_vault(vault_path);
         let (view, murk) = super::pq::projection(&o, &me);
         let orphaned = murk_cli::orphaned_groups(&view, &murk);
@@ -543,7 +541,7 @@ pub(crate) fn verify(vault_path: &str) {
 
     findings.extend(super::verify::writable_vault(vault_path));
 
-    match murk_cli::resolve_key_with_source(vault_path) {
+    match murk_cli::resolve_key_with_source() {
         Ok((_, source)) => eprintln!(
             "{} key  {}",
             "ok".green().bold(),
@@ -571,7 +569,7 @@ pub(crate) fn verify(vault_path: &str) {
 /// loads the vault (a load that refuses is left to `murk verify`), and the
 /// post-quantum note.
 pub(crate) fn doctor(vault_path: &str) {
-    let mut findings = super::verify::repo_findings(vault_path);
+    let mut findings = super::verify::repo_findings();
     if let Ok(bytes) = vault4::read_file(Path::new(vault_path))
         && let Ok(v) = vault4::format::parse(&bytes)
         && let Ok(header) = vault4::check::header(&v)
@@ -582,7 +580,7 @@ pub(crate) fn doctor(vault_path: &str) {
             header,
         };
         let v = &snap.file;
-        let loaded = if key_resolves(vault_path) {
+        let loaded = if key_resolves() {
             try_open(vault_path, &snap).ok()
         } else {
             None
@@ -595,7 +593,7 @@ pub(crate) fn doctor(vault_path: &str) {
             }
             None => (header_view(v), Vec::new()),
         };
-        warn_if_keyless(vault_path);
+        warn_if_keyless();
         let issues = murk_cli::rotation_health(&view, murk_cli::time::UtcTime::now());
         let marks = owed_by(v, loaded.as_ref().map(|(_, o)| o));
         for issue in rotatable_issues(&view, &orphaned, issues) {

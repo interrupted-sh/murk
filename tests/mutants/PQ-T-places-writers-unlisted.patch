@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -3131,7 +3131,10 @@
              .flatten(),
          witness_last: false,

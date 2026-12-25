@@ -1,0 +1,22 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -132,5 +132,12 @@
+-fn merging_key() -> Option<Member> {
++fn merging_key(vault_path: &str) -> Option<Member> {
+     use age::secrecy::ExposeSecret;
+-    let key = crate::resolve_key().ok()?;
++    let key = crate::resolve_key().ok().or_else(|| {
++        match crate::env::find_stored_key_path(vault_path).ok()? {
++            crate::env::StoredKey::Present(p) => std::fs::read_to_string(p)
++                .ok()
++                .map(|k| age::secrecy::SecretString::from(k.trim())),
++            _ => None,
++        }
++    })?;
+     super::seed_from_key_text(key.expose_secret())
+         .ok()
+@@ -150,3 +157,3 @@
+ ) -> Result<Outcome, String> {
+-    let me = merging_key();
++    let me = merging_key(vault_path);
+     if !(is_pq(base) && is_pq(ours) && is_pq(theirs)) {

@@ -1,0 +1,12 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -419,9 +419,6 @@
+         KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY_FILE)),
+         KeyVar::Unset => {}
+     }
+-    if let Some(retiring) = retiring_key_source() {
+-        out.push(NamedKey::Retiring(retiring.label()));
+-    }
+     out
+ }
+ 

@@ -1266,6 +1266,188 @@ fn row_pq_v6_lowered() {
     });
 }
 
+/// The rotation scene, then: carol gives `side` its first mark with an own
+/// save at `s1-two`, goes back to `main`, restores its earlier revision
+/// (`S1 = s1-one`) and accepts it with `murk trust`, which lowers `main`'s
+/// mark. Before the review, her fallback holds `s1-one` as retired (main's
+/// line replaced it). The review is the decisive step.
+fn lowered_on_main(p: &mut Probe) -> Result<Scene, String> {
+    let s = rotated(false)?;
+    let w = &s.w;
+    w.git("carol", &["checkout", "-q", "-B", "side"])?;
+    driver::add(w.m("carol"), "Z", "z", None).need("carol saves on side")?;
+    w.commit("carol", "carol's save on side")?;
+    w.git("carol", &["checkout", "-q", "-f", "main"])?;
+    w.git("carol", &["reset", "-q", "--hard", "HEAD~1"])?;
+    p.require(
+        Vault4::parse(&w.m("carol").vault())
+            .is_ok_and(|v| blob_at(&v, &grouped("S1")).is_ok_and(|b| b == s.one)),
+        "carol's main holds S1 = s1-one again",
+    )?;
+    let (_, records) = trust_json(w.m("carol"))?;
+    p.require(
+        retired_in(&records["values"], "S1").contains(&digest(&s.one)),
+        "before the review, carol's fallback holds s1-one as retired",
+    )?;
+    p.reached();
+    driver::trust(w.m("carol")).need("carol accepts the earlier revision with murk trust")?;
+    Ok(s)
+}
+
+/// SPEC.md rule 14, V6: "A `murk trust` that lowers a branch's mark
+/// replaces that branch's value record the same way". The case
+/// (`lowered_on_main`): after carol's review of the earlier revision on
+/// `main`, her load there reads `s1-one`, and a vault alice signs that puts
+/// `s1-two` back, which the review displaced, is refused.
+///
+/// Mutant: let the review that lowers a mark leave the branch's value
+/// record as it was.
+#[test]
+fn row_pq_v6_lowered_mark() {
+    check("PQ-V6-lowered:mark", |p| {
+        let s = lowered_on_main(p)?;
+        let w = &s.w;
+        let read = driver::load(w.m("carol"));
+        p.target(
+            read.ok && read.values().get("S1").map(String::as_str) == Some(ONE),
+            format!(
+                "after the review, carol's load of main reads S1 = s1-one: {}",
+                read.summary()
+            ),
+        );
+        let bytes = forge_bytes(&w.m("carol").vault(), &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("S1"), &s.two)
+        })?;
+        w.put("carol", &bytes)?;
+        let before = driver::every_file(w.m("carol"));
+        refused_here(
+            p,
+            w.m("carol"),
+            "s1-two put back after the review",
+            &["S1", REPLACED],
+            TWO,
+            &["export", "--json"],
+        );
+        let moved = driver::changed_files(&before, &driver::every_file(w.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refused put-back writes nothing in the home or the checkout: {moved:?}"),
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, What takes a digest out: "An entry whose source is a
+/// branch leaves only when that same branch's line accepts the digest again
+/// (`murk trust` on a branch of that name, V6)". The case
+/// (`lowered_on_main`): carol's review of the earlier revision on `main`
+/// accepts `s1-one` again, so it leaves her fallback's retired set, and a
+/// vault alice signs that puts `s1-one` on `side`, merged into `side` (a
+/// branch with a mark whose record never retired it), merges cleanly and
+/// keeps that blob.
+///
+/// Mutant: let the review that lowers a mark leave the fallback as it was.
+#[test]
+fn row_pq_v6_lowered_fallback() {
+    check("PQ-V6-lowered:fallback", |p| {
+        let s = lowered_on_main(p)?;
+        let w = &s.w;
+        w.git("carol", &["checkout", "-q", "-f", "side"])?;
+        let ours = w.m("carol").vault();
+        let theirs = forge_bytes(&ours, &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        let (ran, merged) = driver::merge_driver(w.m("carol"), &ours, &ours, &theirs, &[])?;
+        p.note(format!("s1-one merged into side: {}", ran.summary()));
+        p.target(
+            ran.ok,
+            "after the review on main, s1-one merges into side cleanly",
+        );
+        p.target(
+            Vault4::parse(&merged)
+                .is_ok_and(|v| blob_at(&v, &grouped("S1")).is_ok_and(|b| b == s.one)),
+            "the merged file holds the blob of s1-one",
+        );
+        Ok(())
+    });
+}
+
+/// SPEC.md rule 14, What takes a digest out: "`murk trust --forget-branch`
+/// drops the branch's record but keeps its entries ... An entry whose source
+/// is a branch leaves only when that same branch's line accepts the digest
+/// again (`murk trust` on a branch of that name, V6)". The case: the
+/// rotation scene; carol gives `side` its first mark at `s1-two`, then
+/// forgets `main`, whose line replaced `s1-one`: her records keep that
+/// retirement with `main` as its source. On `main`, bob, who is not in
+/// `prod`, puts `s1-one` back; carol's load refuses it (V4), and she
+/// accepts it with `murk trust` on `main` (the decisive step), so the
+/// digest leaves. A vault alice signs that puts `s1-one` on `side` then
+/// merges into `side` cleanly and keeps that blob.
+///
+/// Mutant: let `murk trust` on a branch keep the retirements its forgotten
+/// record holds for the digests it accepts.
+#[test]
+fn row_pq_v5_forgotten_accepted() {
+    check("PQ-V5-forgotten-accepted", |p| {
+        let s = rotated(false)?;
+        let w = &s.w;
+        let carol = w.m("carol");
+        w.git("carol", &["checkout", "-q", "-B", "side"])?;
+        driver::add(carol, "Z", "z", None).need("carol saves on side")?;
+        w.commit("carol", "carol's save on side")?;
+        let args: Vec<String> = ["trust", "--forget-branch", "main"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let forgot = super::terminal::on_terminal(carol, &args, &[], &["y".to_string()], false);
+        p.require(
+            forgot.ok,
+            format!("carol forgets main: {}", forgot.summary()),
+        )?;
+        let (_, records) = trust_json(carol)?;
+        p.require(
+            records["retired_forgotten"]["main"]["group:prod"]["S1"]
+                .as_array()
+                .is_some_and(|a| {
+                    a.iter()
+                        .any(|d| d.as_str() == Some(digest(&s.one).as_str()))
+                }),
+            "carol's records keep main's retirement of s1-one after the forget",
+        )?;
+        w.git("carol", &["checkout", "-q", "-f", "main"])?;
+        let bytes = put_back(&s, &w.key("bob"))?;
+        w.publish("bob", &bytes, "bob puts S1 = s1-one back")?;
+        w.pull("carol")?;
+        let load = driver::load(carol);
+        p.require(
+            load.refused(),
+            format!(
+                "carol's load of bob's put-back on main, now a branch with no mark, is refused: {}",
+                load.summary()
+            ),
+        )?;
+        p.reached();
+        driver::trust(carol).need("carol accepts bob's put-back on main with murk trust")?;
+        w.git("carol", &["checkout", "-q", "-f", "side"])?;
+        let ours = carol.vault();
+        let theirs = forge_bytes(&ours, &w.key("alice"), |v| {
+            forge::set_place(v, &grouped("S1"), &s.one)
+        })?;
+        let (ran, merged) = driver::merge_driver(carol, &ours, &ours, &theirs, &[])?;
+        p.note(format!("s1-one merged into side: {}", ran.summary()));
+        p.target(
+            ran.ok,
+            "after murk trust on main accepted it again, s1-one merges into side cleanly",
+        );
+        p.target(
+            Vault4::parse(&merged)
+                .is_ok_and(|v| blob_at(&v, &grouped("S1")).is_ok_and(|b| b == s.one)),
+            "the merged file holds the blob of s1-one",
+        );
+        Ok(())
+    });
+}
+
 /// SPEC.md rule 14, V3 and Recording: "V3 applies to every load and save on
 /// a branch with a mark, whether the load is current or a next-state load
 /// below the overall mark … A next-state move … updates that branch's mark

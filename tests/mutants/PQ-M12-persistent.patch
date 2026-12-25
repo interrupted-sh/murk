@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -691,7 +691,7 @@
          // judgement and writes nothing (SPEC.md, M12): the variable names
          // signers from outside the vault, and a machine that has not recorded

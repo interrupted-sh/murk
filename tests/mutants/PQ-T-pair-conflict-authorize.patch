@@ -1,0 +1,10 @@
+--- a/src/commands/pq_members.rs
++++ b/src/commands/pq_members.rs
+@@ -309,6 +309,7 @@
+     // Step 4: a recipient has one verifying key.
+     let held = rec.as_ref().and_then(|x| x.pair_of(&r)).cloned();
+     if let Some(p) = &held
++        && false
+         && p.signer != s
+     {
+         die(

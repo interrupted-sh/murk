@@ -56,7 +56,7 @@ fn refuse_strict(what: &str) {
 /// This run's key, refused when it is an agent grant's, before any slot of
 /// any revision is opened.
 pub(crate) fn operator_key(vault_path: &str, what: &str) -> Member {
-    let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+    let key = try_or_die(murk_cli::resolve_key());
     let text = key.expose_secret();
     let me = try_or_die(vault4::member_for(Path::new(vault_path), text));
     if grant::is_grant_key_text(text) || grant::names_grant(Path::new(vault_path), &me) {
@@ -307,7 +307,7 @@ fn read_legacy_revision(
         attribution,
         shown,
         foreign: Vec::new(),
-        retiring: murk_cli::retiring_key_path(),
+        retiring: try_or_die(murk_cli::retiring_key_path()),
         left: None,
         group_listed: Vec::new(),
     }
@@ -316,8 +316,8 @@ fn read_legacy_revision(
 /// The legacy key this run uses when it is one (`MURK_KEY` or the key file
 /// hold a 3.x key, not a post-quantum one), refused when it is an agent
 /// grant's. `None` for any other key, which [`operator_key`] judges.
-fn legacy_operator(vault_path: &str, what: &str) -> Option<murk_cli::crypto::MurkIdentity> {
-    let key = try_or_die(murk_cli::resolve_key_for_vault(vault_path));
+fn legacy_operator(what: &str) -> Option<murk_cli::crypto::MurkIdentity> {
+    let key = try_or_die(murk_cli::resolve_key());
     let text = key.expose_secret();
     if vault4::seed_from_key_text(text).is_ok() {
         return None;
@@ -359,7 +359,7 @@ fn read_as_left(
             1,
         );
     }
-    if murk_cli::retiring_key_path().is_some() {
+    if try_or_die(murk_cli::retiring_key_path()).is_some() {
         die(
             &format_args!(
                 "--retiring-key reads a revision with the legacy key you handed over from, next to your post-quantum key. This run's key ({shown_key}) is itself a legacy key: run without --retiring-key. Nothing was shown"
@@ -448,7 +448,7 @@ pub(crate) fn salvage(a: &Salvaging<'_>, vault_path: &str) {
         );
     };
     let commit = try_or_die(salvage::commit_id(a.rev, vault_path));
-    let (r, ev) = match legacy_operator(vault_path, WHAT) {
+    let (r, ev) = match legacy_operator(WHAT) {
         Some(key) => (
             read_as_left(a, vault_path, &commit, &key),
             Evidence::Unattributed,

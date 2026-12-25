@@ -1,0 +1,15 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -690,5 +690,11 @@
+     match try_or_die(murk_cli::find_stored_key_path(vault_name)) {
+         murk_cli::StoredKey::Absent => {}
+-        murk_cli::StoredKey::Present(path) => super::init::stop_at_unloaded_key(&path, true),
++        murk_cli::StoredKey::Present(path) => {
++            let text = std::fs::read_to_string(&path).unwrap_or_default();
++            if let Ok(seed) = vault4::seed_from_key_text(&text) {
++                return Member::new(seed);
++            }
++            super::init::stop_at_unloaded_key(&path, true)
++        }
+         murk_cli::StoredKey::Unknown(path) => super::init::stop_at_unloaded_key(&path, false),
+     }

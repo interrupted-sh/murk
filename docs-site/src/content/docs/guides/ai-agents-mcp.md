@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Experimental]
-Agent grants, `murk agent exec`, `murk mcp`, `murk agent connect`/`disconnect` and the agent policy are experimental. They are new, and their access rules changed in 0.14. Treat these features as a guardrail, not a security boundary.
+Agent grants, `murk agent exec`, `murk agent check`, `murk mcp`, `murk agent connect`/`disconnect` and the agent policy are experimental. They are new, and their access rules changed in 0.14. Treat these features as a guardrail, not a security boundary.
 :::
 
 AI coding agents need secrets to do real work: an API key to call a service, a database URL to run a migration. The usual way to hand them over is to paste a value into a prompt or point the agent at a `.env` file. Both can leak. Prompts are often logged, and sometimes sent to third-party APIs. `.env` files get committed by accident. Once a value is in a log or a prompt, you cannot pull it back.
@@ -36,12 +36,11 @@ This narrows where secrets are exposed. It does not make a leak impossible. A co
 
    `murk agent exec` requires `--only`. It clears the inherited environment except `PATH`, `HOME` and `TERM`, and removes `MURK_KEY` and `MURK_KEY_FILE`. It sets `MURK_AGENT=1` and `MURK_STRICT=1` for the command, and masks the injected values in the command's output. So the command sees only the secrets you named.
 
-   `agent exec` needs an agent grant key in `MURK_KEY` or `MURK_KEY_FILE`. Set only one of the two: murk refuses to run when both are set. `agent exec` refuses every key that is not a grant:
+   `agent exec` needs an agent grant key in `MURK_KEY` or `MURK_KEY_FILE`. murk takes its key only from those two variables. Set only one of the two: murk refuses to run when both are set. With neither set, `agent exec` fails with `no key configured`.
 
-   - It refuses your stored key from `~/.config/murk/keys` before it loads the vault. An agent shell with no `MURK_*` set would otherwise get that key without asking.
-   - It refuses a personal key passed in `MURK_KEY` or `MURK_KEY_FILE` once the vault is open, before it reads any secret.
+   `agent exec` refuses every key that is not a grant. It decides this by the key's identity, once the vault is open and before it reads any secret.
 
-   When you run it yourself and mean to use your own key, pass `--allow-operator-key`. murk then prints a one-line warning on every run that decrypts with a key that is not a grant:
+   When you run it yourself and mean to use your own key, pass `--allow-operator-key`. The flag means a full recipient's key in `MURK_KEY` or `MURK_KEY_FILE`, such as your own. murk then prints a one-line warning on every run that decrypts with a key that is not a grant:
 
    ```bash
    murk agent exec --allow-operator-key --only DATABASE_URL --only PG_PASSWORD -- ./migrate.sh
@@ -65,19 +64,18 @@ This narrows where secrets are exposed. It does not make a leak impossible. A co
 
 ## Agent context
 
+murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`, in every context. The key resolver never looks in `~/.config/murk/keys` and never reads `.env`. An agent must present its own key in one of those variables, such as a grant key. Without one, a command that needs a key fails with `no key configured`.
+
 Set `MURK_AGENT=1` to tell murk it runs for an agent. In an agent context, murk forces strict mode:
 
-- murk does not look up your stored key in `~/.config/murk/keys`. The agent must present its own key in `MURK_KEY` or `MURK_KEY_FILE`, such as a grant key, or the command fails.
 - `murk get`, `murk export` and `murk diff --show-values` refuse to write to a stdout that is a regular file.
 - `murk edit` requires a RAM-backed temporary directory. `murk edit` is itself experimental: its lifecycle is new and its process handling is Unix-only.
 
 Strict mode does not stop a program from saving values elsewhere. A program that receives a value can write it anywhere.
 
-**Strict mode is a default, not a sandbox.** It holds only while `MURK_AGENT`, `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` stay set in the agent's shell. A process controls its own environment. An agent that runs as your user can unset those variables, and its next `murk` command then finds your stored key from the vault's path. It can also read `~/.config/murk/keys` directly. A change to the stored-key lookup is planned for 0.16. Until then, run the agent as a separate user or in a container: see [Isolating the agent](#isolating-the-agent).
+**Strict mode is a default, not a sandbox.** It holds only while `MURK_AGENT` and `MURK_STRICT` stay set in the agent's shell. A process controls its own environment, so an agent that runs as your user can unset them. Before 0.16, an agent that also unset `MURK_KEY` and `MURK_KEY_FILE` decrypted as you through your stored key. 0.16 fixes that, because the key resolver no longer looks for a stored key. Such an agent now has no key, unless it loads the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. `murk init` writes that pointer and prints the export line. Under `MURK_AGENT` or `MURK_STRICT`, `murk init` names no path and writes nothing, but an agent can unset those variables too. `murk init` and `murk agent check` only check whether a stored key exists. They never read it. One limit remains. An agent that runs as your user can read `~/.config/murk/keys` or your checkout's `.env` itself and set `MURK_KEY_FILE` to your key. A process started from a shell that already exports `MURK_KEY_FILE`, for example through direnv, inherits your key. murk cannot stop either. Only a separate OS user, a container or a sandbox that cannot read `~/.config/murk/keys` or `.env` does. See [Isolating the agent](#isolating-the-agent).
 
 For a non-strict shell of your own, leave `MURK_AGENT` unset.
-
-In CI, murk prints a short hint toward a grant key when it sees a pipeline decrypt with a personal key. It does not refuse. `murk agent exec` does refuse such a key, in CI or not, unless you pass `--allow-operator-key`.
 
 **Holding your own key to the policy.** The allow-tag policy (see [Restricting which secrets agents can touch](#restricting-which-secrets-agents-can-touch)) normally binds only grant keys. `murk get`, `export` and `edit` with your own key ignore it. Set `MURK_SELF_SCOPE=1` to hold your own reads to the policy too. An agent context sets it for you. Then:
 
@@ -145,7 +143,7 @@ murk agent revoke codex --rotate                                   # remove the 
 - **murk enforces the TTL at read time. Cryptography does not.** Past its expiry, a grant fails on every read: `murk get`, `agent exec`, the MCP tools and the bindings. `agent ls` flags it. A running `murk mcp` server checks expiry on every tool call, `murk_plan` included. An age key cannot expire by itself, and old vault versions stay readable in git. So a leaked grant key still decrypts history with raw age. Revoke the grant and rotate its secrets to close that.
 - **The key file carries the expiry too.** The key file has a `# murk-grant-expires:` line next to its trusted-signer lines. murk enforces the earlier of the key file's expiry and the vault's. So an unchanged copy of the key file stops working at its TTL, whatever a later vault says. The line bounds the file, not its holder: whoever can edit a copy can delete the line, and murk then uses the vault's record alone. A key file without that line (from an older murk, or a bare key line) uses the vault's record, and murk warns once that you should re-mint it with `--renew`. To keep the expiry in CI, pass the whole key file to murk-action v1.2.0 or later.
 - **The key is a bearer credential.** Whoever holds the key file has the access. Protect it like the secrets it unlocks.
-- **An agent that runs as you can get past the grant.** It can read `~/.config/murk/keys` directly. It can also unset `MURK_AGENT`, `MURK_STRICT`, `MURK_KEY` and `MURK_KEY_FILE` in its own shell: its next `murk` command then finds your stored key from the vault's path, and the grant no longer limits it. A change to this lookup is planned for 0.16. Until then, the boundary is a separate user, a container, or a hardware key that needs a touch for each decrypt.
+- **An agent that runs as you can get past the grant.** It can read `~/.config/murk/keys` or the checkout's `.env` itself and set `MURK_KEY_FILE` to your key. A process started from a shell that exports `MURK_KEY_FILE` inherits it. A grant is a scope, not a containment boundary, against an agent that runs as your user. The boundary is OS isolation: a separate OS user, a container, a sandbox that cannot read `~/.config/murk/keys` or `.env`, or a hardware key that needs a touch for each decrypt. Before 0.16 such an agent could also unset its `MURK_*` variables and decrypt through your stored key, or print your recovery words with `murk recover`. 0.16 fixes both.
 
 ### A revoked grant stays revoked
 
@@ -157,9 +155,28 @@ When `agent revoke`, an expiry or `agent grant --renew` removes a grant record, 
 
 ## Isolating the agent
 
-A grant's scope is a real boundary only when the grant key is the only murk key the agent can reach. That is true in CI, in a container and under a separate OS user. It is not true for an agent that runs as you on your laptop.
+A grant's scope is a real boundary only when the grant key is the only murk key the agent can reach. That is true in CI, in a container and under a separate OS user. It is not true for an agent that runs as you on your laptop. That agent can read your key store or `.env` and use your key. murk cannot stop it.
 
 [Agent isolation](/guides/agent-isolation/) has three tested recipes: a container, a devcontainer and a separate OS user. In each one, the agent gets a checkout of the repository and one grant key file, and nothing else from `~/.config/murk`. Each recipe ships with a check script that runs as the agent and fails if the agent can reach any murk key other than the grant.
+
+**Check with `murk agent check`.** Run it as the agent, inside the recipe, from the directory that holds the vault. It is a read-only report. It shows each key that `MURK_KEY` and `MURK_KEY_FILE` name (both, when both are set) and whether each is a grant (by name) or a full recipient. It shows whether a retiring key is named (`MURK_RETIRING_KEY_FILE` or `--retiring-key`), by the variable or flag, never by its path. It shows whether a candidate key path for this vault exists in this HOME's `~/.config/murk/keys`, and whether that directory exists or is listable. It also shows whether `MURK_AGENT` and strict mode are on, and whether `MURK_KEY_FILE` points into the key store. It only stats and lists. It never opens a stored key file, and it prints no key material. When `MURK_KEY_FILE` points into the key store, the key line reads `MURK_KEY_FILE (a path inside ~/.config/murk/keys)` instead of the path, so the command prints no path in the key store at all. It changes nothing on disk.
+
+It exits with status 1 when any of these hold:
+
+- It finds a candidate key path for this vault in this HOME's key store (any file, symlink or other object there counts).
+- The key directory holds any file.
+- A key that `MURK_KEY` or `MURK_KEY_FILE` names is a full recipient.
+- A retiring key is named. It is the operator's legacy key, which opens the vault's 3.x revisions, so naming it is enough: murk does not open it, and a missing or unreadable file counts the same.
+- `MURK_KEY_FILE` points into the key store.
+- The key store cannot be read (`exists but cannot be read`), or murk cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`).
+- `HOME` is unset or empty, so there is no key store to check.
+- murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is a grant.
+
+The verdict for the first five is `the operator key is reachable by this OS user; a grant is not isolation here`. For the next two it is `murk could not check the key store, so it cannot confirm the operator key is out of reach`. For the last it is `murk could not confirm that the configured key is a grant`.
+
+It exits with status 0 when none of these hold. The verdict is `no operator key found in this HOME's key store; the configured key is a grant` (`the configured keys are grants` when both key variables name one), or `no key configured, and no operator key found in this HOME's key store`. A container, CI step or separate-user setup can fail on status 1.
+
+**A pass is not proof of isolation.** The check covers only `$HOME/.config/murk/keys` and the keys this process names, and it says so: `checked only $HOME/.config/murk/keys and the keys this process names; isolation is not verified`. A key file that a command takes as an argument (`murk circle migrate --to-key`) and the grant keys in `~/.config/murk/agent-keys` are not looked at. A key copied elsewhere, or another HOME that the same user can read, is not found.
 
 ## Vault trust and reserved names
 
@@ -224,7 +241,7 @@ A tighter policy takes effect on the next murk process that reads the vault. Dro
 
 Agent harnesses that speak the [Model Context Protocol](https://modelcontextprotocol.io), such as Claude Code, Cursor and omp, can read murk secrets through `murk mcp`. It is a stdio MCP server built into the murk binary. It calls murk in-process, with no subprocess and no Node runtime. The same grants and policy that bind the CLI bind it.
 
-It runs only as a scoped agent. It refuses to start unless it has a grant key and `MURK_AGENT=1`. With your stored key, a plain recipient key, or no grant, it does not start. So an MCP client never gets your full read scope.
+It runs only as a scoped agent. It refuses to start unless it has a grant key and `MURK_AGENT=1`. With a plain recipient key such as your own, no key, or no grant, it does not start. So an MCP client never gets your full read scope.
 
 The editor launches `murk mcp` itself, from an entry in its MCP config. `murk agent connect` writes that entry for you (see [Where the MCP entry goes](#where-the-mcp-entry-goes)). To wire an editor by hand, mint a grant first, then add an entry like this one, which is the shape `agent connect` writes to Claude Code's `.mcp.json`:
 
@@ -324,6 +341,7 @@ An agent harness such as Claude Code or Codex can run some murk commands without
 | `murk circle`, `murk circle --json` | Lists recipients from the header. With a key, it also shows recipient names. Never values. |
 | `murk policy show` | Prints the agent policy from the header. No key needed. |
 | `murk doctor` | Checks repository hygiene and the plaintext schema. No key. |
+| `murk agent check` | Reports which keys this process can reach. It opens the vault only to tell a grant from a full recipient. It prints no value and no key material, and it writes nothing. |
 
 **Ask: decrypts, changes the vault, or changes trust.**
 
@@ -334,7 +352,7 @@ An agent harness such as Claude Code or Codex can run some murk commands without
 | `murk diff`, `murk diff --show-values`, `murk diff --json` | Decrypt the old and current values to compute the diff. Only `--show-values` prints them, as text or in `--json`, and under an agent policy only for keys it allows. |
 | `murk verify` | Loads and decrypts the whole vault to check it. Shows no values, but needs the key. |
 | `murk scan` | Decrypts every secret to search files for leaked values. |
-| `murk env` | Writes an `.envrc` that runs `murk export`, which decrypts your full scope into the shell. |
+| `murk env` | Writes an `.envrc` that loads `.env` and runs `murk export`, which decrypts your full scope into the shell. |
 | `murk circle authorize`, `murk circle revoke`, `murk policy set` | Change who can decrypt the vault, or the agent policy. |
 | `murk trust` | Records a vault as trusted on this machine and can re-sign it. That decision is yours. Never `--yes`. |
 | `murk init`, `murk recover`, `murk restore` | Create a key, or print your recovery phrase or secret key. |
@@ -345,10 +363,10 @@ An agent harness such as Claude Code or Codex can run some murk commands without
 **Special case: `murk agent exec --only KEY -- CMD`.** The wrapper is safe by default. It clears the inherited environment, removes `MURK_KEY` and `MURK_KEY_FILE`, injects only the named secrets, marks the command as an agent context, masks the injected values, and refuses a key that is not a grant unless you pass `--allow-operator-key`. Allow it only when the harness itself supplies the grant key through its own environment. The command text cannot prove which key a run uses. These still need confirmation:
 
 - **Any command that sets `MURK_KEY` or `MURK_KEY_FILE`.** It can swap in a different grant key, a wider one for example.
-- **`--allow-operator-key`.** It tells `agent exec` to decrypt with a key that is not a grant: your stored key, or a personal key in `MURK_KEY` or `MURK_KEY_FILE`. That is your decision, never the agent's.
+- **`--allow-operator-key`.** It tells `agent exec` to decrypt with a key that is not a grant: a full recipient's key in `MURK_KEY` or `MURK_KEY_FILE`, such as your own. That is your decision, never the agent's.
 - **The inner `CMD`.** It runs as your user, with your filesystem and network access, so it must pass the harness's normal rules like any other command. Deny environment dumps (`env`, `printenv`, `set`, `export -p`) under `agent exec` or any other wrapper that injects secrets. Masking catches a verbatim value, not an encoded or partial one.
 
-**Why the split holds.** Under `murk agent exec`, the command has no `MURK_KEY` or `MURK_KEY_FILE`, and `MURK_AGENT=1` stops murk from looking up your stored key. So a nested command that needs decryption fails, while those variables stay as murk set them. The allow list is the set of commands that still work in that state: they read the header and the schema and nothing more. Even without a key, nothing on the list can print a secret value. An agent that runs as your user can unset `MURK_AGENT` and get your stored key back. The harness rules do not stop that. [Isolating the agent](#isolating-the-agent) does.
+**Why the split holds.** Under `murk agent exec`, the command has no `MURK_KEY` or `MURK_KEY_FILE`, and murk takes its key only from those variables. So a nested command that needs decryption fails with `no key configured`, while those variables stay as murk set them. The allow list is the set of commands that still work in that state: they read the header and the schema and nothing more. Even without a key, nothing on the list can print a secret value. An agent that runs as your user can still read `~/.config/murk/keys` or `.env`, set `MURK_KEY_FILE` itself and decrypt as you. The harness rules do not stop that. [Isolating the agent](#isolating-the-agent) does.
 
 ### Claude Code
 
@@ -368,7 +386,8 @@ Put this in `.claude/settings.json` in the repository, or in `~/.claude/settings
       "Bash(murk circle)",
       "Bash(murk circle --json)",
       "Bash(murk policy show)",
-      "Bash(murk doctor)"
+      "Bash(murk doctor)",
+      "Bash(murk agent check)"
     ],
     "ask": [
       "Bash(murk add *)", "Bash(murk rm *)", "Bash(murk describe *)",
@@ -431,6 +450,7 @@ prefix_rule(
     pattern = ["murk", "agent", ["exec", "grant", "init", "revoke", "connect", "disconnect"]],
     decision = "prompt",
     justification = "decrypts with a grant, or mints, revokes or wires a grant",
+    not_match = ["murk agent check", "murk agent plan"],
 )
 prefix_rule(
     pattern = [["env", "printenv"]],

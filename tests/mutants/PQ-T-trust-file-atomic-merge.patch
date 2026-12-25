@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2385,6 +2385,9 @@
      }
      tmp.write_all(bytes).map_err(fail)?;

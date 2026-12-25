@@ -872,17 +872,23 @@ impl InspectedVault {
 /// Resolve the key from the environment, read and decrypt the vault, and
 /// assess it against this machine's trust state without enforcing the verdict.
 pub fn inspect_vault(vault_path: &str) -> Result<InspectedVault, MurkError> {
-    let secret_key = env::resolve_key_for_vault(vault_path).map_err(MurkError::Key)?;
-    let identity = match parse_load_identity(secret_key.expose_secret()) {
+    let secret_key = env::resolve_key().map_err(MurkError::Key)?;
+    inspect_vault_with(vault_path, secret_key.expose_secret())
+}
+
+/// [`inspect_vault`] with `secret_key` (key text) instead of the key the
+/// environment names: `murk agent check` judges each key a process names.
+pub fn inspect_vault_with(vault_path: &str, secret_key: &str) -> Result<InspectedVault, MurkError> {
+    let identity = match parse_load_identity(secret_key) {
         Ok(identity) => identity,
-        Err(key_error) if is_pq_identity(secret_key.expose_secret()) => {
+        Err(key_error) if is_pq_identity(secret_key) => {
             let vault = read_vault(vault_path).ok();
             return Err(rule_6_before(vault_path, vault.as_ref(), key_error));
         }
         Err(key_error) => return Err(key_error),
     };
     let vault = read_vault(vault_path)?;
-    inspect_read(vault_path, vault, identity, secret_key.expose_secret())
+    inspect_read(vault_path, vault, identity, secret_key)
 }
 
 /// Decrypt `vault`, the base of a move this machine recorded, with the
@@ -1068,6 +1074,16 @@ pub fn load_vault(
     vault_path: &str,
 ) -> Result<(types::Vault, types::Murk, crypto::MurkIdentity), MurkError> {
     inspect_vault(vault_path)?.into_trusted(vault_path)
+}
+
+/// Take the vault lock for a write, once a key is configured. A write that
+/// has no key fails here with the error [`load_vault`] gives, before the lock
+/// file is created or opened, so it leaves no lock file and does not touch an
+/// existing one. The caller then loads under the lock: the key is read again
+/// there, with everything else the write depends on.
+pub fn lock_for_write(vault_path: &str) -> Result<crate::vault::VaultLock, MurkError> {
+    env::resolve_key().map_err(MurkError::Key)?;
+    crate::vault::lock(std::path::Path::new(vault_path)).map_err(MurkError::Vault)
 }
 
 /// [`load_vault`] for a vault the caller already read from `vault_path` and

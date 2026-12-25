@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/writes.rs
++++ b/src/pqtrust/writes.rs
 @@ -2567,7 +2567,9 @@ fn update_locked<T>(
      txn.settle(&mut records);
      txn.records = records;

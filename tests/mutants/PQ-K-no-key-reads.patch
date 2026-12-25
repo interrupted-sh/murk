@@ -1,0 +1,16 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -591,5 +591,12 @@
+ fn member(vault_path: &str) -> Member {
+-    let key = try_or_die(murk_cli::resolve_key());
++    let key = try_or_die(murk_cli::resolve_key().or_else(|e| {
++        match murk_cli::find_stored_key_path(vault_path) {
++            Ok(murk_cli::StoredKey::Present(p)) => std::fs::read_to_string(p)
++                .map(|k| age::secrecy::SecretString::from(k.trim()))
++                .map_err(|_| e),
++            _ => Err(e),
++        }
++    }));
+     try_or_die(vault4::member_for(
+         Path::new(vault_path),
+         key.expose_secret(),

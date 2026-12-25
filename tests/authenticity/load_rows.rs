@@ -1827,9 +1827,9 @@ fn row_r_i5_readonly_pin_order_group() {
 }
 
 /// With `HOME` set to an empty or a relative path, murk uses no key store:
-/// such a HOME resolves against the working directory, so a key file
-/// committed in the checkout must never be read, and `murk init` must never
-/// store a secret key there. The vault is anchored by MURK_TRUSTED_SIGNERS,
+/// such a HOME resolves against the working directory, so `murk init` must
+/// never store a secret key there, and with no key variable set a key file
+/// planted there is not read. The vault is anchored by MURK_TRUSTED_SIGNERS,
 /// so only the key decides whether the read succeeds.
 #[test]
 fn row_r_i5_home_key_store() {
@@ -1846,23 +1846,29 @@ fn row_r_i5_home_key_store() {
             let path = entry.unwrap().path();
             fs::copy(&path, planted.join(path.file_name().unwrap())).unwrap();
         }
+        // No key variable: murk takes its key only from MURK_KEY or
+        // MURK_KEY_FILE, which the control sets the way `source .env` does.
         let keyless = |dir: &Path, home: &str, args: &[&str], stdin: &str| {
             let mut cmd = machine.murk(dir);
-            cmd.env("HOME", home)
+            cmd.env_remove("MURK_KEY_FILE")
+                .env("HOME", home)
                 .env("MURK_TRUSTED_SIGNERS", &entry)
                 .args(args)
                 .write_stdin(stdin.to_string());
             out(cmd)
         };
-        let control = keyless(
-            &repo,
-            machine.home.to_str().unwrap(),
-            &["get", "DB_URL"],
-            "",
-        );
+        let control = out({
+            let mut cmd = machine.murk(&repo);
+            cmd.env("MURK_TRUSTED_SIGNERS", &entry)
+                .args(["get", "DB_URL"]);
+            cmd
+        });
         p.require(
             control.ok && control.stdout.contains("prod-db"),
-            format!("the stored key reads with a real HOME: {}", control.said()),
+            format!(
+                "the stored key reads with MURK_KEY_FILE set: {}",
+                control.said()
+            ),
         )?;
 
         let fresh = base.path().join("fresh");
@@ -1876,8 +1882,12 @@ fn row_r_i5_home_key_store() {
         p.note(empty.said());
         p.note(relative.said());
         p.target(
-            !fresh.join(".config").exists(),
+            !init.ok && !fresh.join(".config").exists(),
             "murk init with an empty HOME stores no key in the checkout",
+        );
+        p.target(
+            init.stderr.matches("warn HOME is empty").count() == 1,
+            "murk init with an empty HOME warns once, naming HOME",
         );
         for (label, run) in [("empty", &empty), ("relative", &relative)] {
             p.target(
@@ -1885,8 +1895,8 @@ fn row_r_i5_home_key_store() {
                 format!("with a {label} HOME, the key planted in the checkout is not read"),
             );
             p.target(
-                run.stderr.matches("not an absolute path").count() == 1,
-                format!("with a {label} HOME, one warning names HOME"),
+                run.stderr.matches("not an absolute path").count() <= 1,
+                format!("with a {label} HOME, murk warns about HOME at most once"),
             );
         }
         Ok(())
@@ -1906,8 +1916,9 @@ fn tracked_warnings(stderr: &str, tail: &str) -> usize {
 
 /// With an absolute `HOME` equal to the checkout root, the key store is
 /// inside the checkout, so a repository can commit a key file there. A key
-/// file that git tracks is never read: the load finds no stored key, with
-/// one warning that names the tracked file. The vault is anchored by
+/// store in which git tracks a file is never used: `murk init` stores no key
+/// there, with one warning that names the tracked file, and a load with no
+/// key variable set reads no key from it. The vault is anchored by
 /// MURK_TRUSTED_SIGNERS, so only the key decides whether the read succeeds.
 #[test]
 fn row_r_i5_home_key_in_checkout() {
@@ -1915,7 +1926,7 @@ fn row_r_i5_home_key_in_checkout() {
         let base = TempDir::new().unwrap();
         let (machine, repo) = alice_repo(base.path());
         let (entry, _) = machine.signer_entry(&repo);
-        // alice's stored key, committed at the path HOME=<checkout> reads.
+        // alice's stored key, committed at the path HOME=<checkout> names.
         let planted = repo.join(".config").join("murk").join("keys");
         fs::create_dir_all(&planted).unwrap();
         let keys = machine.home.join(".config").join("murk").join("keys");
@@ -1924,28 +1935,51 @@ fn row_r_i5_home_key_in_checkout() {
             fs::copy(&path, planted.join(path.file_name().unwrap())).unwrap();
         }
         commit(&repo, "alice's vault and a key file");
-        let get_with_home = |home: &Path| {
+        let planted_before = fs::read_dir(&planted).unwrap().count();
+        // HOME at the checkout root, no key variable set.
+        let with_repo_home = |args: &[&str], stdin: &str| {
             let mut cmd = machine.murk(&repo);
-            cmd.env("HOME", home)
+            cmd.env_remove("MURK_KEY_FILE")
+                .env("HOME", &repo)
                 .env("MURK_TRUSTED_SIGNERS", &entry)
-                .args(["get", "DB_URL"]);
+                .args(args)
+                .write_stdin(stdin.to_string());
             out(cmd)
         };
-        let control = get_with_home(&machine.home);
+        let control = out({
+            let mut cmd = machine.murk(&repo);
+            cmd.env("MURK_TRUSTED_SIGNERS", &entry)
+                .args(["get", "DB_URL"]);
+            cmd
+        });
         p.require(
             control.ok && control.stdout.contains("prod-db"),
-            format!("the stored key reads with a real HOME: {}", control.said()),
+            format!(
+                "the stored key reads with MURK_KEY_FILE set: {}",
+                control.said()
+            ),
         )?;
 
-        let get = get_with_home(&repo);
+        let get = with_repo_home(&["get", "DB_URL"], "");
+        // A second vault with a key of its own: init must store the new key,
+        // and the key store it would use is tracked.
+        let init = with_repo_home(
+            &["init", "--vault", "staging.murk", "--separate-key"],
+            "eve\n",
+        );
         p.reached();
         p.note(get.said());
+        p.note(init.said());
         p.target(
             !get.ok && !get.stdout.contains("prod-db"),
-            "with HOME at the checkout root, the committed key file is not read",
+            "with HOME at the checkout root and no key set, the committed key file is not read",
         );
         p.target(
-            tracked_warnings(&get.stderr, ".config/murk/keys/") == 1,
+            !init.ok && fs::read_dir(&planted).unwrap().count() == planted_before,
+            "murk init stores no key in the tracked key store",
+        );
+        p.target(
+            tracked_warnings(&init.stderr, ".config/murk/keys/") == 1,
             "one warning names the tracked key file",
         );
         Ok(())

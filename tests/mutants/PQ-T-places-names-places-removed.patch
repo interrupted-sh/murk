@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
 @@ -661,7 +661,7 @@
  /// Rule 10's refusal of a vault that lists `key`, a key this machine
  /// recorded as removed (committed or pending).

@@ -1,5 +1,5 @@
---- a/src/pqtrust.rs
-+++ b/src/pqtrust.rs
+--- a/src/pqtrust/reads.rs
++++ b/src/pqtrust/reads.rs
 @@ -2033,6 +2033,7 @@
      let loss = |why: String| Err(loss_message(vault_id, &o.files.trust_shown(), &why));
      match &o.file {

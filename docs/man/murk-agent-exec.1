@@ -15,7 +15,7 @@ On Unix the command keeps only PATH, HOME and TERM from the inherited environmen
 Inject only these secrets (repeatable, required)
 .TP
 \fB\-\-allow\-operator\-key\fR
-Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient\*(Aqs MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key
+Decrypt with a key that is not an agent grant: a full recipient\*(Aqs MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key
 .TP
 \fB\-\-allow\-reserved\fR
 Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)

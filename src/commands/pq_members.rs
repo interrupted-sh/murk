@@ -196,7 +196,7 @@ fn records(vault_path: &str, o: &Opened) -> Option<PqTrust> {
 }
 
 fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
-    try_or_die(murk_cli::vault::lock(Path::new(vault_path)).map_err(murk_cli::MurkError::Vault))
+    super::pq::lock(vault_path)
 }
 
 fn open(vault_path: &str) -> (Member, Opened) {

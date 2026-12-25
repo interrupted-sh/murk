@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/groups.rs
++++ b/src/vault4/groups.rs
 @@ -1753,7 +1753,10 @@ impl GroupRecords {
              .collect();
          let mut held = BTreeMap::new();

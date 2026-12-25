@@ -60,8 +60,8 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --vault 'Vault filename'
             cand --re-add 'With --from-copy: keep a key this machine recorded as removed from the old vault in the new vault (repeatable). Give the full recipient fingerprint (SHA256:…) or public key, not a name'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
-            cand --reuse-key 'When another vault in this directory already has a key stored on this machine, store that key for this vault too, without asking'
-            cand --separate-key 'When another vault in this directory already has a key stored on this machine, make a new key for this vault, without asking'
+            cand --reuse-key 'When another vault in this directory already has a key stored on this machine, use the key that MURK_KEY or MURK_KEY_FILE names for this vault, without asking. With neither set, stop instead of making a new key'
+            cand --separate-key 'Make a new key for this vault, without asking, also when MURK_KEY or MURK_KEY_FILE names a key. A key already stored for this vault on this machine is kept: init makes no second one'
             cand --pq 'Make or reuse a post-quantum key, and in a directory with no vault make a post-quantum vault (format 4.0). Prints the key bundle a member authorizes you with'
             cand --from-copy 'With --pq: give the post-quantum vault at --vault, a copy that carries the id of a vault this machine already knows, its own new id, after a review at the terminal. Its values are carried; other members'' private values and every agent grant are not'
             cand --yes 'With --from-copy: refused, as the copy needs a review at the terminal'
@@ -218,6 +218,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -237,7 +238,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --only 'Inject only these secrets (repeatable, required)'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
-            cand --allow-operator-key 'Decrypt with a key that is not an agent grant: your own stored key from ~/.config/murk/keys, or a full recipient''s MURK_KEY or MURK_KEY_FILE. Without this, agent exec needs an agent grant key'
+            cand --allow-operator-key 'Decrypt with a key that is not an agent grant: a full recipient''s MURK_KEY or MURK_KEY_FILE, such as your own. Without this, agent exec needs an agent grant key'
             cand --allow-reserved 'Allow secrets named like loader, shell or tool variables (PATH, LD_*, GIT_*, MURK_*, ...)'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -273,6 +274,12 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'murk;agent;check'= {
+            cand --vault 'Vault filename'
+            cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
+        }
         &'murk;agent;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
             cand --vault 'Vault filename'
@@ -306,6 +313,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -320,6 +328,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;agent;help;init'= {
         }
         &'murk;agent;help;ls'= {
+        }
+        &'murk;agent;help;check'= {
         }
         &'murk;agent;help;revoke'= {
         }
@@ -697,6 +707,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand grant 'Mint a scoped ephemeral key that can read only the named secrets (experimental)'
             cand init 'Mint a scoped grant and print how to run the agent safely (experimental)'
             cand ls 'List active agent grants and their TTLs (experimental)'
+            cand check 'Report which credentials this process can reach, without printing key material (experimental)'
             cand revoke 'Revoke an agent grant (experimental)'
             cand connect 'Add `murk mcp` to an AI client''s MCP config and mint a scoped grant for it (experimental)'
             cand disconnect 'Remove murk''s entry from an AI editor''s MCP config (experimental)'
@@ -710,6 +721,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;help;agent;init'= {
         }
         &'murk;help;agent;ls'= {
+        }
+        &'murk;help;agent;check'= {
         }
         &'murk;help;agent;revoke'= {
         }

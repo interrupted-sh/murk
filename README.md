@@ -101,6 +101,9 @@ murk also has library bindings for Python ([`murk-secrets`](https://pypi.org/pro
 # Create your key, recovery phrase and vault (asks for your name or email)
 murk init
 
+# Load the key pointer that murk init wrote to .env
+source .env
+
 # Add secrets (prompts for the value, hidden input)
 murk add DATABASE_URL
 murk add OPENAI_KEY
@@ -116,13 +119,26 @@ direnv allow
 
 `murk init` writes no `.gitignore`. Its `.env` points at your key, and every write creates an empty `.murk.lock` next to the vault. Neither belongs in git. `murk doctor` warns when `.env` is not ignored.
 
-murk stores your key in `~/.config/murk/keys/` with restricted permissions. murk finds it on its own from the vault's absolute path. That includes a git worktree of the same repo, so a fresh worktree needs no setup. `murk init` also writes a `.env` file with a `MURK_KEY_FILE` line that points at the key (the key itself is not in the repo). Under `MURK_STRICT` or `MURK_AGENT`, `murk init` writes no `.env` and prints no key path. murk does not read `.env`. Use `source .env` if you want the variable in your shell.
+`murk init` stores your key in `~/.config/murk/keys/` with restricted permissions. It also writes a `.env` file with a `MURK_KEY_FILE` line that points at the key. The key itself is not in the repo. Under `MURK_STRICT` or `MURK_AGENT`, `murk init` writes no `.env` and prints no key path.
+
+murk takes its key only from `MURK_KEY` or `MURK_KEY_FILE`. The key resolver never searches the key directory and never reads `.env`. Load the pointer in each shell with `source .env`, or let direnv load it (the `.envrc` that `murk env` writes does this). You can also export `MURK_KEY_FILE` in your shell profile. If no key is set, a command that needs one stops and says how to load it. Windows has no `source .env`. In the current terminal, run `$env:MURK_KEY_FILE = '<path>'`. For new terminals, run `setx MURK_KEY_FILE "<path>"` with the path in quotes. `setx` affects only terminals that you open afterward, so open a new one. You can also set `$env:MURK_KEY_FILE` in your PowerShell profile. `murk init` prints the key path. On Windows, the `no key configured` error and `murk init` name these two forms instead of `source .env`.
 
 Without direnv, use `murk exec`:
 
 ```bash
 murk exec ./deploy.sh    # runs with all secrets in the environment
 ```
+
+### Upgrading to 0.16: load your key
+
+murk 0.15 and earlier found your stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and `MURK_KEY_FILE` were unset. From 0.16, murk uses only those two variables. If your shell does not load `.env`, a command that needs a key now stops with `no key configured`. Pick one:
+
+- Load `.env` with direnv: run `murk env`, then `direnv allow`. If your `.envrc` already has a `murk export` line, add `dotenv_if_exists` above it.
+- Run `source .env` in each shell, or export `MURK_KEY_FILE` in your shell profile.
+- A git worktree of the same repository with no `.env`: run `murk init`. It finds the key of the original checkout, writes `.env` with its path, prints the export line and stops. Load it, or copy `.env` from another checkout.
+- A clone at a new path: copy `.env` from the old checkout, or set `MURK_KEY_FILE` to the key that the old `.env` names. Do not run `murk init` there first. Your key file is named after the old path, so init finds no key and makes a new identity, which is not a recipient of the vault. This machine also does not trust the vault in the new clone yet: after you load the key, run `murk trust`, check the signer and the recipients it shows, and accept.
+- A vault with its own key (`.murk.prod`): set `MURK_KEY_FILE` to that key when you use that vault. To find its path, run `murk init --vault .murk.prod` with `MURK_KEY` and `MURK_KEY_FILE` unset. It prints the line that loads that key and stops.
+- The merge driver, the Python and Node bindings, scripts and CI jobs get no key unless `MURK_KEY_FILE` or `MURK_KEY` is set in their environment. The bb plugin needs its `keyFile` setting or a key in the bb server's environment.
 
 ## How it works
 
@@ -163,10 +179,12 @@ A vault holds one value for each key. For a different value in development, stag
 ```bash
 # Alice sets up the vault
 murk init
+source .env     # load the key pointer that murk init wrote
 murk add DATABASE_URL
 
 # Bob clones the repo and runs init in it. It prints his public key and signing-key fingerprint
 murk init
+source .env
 
 # Bob can print his signer entry and fingerprint again, to read out to Alice
 murk trust --print-key
@@ -214,15 +232,21 @@ murk matches values by name, and each value stays in its tier. The file holds on
 
 ## Git worktrees
 
-A fresh worktree checks out tracked files and nothing else. Every gitignored `.env` you depend on is missing, which is why worktree setups usually copy or symlink one in. murk needs neither. The vault is committed, so it arrives with the checkout. The key was never in the repo, and murk finds it through a sibling checkout of the same repository.
+A fresh worktree checks out tracked files and nothing else. Every gitignored `.env` you depend on is missing. The vault is committed, so it arrives with the checkout. The key was never in the repo, and the key resolver does not look for it in another checkout. A fresh worktree needs the pointer to your key. Do one of these:
+
+- Copy `.env` from another checkout, then run `source .env`.
+- Run `murk init` in the worktree. It writes `.env` with the path of the key already stored for this repo and prints an `export MURK_KEY_FILE=...` line. It does not read that key and does not make a second one. It stops with "your key for this vault is stored, but it is not loaded" and exit status 1. Then run `source .env`.
+- Export `MURK_KEY_FILE` once in your shell profile. One key file serves every checkout of the repo, so this covers every worktree.
 
 ```bash
 git worktree add ../murk-feature-x
 cd ../murk-feature-x
-murk exec ./deploy.sh   # works at once, nothing to provision
+cp ../murk/.env .env     # or run murk init here to recreate it
+source .env
+murk exec ./deploy.sh
 ```
 
-Only real worktrees of the repo count: murk checks them against git's own metadata. A copy of the vault elsewhere on disk gets no key. While `MURK_STRICT` or `MURK_AGENT` is set, murk does not look up a stored key at all, so an agent in a worktree needs its own scoped grant. See [docs/ai-agents.md](docs/ai-agents.md).
+Under `MURK_STRICT` or `MURK_AGENT`, `murk init` in a worktree writes no `.env` and prints no key path. The user must load the key (`source .env` or direnv). An agent in a worktree needs its own scoped grant. See [docs/ai-agents.md](docs/ai-agents.md).
 
 ## Trusting a vault
 
@@ -323,7 +347,7 @@ export MURK_KEY_FILE=~/.config/murk/restored.key
 | Command | Description |
 |---------|-------------|
 | `murk init` | Create a vault and key, or reuse your existing key |
-| `murk env` | Write a `.envrc` for direnv integration |
+| `murk env` | Write a `.envrc` for direnv: it loads `.env`, then runs `murk export` |
 | `murk restore` | Print the key encoded by a BIP39 phrase |
 | `murk recover` | Show recovery phrase for current key |
 
@@ -363,6 +387,7 @@ export MURK_KEY_FILE=~/.config/murk/restored.key
 |---------|-------------|
 | `murk agent plan` | Emit schema-only context for AI agent prompts (no key required) (experimental) |
 | `murk agent exec --only KEY -- CMD...` | Run a command with strict agent-safe defaults: clean env, no `MURK_KEY`, injected values masked in the output. It refuses any key that is not an agent grant, your own included, unless you pass `--allow-operator-key`, so supply a grant key (experimental) |
+| `murk agent check [--vault FILE]` | Report each key this process names (`MURK_KEY`, `MURK_KEY_FILE`, and the retiring key, which always counts as the operator's), whether it is an agent grant, and whether a candidate key path for this vault exists in this HOME's key store. It prints no key material and never opens a stored key file. It exits 1 when it finds an operator key, cannot confirm a grant, or cannot check the key store (it cannot read it, or `HOME` is unset). A pass checks only those places and does not prove isolation (experimental) |
 | `murk agent grant --name NAME --only KEY [--ttl DUR]` | Mint a scoped key with murk-enforced expiry that reads only the named secrets. `--ttl` defaults to 2h. Reads fail closed after the TTL. Revoke the grant to close it for good (experimental) |
 | `murk agent init --name NAME --only KEY` | Set the agent allow-list, mint a grant and print how to run the agent (experimental) |
 | `murk agent connect [CLIENT] --only KEY` | Wire `murk mcp` into an AI editor's MCP config with a scoped grant (experimental) |
@@ -398,7 +423,7 @@ export MURK_KEY_FILE=~/.config/murk/restored.key
 | Command | Description |
 |---------|-------------|
 | `murk diff [REF] [--show-values] [--json]` | Show secret, recipient and signer changes since a git ref. Prints key names only, unless you pass `--show-values`. murk checks the old revision's MAC and signature before it shows anything from it. It judges that revision's signer by looser rules than a load: any signer this machine ever trusted is accepted, with no rollback, group-change or downgrade check. With no trust pin and no `MURK_TRUSTED_SIGNERS`, it shows the revision under a "not trusted on this machine" warning, and `MURK_STRICT` refuses it (experimental) |
-| `murk setup-merge-driver` | Configure git to merge `.murk` vaults: the driver verifies both sides and signs the result (experimental) |
+| `murk setup-merge-driver` | Configure git to merge `.murk` vaults: the driver verifies both sides and signs the result. It reads your key from git's environment, so load the key before you merge (experimental) |
 
 ### Shell
 
@@ -481,21 +506,21 @@ See [SPEC.md](SPEC.md) for the full specification.
 
 **Command output.** `murk get KEY` prints the decrypted value to stdout. Run interactively, the value lands in your terminal and its scrollback. Strict mode refuses to write it to a regular file, but it does not block a terminal. Pipe the value into the program that needs it instead of reading it on screen.
 
-**Strict mode and agent context.** `MURK_STRICT` turns on a short list of checks: no stored-key lookup, RAM-backed scratch space for `murk edit`, no `get`, `export` or `murk diff --show-values` output to a regular file, no result that no key checked, and no `murk diff` of a revision it could only show with a warning. It does not guarantee that no plaintext reaches disk. Agent context (`MURK_AGENT`, which `murk agent exec` sets on its child) always turns strict mode on. See [docs/env-reference.md](docs/env-reference.md).
+**Strict mode and agent context.** `MURK_STRICT` turns on a short list of checks: RAM-backed scratch space for `murk edit`, no `get`, `export` or `murk diff --show-values` output to a regular file, no result that no key checked, and no `murk diff` of a revision it could only show with a warning. It does not guarantee that no plaintext reaches disk. Agent context (`MURK_AGENT`, which `murk agent exec` sets on its child) always turns strict mode on. See [docs/env-reference.md](docs/env-reference.md).
 
 **Editing.** `murk edit` writes the decrypted values to a temporary plaintext file for `$EDITOR`, then overwrites and deletes it. See [SECURITY.md](SECURITY.md) for what can survive.
 
 **Secret names are plaintext.** The `.murk` header shows secret names (for example `STRIPE_SECRET_KEY`, `DATABASE_URL`) so that `murk info` works without a key and git diffs stay readable. Only values are encrypted. If your threat model requires hiding which services you use, murk does not do that.
 
-**Key storage.** Your secret key lives in `~/.config/murk/keys/` with mode 600, outside your repository. The `.env` file in your project holds only a `MURK_KEY_FILE` line with this path, not the key. This is like SSH keys in `~/.ssh`, except that murk also passes secrets to child processes through `export` and `exec`.
+**Key storage.** Your secret key lives in `~/.config/murk/keys/` with mode 600, outside your repository. The `.env` file in your project holds only a `MURK_KEY_FILE` line with this path, not the key. murk uses the key only when `MURK_KEY` or `MURK_KEY_FILE` names it. This is like SSH keys in `~/.ssh`, except that murk also passes secrets to child processes through `export` and `exec`.
 
 **A compromised machine.** If a machine that holds your key is compromised, replace the key:
 
 1. Another recipient runs `murk circle revoke YOUR_NAME --rotate`, then commits and pushes. This removes your old key and rotates what it could read.
 2. On each machine you keep using, delete your old key file from `~/.config/murk/keys/`.
-3. Clear the old key from your shell: run `unset MURK_KEY MURK_KEY_FILE`. Until step 5, do not `source .env`, and do not let direnv load it if your `.envrc` reads `.env`. murk uses these variables before any stored key. A `MURK_KEY_FILE` that points at the deleted file makes `murk init` fail, and an old `MURK_KEY` makes it reuse the compromised key.
+3. Clear the old key from your shell: run `unset MURK_KEY MURK_KEY_FILE`. Until step 5, do not `source .env`, and do not let direnv load it if your `.envrc` reads `.env`. `murk init` reuses the key that these variables name. A `MURK_KEY_FILE` that points at the deleted file makes it fail, and an old `MURK_KEY` makes it reuse the compromised key.
 4. Run `murk init` in the repo. It asks to replace the `MURK_KEY_FILE` line in `.env`. Answer yes. It prints a new public key.
-5. Load the new pointer, for example with `source .env`.
+5. Load the new pointer: run `source .env`, or let direnv load it.
 6. A recipient authorizes the new key with `murk circle authorize`, then commits and pushes. Teammates confirm its fingerprint on your first write (see [A new teammate's first write](#a-new-teammates-first-write)).
 
 **Hardware-backed keys.** For stronger protection, point `MURK_KEY_FILE` at an age plugin identity file (YubiKey, Apple Secure Enclave, FIDO2 and others). The private key then lives in hardware and never exists as bytes on disk (the FIDO2 plugin is the exception). See [Hardware identities](#hardware-identities) below.

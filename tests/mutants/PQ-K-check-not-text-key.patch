@@ -1,0 +1,11 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -411,7 +411,7 @@
+     let mut out = Vec::new();
+     match key {
+         KeyVar::Text(k) => out.push(NamedKey::Inline(SecretString::from(k))),
+-        KeyVar::NotText => out.push(NamedKey::NotText(ENV_MURK_KEY)),
++        KeyVar::NotText => {}
+         KeyVar::Unset => {}
+     }
+     match file {

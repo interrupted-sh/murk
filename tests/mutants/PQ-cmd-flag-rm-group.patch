@@ -1,0 +1,11 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -167,7 +167,7 @@
+             );
+         }
+         Command::Rm { key, group, vault } if pq_vault(vault) => {
+-            if group.is_some() {
++            if group.is_some() && false {
+                 die(
+                     &"`murk rm --group` does not support post-quantum vaults yet",
+                     1,

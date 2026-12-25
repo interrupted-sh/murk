@@ -85,12 +85,15 @@ mod property_tests;
 // Re-exports: keep the flat murk_cli::foo() API for main.rs
 pub use agent::{AgentPlan, AgentPlanKey, agent_plan, format_agent_plan_text};
 pub use dotenv::parse_env;
+pub use env::read_key_file_for_check;
 pub use env::{
-    EnvrcStatus, KeySource, StagedKeyFile, UncommittedKeyFile, agent_key_file_path, agent_keys_dir,
-    dotenv_has_murk_key, env_permission_warning, home_dir, home_short, key_file_path, locate_key,
-    resolve_key, resolve_key_for_vault, resolve_key_with_source, retiring_identity,
-    retiring_key_path, secret_file_loose_mode, set_retiring_key_file, stage_key_file,
-    strip_key_env, write_envrc, write_key_ref_to_dotenv, write_key_to_dotenv, write_key_to_file,
+    ENVRC_DOTENV_LINE, EnvrcStatus, KeySource, NO_KEY_ERROR, NamedKey, StagedKeyFile, StoredKey,
+    UncommittedKeyFile, agent_key_file_path, agent_keys_dir, dotenv_has_murk_key,
+    dotenv_is_editable, env_permission_warning, find_stored_key_path, home_dir, home_short,
+    key_file_path, keys_dir, locate_key, named_keys, neighbour_vaults_with_keys,
+    provision_keys_dir, resolve_key, resolve_key_with_source, retiring_identity, retiring_key_path,
+    secret_file_loose_mode, set_retiring_key_file, stage_key_file, strip_key_env, write_envrc,
+    write_key_ref_to_dotenv, write_key_to_dotenv, write_key_to_file,
 };
 pub use error::MurkError;
 pub use export::{DiffEntry, DiffKind, diff_secrets, export_secrets, resolve_secrets};
@@ -106,9 +109,8 @@ pub use groups::{
 };
 pub use info::{InfoEntry, VaultInfo, lifecycle_segment, vault_codename, vault_info};
 pub use init::{
-    DiscoveredKey, InitStatus, NeighbourKey, check_init_status, create_vault,
-    discover_existing_key, discover_neighbour_keys, discover_stored_key, has_stored_key,
-    neighbour_vaults_with_keys, pin_created_vault,
+    DiscoveredKey, InitStatus, check_init_status, create_vault, discover_existing_key,
+    pin_created_vault,
 };
 pub use merge::{MergeDriverOutput, run_merge_driver, run_merge_driver_into};
 pub use policy::{
@@ -136,7 +138,7 @@ mod signature;
 
 pub use load::{
     InspectedVault, RevisionTrust, decrypt_vault, decrypt_vault_revision, inspect_vault,
-    load_parsed_vault, load_vault, verify_grant_signature,
+    inspect_vault_with, load_parsed_vault, load_vault, lock_for_write, verify_grant_signature,
 };
 /// Escape and truncate vault-supplied text for display (see `validate::show`).
 // Internal helpers surfaced at the crate root only for the split-out unit and

@@ -83,6 +83,8 @@ mod rows_grid;
 mod rows_groups;
 #[path = "pq_invariants/rows_migration.rs"]
 mod rows_migration;
+#[path = "pq_invariants/rows_no_key.rs"]
+mod rows_no_key;
 #[path = "pq_invariants/rows_places.rs"]
 mod rows_places;
 #[path = "pq_invariants/rows_properties.rs"]

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -83,7 +84,18 @@ pub fn fetch_keys(username: &str) -> Result<Vec<(MurkRecipient, String)>, GitHub
     //   failure fails closed without quietly hammering the network.
     // - body limit caps memory; GitHub allows up to 256 keys per user, ~2 KB
     //   each in the worst case, so 1 MB is generous but bounded.
+    // ureq is built without a TLS crypto provider (Cargo.toml), so name one.
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for having no post-quantum key exchange, which protects \
+                  confidentiality; this request and its response are public"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(provider))
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .proxy(None)

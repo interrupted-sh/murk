@@ -49,17 +49,34 @@ impl Machine {
         Self { home }
     }
 
-    /// `murk` run as this person in `dir`, with only their stored key.
+    /// `murk` run as this person in `dir`, with their key loaded the way
+    /// `source .env` loads it: `MURK_KEY_FILE` names the key `murk init`
+    /// stored, once there is one. murk itself never looks for it.
     fn murk(&self, dir: &Path) -> assert_cmd::Command {
         let mut cmd = murk_bin(&self.home);
         cmd.current_dir(dir);
+        if let Some(key) = self.stored_key_file() {
+            cmd.env("MURK_KEY_FILE", key);
+        }
         cmd
+    }
+
+    /// [`Machine::murk`] with the key in `MURK_KEY` instead (`MURK_KEY_FILE`
+    /// removed: murk refuses both at once).
+    fn murk_with_key(&self, dir: &Path, key: &str) -> assert_cmd::Command {
+        let mut cmd = self.murk(dir);
+        cmd.env_remove("MURK_KEY_FILE").env("MURK_KEY", key);
+        cmd
+    }
+
+    fn stored_key_file(&self) -> Option<PathBuf> {
+        let dir = self.home.join(".config").join("murk").join("keys");
+        fs::read_dir(dir).ok()?.next()?.ok().map(|e| e.path())
     }
 
     /// The age key `murk init` stored for this person (there is one).
     fn key_file(&self) -> PathBuf {
-        let dir = self.home.join(".config").join("murk").join("keys");
-        fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()
+        self.stored_key_file().expect("murk init stored a key")
     }
 
     fn secret_key(&self) -> String {
@@ -78,8 +95,7 @@ impl Machine {
     /// prints it (`age1…:<verifying key>`), and their key fingerprint.
     fn signer_entry(&self, dir: &Path) -> (String, String) {
         let out = self
-            .murk(dir)
-            .env("MURK_KEY", self.secret_key())
+            .murk_with_key(dir, &self.secret_key())
             .args(["trust", "--print-key"])
             .output()
             .unwrap();
@@ -355,31 +371,8 @@ fn merge_of_a_forged_theirs_is_a_conflict_and_never_signed() {
     alice.add(&repo, "LATE", "late");
     commit(&repo, "maintainer change");
 
-    let mut merge = std::process::Command::new("git");
-    merge
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "merge",
-            "--no-edit",
-            "outsider",
-        ])
-        .current_dir(&repo)
-        .env("HOME", &alice.home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "t@t");
-    for var in common::MURK_CONTEXT_VARS {
-        merge.env_remove(var);
-    }
-    let out = merge.output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "the merge must not complete: {stderr}"
-    );
+    let (merged, stderr) = git_merge(&alice, &repo, "outsider");
+    assert!(!merged, "the merge must not complete: {stderr}");
     assert!(
         stderr.contains("theirs failed its authenticity check"),
         "{stderr}"
@@ -542,7 +535,11 @@ fn grant_key_that_drops_its_grant_and_signs_is_refused() {
     evil.init(&base.path().join("evil"), "evil");
 
     // The forgery, run in a child so its environment stays its own.
-    let forge = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut forge = std::process::Command::new(std::env::current_exe().unwrap());
+    for var in common::MURK_CONTEXT_VARS {
+        forge.env_remove(var);
+    }
+    let forge = forge
         .args(["--exact", "grant_forgery_child", "--nocapture", "--ignored"])
         .env("FORGE_VAULT", repo.join(".murk"))
         .env("FORGE_GRANT_KEY", &grant_key)
@@ -3166,8 +3163,9 @@ fn use_merge_driver(repo: &Path) {
     commit(repo, "merge driver");
 }
 
-/// `git merge <branch>` in `repo` as `who` (their HOME, their stored key),
-/// with the murk driver; returns (success, stderr).
+/// `git merge <branch>` in `repo` as `who` (their HOME, their key loaded in
+/// `MURK_KEY_FILE` as in their shell), with the murk driver; returns
+/// (success, stderr).
 fn git_merge(who: &Machine, repo: &Path, branch: &str) -> (bool, String) {
     let mut merge = std::process::Command::new("git");
     merge
@@ -3181,6 +3179,9 @@ fn git_merge(who: &Machine, repo: &Path, branch: &str) -> (bool, String) {
         .env("GIT_COMMITTER_EMAIL", "t@t");
     for var in common::MURK_CONTEXT_VARS {
         merge.env_remove(var);
+    }
+    if let Some(key) = who.stored_key_file() {
+        merge.env("MURK_KEY_FILE", key);
     }
     let out = merge.output().unwrap();
     (

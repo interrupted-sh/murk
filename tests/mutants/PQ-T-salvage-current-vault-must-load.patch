@@ -13,26 +13,26 @@
          .unwrap_or_else(|e| {
              die(
                  &format_args!(
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
+@@ -804,6 +804,7 @@
+     // a vault no longer listing it fails them too, as tampering).
+     if let (Some(r), Some(sig)) = (&records, &file.sig)
+         && r.is_removed(&sig.signer)
++        && !super::SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
+     {
+         return Err(signed_by_removed(path, &sig.signer));
+     }
 --- a/src/vault4/mod.rs
 +++ b/src/vault4/mod.rs
-@@ -580,6 +580,9 @@
-     }
- }
+@@ -474,4 +474,7 @@
+ /// The words of [`record_open_unchanged`]'s refusal.
+ pub const CHANGED_WHILE_READ: &str = "changed while murk read it";
  
 +/// Set while `murk salvage` loads the current vault read-only.
 +pub static SALVAGE_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 +
- /// A 4.0 vault read, checked and judged against this machine's trust
- /// records, before any key is used.
- pub struct Preflight {
-@@ -804,6 +807,7 @@
-     // a vault no longer listing it fails them too, as tampering).
-     if let (Some(r), Some(sig)) = (&records, &file.sig)
-         && r.is_removed(&sig.signer)
-+        && !SALVAGE_LOAD.load(std::sync::atomic::Ordering::Relaxed)
-     {
-         return Err(signed_by_removed(path, &sig.signer));
-     }
+ /// Refuse when the file at `path` no longer holds `bytes`.
 @@ -1422,13 +1426,18 @@
      let Preflight {
          file: v,

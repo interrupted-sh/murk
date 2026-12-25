@@ -1,5 +1,5 @@
---- a/src/vault4/mod.rs
-+++ b/src/vault4/mod.rs
+--- a/src/vault4/record.rs
++++ b/src/vault4/record.rs
 @@ -1225,7 +1225,7 @@
      let members: BTreeSet<String> = h.shared.iter().map(fp_text).collect();
      if generation > r.generation {
