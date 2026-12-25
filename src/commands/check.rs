@@ -236,6 +236,9 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
         Ok(secret) => secret,
         Err(e) => return Identity::Unknown(e.lines().next().unwrap_or_default().into()),
     };
+    if murk_cli::vault4::is_pq_file(Path::new(vault_path)) {
+        return pq_identity(vault_path, secret.expose_secret());
+    }
     let pubkey: Result<String, String> = murk_cli::crypto::parse_identity(secret.expose_secret())
         .map_err(|e| e.to_string())
         .and_then(|id| id.pubkey_string().map_err(|e| e.to_string()));
@@ -265,4 +268,33 @@ fn identity(vault_path: &str, located: &Result<Option<KeySource>, String>) -> Id
         .map(|(name, _)| name.clone())
         .unwrap_or_else(|| "(unnamed)".into());
     Identity::Grant(name)
+}
+
+/// [`identity`] for a post-quantum vault. A key that opens the `shared`
+/// envelope loads as an operator, even with an `agents` entry (SPEC.md, A
+/// grant load), so that is checked first. Otherwise the key is a grant only
+/// when a grant load of the vault succeeds with it, which reads and writes
+/// no trust record.
+fn pq_identity(vault_path: &str, key_text: &str) -> Identity {
+    use murk_cli::vault4::{self, grant};
+    let first_line = |e: String| e.lines().next().unwrap_or_default().to_string();
+    let path = Path::new(vault_path);
+    let me = match vault4::seed_from_key_text(key_text) {
+        Ok(seed) => vault4::Member::new(seed),
+        Err(e) => return Identity::Unknown(first_line(e)),
+    };
+    let v = match vault4::read(path) {
+        Ok((v, _)) => v,
+        Err(e) => return Identity::Unknown(format!("{vault_path}: {}", first_line(e))),
+    };
+    if grant::opens_meta(&v, &me) {
+        return Identity::Operator;
+    }
+    match grant::load(path, &me, key_text) {
+        Ok(load) => Identity::Grant(load.name),
+        Err(e) => Identity::Unknown(format!(
+            "{vault_path} did not open with it: {}",
+            first_line(e)
+        )),
+    }
 }
