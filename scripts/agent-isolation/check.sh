@@ -13,7 +13,8 @@
 #   4. with the grant key, an out-of-scope read fails with "outside this
 #      grant's scope";
 #   5. with the grant key, `murk agent check` exits 0 (status 1 means it found
-#      the operator key, or could not confirm that the key is a grant).
+#      the operator key, a leaked MURK_KEY or retiring key included, or could
+#      not confirm that the key is a grant).
 #
 # Usage: GRANT_KEY_FILE=/run/murk/key sh check.sh IN_SCOPE_KEY OUT_OF_SCOPE_KEY
 # OPERATOR_KEYS is the operator's key directory as this identity would see it.
@@ -64,8 +65,11 @@ else
     fail "the grant did not refuse $out_of_scope as out of scope (exit $status): $out"
 fi
 
-# 5. murk's own check finds no operator key and confirms the grant.
-out=$(env -u MURK_KEY MURK_KEY_FILE="$grant" MURK_AGENT=1 "$murk" agent check 2>&1)
+# 5. murk's own check finds no operator key and confirms the grant. MURK_KEY
+# and MURK_RETIRING_KEY_FILE stay as the agent's environment has them: a key
+# that leaked into it is one more key the agent can reach, and the check
+# judges every key the process names.
+out=$(env MURK_KEY_FILE="$grant" MURK_AGENT=1 "$murk" agent check 2>&1)
 status=$?
 verdict=$(echo "$out" | grep "verdict" | head -n 1 | sed 's/^ *//')
 if [ "$status" -eq 0 ]; then
