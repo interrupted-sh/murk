@@ -17,6 +17,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 real_git=$(command -v git)
+real_find=$(command -v find)
 repo=interrupted-sh/murk
 branch=deps/rustsec-fixes
 
@@ -79,7 +80,13 @@ cat >"$work/bin/git" <<EOF
 if [ "\${FAKE_GIT_FAIL:-}" = log ] && [ "\$1" = log ]; then echo "fatal: bad object" >&2; exit 128; fi
 exec "$real_git" "\$@"
 EOF
-chmod +x "$work/bin/gh" "$work/bin/git"
+# A find that fails without listing anything when FAKE_FIND_FAIL is set.
+cat >"$work/bin/find" <<EOF
+#!/bin/sh
+if [ -n "\${FAKE_FIND_FAIL:-}" ]; then echo "find: Permission denied" >&2; exit 1; fi
+exec "$real_find" "\$@"
+EOF
+chmod +x "$work/bin/gh" "$work/bin/git" "$work/bin/find"
 
 checksum=$(printf '%064d' 0)
 lock() {
@@ -152,10 +159,14 @@ artifact() {
         "$in/Cargo.lock" | awk '!/^checksum/' >"$in/lock.tmp"
       mv "$in/lock.tmp" "$in/Cargo.lock" ;;
     title) printf 'fix: a title\n::set-output name=x::y\n' >"$in/commit-message" ;;
+    # Read line by line, this name was "$in/fuzz" and then "Cargo.lock",
+    # which named the clone's own Cargo.lock.
+    newline) echo x >"$in/fuzz"$'\n'"Cargo.lock" ;;
   esac
 }
 
 failures=0
+days=0
 got=''
 
 # day NAME FIXED LOCK_ARGS... — one workflow run: the disarm job, then, when
@@ -166,6 +177,12 @@ got=''
 day() {
   local name=$1 fixed=$2 rc=0 before after armed=none
   shift 2
+  # Each day's commits get a date of their own, a day apart, so two commits of
+  # one tree on different days never share a SHA.
+  days=$((days + 1))
+  GIT_AUTHOR_DATE="@$((1767225600 + days * 86400)) +0000"
+  GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+  export GIT_AUTHOR_DATE GIT_COMMITTER_DATE
   artifact "$@"
   before=$(branch_head)
   : >"$ST/log"
@@ -227,11 +244,14 @@ expect reply-without-ref "rc=error pushed=no auto=false armed=none"
 fresh
 day new-pr true clap 4.6.2 keccak 0.1.5
 expect new-pr "rc=ok pushed=yes auto=true armed=head"
+# shellcheck disable=SC2034 # read by the check below
+new_pr_head=$(branch_head)
 
 # Nothing new to push: the branch keeps its commit, which differs from the
 # one this run made, and that is the commit armed.
 day same-content true clap 4.6.2 keccak 0.1.5
-expect same-content "rc=ok pushed=no auto=true armed=head" '! armed_for_local_head'
+expect same-content "rc=ok pushed=no auto=true armed=head" \
+  '! armed_for_local_head && [ "$(cat "$ST/armed_for")" = "$new_pr_head" ]'
 
 day held-crate true clap 4.6.2 keccak 0.1.6
 expect held-crate "rc=ok pushed=yes auto=false armed=none"
@@ -279,11 +299,24 @@ expect git-log-fails "rc=error pushed=no auto=false armed=none"
 # --- A hostile artifact ------------------------------------------------------
 
 # Each day starts armed, so each also shows the disarm job ran first.
-for hostile in extra symlink oversized title; do
+for hostile in extra symlink oversized title newline; do
   day rearm true clap 4.6.12 keccak 0.1.5
   HOSTILE=$hostile day "hostile-$hostile" true clap 4.6.14 keccak 0.1.5
   expect "hostile-$hostile" "rc=error pushed=no auto=false armed=none"
 done
+# find fails: nothing was checked, so nothing is taken, even when a symlink
+# stands in place of a lockfile.
+# Some shells load find as a builtin, which the fake cannot stand in for.
+if [ "$(bash -c 'type -t find')" = builtin ]; then
+  echo "skip find-fails, find-fails-symlink: find is a builtin of this bash"
+else
+  day rearm true clap 4.6.12 keccak 0.1.5
+  FAKE_FIND_FAIL=1 day find-fails true clap 4.6.14 keccak 0.1.5
+  expect find-fails "rc=error pushed=no auto=false armed=none"
+  day rearm true clap 4.6.12 keccak 0.1.5
+  FAKE_FIND_FAIL=1 HOSTILE=symlink day find-fails-symlink true clap 4.6.14 keccak 0.1.5
+  expect find-fails-symlink "rc=error pushed=no auto=false armed=none"
+fi
 # A lockfile that takes a crate from a git source is proposed, never armed.
 day rearm true clap 4.6.15 keccak 0.1.5
 HOSTILE=git-source day hostile-git-source true clap 4.6.16 keccak 0.1.5

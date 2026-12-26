@@ -168,7 +168,25 @@ function lockIssues(oldText, newText) {
   }
   const local = (pkgs) => pkgs.filter((p) => !p.source).map(key).sort().join(", ");
   if (local(before) !== local(after)) issues.push(`workspace crates changed: ${local(after)}`);
+  // A fix only moves crates up: a version that goes down waits for review.
+  const versions = (pkgs, name) => pkgs.filter((p) => p.name === name).map((p) => p.version);
+  for (const name of new Set(after.map((p) => p.name))) {
+    const [was, now] = [versions(before, name), versions(after, name)];
+    const removed = was.filter((v) => !now.includes(v));
+    if (now.some((v) => !was.includes(v) && removed.some((r) => versionBelow(v, r)))) issues.push(`${name} goes down`);
+  }
   return issues;
+}
+
+// versionBelow(a, b) -> whether version a sorts below version b, by major,
+// minor and patch; a pre-release sorts below its release.
+function versionBelow(a, b) {
+  const parts = (v) => v.split("+")[0].split(/[.-]/);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) {
+    if (Number(x[i]) !== Number(y[i])) return Number(x[i]) < Number(y[i]);
+  }
+  return x.length > 3 && y.length === 3;
 }
 
 // lockPackages(text) -> Map of package name to its sorted "version source
@@ -280,6 +298,8 @@ function selfTest() {
     ["patch table", `${base}\n[[patch.unused]]\nname = "clap"\nversion = "9.9.9"\n`],
     ["second source line", base.replace(/(name = "clap"\n)/, `$1source = "${git}"\n`)],
     ["loose spacing", base.replace('source = "', 'source  = "')],
+    ["clap goes down", lock(["clap", "4.6.0"], ["keccak", "0.1.5"], ["tempfile", "3.27.0"])],
+    ["tempfile to a pre-release", lock(["clap", "4.6.1"], ["keccak", "0.1.5"], ["tempfile", "3.27.0-rc.1"])],
   ];
   for (const [label, next] of strict) {
     check(`lockfile ${label}: waits for review`, lockIssues(base, next).length > 0, true);

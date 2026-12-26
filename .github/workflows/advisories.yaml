@@ -46,13 +46,17 @@ jobs:
       # with a GitHub App installation token. This reuses the app release
       # preflight mints its read-only token from. That app needs Contents:
       # write and Pull requests: write granted in its settings (and accepted
-      # on the murk installation); each job down-scopes its own token.
+      # on the murk installation); each job down-scopes its own token. This
+      # one needs Contents: write as well: GitHub's disablePullRequestAutoMerge
+      # refuses a token without it. The job builds nothing and runs only the
+      # default branch's script, so it can hold that.
       - name: Mint PR token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           app-id: ${{ secrets.PREFLIGHT_APP_ID }}
           private-key: ${{ secrets.PREFLIGHT_APP_PRIVATE_KEY }}
+          permission-contents: write
           permission-pull-requests: write
       - name: Turn off auto-merge on the fix PR
         env:

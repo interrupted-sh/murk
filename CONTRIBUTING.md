@@ -61,7 +61,7 @@ What the workflow guarantees:
 
 - It acts only on a PR whose branch is in this repository, never on a fork's PR with the same branch name.
 - Each run first turns auto-merge off and checks that it is off, in a job that builds nothing. If it cannot, the run stops there, red, and a person must turn auto-merge off.
-- Turning auto-merge on is the last thing the PR job does, and only for the commit it judged. A run that has no fix, whose build fails, or that finds manual commits on the branch leaves auto-merge off, and so does a PR job that fails at any step.
+- Turning auto-merge on is the last thing the PR job does, and only for the commit it judged. Once this run's first job has turned auto-merge off, a run that has no fix, whose build fails, or that finds manual commits on the branch leaves it off, and so does a PR job that fails at any later step. If that first job fails, auto-merge stays as the last run left it, and the run is red.
 
 What it does not guarantee:
 

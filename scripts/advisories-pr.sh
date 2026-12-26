@@ -49,33 +49,58 @@ export LC_ALL=C
 mode=${1:?usage: advisories-pr.sh disarm | pr DIR | issue DIR}
 here=$(cd "$(dirname "$0")" && pwd)
 
-# intake DIR NAME... — check the fix job's artifact and that it has NAME...
+# The largest size accepted for each file of the artifact; nothing for any
+# other name.
+max_size() {
+  case "$1" in
+    Cargo.lock | fuzz/Cargo.lock) echo 1048576 ;;
+    pr-body.md | issue-body.md | fixed.tsv | unfixable.tsv) echo 65536 ;;
+    commit-message) echo 512 ;;
+  esac
+}
+
+# regular REL — fail unless the artifact's REL is a regular file, not a
+# symlink, within its size.
+regular() {
+  local path="$dir/$1" max size
+  max=$(max_size "$1")
+  if [ -z "$max" ] || [ ! -f "$path" ] || [ -L "$path" ]; then
+    echo "::error::$1 in the artifact is missing or not a regular file" >&2
+    exit 1
+  fi
+  size=$(wc -c <"$path")
+  size=${size//[[:space:]]/}
+  if ! [[ $size =~ ^[0-9]+$ ]] || [ "$size" -gt "$max" ]; then
+    echo "::error::$1 in the artifact is larger than $max bytes" >&2
+    exit 1
+  fi
+}
+
+# take REL — print the artifact's REL, checked again right before it is read.
+take() {
+  regular "$1"
+  cat "$dir/$1"
+}
+
+# intake NAME... — check every entry of the artifact in $dir, and that it has
+# NAME... The listing is NUL-separated and its status checked, so no name and
+# no failed traversal can skip a check.
 intake() {
-  local dir=$1 path rel max
-  shift
+  local list path rel
   [ -d "$dir" ] && [ ! -L "$dir" ] || { echo "::error::no artifact folder at $dir" >&2; exit 1; }
-  while IFS= read -r path; do
+  list=$(mktemp)
+  find "$dir" -mindepth 1 -print0 >"$list"
+  while IFS= read -r -d '' path; do
     rel=${path#"$dir"/}
-    case "$rel" in
-      fuzz) [ -d "$path" ] && [ ! -L "$path" ] || rel=bad ;;
-      Cargo.lock | fuzz/Cargo.lock) max=1048576 ;;
-      pr-body.md | issue-body.md | fixed.tsv | unfixable.tsv) max=65536 ;;
-      commit-message) max=512 ;;
-      *) rel=bad ;;
-    esac
-    if [ "$rel" = bad ]; then
-      echo "::error::unexpected entry in the artifact: $(printf '%q' "${path#"$dir"/}")" >&2
+    if [ "$rel" = fuzz ] && [ -d "$path" ] && [ ! -L "$path" ]; then continue; fi
+    if [ -z "$(max_size "$rel")" ]; then
+      echo "::error::unexpected entry in the artifact: $(printf '%q' "$rel")" >&2
       exit 1
     fi
-    [ "$rel" = fuzz ] && continue
-    if [ ! -f "$path" ] || [ -L "$path" ] || [ "$(wc -c <"$path")" -gt "$max" ]; then
-      echo "::error::$rel in the artifact is not a regular file of at most $max bytes" >&2
-      exit 1
-    fi
-  done < <(find "$dir" -mindepth 1)
-  for rel in "$@"; do
-    [ -f "$dir/$rel" ] || { echo "::error::the artifact has no $rel" >&2; exit 1; }
-  done
+    regular "$rel"
+  done <"$list"
+  rm -f "$list"
+  for rel in "$@"; do regular "$rel"; done
 }
 
 # Print the number of the open fix PR, or nothing. The query names this
@@ -131,13 +156,15 @@ case "$mode" in
   issue)
     : "${ISSUE_TITLE:?}" "${GH_TOKEN:?}"
     dir=${2:?usage: advisories-pr.sh issue DIR}
-    intake "$dir" issue-body.md
+    intake issue-body.md
     body="$dir/issue-body.md"
-    marker=$(grep -m1 -x '<!-- advisories: [^>]* -->' "$body") \
+    text=$(take issue-body.md)
+    marker=$(grep -m1 -x '<!-- advisories: [^>]* -->' <<<"$text") \
       || { echo "::error::issue-body.md has no advisories marker" >&2; exit 1; }
     issue=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
       --jq "map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty")
     if [ -z "$issue" ]; then
+      regular issue-body.md
       gh issue create --title "$ISSUE_TITLE" --body-file "$body"
       exit 0
     fi
@@ -147,6 +174,7 @@ case "$mode" in
     if grep -qxF "$marker" <<<"$last"; then
       echo "Issue #$issue already lists these advisories"
     else
+      regular issue-body.md
       gh issue comment "$issue" --body-file "$body"
     fi
     exit 0
@@ -160,8 +188,8 @@ esac
 # The pr mode, with auto-merge already off.
 dir=${2:?usage: advisories-pr.sh pr DIR}
 : "${BASE_SHA:?}"
-intake "$dir" Cargo.lock fuzz/Cargo.lock commit-message pr-body.md
-title=$(cat "$dir/commit-message")
+intake Cargo.lock fuzz/Cargo.lock commit-message pr-body.md
+title=$(take commit-message)
 if ! [[ $title =~ ^[[:print:]]{1,200}$ ]]; then
   echo "::error::commit-message in the artifact is not one printable line of at most 200 characters" >&2
   exit 1
@@ -172,8 +200,10 @@ if [ "$start" != "$BASE_SHA" ]; then
   echo "::notice::The default branch moved since the fix job built from $BASE_SHA; leaving the fix for the next run"
   exit 0
 fi
-cat "$dir/Cargo.lock" >Cargo.lock
-cat "$dir/fuzz/Cargo.lock" >fuzz/Cargo.lock
+# shellcheck disable=SC2094 # take reads the artifact's copy, not this one
+take Cargo.lock >Cargo.lock
+# shellcheck disable=SC2094
+take fuzz/Cargo.lock >fuzz/Cargo.lock
 if git diff --quiet -- Cargo.lock fuzz/Cargo.lock; then
   echo "::notice::The fix job's lockfiles equal the default branch's; nothing to propose"
   exit 0
@@ -235,8 +265,10 @@ else
   git push -q --force-with-lease="refs/heads/$BRANCH:$remote_sha" "$remote" "HEAD:refs/heads/$BRANCH"
 fi
 if [ -n "$pr" ]; then
+  regular pr-body.md
   gh pr edit "$pr" --title "$title" --body-file "$body"
 else
+  regular pr-body.md
   gh pr create --head "$BRANCH" --base "$BASE" --title "$title" --body-file "$body"
   pr=$(find_pr)
   [ -n "$pr" ] || { echo "::error::opened a PR from $BRANCH but cannot find it" >&2; exit 1; }
