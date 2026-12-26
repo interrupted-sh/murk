@@ -53,7 +53,7 @@ CI checks dependencies against the RustSec advisory database on pushes to `main`
 
 A daily workflow (`.github/workflows/advisories.yaml`, logic in `scripts/fix-advisories.sh`) updates each affected crate to the lowest semver-compatible patched version. It opens or refreshes one PR from the `deps/rustsec-fixes` branch. Run `scripts/fix-advisories.sh` locally to apply the same fixes.
 
-That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. Otherwise it waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)).
+That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. Otherwise it waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)). The job only uses a PR whose branch is in this repository, never a fork's PR with the same branch name. It judges the commit on the branch and turns on auto-merge for that commit only. If the PR's head is a different commit, it turns auto-merge off and fails.
 
 Once anyone else pushes a commit to the branch, the job stops updating it and leaves the PR for review.
 

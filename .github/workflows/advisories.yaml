@@ -87,7 +87,8 @@ jobs:
           git config user.name "$name"
           git config user.email "$email"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          pr=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          start=$(git rev-parse HEAD)
+          pr=$(scripts/advisories-fix-pr.sh "$BRANCH" "$BASE")
 
           # The branch is only rebuilt when every commit on it since main was
           # made by this workflow. A maintainer's commit (say, a deny.toml
@@ -105,23 +106,31 @@ jobs:
           fi
 
           if [ -n "$manual" ]; then
+            judged=$remote_sha
             echo "::warning::$BRANCH has commits from others ($(paste -sd, - <<<"$manual")); leaving it alone"
             marker="<!-- rustsec-fixes: manual commits -->"
-            if [ -n "$pr" ] && [ "$(gh pr view "$pr" --json comments \
-              --jq "[.comments[].body | select(contains(\"$marker\"))] | length")" = 0 ]; then
-              printf '%s\n\n%s\n' \
-                "This branch has manual commits, so the daily advisories job is leaving it alone. It will not push here again until those commits are gone (merge or close this PR, or reset the branch). Its latest fixes: $title." \
-                "$marker" | gh pr comment "$pr" --body-file -
+            if [ -n "$pr" ]; then
+              noted=$(gh pr view "$pr" --json comments \
+                --jq "[.comments[].body | select(contains(\"$marker\"))] | length")
+              if [ "$noted" = 0 ]; then
+                printf '%s\n\n%s\n' \
+                  "This branch has manual commits, so the daily advisories job is leaving it alone. It will not push here again until those commits are gone (merge or close this PR, or reset the branch). Its latest fixes: $title." \
+                  "$marker" | gh pr comment "$pr" --body-file -
+              fi
             fi
           else
             git switch -C "$BRANCH"
             git add -A
             git commit -q -m "$title"
+            judged=$(git rev-parse HEAD)
             if [ -z "$remote_sha" ]; then
               git push -q "$remote" "HEAD:refs/heads/$BRANCH"
             elif [ "$(git rev-parse "$remote_sha^{tree}")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
               # Same content already pushed: skip, so CI does not rerun daily.
+              # The branch keeps its own commit, not the one just made, so
+              # that is the commit to judge and merge.
               echo "$BRANCH is already up to date"
+              judged=$remote_sha
             else
               git push -q --force-with-lease="refs/heads/$BRANCH:$remote_sha" "$remote" "HEAD:refs/heads/$BRANCH"
             fi
@@ -129,15 +138,17 @@ jobs:
               gh pr edit "$pr" --title "$title" --body-file "$OUT/pr-body.md"
             else
               gh pr create --head "$BRANCH" --base "$BASE" --title "$title" --body-file "$OUT/pr-body.md"
-              pr=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number')
+              pr=$(scripts/advisories-fix-pr.sh "$BRANCH" "$BASE")
+              [ -n "$pr" ] || { echo "::error::opened a PR from $BRANCH but cannot find it"; exit 1; }
             fi
           fi
           [ -n "$pr" ] || exit 0
 
-          # Turn auto-merge on or off. HEAD is this run's fix commit on top of
-          # the default branch (unless the branch had manual commits), and the
+          # Turn auto-merge on or off. It judges the commit the branch holds
+          # (judged) against the default branch this run started from (start),
+          # arms auto-merge only while the PR's head is that commit, and the
           # script is the default branch's, not the PR's.
-          scripts/advisories-automerge.sh "$pr" "$manual"
+          scripts/advisories-automerge.sh "$pr" "$start" "$judged" "$manual"
 
       - name: Open or update the unfixable-advisories issue
         if: steps.fix.outputs.unfixable == 'true'

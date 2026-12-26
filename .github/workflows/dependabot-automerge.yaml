@@ -6,7 +6,9 @@ permissions: read-all
 
 jobs:
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    # Only Dependabot's PRs from a branch in this repository, never a fork's
+    # PR, whoever pushed to it.
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -36,13 +38,16 @@ jobs:
         env:
           UPDATED_DEPENDENCIES: ${{ steps.meta.outputs.updated-dependencies-json }}
 
+      # Arm auto-merge for the commit this run judged only: if the head has
+      # moved since, the merge call fails instead of merging unread commits.
       - name: Approve and auto-merge
         if: steps.policy.outputs.automerge == 'true'
         run: |
           gh pr review --approve "$PR_URL"
-          gh pr merge --auto --rebase "$PR_URL"
+          gh pr merge --auto --rebase --match-head-commit "$HEAD_SHA" "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # A later push (a rebase, or a newer version) can turn a qualifying
