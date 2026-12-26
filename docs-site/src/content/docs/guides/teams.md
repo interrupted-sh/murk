@@ -193,6 +193,8 @@ keys with a warning unless you pass `--allow-ssh-rsa`. It fails if every key
 is RSA. `ssh-ed25519` keys sign directly, so teammates added this way need no
 signing-key confirmation.
 
+murk stores new GitHub display names in lowercase and groups them by account in the text listing. GitHub display names ignore case. For group membership, the name must match one recipient key. For `murk trust --re-add`, it must match one key recorded as removed or as a revoked grant.
+
 Bob decrypts with the matching private key. He sets `MURK_KEY_FILE` to it,
 for example `~/.ssh/id_ed25519`. murk does not search `~/.ssh` on its own.
 It needs an unencrypted SSH private key that only Bob can read. It cannot

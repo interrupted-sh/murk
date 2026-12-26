@@ -26,10 +26,10 @@ a display name that matches more than one key (`ambiguous name "carol"
 matches 2 recipients`). In that case, list the full keys with
 `murk circle --json` and revoke each one by its public key.
 
-A teammate added with `github:` has one recipient for each key on their
-account, all named `carol@github`. Revoking `carol@github` or `github:carol`
-removes all of those keys. When there is more than one key, murk lists them
-and asks you to confirm. Without a terminal, it refuses unless you pass
+Revoking `carol@github` or `github:carol` lists and removes every key labeled
+`carol@github` in any case, including labels from `--name` or SSH key comments,
+and asks first if more than one key matches unless you pass `--force`.
+Without a terminal, murk refuses to revoke multiple keys unless you pass
 `--force`.
 
 Another recipient must run the command. murk refuses to revoke your own key,

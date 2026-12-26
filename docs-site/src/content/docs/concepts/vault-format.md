@@ -76,3 +76,5 @@ A `.murk` file arrives through git, so murk treats it as untrusted input. Before
 ```
 
 All ciphertext is base64-encoded age output. `policy`, `agents`, `scoped` and `grouped` appear only when the vault uses them. murk writes the newest MAC version on every save, so an older vault upgrades on its next write. The bytes change on every save, because murk generates a fresh `mac_key` and re-encrypts the meta.
+
+On Unix, murk syncs the vault directory after publishing the file, even for a bare path such as `.murk`. If this sync fails, murk warns: the file has changed, but the change may not survive a crash.

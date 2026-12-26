@@ -293,7 +293,7 @@ Sets the agent allow-list. Default-deny once set (see [Policy](https://github.co
 
 ## `murk circle`
 
-Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`.
+Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`. It keeps the stored spelling of each name.
 
 ## `murk circle authorize`
 
@@ -301,7 +301,7 @@ Adds a new recipient. Re-encrypts all shared secrets to include the new public k
 
 ## `murk circle revoke`
 
-Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. When the name covers several keys (a GitHub user with more than one key), murk lists them and asks before it revokes them all. Without a terminal it refuses unless you pass `--force`.
+Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. A GitHub name ignores case. murk removes and lists every key with that name. When more than one key matches, murk lists the keys before asking for confirmation. Without a terminal it refuses unless you pass `--force`.
 
 A group whose values no current recipient can read is orphaned. Its values stay readable only by revoked keys, and no recipient can rotate them. murk refuses a revoke that orphans a group, names the group and its keys, and writes nothing. To keep the values, ask a member of the group to add another member first. To revoke anyway, pass `--allow-orphan`. murk then names the orphaned group and its keys. `murk rotate --list` and `murk doctor` continue to list them. Any recipient can clear an orphaned group: run `murk rm KEY --group GROUP` for each of its keys, then `murk group rm GROUP`.
 
@@ -406,6 +406,8 @@ A re-add of a removed key made with murk 0.15.2 or earlier does not count for th
 `--shares-identity-with OTHER` settles two vault files in one checkout with the same vault id, which murk refuses because it cannot tell them apart. OTHER must be a vault file in the same checkout with that vault id. Review both files first. murk then trusts the vault at `--vault` only, refuses OTHER on this machine from then on, and prints "this machine trusts the vault at .murk only, and refuses OTHER from now on". When OTHER has its own trust pin for that vault id, murk deletes that pin and its sidecar. The removal records they hold are lost, and murk does not warn about it. It does not delete the file OTHER.
 
 `murk trust` never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two files with one vault id (use `--shares-identity-with`), or a revoked agent grant (use `--re-add`). For these it prints "refusing to trust it".
+
+Under `MURK_AGENT`, `murk trust` refuses to run with any flag except `--print-key`, before it asks or writes anything: "murk trust is refused under MURK_AGENT: an agent never decides what this machine trusts". A person reviews the vault and runs `murk trust` in a shell without `MURK_AGENT`. CI uses `MURK_TRUSTED_SIGNERS`.
 
 ## `murk doctor`
 

@@ -73,6 +73,17 @@ Do these steps on each machine that uses murk.
 
 ## Behavior changes to check
 
+- **GitHub names ignore case.** Revoking `github:USER` or `USER@github` now
+  removes and lists every matching key, including keys with older mixed-case names.
+  No vault migration is needed.
+  murk 0.15 and earlier still match a GitHub display name in its exact case.
+  If `murk trust --re-add NAME` matches more than one recorded key, murk now
+  refuses and asks for a public key instead of picking one.
+
+- **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
+  directory when the vault path is just `.murk`. A sync warning means the file
+  has changed, but the change may not survive a crash.
+
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
   `MURK_KEY_FILE` were unset. murk now takes its key only from those two
@@ -125,6 +136,10 @@ Do these steps on each machine that uses murk.
   first save after the upgrade does this for a policy or tag change an older
   murk saved. A key a grant lost owes a rotation: `murk rotate --list` shows
   it.
+- **`murk trust` refuses to run under `MURK_AGENT`.** Only
+  `murk trust --print-key` still runs. A person reviews the vault and runs
+  `murk trust` in a shell without `MURK_AGENT`. CI uses
+  `MURK_TRUSTED_SIGNERS`.
 - **A member's first write cannot be a merge.** A teammate who joined with
   an age key makes one ordinary save first (for example `murk describe`),
   commits it, then merges.

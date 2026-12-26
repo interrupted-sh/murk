@@ -221,7 +221,11 @@ pub fn stage(path: &Path, vault: &Vault) -> Result<Staged, VaultError> {
         return Err(oversized());
     }
 
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
 
     // Restrict temp file permissions before writing plaintext JSON.
@@ -258,11 +262,16 @@ impl Staged {
     }
 }
 
-/// Fsync the directory `dir` so a rename in it is durable across power loss.
+/// Sync the published directory entry on Unix. A failure cannot undo the
+/// rename, so warn without stopping callers from recording the save.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
+    if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "warn vault written, but could not sync directory {}: {e}. The save may not survive a crash",
+            dir.display()
+        );
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -301,6 +310,23 @@ mod tests {
             secrets: BTreeMap::new(),
             meta: "ZW5jcnlwdGVkLW1ldGE=".into(),
         }
+    }
+
+    #[test]
+    fn relative_vault_syncs_the_current_directory() {
+        let staged = stage(Path::new(".murk"), &test_vault()).unwrap();
+        assert_eq!(staged.dir, Path::new("."));
+        #[cfg(unix)]
+        assert!(
+            File::open(&staged.dir)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_dir()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let staged = stage(&dir.path().join(".murk"), &test_vault()).unwrap();
+        assert_eq!(staged.dir, dir.path());
     }
 
     #[test]

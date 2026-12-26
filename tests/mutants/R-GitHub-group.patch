@@ -1,0 +1,10 @@
+diff --git a/src/groups.rs b/src/groups.rs
+--- a/src/groups.rs
++++ b/src/groups.rs
+@@ -129,5 +129,5 @@
+         .recipients
+         .iter()
+-        .filter(|(_, name)| crate::github::same_display_name(name, spec))
++        .filter(|(_, name)| name.as_str() == spec)
+         .map(|(pk, _)| pk)
+         .collect();
