@@ -3410,6 +3410,21 @@ fn recipient_change_lines(loaded: &Loaded<'_>, pin: Option<&TrustPin>) -> String
     lines
 }
 
+/// The review step that several load refusals end with (not trusted yet, an
+/// untrusted signer, a rollback, another vault, a fork). Under `MURK_AGENT`
+/// the agent's own `murk trust` is refused, so it names a person's step.
+fn review_step(vault_path: &str) -> String {
+    if crate::hardening::agent_context() {
+        format!(
+            "a person must review `git log -p -- {vault_path}` and `murk diff`, then run `murk trust --vault {vault_path}` in a shell without MURK_AGENT if they accept the vault"
+        )
+    } else {
+        format!(
+            "review `git log -p -- {vault_path}` and `murk diff`, then run `murk trust --vault {vault_path}` if you accept it"
+        )
+    }
+}
+
 /// The error a secret-handling load reports for `refusal`: what happened, what
 /// to review, and how to accept it if it is legitimate.
 pub fn refusal_message(
@@ -3418,9 +3433,7 @@ pub fn refusal_message(
     loaded: &Loaded<'_>,
     pin: Option<&TrustPin>,
 ) -> String {
-    let review = format!(
-        "review `git log -p -- {vault_path}` and `murk diff`, then run `murk trust --vault {vault_path}` if you accept it"
-    );
+    let review = review_step(vault_path);
     let changes = || recipient_change_lines(loaded, pin);
     match refusal {
         Refusal::NotYetTrusted { signer } => format!(

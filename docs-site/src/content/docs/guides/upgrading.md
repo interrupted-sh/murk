@@ -130,6 +130,10 @@ Do these steps on each machine that uses murk.
   the secret, or remove the variable from the job.
 - **`MURK_STRICT`, `MURK_AGENT` and `MURK_SELF_SCOPE` that aren't valid text
   turn on.** Before, murk took such a value for unset.
+- **`murk trust` refuses to run under `MURK_AGENT`.** Only
+  `murk trust --print-key` still runs. A person reviews the vault and runs
+  `murk trust` in a shell without `MURK_AGENT`. CI uses
+  `MURK_TRUSTED_SIGNERS`.
 - **A member's first write cannot be a merge.** A teammate who joined with
   an age key makes one ordinary save first (for example `murk describe`),
   commits it, then merges.

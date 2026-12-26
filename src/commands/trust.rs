@@ -13,6 +13,17 @@ use std::fmt::Write as _;
 use std::io::IsTerminal;
 
 pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>, vault_path: &str) {
+    // An agent never decides what this machine trusts: refuse every form
+    // before anything is shown, asked or written (the lock below is a write).
+    if murk_cli::hardening::agent_context() {
+        die(
+            &format_args!(
+                "murk trust is refused under MURK_AGENT: an agent never decides what this machine trusts\na person must review the vault and run `murk trust --vault {vault_path}` in a shell without MURK_AGENT\nfor CI, set {} to the expected signer keys",
+                murk_cli::trust::TRUSTED_SIGNERS_VAR
+            ),
+            1,
+        );
+    }
     // Hold the vault lock: accepting an unsigned vault re-signs it. Lock
     // order: this vault lock first, then the trust pin lock, which each pin
     // update below and the re-signing save take and release in turn (see

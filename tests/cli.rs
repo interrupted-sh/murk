@@ -8403,9 +8403,15 @@ fn a_write_refused_for_lack_of_a_key_leaves_the_lock_file_alone() {
         if let Some(var) = var {
             cmd.env(var, "1");
         }
+        // Under MURK_AGENT, `murk trust` is refused before it looks for a key.
+        let reason = if var == Some("MURK_AGENT") && args == ["trust"] {
+            "murk trust is refused under MURK_AGENT"
+        } else {
+            "no key configured"
+        };
         cmd.assert()
             .failure()
-            .stderr(predicate::str::contains("no key configured"));
+            .stderr(predicate::str::contains(reason));
     };
     let commands: [&[&str]; 3] = [&["add", "FOO"], &["rm", "FOO"], &["trust"]];
     for var in [None, Some("MURK_STRICT"), Some("MURK_AGENT")] {
