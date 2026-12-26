@@ -166,6 +166,8 @@ A `.murk` file is a single JSON document. All fields are plaintext except the en
 
 `agents` maps an agent grant's pubkey to that grant's own record, encrypted to that grant only, and is omitted when the vault has no grants (see [Agent grants](#agent-grants)). `sig` is the signature over the rest of the file (see [Signatures](#signatures)).
 
+On Unix, murk syncs the vault's parent directory after publishing a save, including `.` for a bare path such as `.murk`. If the sync fails, murk warns and continues recording the save because the vault file has already changed.
+
 ### Vault identity and counter
 
 `vault_id` is the vault identity: 16 bytes as 32 lowercase hex characters. `murk init` mints a random one. A vault first written by murk 0.13 or older gets a derived one ([B4](#b4-vaults-from-murk-013)).

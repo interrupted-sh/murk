@@ -49,6 +49,9 @@ impl clap::builder::TypedValueParser for NewText {
 }
 
 /// Encrypted secrets manager for developers.
+///
+/// On Unix, murk syncs the vault directory after publishing a save, including when the path is just `.murk`.
+/// If the sync fails, murk warns. The save is visible, but it may not survive a crash.
 #[derive(Parser)]
 #[command(name = "murk", version, about)]
 pub struct Cli {

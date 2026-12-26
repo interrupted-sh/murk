@@ -21,8 +21,8 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
 
     $completions = @(switch ($command) {
         'murk' {
-            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
-            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('init', 'init', [CompletionResultType]::ParameterValue, 'Initialize a vault or reuse its existing key')
             [CompletionResult]::new('env', 'env', [CompletionResultType]::ParameterValue, 'Write a .envrc for direnv integration')
             [CompletionResult]::new('restore', 'restore', [CompletionResultType]::ParameterValue, 'Print the key encoded by a BIP39 recovery phrase (saves nothing)')

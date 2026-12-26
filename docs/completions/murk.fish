@@ -24,7 +24,7 @@ function __fish_murk_using_subcommand
     contains -- $cmd[1] $argv
 end
 
-complete -c murk -n "__fish_murk_needs_command" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_needs_command" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_needs_command" -f -a "init" -d 'Initialize a vault or reuse its existing key'
 complete -c murk -n "__fish_murk_needs_command" -f -a "env" -d 'Write a .envrc for direnv integration'
 complete -c murk -n "__fish_murk_needs_command" -f -a "restore" -d 'Print the key encoded by a BIP39 recovery phrase (saves nothing)'

@@ -18,8 +18,8 @@ set edit:completion:arg-completer[murk] = {|@words|
     }
     var completions = [
         &'murk'= {
-            cand -h 'Print help'
-            cand --help 'Print help'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
             cand init 'Initialize a vault or reuse its existing key'
             cand env 'Write a .envrc for direnv integration'
             cand restore 'Print the key encoded by a BIP39 recovery phrase (saves nothing)'

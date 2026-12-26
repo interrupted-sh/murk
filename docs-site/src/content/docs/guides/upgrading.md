@@ -77,6 +77,10 @@ Do these steps on each machine that uses murk.
   removes and lists every matching key, including keys with older mixed-case names.
   No vault migration is needed.
 
+- **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
+  directory when the vault path is just `.murk`. A sync warning means the file
+  has changed, but the change may not survive a crash.
+
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
   `MURK_KEY_FILE` were unset. murk now takes its key only from those two

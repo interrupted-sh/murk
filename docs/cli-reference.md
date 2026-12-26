@@ -69,7 +69,9 @@ These rules hold for every command.
 
 ## `murk`
 
-Encrypted secrets manager for developers: one file, age encryption, git-friendly
+Encrypted secrets manager for developers.
+
+On Unix, murk syncs the vault directory after publishing a save, including when the path is just `.murk`. If the sync fails, murk warns. The save is visible, but it may not survive a crash.
 
 **Usage:** `murk <COMMAND>`
 

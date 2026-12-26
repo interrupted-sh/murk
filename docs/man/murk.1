@@ -6,11 +6,13 @@ murk \- Encrypted secrets manager for developers: one file, age encryption, git\
 .SH SYNOPSIS
 \fBmurk\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
-Encrypted secrets manager for developers: one file, age encryption, git\-friendly
+Encrypted secrets manager for developers.
+.PP
+On Unix, murk syncs the vault directory after publishing a save, including when the path is just `.murk`. If the sync fails, murk warns. The save is visible, but it may not survive a crash.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .SH SUBCOMMANDS
 .TP
 murk\-init(1)
