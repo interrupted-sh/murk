@@ -5963,6 +5963,53 @@ mod tests {
         f()
     }
 
+    /// `MURK_TRUSTED_SIGNERS` as a command that needs it reads it: a valid
+    /// list gives its signers and unset gives none, while an empty value and
+    /// one that is not valid text are refused with only the way to set it.
+    /// The reader for every other command offers to unset it as well.
+    #[test]
+    fn murk_trusted_signers_refusals_offer_the_way_on_the_command_allows() {
+        in_scratch_home(|| {
+            let set_only = "\nset it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs)";
+            let set_or_unset = ", or unset MURK_TRUSTED_SIGNERS";
+            assert_eq!(env_trusted_signers_needed(), Ok(None));
+
+            let ssh = crate::testutil::SSH_ED25519_PK;
+            unsafe { std::env::set_var(TRUSTED_SIGNERS_VAR, format!("{ssh} me@host")) };
+            assert_eq!(
+                env_trusted_signers_needed(),
+                Ok(Some(TrustedSigners::from([(ssh.to_string(), None)])))
+            );
+
+            let mut bad: Vec<(std::ffi::OsString, &str)> = vec![("".into(), "names no signer")];
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                bad.push((
+                    std::ffi::OsString::from_vec(vec![0xff]),
+                    "is not valid text",
+                ));
+            }
+            for (value, problem) in bad {
+                unsafe { std::env::set_var(TRUSTED_SIGNERS_VAR, &value) };
+                let err = env_trusted_signers_needed().unwrap_err();
+                assert!(
+                    err.starts_with(TRUSTED_SIGNERS_VAR)
+                        && err.contains(problem)
+                        && err.ends_with(set_only)
+                        && !err.contains("unset"),
+                    "{err}"
+                );
+                let err = env_trusted_signers().unwrap_err();
+                assert!(
+                    err.contains(problem) && err.ends_with(set_or_unset),
+                    "{err}"
+                );
+            }
+            unsafe { std::env::remove_var(TRUSTED_SIGNERS_VAR) };
+        });
+    }
+
     /// A valid vault file `name` in `root` carrying the vault id `id`.
     fn write_vault_file(root: &std::path::Path, name: &str, id: &str) {
         let mut v = crate::testutil::empty_vault();
