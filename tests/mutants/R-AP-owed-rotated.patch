@@ -1,0 +1,11 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -346,7 +346,7 @@
+             .filter(|g| g.pubkey == grant.pubkey);
+         let owed: Vec<String> = shut_out
+             .iter()
+-            .filter(|k| held.is_some_and(|g| g.scope.contains(k)) && unchanged(k))
++            .filter(|k| held.is_some_and(|g| g.scope.contains(k)))
+             .cloned()
+             .collect();
+         crate::mark_revoked(vault, &owed, now);

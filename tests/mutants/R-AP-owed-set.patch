@@ -1,0 +1,10 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -349,7 +349,6 @@
+             .filter(|k| held.is_some_and(|g| g.scope.contains(k)) && unchanged(k))
+             .cloned()
+             .collect();
+-        crate::mark_revoked(vault, &owed, now);
+         if !shut_out.is_empty() {
+             cut.push(PolicyCut {
+                 grant: name.clone(),

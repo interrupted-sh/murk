@@ -3833,3 +3833,98 @@ fn row_r_ga_orphan() {
         Ok(())
     });
 }
+
+// ── R-AP-merge: a merge that brings a tighter policy together with a grant ──
+
+/// Alice's vault allows agents tag `a`; `DB_URL` and `K` carry `a` and `b`,
+/// and the grant `bot` holds both (the ancestor). Theirs (alice's second
+/// laptop) narrows the policy to `b`; ours retags `DB_URL` with `a` only.
+/// Each side alone still allows both keys; merged, `DB_URL` is shut out.
+#[test]
+fn row_r_ap_merge() {
+    check("R-AP-merge", |p| {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let (alice, repo) = alice_repo(base);
+        murk_ok(
+            &alice,
+            &repo,
+            &["describe", "DB_URL", "db", "--tag", "a", "--tag", "b"],
+        );
+        alice
+            .murk(&repo)
+            .args(["add", "K", "--tag", "a", "--tag", "b"])
+            .write_stdin("k-value\n")
+            .assert()
+            .success();
+        murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "a"]);
+        grant_bot(
+            alice.murk(&repo),
+            &["DB_URL", "K"],
+            false,
+            &base.join("bot.key"),
+        );
+        let granted = parse(&working(&repo)).unwrap();
+        let copies: Vec<&String> = granted.secrets["DB_URL"].private.keys().collect();
+        p.require(copies.len() == 1, "the grant holds the one copy of DB_URL")?;
+        let bot = copies[0].clone();
+        use_merge_driver(&repo);
+        git_ok(&repo, &["checkout", "-q", "-b", "theirs"]);
+        let second = Laptop::new(base, "second", &alice);
+        second.ok(&repo, &["trust", "--yes"]);
+        second.ok(&repo, &["policy", "set", "--allow-tag", "b"]);
+        commit(&repo, "theirs narrows the policy");
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        murk_ok(&alice, &repo, &["describe", "DB_URL", "db", "--tag", "a"]);
+        commit(&repo, "ours retags DB_URL");
+        let ours_file = working(&repo);
+        git_ok(&repo, &["checkout", "-q", "theirs"]);
+        let theirs_file = working(&repo);
+        git_ok(&repo, &["checkout", "-q", "main"]);
+        for side in [&ours_file, &theirs_file] {
+            p.require(
+                parse(side).unwrap().secrets["DB_URL"]
+                    .private
+                    .contains_key(&bot),
+                "each side alone keeps the grant's copy of DB_URL",
+            )?;
+        }
+
+        let merged = Merged::merge(&alice, &repo, "theirs");
+        require_ran(p, &merged, "merge")?;
+        p.note(merged.stderr.clone());
+        p.reached();
+        let v = merged.vault().unwrap();
+        p.target(merged.ok, "the merge is clean");
+        p.target(merged.signed(), "the merged vault is signed");
+        p.target(
+            merged
+                .stderr
+                .contains("grant bot lost DB_URL: the agent policy does not allow it"),
+            "the merge says the grant lost DB_URL",
+        );
+        p.target(
+            !v.secrets["DB_URL"].private.contains_key(&bot),
+            "the merged vault holds no copy of DB_URL for the grant",
+        );
+        p.target(
+            v.secrets["K"].private.contains_key(&bot),
+            "the grant keeps its copy of K",
+        );
+        p.target(
+            v.schema["DB_URL"].revoked_at.is_some(),
+            "DB_URL owes a rotation",
+        );
+        let out = alice
+            .murk(&repo)
+            .args(["agent", "ls", "--json"])
+            .output()
+            .unwrap();
+        let ls = String::from_utf8_lossy(&out.stdout);
+        p.target(
+            out.status.success() && ls.contains("\"K\"") && !ls.contains("\"DB_URL\""),
+            format!("agent ls lists K only for the grant: {ls}"),
+        );
+        Ok(())
+    });
+}

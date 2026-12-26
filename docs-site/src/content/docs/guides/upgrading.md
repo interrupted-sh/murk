@@ -119,6 +119,12 @@ Do these steps on each machine that uses murk.
   the secret, or remove the variable from the job.
 - **`MURK_STRICT`, `MURK_AGENT` and `MURK_SELF_SCOPE` that aren't valid text
   turn on.** Before, murk took such a value for unset.
+- **A tighter agent policy cuts grants.** Every save now takes the keys the
+  agent policy does not allow out of each grant, with the grant's copies,
+  and prints `grant NAME lost KEY: the agent policy does not allow it`. The
+  first save after the upgrade does this for a policy or tag change an older
+  murk saved. A key a grant lost owes a rotation: `murk rotate --list` shows
+  it.
 - **A member's first write cannot be a merge.** A teammate who joined with
   an age key makes one ordinary save first (for example `murk describe`),
   commits it, then merges.

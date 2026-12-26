@@ -290,12 +290,18 @@ fn advance_identity(
 ///   scope binds to the shared secret it was granted, not to the key name, so
 ///   a later key of the same name is not handed to the agent. A grant whose
 ///   scope empties is removed.
+/// - A scoped key the vault's agent policy, as this save writes it, does not
+///   allow (a tightened policy, or a tag taken off the key) leaves the scope
+///   the same way. The grant held the value it was cut off from, so a key it
+///   held at load that this save leaves unchanged owes a rotation; a key
+///   rotated in this save does not. These cuts are reported (see
+///   [`PolicyCut`]).
 fn prune_grants(
     vault: &mut types::Vault,
     original: &types::Murk,
     current: &types::Murk,
     now: crate::time::UtcTime,
-) -> Result<Option<types::Murk>, MurkError> {
+) -> Result<Option<Pruned>, MurkError> {
     let expired = |name: &str, grant: &types::GrantEntry| {
         crate::policy::check_grant_expiry(name, grant, now).is_err()
     };
@@ -310,18 +316,48 @@ fn prune_grants(
         .collect();
     let still_shared =
         |key: &String| current.values.contains_key(key) || unreadable_shared.contains(key);
+    // Policy and tags are plaintext header fields, so every writer judges
+    // them alike, whatever values its key can read.
+    let forbidden: BTreeSet<&str> = current
+        .grants
+        .values()
+        .flat_map(|g| &g.scope)
+        .filter(|key| !crate::policy::is_agent_key_allowed(vault, key))
+        .map(String::as_str)
+        .collect();
+    let keep = |key: &String| still_shared(key) && !forbidden.contains(key.as_str());
     if !current
         .grants
         .iter()
-        .any(|(name, g)| expired(name, g) || !g.scope.iter().all(still_shared))
+        .any(|(name, g)| expired(name, g) || !g.scope.iter().all(keep))
     {
         return Ok(None);
     }
 
+    let unchanged = |key: &String| original.values.get(key) == current.values.get(key);
     let mut pruned = current.clone();
+    let mut cut = Vec::new();
     for (name, grant) in &current.grants {
-        let (kept, gone): (Vec<String>, Vec<String>) =
-            grant.scope.iter().cloned().partition(still_shared);
+        let (kept, gone): (Vec<String>, Vec<String>) = grant.scope.iter().cloned().partition(keep);
+        let shut_out: Vec<String> = gone.iter().filter(|k| still_shared(k)).cloned().collect();
+        let held = original
+            .grants
+            .get(name)
+            .filter(|g| g.pubkey == grant.pubkey);
+        let owed: Vec<String> = shut_out
+            .iter()
+            .filter(|k| held.is_some_and(|g| g.scope.contains(k)) && unchanged(k))
+            .cloned()
+            .collect();
+        crate::mark_revoked(vault, &owed, now);
+        if !shut_out.is_empty() {
+            cut.push(PolicyCut {
+                grant: name.clone(),
+                keys: shut_out,
+                removed: kept.is_empty(),
+                owed,
+            });
+        }
         if expired(name, grant) || kept.is_empty() {
             crate::remove_grant(&mut pruned, name)?;
             if vault.recipients.contains(&grant.pubkey) {
@@ -338,11 +374,8 @@ fn prune_grants(
                 }
             }
             if expired(name, grant) {
-                let unchanged: Vec<String> = kept
-                    .into_iter()
-                    .filter(|k| original.values.get(k) == current.values.get(k))
-                    .collect();
-                crate::mark_revoked(vault, &unchanged, now);
+                let same: Vec<String> = kept.into_iter().filter(unchanged).collect();
+                crate::mark_revoked(vault, &same, now);
             }
             continue;
         }
@@ -350,12 +383,63 @@ fn prune_grants(
             if let Some(entry) = vault.secrets.get_mut(key) {
                 entry.private.remove(&grant.pubkey);
             }
+            // A copy staged in this very save (a grant minted with it).
+            if let Some(copies) = pruned.private.get_mut(key) {
+                copies.remove(&grant.pubkey);
+            }
         }
         if let Some(g) = pruned.grants.get_mut(name) {
             g.scope = kept;
         }
     }
-    Ok(Some(pruned))
+    Ok(Some(Pruned { state: pruned, cut }))
+}
+
+/// What [`prune_grants`] changed: the state to save, and the grants the agent
+/// policy cut.
+#[derive(Debug)]
+struct Pruned {
+    state: types::Murk,
+    cut: Vec<PolicyCut>,
+}
+
+/// A grant that lost keys because the vault's agent policy does not allow
+/// them. Names only, never a value.
+#[derive(Debug)]
+pub(crate) struct PolicyCut {
+    pub(crate) grant: String,
+    pub(crate) keys: Vec<String>,
+    /// The grant had no other key, so it is removed.
+    pub(crate) removed: bool,
+    /// The keys cut that owe a rotation: the grant held their value, and the
+    /// write leaves it unchanged.
+    pub(crate) owed: Vec<String>,
+}
+
+/// What a published save says about the grants the policy cut (see
+/// [`PolicyCut`]).
+pub(crate) fn policy_cut_lines(cut: &[PolicyCut]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for c in cut {
+        let them = if c.keys.len() == 1 { "it" } else { "them" };
+        let removed = if c.removed {
+            ", so the grant is removed"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "◆ grant {} lost {}: the agent policy does not allow {them}{removed}",
+            c.grant,
+            c.keys.join(", ")
+        ));
+        if !c.owed.is_empty() {
+            lines.push(format!(
+                "  it could read {} — rotate them to close it fully (`murk rotate --list` tracks them)",
+                c.owed.join(", ")
+            ));
+        }
+    }
+    lines
 }
 
 /// How the *shared* recipient set (recipients minus agent grants) moved since
@@ -488,7 +572,7 @@ pub fn save_vault(
         let snapshot = crate::pins::Snapshot::take(vault_path, Path::new(vault_path))
             .map_err(MurkError::Trust)?;
         let prepared = prepare_save(vault_path, vault, original, current, snapshot.pin())?;
-        let current = prepared.pruned.as_ref().unwrap_or(current);
+        let current = prepared.pruned.as_ref().map_or(current, |p| &p.state);
         let record = |prior: Option<&crate::pins::TrustPin>, head: &_, commit: Option<&str>| {
             own_save_pin(
                 vault_path,
@@ -512,6 +596,10 @@ pub fn save_vault(
         {
             Publish::Published => {
                 announce_new_group_members(original, current);
+                let cut = prepared.pruned.as_ref().map_or(&[][..], |p| &p.cut);
+                for line in policy_cut_lines(cut) {
+                    eprintln!("{line}");
+                }
                 return Ok(());
             }
             Publish::TrustChanged => {}
@@ -553,7 +641,7 @@ struct Prepared {
     /// read with the saving key (`None` when it cannot read them).
     replaced: Option<(types::Vault, Option<crate::trust::Groups>)>,
     /// The state after expired and narrowed grants were dropped, if any were.
-    pruned: Option<types::Murk>,
+    pruned: Option<Pruned>,
     /// The revoked grant set the save wrote, and the grant keys whose
     /// sighting on this branch it used.
     revoked: RevokedForSave,
@@ -752,7 +840,7 @@ fn prepare_save(
     types::VAULT_VERSION.clone_into(&mut vault.version);
     canonicalise_recipients(vault);
     let pruned = prune_grants(vault, original, current, crate::time::UtcTime::now())?;
-    let current = pruned.as_ref().unwrap_or(current);
+    let current = pruned.as_ref().map_or(current, |p| &p.state);
 
     let recipients = meta_recipients(vault, current)?;
     refuse_unsafe_recipients(vault)?;
@@ -3262,7 +3350,8 @@ mod tests {
 
         let pruned = prune_grants(&mut vault, &original, &current, june_2026())
             .unwrap()
-            .expect("two keys left the scope");
+            .expect("two keys left the scope")
+            .state;
 
         assert_eq!(pruned.grants["bot"].scope, ["KEEP", "CARRIED"]);
         assert!(pruned.recipients.contains_key(&bot), "the grant stays");
@@ -3288,7 +3377,8 @@ mod tests {
 
         let pruned = prune_grants(&mut vault, &original, &current, june_2026())
             .unwrap()
-            .expect("the grant is pruned");
+            .expect("the grant is pruned")
+            .state;
 
         assert!(pruned.grants.is_empty());
         assert!(!pruned.recipients.contains_key(&bot));
@@ -3311,7 +3401,8 @@ mod tests {
 
         let pruned = prune_grants(&mut vault, &original, &current, june_2026())
             .unwrap()
-            .expect("the grant expired");
+            .expect("the grant expired")
+            .state;
 
         assert!(pruned.grants.is_empty());
         assert!(!pruned.recipients.contains_key(&bot));
@@ -3334,7 +3425,8 @@ mod tests {
 
         let pruned = prune_grants(&mut vault, &state, &state, june_2026())
             .unwrap()
-            .expect("the grant expired");
+            .expect("the grant expired")
+            .state;
 
         assert!(pruned.grants.is_empty());
         assert!(!pruned.recipients.contains_key(&bot));
@@ -3342,6 +3434,161 @@ mod tests {
         assert_eq!(pruned.groups["ops"].len(), 1, "{:?}", pruned.groups);
         assert!(!pruned.groups["ops"].contains(&bot));
         assert!(!bot_copy_kept(&vault, &bot, "API_KEY"));
+    }
+
+    /// `grant_world` with an agent policy allowing `allow`, and `tagged` keys
+    /// carrying the tag `keep`.
+    fn policy_world(
+        scope: &[&str],
+        allow: &[&str],
+        tagged: &[&str],
+    ) -> (types::Vault, types::Murk, String) {
+        let (mut vault, state, bot) = grant_world(scope, scope, LIVE);
+        vault.policy = Some(types::Policy {
+            agent_allow_tags: allow.iter().map(ToString::to_string).collect(),
+        });
+        for key in tagged {
+            vault.schema.get_mut(*key).unwrap().tags = vec!["keep".into()];
+        }
+        (vault, state, bot)
+    }
+
+    /// A key the policy shuts out leaves the grant's scope with its copy, the
+    /// rest of the grant stays, the unchanged key owes a rotation, and the cut
+    /// is reported by name.
+    #[test]
+    fn a_key_the_policy_shuts_out_leaves_the_grant_and_owes_a_rotation() {
+        let (mut vault, state, bot) = policy_world(&["A", "B"], &["keep"], &["B"]);
+
+        let pruned = prune_grants(&mut vault, &state, &state, june_2026())
+            .unwrap()
+            .expect("the policy cuts A");
+
+        assert_eq!(pruned.state.grants["bot"].scope, ["B"]);
+        assert!(
+            pruned.state.recipients.contains_key(&bot),
+            "the grant stays"
+        );
+        assert!(!bot_copy_kept(&vault, &bot, "A"));
+        assert!(bot_copy_kept(&vault, &bot, "B"));
+        assert_eq!(
+            vault.schema["A"].revoked_at.as_deref(),
+            Some("2026-06-01T00:00:00Z")
+        );
+        assert_eq!(vault.schema["B"].revoked_at, None);
+        assert_eq!(
+            policy_cut_lines(&pruned.cut),
+            [
+                "◆ grant bot lost A: the agent policy does not allow it",
+                "  it could read A — rotate them to close it fully (`murk rotate --list` tracks them)",
+            ]
+        );
+    }
+
+    /// A key rotated in the save that cuts it owes nothing: the agent never
+    /// gets the new value.
+    #[test]
+    fn a_key_rotated_in_the_cutting_save_owes_no_rotation() {
+        let (mut vault, state, bot) = policy_world(&["A", "B"], &["keep"], &["B"]);
+        let mut current = state.clone();
+        current.values.insert("A".into(), secret("new value"));
+
+        let pruned = prune_grants(&mut vault, &state, &current, june_2026())
+            .unwrap()
+            .expect("the policy cuts A");
+
+        assert_eq!(pruned.state.grants["bot"].scope, ["B"]);
+        assert!(!bot_copy_kept(&vault, &bot, "A"));
+        assert_eq!(vault.schema["A"].revoked_at, None);
+        assert_eq!(
+            policy_cut_lines(&pruned.cut),
+            ["◆ grant bot lost A: the agent policy does not allow it"]
+        );
+    }
+
+    /// A grant the policy shuts out of every key is removed with its
+    /// recipient entry, and the report says so.
+    #[test]
+    fn a_grant_the_policy_shuts_out_entirely_is_removed() {
+        let (mut vault, state, bot) = policy_world(&["A", "B"], &[], &[]);
+
+        let pruned = prune_grants(&mut vault, &state, &state, june_2026())
+            .unwrap()
+            .expect("the policy cuts every key");
+
+        assert!(pruned.state.grants.is_empty());
+        assert!(!pruned.state.recipients.contains_key(&bot));
+        assert!(!vault.recipients.contains(&bot));
+        assert!(!bot_copy_kept(&vault, &bot, "A"));
+        assert_eq!(
+            policy_cut_lines(&pruned.cut),
+            [
+                "◆ grant bot lost A, B: the agent policy does not allow them, so the grant is removed",
+                "  it could read A, B — rotate them to close it fully (`murk rotate --list` tracks them)",
+            ]
+        );
+    }
+
+    /// Keys the policy allows stay: nothing is pruned, marked or reported.
+    #[test]
+    fn keys_the_policy_allows_stay_in_the_grant() {
+        let (mut vault, state, _) = policy_world(&["A", "B"], &["keep", "x"], &["A", "B"]);
+        let (secrets, schema) = (vault.secrets.clone(), vault.schema.clone());
+
+        let pruned = prune_grants(&mut vault, &state, &state, june_2026()).unwrap();
+
+        assert!(pruned.is_none(), "{pruned:?}");
+        assert_eq!(vault.secrets, secrets);
+        assert_eq!(vault.schema, schema);
+    }
+
+    /// A grant minted in this very save over a key the policy forbids never
+    /// held the value: it loses the key, its staged copy is dropped, and
+    /// nothing owes a rotation.
+    #[test]
+    fn a_grant_minted_in_the_save_over_a_forbidden_key_owes_nothing() {
+        let (mut vault, mut current, bot) = policy_world(&["A", "B"], &["keep"], &["B"]);
+        let mut original = current.clone();
+        original.grants.clear();
+        for key in ["A", "B"] {
+            vault.secrets.get_mut(key).unwrap().private.clear();
+            current
+                .private
+                .entry(key.to_string())
+                .or_default()
+                .insert(bot.clone(), secret("value"));
+        }
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the policy cuts A");
+
+        assert_eq!(pruned.state.grants["bot"].scope, ["B"]);
+        assert!(!pruned.state.private["A"].contains_key(&bot));
+        assert!(pruned.state.private["B"].contains_key(&bot));
+        assert_eq!(vault.schema["A"].revoked_at, None);
+        assert_eq!(pruned.cut[0].owed, Vec::<String>::new());
+    }
+
+    /// A writer who cannot read a shared key still cuts it when the policy
+    /// forbids it (policy and tags are plaintext), and it owes a rotation.
+    #[test]
+    fn a_writer_who_cannot_read_a_key_still_cuts_it() {
+        let (mut vault, state, bot) = policy_world(&["A", "B"], &["keep"], &["B"]);
+        let mut original = state.clone();
+        original.values.remove("A");
+        let current = original.clone();
+
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the policy cuts A");
+
+        assert_eq!(pruned.state.grants["bot"].scope, ["B"]);
+        assert!(!bot_copy_kept(&vault, &bot, "A"));
+        assert_eq!(
+            vault.schema["A"].revoked_at.as_deref(),
+            Some("2026-06-01T00:00:00Z")
+        );
     }
 
     // -- recipient spellings --

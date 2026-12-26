@@ -188,19 +188,13 @@ class TestAgentPolicy:
         vault = murk.load(agent_vault_dir["vault"])
         assert vault.export() == {"AGENT_DB": "postgres://agent"}
 
-    def test_tightened_policy_blocks_get(self, agent_vault_dir):
+    def test_tightened_policy_cuts_the_grant(self, agent_vault_dir):
+        # The policy change shuts the grant out of its only key, so the save
+        # removes the grant and its key no longer opens the vault.
         agent_vault_dir["tighten"]()
         os.environ["MURK_KEY"] = agent_vault_dir["agent_key"]
-        vault = murk.load(agent_vault_dir["vault"])
-        with pytest.raises(RuntimeError, match="policy forbids"):
-            vault.get("AGENT_DB")
-
-    def test_tightened_policy_blocks_export(self, agent_vault_dir):
-        agent_vault_dir["tighten"]()
-        os.environ["MURK_KEY"] = agent_vault_dir["agent_key"]
-        vault = murk.load(agent_vault_dir["vault"])
-        with pytest.raises(RuntimeError, match="policy forbids"):
-            vault.export()
+        with pytest.raises(RuntimeError, match="not a recipient"):
+            murk.load(agent_vault_dir["vault"])
 
 
 class TestHasIdentity:

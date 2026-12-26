@@ -222,13 +222,15 @@ Entries also carry optional lifecycle metadata:
 - `expires_at`: RFC 3339 UTC hard expiry for credentials with a known end-of-life (e.g. a token). `doctor` flags it as expired or expiring soon.
 - `revoked_at`: RFC 3339 UTC marker set when a recipient who could read this key is revoked and rotation is deferred, or is removed from the group holding it. Its *presence* is the obligation: they can still decrypt the live value from git history until it changes. `doctor` flags it until then. A write that replaces the shared or group value (`add`, `rotate`, `import`) clears it. Writing a personal override (`--group me`) does not, since that leaves the exposed value in place. Omitted when there is no pending rotation.
 
-`murk describe` sets the rotation and expiry fields. `revoked_at` is managed automatically by `circle revoke`, `group rm --member`, and `agent revoke` / `agent grant --renew`. All lifecycle fields are covered by the integrity MAC (see [Integrity](#integrity)), so an edit that weakens rotation policy or clears a pending-rotation flag is caught by any command that loads the vault with a key. A command that reads the header without a key shows these fields unchecked and says so (see [Header reads](#header-reads)).
+`murk describe` sets the rotation and expiry fields. `revoked_at` is managed automatically by `circle revoke`, `group rm --member`, `agent revoke` / `agent grant --renew`, and a write that cuts a grant under the agent policy (see [Policy](#policy)). All lifecycle fields are covered by the integrity MAC (see [Integrity](#integrity)), so an edit that weakens rotation policy or clears a pending-rotation flag is caught by any command that loads the vault with a key. A command that reads the header without a key shows these fields unchecked and says so (see [Header reads](#header-reads)).
 
 ### Policy
 
 Optional agent access policy, in the plaintext header so it is readable without a key and at the same trust level as the recipient list. It is **not** access control: every recipient can read every shared secret by design, and an insider can use age directly or an old murk binary. Its value is constraining what the murk binary exposes to *agents*, enforced at the agent entry points (`agent exec`, `agent grant`).
 
 - `agent_allow_tags`: in agent mode, a secret may be injected or granted only if its schema carries at least one of these tags. Once a policy is set it is default-deny: an untagged or wrong-tagged key is refused with a clear error. There is no override: the operator edits the policy. An empty list locks agents out entirely.
+
+Every save takes out of each grant's scope the shared keys the policy and tags it writes do not allow, deletes the grant's copies of them, and removes a grant left with no key. A key the grant held and the save leaves unchanged gets `revoked_at`, as after a revoke. A keyed merge makes the same cut, marks every key it cuts, and stops with a conflict when a grant would be left with no key. Loosening the policy later gives nothing back; a new grant does.
 
 `MURK_SELF_SCOPE` holds your own key to the policy, as if you were an agent. It is read like `MURK_STRICT`. `MURK_AGENT` implies it. It does nothing on a vault with no policy.
 
@@ -297,7 +299,7 @@ The `meta` field is a single age blob encrypted to every recipient except agent 
 
 The agent is excluded from the `everyone` layer and from the meta. Its access is the set of `scoped` ciphertexts encrypted to its pubkey, one per scope key, plus its own record in `agents`. `grants` is stored here (not in the header), so the grant's name, timestamps, issuer and recorded scope list stay out of the plaintext. The MAC covers it, so TTL/scope/issuer cannot be altered undetected. The agent's pubkey is still a plaintext `recipients` entry, and its `scoped` ciphertexts show which secrets it can read. The field is omitted entirely when the vault has no grants.
 
-The `expires_at` TTL is enforced by the murk binary at read time, though not cryptographically (see THREAT_MODEL.md). An expired grant, or one with no or an unreadable `expires_at`, fails closed. The next save removes an expired grant (record, recipient and scoped copies) and marks its keys as owed a rotation.
+The `expires_at` TTL is enforced by the murk binary at read time, though not cryptographically (see THREAT_MODEL.md). An expired grant, or one with no or an unreadable `expires_at`, fails closed. The next save removes an expired grant (record, recipient and scoped copies) and marks its keys as owed a rotation. It also takes keys the agent policy does not allow out of a grant (see [Policy](#policy)).
 
 `github_pins` maps a GitHub username to the SHA-256 fingerprints of the keys that `circle authorize github:USER` fetched. On the next authorize for that user, murk compares them and stops if the set changed (unless you pass `--force`). The signature covers `github_pins`, and the MAC does not. The field is omitted when empty.
 

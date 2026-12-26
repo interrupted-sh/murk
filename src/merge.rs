@@ -1163,15 +1163,21 @@ fn merge_keyed(
         authority,
         mode,
     };
+    let mut cut = Vec::new();
     let sealed = regenerate_meta(
         &mut result.vault,
         &inputs,
         vault_path,
         identity,
-        &mut result.conflicts,
+        (&mut result.conflicts, &mut cut),
         &mut result.rekeyed,
     )?
     .is_some();
+    if sealed {
+        for line in crate::save::policy_cut_lines(&cut) {
+            eprintln!("{line}");
+        }
+    }
     if let (Base::TwoWay, Ancestor::NotAuthority(why)) = (mode, &ancestor)
         && !result.conflicts.is_empty()
     {
@@ -1213,6 +1219,8 @@ struct Inputs<'a> {
 /// A signed result must then pass the load verdict on this machine (see
 /// [`crate::trust::merge_result_refusal`]): the driver signs only what this
 /// machine would accept. A refusal is a conflict that writes nothing.
+/// Grants the merged agent policy cuts are added to `cut` (see
+/// [`cut_by_policy`]).
 ///
 /// Returns `Ok(None)` (leaving `ours.meta` in place) if the key cannot read
 /// both sides' meta (a conflict), the merge has any conflict (so a conflicted
@@ -1225,7 +1233,7 @@ fn regenerate_meta(
     inputs: &Inputs<'_>,
     vault_path: &str,
     identity: &crate::crypto::MurkIdentity,
-    conflicts: &mut Vec<MergeConflict>,
+    (conflicts, cut): (&mut Vec<MergeConflict>, &mut Vec<crate::save::PolicyCut>),
     rekeyed: &mut BTreeSet<String>,
 ) -> Result<Option<String>, String> {
     use crate::decrypt_meta;
@@ -1266,6 +1274,7 @@ fn regenerate_meta(
             (ours, &ours_meta),
             (theirs, &theirs_meta),
             conflicts,
+            cut,
         ),
         Base::TwoWay => merge_meta_two_way(&ours_meta, &theirs_meta, conflicts),
     };
@@ -1930,6 +1939,7 @@ fn merge_meta(
     (ours, ours_meta): (&Vault, &Meta),
     (theirs, theirs_meta): (&Vault, &Meta),
     conflicts: &mut Vec<MergeConflict>,
+    cut: &mut Vec<crate::save::PolicyCut>,
 ) -> Meta {
     // Agent grants first, three-way per grant, so an agent key that lost its
     // grant leaves the recipient set before anything else is retained to it.
@@ -1943,6 +1953,7 @@ fn merge_meta(
         conflicts,
     );
     grants.retain(|_, grant| merged.recipients.contains(&grant.pubkey));
+    cut.extend(cut_by_policy(merged, &mut grants));
     remove_ungranted_agent_keys(
         merged,
         [base_meta, Some(ours_meta), Some(theirs_meta)],
@@ -2033,6 +2044,47 @@ fn merge_meta(
         revoked_grants: union_revoked(ours_meta, theirs_meta),
         ..Meta::default()
     }
+}
+
+/// Take out of each merged grant the keys the merged agent policy does not
+/// allow, with the grant's copies of them, as every save does (see
+/// [`crate::save`]): one side may have tightened the policy or a key's tags
+/// while the other kept the grant. Either side gave the grant the value it
+/// is cut off from, so every key cut owes a rotation. A grant left with no
+/// key is dropped, and its key then leaves the recipients as for any grant
+/// lost in a merge. Returns the cuts, to report once the merge is signed.
+fn cut_by_policy(
+    merged: &mut Vault,
+    grants: &mut BTreeMap<String, crate::types::GrantEntry>,
+) -> Vec<crate::save::PolicyCut> {
+    let now = crate::time::UtcTime::now();
+    let mut cut = Vec::new();
+    for (name, grant) in grants.iter_mut() {
+        let (kept, keys): (Vec<String>, Vec<String>) = std::mem::take(&mut grant.scope)
+            .into_iter()
+            .partition(|key| {
+                crate::policy::is_agent_key_allowed(merged, key)
+                    || merged.secrets.get(key).is_none_or(|e| e.shared.is_empty())
+            });
+        grant.scope = kept;
+        if keys.is_empty() {
+            continue;
+        }
+        for key in &keys {
+            if let Some(entry) = merged.secrets.get_mut(key) {
+                entry.private.remove(&grant.pubkey);
+            }
+        }
+        crate::mark_revoked(merged, &keys, now);
+        cut.push(crate::save::PolicyCut {
+            grant: name.clone(),
+            owed: keys.clone(),
+            keys,
+            removed: grant.scope.is_empty(),
+        });
+    }
+    grants.retain(|_, grant| !grant.scope.is_empty());
+    cut
 }
 
 /// The union of both sides' revoked grant sets (see

@@ -290,7 +290,8 @@ pub enum Command {
     ///
     /// Each call replaces the description. It also replaces the example:
     /// omitting `--example` clears it. `--tag` replaces the tags only when
-    /// given. `--rotate-every` and `--expires` change only when given.
+    /// given. `--rotate-every` and `--expires` change only when given. New
+    /// tags the agent policy does not allow take the key out of every grant.
     Describe {
         /// Name of the secret
         key: String,
@@ -920,6 +921,10 @@ pub enum PolicyCommand {
     },
 
     /// Set the agent allow-list: agents may only receive secrets carrying one of these tags
+    ///
+    /// Each grant loses the keys the new list does not allow, with its copies,
+    /// and murk says which grant lost which key. A key a grant lost owes a
+    /// rotation. Loosening the list later gives nothing back.
     Set {
         /// Tag agents are allowed to receive (repeatable, required)
         #[arg(long = "allow-tag", required = true, value_parser = NewText::LINE)]

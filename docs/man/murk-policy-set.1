@@ -7,6 +7,8 @@ murk\-policy\-set \- Set the agent allow\-list: agents may only receive secrets 
 \fBmurk policy set\fR [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-allow\-tag\fR> 
 .SH DESCRIPTION
 Set the agent allow\-list: agents may only receive secrets carrying one of these tags
+.PP
+Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation. Loosening the list later gives nothing back.
 .SH OPTIONS
 .TP
 \fB\-\-allow\-tag\fR \fI<ALLOW_TAG>\fR
@@ -16,4 +18,4 @@ Tag agents are allowed to receive (repeatable, required)
 Vault filename
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)

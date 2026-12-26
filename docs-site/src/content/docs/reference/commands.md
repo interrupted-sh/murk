@@ -289,7 +289,7 @@ Prints the agent access policy. Works without a key, because the policy is in th
 
 ## `murk policy set`
 
-Sets the agent allow-list. Default-deny once set (see [Policy](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#policy) in SPEC.md). Writes the policy into the header, where the MAC and signature cover it.
+Sets the agent allow-list. Default-deny once set (see [Policy](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#policy) in SPEC.md). Writes the policy into the header, where the MAC and signature cover it. In the same save, each grant loses the keys the new list does not allow, with its copies, and murk prints which grant lost which key and which keys now owe a rotation.
 
 ## `murk circle`
 
