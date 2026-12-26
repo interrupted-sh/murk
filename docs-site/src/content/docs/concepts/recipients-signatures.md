@@ -122,7 +122,7 @@ For both pre-0.14 cases, see [Vault ids and upgrading from 0.13](#vault-ids-and-
 
 You need it once per vault on each machine: a fresh clone, a new laptop, and the first run after [upgrading to 0.14](/guides/teams/#upgrading-to-014). After that, you need it again when murk refuses a vault and you've reviewed why, including an age-key teammate's first signed write (next section). The first run on a new machine is a human decision. Check the signer's fingerprint with the person who owns the key, over a channel other than the repo.
 
-`murk trust --print-key` shows your own key instead of reviewing a vault. It prints your `MURK_TRUSTED_SIGNERS` entry to stdout, in the form of the vault. In a 3.x vault it also prints your signing-key fingerprint to stderr; in a post-quantum vault the entry is your pair entry, and it prints nothing to stderr. It fails for a key that can't sign. The fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of the 32-byte verifying key, the form `ssh-keygen -l` prints.
+`murk trust --print-key` shows your own key instead of reviewing a vault. It prints your `MURK_TRUSTED_SIGNERS` entry to stdout, in the form of the vault. In a 3.x vault it also prints your signing-key fingerprint to stderr; in a post-quantum vault the entry is your pair entry, and it prints nothing to stderr. It fails for a key that can't sign. In a 3.x vault, the fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of the 32-byte verifying key, the form `ssh-keygen -l` prints.
 
 ### A new teammate's first write
 
