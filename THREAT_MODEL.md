@@ -318,7 +318,7 @@ What it does with each kind of vault:
 - never widens what the pin trusts later
 - makes an unsigned vault an error for every key.
 
-A bare age key without its verifying key, or any other invalid entry, is an error.
+A bare age key without its verifying key, or any other invalid entry, is an error. A value that is set but names no signer (empty, blank, or only commas and newlines) is an error, because a missing CI secret arrives as an empty value. So is a value that is not valid text. murk never takes either for unset: to rely on the pin alone, unset the variable.
 
 Set `MURK_TRUSTED_SIGNERS` only from a CI secret or the real process environment. Never set it from a file in the repository, or from a `.env` that an app's dotenv loader reads. The CLI never reads `.env`. The Python and Node bindings read the process environment, so an app that calls `load_dotenv()` or `dotenv.config()` before `murk.load()` lets a repository `.env` choose the trust anchor.
 

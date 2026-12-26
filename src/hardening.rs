@@ -59,8 +59,8 @@ pub fn deny_same_user_inspection() {
 /// toggle the strict gates read.
 pub fn strict_mode() -> bool {
     effective_strict_from(
-        &std::env::var("MURK_STRICT").unwrap_or_default(),
-        &std::env::var("MURK_AGENT").unwrap_or_default(),
+        std::env::var_os("MURK_STRICT").as_deref(),
+        std::env::var_os("MURK_AGENT").as_deref(),
     )
 }
 
@@ -72,7 +72,7 @@ pub fn strict_mode() -> bool {
 /// `~/.config/murk/keys` directly is outside murk's boundary — real containment
 /// is OS-level isolation (see the note in `docs/ai-agents.md`).
 pub fn agent_context() -> bool {
-    strict_from(&std::env::var("MURK_AGENT").unwrap_or_default())
+    flag("MURK_AGENT")
 }
 
 /// Whether the operator opted into self-scoping: honoring the vault's agent
@@ -81,14 +81,26 @@ pub fn agent_context() -> bool {
 /// `MURK_AGENT` binds you to the policy even with your own key). A no-op on a
 /// vault with no policy set.
 pub fn self_scope() -> bool {
-    strict_from(&std::env::var("MURK_SELF_SCOPE").unwrap_or_default()) || agent_context()
+    flag("MURK_SELF_SCOPE") || agent_context()
 }
 
-/// Whether a restricting flag (`MURK_STRICT`, `MURK_AGENT`, `MURK_SELF_SCOPE`)
-/// is on. It fails closed: only unset, empty, `0`, `false`, `no` and `off`
-/// (case-insensitive, trimmed) are off, so `on`, `enabled`, `2` or a typo turn
-/// the restriction on rather than silently leaving it off. Split out so the
-/// rules are testable without mutating process-global env state.
+/// Whether the restricting flag `name` (`MURK_STRICT`, `MURK_AGENT`,
+/// `MURK_SELF_SCOPE`) is on, read by [`flag_from`].
+fn flag(name: &str) -> bool {
+    flag_from(std::env::var_os(name).as_deref())
+}
+
+/// Whether a restricting flag with the raw value `val` is on. It fails
+/// closed: only unset, empty, `0`, `false`, `no` and `off` (case-insensitive,
+/// trimmed) are off, so `on`, `enabled`, `2` or a typo turn the restriction
+/// on rather than silently leaving it off. A value that is not valid text is
+/// on too: murk cannot read it, so it never takes it for unset. Split out so
+/// the rules are testable without mutating process-global env state.
+fn flag_from(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| v.to_str().is_none_or(strict_from))
+}
+
+/// Whether the text value of a restricting flag is on (see [`flag_from`]).
 fn strict_from(val: &str) -> bool {
     !matches!(
         val.trim().to_ascii_lowercase().as_str(),
@@ -97,10 +109,13 @@ fn strict_from(val: &str) -> bool {
 }
 
 /// Pure effective-strict decision from raw env values, split out for testing.
-/// Strict is on when `MURK_STRICT` is truthy OR `MURK_AGENT` (agent context) is
-/// truthy; agent context cannot be overridden off.
-fn effective_strict_from(strict: &str, agent: &str) -> bool {
-    strict_from(strict) || strict_from(agent)
+/// Strict is on when `MURK_STRICT` is on OR `MURK_AGENT` (agent context) is
+/// on, each read by [`flag_from`]; agent context cannot be overridden off.
+fn effective_strict_from(
+    strict: Option<&std::ffi::OsStr>,
+    agent: Option<&std::ffi::OsStr>,
+) -> bool {
+    flag_from(strict) || flag_from(agent)
 }
 
 /// Whether `path` lives on a RAM-backed filesystem (tmpfs/ramfs), meaning data
@@ -186,6 +201,7 @@ pub fn stdout_is_regular_file() -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn disables_core_dumps() {
@@ -239,11 +255,31 @@ mod tests {
         ];
         for (strict, agent, expected) in cases {
             assert_eq!(
-                effective_strict_from(strict, agent),
+                effective_strict_from(Some(OsStr::new(strict)), Some(OsStr::new(agent))),
                 expected,
                 "strict={strict:?} agent={agent:?}"
             );
         }
+    }
+
+    #[test]
+    fn unset_flag_is_off() {
+        assert!(!flag_from(None));
+        assert!(!effective_strict_from(None, None));
+        assert!(effective_strict_from(None, Some(OsStr::new("1"))));
+    }
+
+    /// A flag value that is not valid text is on, never taken for unset: on
+    /// its own, and under an explicit off word in the other variable.
+    #[cfg(unix)]
+    #[test]
+    fn flag_that_is_not_text_is_on() {
+        use std::os::unix::ffi::OsStrExt;
+        let not_text = OsStr::from_bytes(b"\xff");
+        assert!(flag_from(Some(not_text)));
+        assert!(effective_strict_from(Some(not_text), Some(OsStr::new("0"))));
+        assert!(effective_strict_from(Some(OsStr::new("0")), Some(not_text)));
+        assert!(effective_strict_from(Some(not_text), None));
     }
 
     #[test]

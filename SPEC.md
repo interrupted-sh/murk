@@ -43,7 +43,7 @@ Existing secrets tools either need a server (Vault), take more setup (SOPS), sha
 - **operator key**: a recipient key that is not an agent grant.
 - **trust pin**: this machine's record of which signers it trusts for a vault, and of the newest vault it accepted (see [The pin](#the-pin)).
 - **mark**: the highest `generation` this machine accepted, kept per git branch and overall.
-- **strict mode**: on when `MURK_STRICT` is set to anything but empty, `0`, `false`, `no` or `off` (an unrecognised value turns it on). It is a short list of checks, listed under [Environment variables](https://murk.interrupted.sh/concepts/env-vars/), not a general guarantee that no plaintext reaches disk.
+- **strict mode**: on when `MURK_STRICT` is set to anything but empty, `0`, `false`, `no` or `off` (an unrecognised value turns it on, and so does a value that is not valid text). It is a short list of checks, listed under [Environment variables](https://murk.interrupted.sh/concepts/env-vars/), not a general guarantee that no plaintext reaches disk.
 - **agent context**: on when `MURK_AGENT` is set, read like `MURK_STRICT`. It forces strict mode, and `MURK_STRICT=0` cannot turn it off.
 
 ---
@@ -230,7 +230,7 @@ Optional agent access policy, in the plaintext header so it is readable without 
 
 - `agent_allow_tags`: in agent mode, a secret may be injected or granted only if its schema carries at least one of these tags. Once a policy is set it is default-deny: an untagged or wrong-tagged key is refused with a clear error. There is no override: the operator edits the policy. An empty list locks agents out entirely.
 
-`MURK_SELF_SCOPE` holds your own key to the policy, as if you were an agent. `MURK_AGENT` implies it. It does nothing on a vault with no policy.
+`MURK_SELF_SCOPE` holds your own key to the policy, as if you were an agent. It is read like `MURK_STRICT`. `MURK_AGENT` implies it. It does nothing on a vault with no policy.
 
 The policy is covered by the integrity MAC (see [Integrity](#integrity)), so a keyed load catches a policy that was stripped or weakened. The field is omitted entirely when no policy is set, keeping policy-free vaults in the same layout as pre-policy murk. `murk policy show` reads the header without a key and labels what it prints unverified (see [Header reads](#header-reads)).
 
@@ -710,7 +710,7 @@ To revert a vault on purpose, accept the older file with `murk trust` and make a
 
 ### Trusted-signer entries
 
-`MURK_TRUSTED_SIGNERS` and an agent grant's key-file anchor use one entry format. An age signer is `age1…:<verifying key>` (the recipient, a colon, the base64 Ed25519 verifying key). An ssh-ed25519 signer is its public key line. `murk trust --print-key` prints the entry for the current key. In `MURK_TRUSTED_SIGNERS` entries are separated by commas or newlines. An invalid entry, or an age key without its verifying key, is an error.
+`MURK_TRUSTED_SIGNERS` and an agent grant's key-file anchor use one entry format. An age signer is `age1…:<verifying key>` (the recipient, a colon, the base64 Ed25519 verifying key). An ssh-ed25519 signer is its public key line. `murk trust --print-key` prints the entry for the current key. In `MURK_TRUSTED_SIGNERS` entries are separated by commas or newlines. An invalid entry, or an age key without its verifying key, is an error. A value that is set but names no signer (empty, blank, or only commas and newlines) is an error, because a missing CI secret arrives as an empty value. So is a value that is not valid text. murk never takes either for unset: to rely on the pin alone, unset the variable.
 
 **CI.** A fresh runner has no pin. `MURK_TRUSTED_SIGNERS` (from a protected CI secret, in the entry format above) names the keys allowed to sign and the verifying keys their signatures must verify under. Never set it in a workflow file in the repository: that file is repository content, so whoever can push can choose the signers. Nothing from it is written to the pin as trust, and no load under it records a removal. Without a pin there is no rollback mark on a runner. A runner without a pin trusts every named signer for every group's membership and values. Name only signers you trust for every group the runner reads. This includes the runner's own personal values of keys that a group holds.
 

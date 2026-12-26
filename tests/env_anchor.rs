@@ -542,3 +542,113 @@ fn row_r_i4_a_lineage() {
         Ok(())
     });
 }
+
+/// Every file under `dir`, by path, with its bytes.
+fn every_file(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                todo.push(path);
+            } else {
+                out.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A `MURK_TRUSTED_SIGNERS` murk cannot use is refused by name on a machine
+/// that has a pin, never taken for unset (which would leave the decision to
+/// the pin). On alice's machine, whose pin trusts her: a list that names
+/// only a stranger is refused (control), and so is `value`, with `says` in
+/// the refusal. Neither prints the value, and nothing on the machine
+/// changes. Unset, the pin decides and the load prints the value (control).
+fn signers_murk_cannot_use(id: &str, value: &std::ffi::OsStr, says: &str) {
+    common::rows::check(id, |p| {
+        let root = TempDir::new().unwrap();
+        let alice_dir = root.path().join("alice");
+        fs::create_dir_all(&alice_dir).unwrap();
+        let (alice, _, _) = alice_machine(&alice_dir)?;
+        let stranger = Who::generate("stranger");
+        let stranger_entry = signer_entry(root.path(), &alice_dir, &stranger.secret)?;
+        let before = every_file(&alice_dir);
+
+        let narrowed = load(
+            &alice_dir,
+            &alice_dir,
+            &alice,
+            &[("MURK_TRUSTED_SIGNERS", &stranger_entry)],
+            "K1",
+        );
+        p.require(
+            !narrowed.status.success() && !text(&narrowed.stdout).contains("k1"),
+            format!(
+                "a list that names only a stranger is refused: {}",
+                text(&narrowed.stderr)
+            ),
+        )?;
+        p.require(
+            every_file(&alice_dir) == before,
+            "the refused load of the stranger's list writes nothing",
+        )?;
+
+        let refused = murk_cmd(&alice_dir, &alice_dir, &alice, &[])
+            .env("MURK_TRUSTED_SIGNERS", value)
+            .args(["get", "K1"])
+            .output()
+            .unwrap();
+        p.reached();
+        p.note(text(&refused.stderr));
+        p.target(
+            !refused.status.success()
+                && text(&refused.stderr).contains(says)
+                && !text(&refused.stdout).contains("k1"),
+            "the load is refused by the variable's name and prints no value",
+        );
+        let changed: Vec<_> = every_file(&alice_dir)
+            .into_iter()
+            .filter(|(path, bytes)| before.get(path) != Some(bytes))
+            .map(|(path, _)| path)
+            .collect();
+        p.target(
+            changed.is_empty(),
+            format!("the refusal writes nothing: {changed:?}"),
+        );
+
+        let unset = load(&alice_dir, &alice_dir, &alice, &[], "K1");
+        p.require(
+            unset.status.success() && text(&unset.stdout).contains("k1"),
+            format!(
+                "unset, the pin decides and the load prints the value: {}",
+                text(&unset.stderr)
+            ),
+        )?;
+        Ok(())
+    });
+}
+
+/// A `MURK_TRUSTED_SIGNERS` that is not valid UTF-8 is refused by name.
+#[cfg(unix)]
+#[test]
+fn row_r_i4_env_not_text() {
+    use std::os::unix::ffi::OsStrExt;
+    signers_murk_cannot_use(
+        "R-I4-env:not-text",
+        std::ffi::OsStr::from_bytes(b"\xff"),
+        "MURK_TRUSTED_SIGNERS is set but is not valid text",
+    );
+}
+
+/// A `MURK_TRUSTED_SIGNERS` that is set but empty, as a missing CI secret
+/// arrives, is refused by name.
+#[test]
+fn row_r_i4_env_empty() {
+    signers_murk_cannot_use(
+        "R-I4-env:empty",
+        std::ffi::OsStr::new(""),
+        "MURK_TRUSTED_SIGNERS is set but names no signer",
+    );
+}

@@ -436,13 +436,41 @@ pub fn parse_trusted_signer(entry: &str) -> Result<(String, Option<String>), Str
     }
 }
 
-/// Parse `MURK_TRUSTED_SIGNERS`. `Ok(None)` when unset or empty; an invalid
-/// entry is an error (fail closed rather than trust less than the operator
-/// meant and confuse them, or more than they meant).
+/// Parse `MURK_TRUSTED_SIGNERS`. `Ok(None)` only when unset. A value that is
+/// not valid text, or that names no signer (empty, blank or only
+/// separators, as [`parse_expected_vault`] treats a blank value), is an
+/// error, never taken for unset, and so is an invalid entry: fail closed
+/// rather than trust less than the operator meant and confuse them, or more
+/// than they meant. The refusal offers to set or unset the variable.
 pub fn env_trusted_signers() -> Result<Option<TrustedSigners>, String> {
-    let Ok(raw) = std::env::var(TRUSTED_SIGNERS_VAR) else {
-        return Ok(None);
-    };
+    read_trusted_signers(&set_or_unset_signers())
+}
+
+/// [`env_trusted_signers`] for a command that cannot run without the
+/// variable (`murk verify --signature-only`): the refusal of a value murk
+/// cannot use offers only to set it.
+pub fn env_trusted_signers_needed() -> Result<Option<TrustedSigners>, String> {
+    read_trusted_signers(&set_signers())
+}
+
+/// Read [`TRUSTED_SIGNERS_VAR`] as [`env_trusted_signers`] says, with
+/// `way_on` as the last line of a refusal.
+fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> {
+    match std::env::var(TRUSTED_SIGNERS_VAR) {
+        Ok(raw) => parse_trusted_signers(&raw, way_on).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{way_on}"
+        )),
+    }
+}
+
+/// Parse a value of [`TRUSTED_SIGNERS_VAR`]: signer entries separated by
+/// commas or newlines. A value that names no signer is an error, with
+/// `way_on` as its last line: it usually comes from a CI secret that is
+/// missing, and must not leave the trust decision to whatever else this
+/// machine trusts.
+fn parse_trusted_signers(raw: &str, way_on: &str) -> Result<TrustedSigners, String> {
     let mut out = TrustedSigners::new();
     for entry in raw
         .split([',', '\n'])
@@ -453,7 +481,24 @@ pub fn env_trusted_signers() -> Result<Option<TrustedSigners>, String> {
             parse_trusted_signer(entry).map_err(|e| format!("{TRUSTED_SIGNERS_VAR}: {e}"))?;
         out.insert(key, vk);
     }
-    Ok((!out.is_empty()).then_some(out))
+    if out.is_empty() {
+        return Err(format!(
+            "{TRUSTED_SIGNERS_VAR} is set but names no signer — a missing CI secret or variable arrives as an empty value\n{way_on}"
+        ));
+    }
+    Ok(out)
+}
+
+/// The way on from a [`TRUSTED_SIGNERS_VAR`] murk cannot use, where the
+/// command needs the variable.
+fn set_signers() -> String {
+    "set it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs)".to_string()
+}
+
+/// The way on from a [`TRUSTED_SIGNERS_VAR`] murk cannot use, where unset
+/// leaves the decision to this machine's other anchors.
+fn set_or_unset_signers() -> String {
+    format!("{}, or unset {TRUSTED_SIGNERS_VAR}", set_signers())
 }
 
 /// Parse a value of [`EXPECTED_VAULT_VAR`]: `<vault id>:<minimum generation>`,
@@ -4964,6 +5009,21 @@ mod tests {
         // Set but empty is refused, not read as unset: a missing CI secret
         // expands to nothing and must not turn the check off.
         for empty in ["", "  \n"] {
+            let refused = parse_trusted_signers(empty, &set_or_unset_signers());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|e| e.contains("set but names no signer")
+                        && e.contains("arrives as an empty value")
+                        && e.contains("unset MURK_TRUSTED_SIGNERS")),
+                "{empty:?}: {refused:?}"
+            );
+        }
+        assert!(
+            parse_trusted_signers(" , \n,", &set_or_unset_signers()).is_err(),
+            "only separators name no signer"
+        );
+        for empty in ["", "  \n"] {
             let refused = parse_expected_vault(empty);
             assert!(
                 refused.as_ref().is_err_and(
@@ -5901,6 +5961,53 @@ mod tests {
             std::env::remove_var(EXPECTED_VAULT_VAR);
         }
         f()
+    }
+
+    /// `MURK_TRUSTED_SIGNERS` as a command that needs it reads it: a valid
+    /// list gives its signers and unset gives none, while an empty value and
+    /// one that is not valid text are refused with only the way to set it.
+    /// The reader for every other command offers to unset it as well.
+    #[test]
+    fn murk_trusted_signers_refusals_offer_the_way_on_the_command_allows() {
+        in_scratch_home(|| {
+            let set_only = "\nset it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs)";
+            let set_or_unset = ", or unset MURK_TRUSTED_SIGNERS";
+            assert_eq!(env_trusted_signers_needed(), Ok(None));
+
+            let ssh = crate::testutil::SSH_ED25519_PK;
+            unsafe { std::env::set_var(TRUSTED_SIGNERS_VAR, format!("{ssh} me@host")) };
+            assert_eq!(
+                env_trusted_signers_needed(),
+                Ok(Some(TrustedSigners::from([(ssh.to_string(), None)])))
+            );
+
+            let mut bad: Vec<(std::ffi::OsString, &str)> = vec![("".into(), "names no signer")];
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                bad.push((
+                    std::ffi::OsString::from_vec(vec![0xff]),
+                    "is not valid text",
+                ));
+            }
+            for (value, problem) in bad {
+                unsafe { std::env::set_var(TRUSTED_SIGNERS_VAR, &value) };
+                let err = env_trusted_signers_needed().unwrap_err();
+                assert!(
+                    err.starts_with(TRUSTED_SIGNERS_VAR)
+                        && err.contains(problem)
+                        && err.ends_with(set_only)
+                        && !err.contains("unset"),
+                    "{err}"
+                );
+                let err = env_trusted_signers().unwrap_err();
+                assert!(
+                    err.contains(problem) && err.ends_with(set_or_unset),
+                    "{err}"
+                );
+            }
+            unsafe { std::env::remove_var(TRUSTED_SIGNERS_VAR) };
+        });
     }
 
     /// A valid vault file `name` in `root` carrying the vault id `id`.

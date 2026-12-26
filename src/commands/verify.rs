@@ -23,7 +23,7 @@ pub(crate) fn cmd_verify_signature_only(vault_path: &str) {
         ),
         Err(e) => die(&e, 1),
     };
-    let signers = match murk_cli::trust::env_trusted_signers() {
+    let signers = match murk_cli::trust::env_trusted_signers_needed() {
         Ok(Some(signers)) => signers,
         Ok(None) => die(
             &"MURK_TRUSTED_SIGNERS is not set, so `murk verify --signature-only` has no signer to accept\nset it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs)",
