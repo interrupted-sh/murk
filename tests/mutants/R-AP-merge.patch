@@ -1,6 +1,6 @@
 --- a/src/merge.rs
 +++ b/src/merge.rs
-@@ -1953,7 +1953,6 @@
+@@ -1968,7 +1968,6 @@
          conflicts,
      );
      grants.retain(|_, grant| merged.recipients.contains(&grant.pubkey));

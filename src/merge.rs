@@ -1276,7 +1276,7 @@ fn regenerate_meta(
             conflicts,
             cut,
         ),
-        Base::TwoWay => merge_meta_two_way(&ours_meta, &theirs_meta, conflicts),
+        Base::TwoWay => merge_meta_two_way(merged, (&ours_meta, &theirs_meta), conflicts, cut),
     };
     if !conflicts.is_empty() {
         return Ok(None);
@@ -2142,8 +2142,15 @@ fn merged_revoked_grants(
 /// each part (grants, names, groups, GitHub pins, signer registry) whose
 /// presence or value differs between ours and theirs. Nothing else of
 /// theirs is taken but its revocation ids (the revoked grant sets are
-/// joined), and the merged vault (ours) is left as it is.
-fn merge_meta_two_way(ours: &Meta, theirs: &Meta, conflicts: &mut Vec<MergeConflict>) -> Meta {
+/// joined). The merged vault (ours) is left as it is, but for the cut the
+/// agent policy makes in every merge (see [`cut_by_policy`]): a grant left
+/// with no key leaves the recipients with a conflict, as in a three-way merge.
+fn merge_meta_two_way(
+    merged: &mut Vault,
+    (ours, theirs): (&Meta, &Meta),
+    conflicts: &mut Vec<MergeConflict>,
+    cut: &mut Vec<crate::save::PolicyCut>,
+) -> Meta {
     fn differ<V: PartialEq>(
         part: &str,
         ours: &BTreeMap<String, V>,
@@ -2209,11 +2216,14 @@ fn merge_meta_two_way(ours: &Meta, theirs: &Meta, conflicts: &mut Vec<MergeConfl
         crate::truncate_pubkey,
         conflicts,
     );
+    let mut grants = ours.grants.clone();
+    cut.extend(cut_by_policy(merged, &mut grants));
+    remove_ungranted_agent_keys(merged, [None, Some(ours), Some(theirs)], &grants, conflicts);
     Meta {
         recipients: ours.recipients.clone(),
         github_pins: ours.github_pins.clone(),
         groups: ours.groups.clone(),
-        grants: ours.grants.clone(),
+        grants,
         signers: ours.signers.clone(),
         // Revocations only narrow, so a two-way merge takes the union too:
         // a user who later takes this file keeps every id.
@@ -5076,6 +5086,66 @@ mod tests {
         );
     }
 
+    /// A clean two-way merge signs ours' content anew, so it makes the agent
+    /// policy cut too: a grant keeping a key loses the forbidden one with its
+    /// copy (owed a rotation, reported), and a grant left with no key leaves
+    /// the recipients with a conflict.
+    #[test]
+    fn row_r_ap_merge_two_way() {
+        let bot = "age1bot";
+        let mut merged = base_vault();
+        merged.policy = Some(policy(&["keep"]));
+        merged.recipients.push(bot.into());
+        let mut api = merged.secrets["DB_URL"].clone();
+        api.shared = "base-cipher-api".into();
+        merged.secrets.insert("API_KEY".into(), api);
+        merged.schema.insert(
+            "API_KEY".into(),
+            SchemaEntry {
+                tags: vec!["keep".into()],
+                ..Default::default()
+            },
+        );
+        for entry in merged.secrets.values_mut() {
+            entry.private.insert(bot.into(), "bot-copy".into());
+        }
+        let mut grant = grant_for(bot, "age1alice");
+        grant.scope = vec!["API_KEY".into(), "DB_URL".into()];
+        let meta = crate::types::Meta {
+            grants: BTreeMap::from([("bot".to_string(), grant)]),
+            ..Default::default()
+        };
+        let (mut conflicts, mut cut) = (Vec::new(), Vec::new());
+
+        let out = merge_meta_two_way(&mut merged, (&meta, &meta), &mut conflicts, &mut cut);
+        eprintln!("ROW R-AP-merge:two-way DECISIVE");
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        assert_eq!(out.grants["bot"].scope, ["API_KEY"]);
+        assert!(!merged.secrets["DB_URL"].private.contains_key(bot));
+        assert!(merged.secrets["API_KEY"].private.contains_key(bot));
+        assert!(merged.schema["DB_URL"].revoked_at.is_some());
+        assert_eq!(
+            crate::save::policy_cut_lines(&cut),
+            [
+                "◆ grant bot lost DB_URL: the agent policy does not allow it",
+                "  it could read DB_URL — rotate them to close it fully (`murk rotate --list` tracks them)",
+            ]
+        );
+
+        // Shut out of every key, the grant goes, and so does its key.
+        merged.policy = Some(policy(&[]));
+        let (mut conflicts, mut cut) = (Vec::new(), Vec::new());
+        let out = merge_meta_two_way(&mut merged, (&meta, &meta), &mut conflicts, &mut cut);
+        assert!(out.grants.is_empty(), "{:?}", out.grants);
+        assert!(!merged.recipients.iter().any(|r| r == bot));
+        assert!(
+            conflicts
+                .iter()
+                .any(|c| c.reason.contains("lost its grant")),
+            "{conflicts:?}"
+        );
+    }
+
     /// A two-way merge in which only theirs holds a revocation id for a key:
     /// the merged meta holds the union of both sides' sets.
     #[test]
@@ -5087,7 +5157,12 @@ mod tests {
             ..Default::default()
         };
         let mut conflicts = Vec::new();
-        let merged = merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        let merged = merge_meta_two_way(
+            &mut base_vault(),
+            (&ours, &theirs),
+            &mut conflicts,
+            &mut Vec::new(),
+        );
         assert!(conflicts.is_empty(), "{conflicts:?}");
         eprintln!("ROW R-I11-d:tombstone DECISIVE");
         assert_eq!(
@@ -5124,7 +5199,12 @@ mod tests {
             ..Default::default()
         };
         let mut conflicts = Vec::new();
-        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        merge_meta_two_way(
+            &mut base_vault(),
+            (&ours, &theirs),
+            &mut conflicts,
+            &mut Vec::new(),
+        );
         let fields: Vec<&str> = conflicts.iter().map(|c| c.field.as_str()).collect();
         assert_eq!(fields, ["names.age1alice", "github_pins.octo"]);
     }
@@ -5147,7 +5227,12 @@ mod tests {
         };
         let mut conflicts = Vec::new();
         eprintln!("ROW R-GitHub-merge-two-way DECISIVE");
-        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        merge_meta_two_way(
+            &mut base_vault(),
+            (&ours, &theirs),
+            &mut conflicts,
+            &mut Vec::new(),
+        );
         assert!(conflicts.is_empty(), "{conflicts:?}");
 
         theirs
@@ -5155,7 +5240,12 @@ mod tests {
             .get_mut("octo")
             .unwrap()
             .push("fp3".into());
-        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        merge_meta_two_way(
+            &mut base_vault(),
+            (&ours, &theirs),
+            &mut conflicts,
+            &mut Vec::new(),
+        );
         assert_eq!(conflicts.len(), 1, "{conflicts:?}");
         assert_eq!(conflicts[0].field, "github_pins.octo");
     }

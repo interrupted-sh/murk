@@ -1,0 +1,10 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -2217,7 +2217,6 @@
+         conflicts,
+     );
+     let mut grants = ours.grants.clone();
+-    cut.extend(cut_by_policy(merged, &mut grants));
+     remove_ungranted_agent_keys(merged, [None, Some(ours), Some(theirs)], &grants, conflicts);
+     Meta {
+         recipients: ours.recipients.clone(),
