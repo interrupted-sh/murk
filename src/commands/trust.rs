@@ -8,6 +8,8 @@ use super::*;
 use colored::Colorize;
 use murk_cli::trust::{Refusal, Verdict};
 use murk_cli::types;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 
 pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>, vault_path: &str) {
@@ -40,26 +42,13 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
         );
     }
 
-    // Revoked agent grants the user names with --re-add: shown, confirmed and
-    // re-admitted first, so the vault is judged below with them re-admitted.
-    let grant_keys = revoked_grant_keys(re_add, &inspected);
-    let re_add: Vec<String> = re_add
-        .iter()
-        .filter(|arg| {
-            let key = resolve_key(arg, &inspected.murk.recipients, |k| grant_keys.contains(k));
-            let removed = inspected
-                .assessment
-                .pin
-                .as_ref()
-                .is_some_and(|p| key.as_ref().is_some_and(|k| p.removed.contains_key(k)));
-            key.is_none() || removed
-        })
-        .cloned()
-        .collect();
+    // Resolve every argument before recording anything. Re-admit grants
+    // first so the vault is judged below with those revocations cleared.
+    let (removed_keys, grant_keys) = readmitted_keys(re_add, &inspected);
     if !grant_keys.is_empty() {
         readmit_grants(yes, vault_path, &inspected, &grant_keys);
         inspected = try_or_die(murk_cli::inspect_vault(vault_path));
-        if re_add.is_empty() && shares_with.is_none() {
+        if removed_keys.is_empty() && shares_with.is_none() {
             return;
         }
     }
@@ -71,16 +60,9 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
         inspected.assessment.pin.as_ref(),
         &murk_cli::trust::Checkout::of(vault_path, inspected.assessment.pin.as_ref()),
     );
-    let recorded = inspected
-        .assessment
-        .pin
-        .as_ref()
-        .map(|p| p.removed.clone())
-        .unwrap_or_default();
-    let (readmit, unlisted): (std::collections::BTreeSet<String>, _) =
-        readmitted_keys(&re_add, &recorded, &inspected.murk.recipients)
-            .into_iter()
-            .partition(|k| removed.contains_key(k));
+    let (readmit, unlisted): (BTreeSet<String>, _) = removed_keys
+        .into_iter()
+        .partition(|k| removed.contains_key(k));
     if !unlisted.is_empty() {
         let listed: std::collections::BTreeSet<String> = inspected
             .vault
@@ -531,76 +513,79 @@ fn retire_other_path(vault_path: &str, other: &OtherFile) {
     );
 }
 
-/// The removed keys `re_add` names — each a public key, or the name of a
-/// recipient the vault lists — in canonical form. Each must be a key this
-/// machine recorded as removed (`recorded`); the vault need not list it. A
-/// name that is not is an error, so a typo never passes silently.
+/// Resolve the arguments against the union of recorded removals and revoked
+/// grants. One canonical key can have both kinds of record.
 fn readmitted_keys(
     re_add: &[String],
-    recorded: &std::collections::BTreeMap<String, u64>,
-    names: &std::collections::HashMap<String, String>,
-) -> std::collections::BTreeSet<String> {
-    re_add
-        .iter()
-        .map(|arg| {
-            let canonical = murk_cli::canonical_recipient(arg).into_owned();
-            if recorded.contains_key(&canonical) {
-                return canonical;
-            }
-            names
-                .iter()
-                .filter(|(_, name)| *name == arg)
-                .map(|(pk, _)| murk_cli::canonical_recipient(pk).into_owned())
-                .find(|pk| recorded.contains_key(pk))
-                .unwrap_or_else(|| {
-                    die(
-                        &format_args!(
-                            "{} is not a key this machine recorded as removed or as a revoked agent grant",
-                            murk_cli::terminal_text(arg, false)
-                        ),
-                        1,
-                    )
-                })
-        })
-        .collect()
+    inspected: &murk_cli::InspectedVault,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut removed = BTreeSet::new();
+    let mut grants = BTreeSet::new();
+    if re_add.is_empty() {
+        return (removed, grants);
+    }
+
+    let pin = inspected.assessment.pin.as_ref();
+    let tombstones = murk_cli::trust::tombstoned(&inspected.murk.revoked_grants, pin);
+    let is_removed = |key: &str| pin.is_some_and(|p| p.removed.contains_key(key));
+    let is_grant = |key: &str| {
+        tombstones.contains_key(key)
+            || pin.is_some_and(|p| p.grants.contains(key) && !p.trusted.contains(key))
+    };
+    for arg in re_add {
+        let key = resolve_key(arg, &inspected.murk.recipients, |k| {
+            is_removed(k) || is_grant(k)
+        });
+        if is_removed(&key) {
+            removed.insert(key.clone());
+        }
+        if is_grant(&key) {
+            grants.insert(key);
+        }
+    }
+    (removed, grants)
 }
 
-/// The canonical key `arg` names: a public key for which `wanted` holds, or
-/// the name of a recipient whose key it holds for.
+/// Accept a recorded public key directly, or a name that identifies one
+/// recorded key. Compare canonical keys so aliases cannot make a name
+/// ambiguous on their own.
 fn resolve_key(
     arg: &str,
     names: &std::collections::HashMap<String, String>,
-    wanted: impl Fn(&String) -> bool,
-) -> Option<String> {
-    let canonical = murk_cli::canonical_recipient(arg).into_owned();
+    wanted: impl Fn(&str) -> bool,
+) -> String {
+    let canonical = murk_cli::canonical_recipient(arg);
     if wanted(&canonical) {
-        return Some(canonical);
+        return canonical.into_owned();
     }
-    names
+    let mut matches: BTreeSet<_> = names
         .iter()
-        .filter(|(_, name)| *name == arg)
-        .map(|(pk, _)| murk_cli::canonical_recipient(pk).into_owned())
-        .find(|pk| wanted(pk))
-}
-
-/// The keys `re_add` names that this machine holds as revoked agent grants:
-/// a key with a revocation id it has not re-admitted (see
-/// [`murk_cli::trust::tombstoned`]), or a key it recorded as a grant
-/// (`pin.grants`) that is not a trusted signer.
-fn revoked_grant_keys(
-    re_add: &[String],
-    inspected: &murk_cli::InspectedVault,
-) -> std::collections::BTreeSet<String> {
-    let pin = inspected.assessment.pin.as_ref();
-    let tombstones = murk_cli::trust::tombstoned(&inspected.murk.revoked_grants, pin);
-    let is_grant = |k: &String| {
-        tombstones.contains_key(k)
-            || pin.is_some_and(|p| p.grants.contains(k) && !p.trusted.contains(k))
-    };
-    re_add
-        .iter()
-        .filter_map(|arg| resolve_key(arg, &inspected.murk.recipients, is_grant))
-        .collect()
+        .filter(|(_, name)| murk_cli::github::same_display_name(name, arg))
+        .map(|(pk, _)| murk_cli::canonical_recipient(pk))
+        .filter(|key| wanted(key))
+        .collect();
+    let shown = murk_cli::terminal_text(arg, false);
+    if matches.len() > 1 {
+        let mut message = format!(
+            "ambiguous name \"{shown}\" matches {} recorded keys\nuse a public key with --re-add:",
+            matches.len()
+        );
+        for key in matches {
+            let _ = write!(message, "\n{}", murk_cli::terminal_text(&key, false));
+        }
+        die(&message, 1);
+    }
+    matches.pop_first().map_or_else(
+        || {
+            die(
+                &format_args!(
+                    "{shown} is not a key this machine recorded as removed or as a revoked agent grant"
+                ),
+                1,
+            )
+        },
+        std::borrow::Cow::into_owned,
+    )
 }
 
 /// `murk trust --re-add` for revoked agent grants `keys`. Shows each key,

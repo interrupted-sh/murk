@@ -1,0 +1,10 @@
+diff --git a/src/recipients.rs b/src/recipients.rs
+--- a/src/recipients.rs
++++ b/src/recipients.rs
+@@ -258,5 +258,5 @@
+         murk.recipients
+             .iter()
+-            .filter(|(_, n)| crate::github::same_display_name(n, name))
++            .filter(|(_, n)| n.as_str() == name)
+             .map(|(pk, _)| canonical_recipient(pk))
+             .collect()

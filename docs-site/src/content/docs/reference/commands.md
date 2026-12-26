@@ -293,7 +293,7 @@ Sets the agent allow-list. Default-deny once set (see [Policy](https://github.co
 
 ## `murk circle`
 
-Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`.
+Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`. It keeps the stored spelling of each name.
 
 ## `murk circle authorize`
 
@@ -301,7 +301,7 @@ Adds a new recipient. Re-encrypts all shared secrets to include the new public k
 
 ## `murk circle revoke`
 
-Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. When the name covers several keys (a GitHub user with more than one key), murk lists them and asks before it revokes them all. Without a terminal it refuses unless you pass `--force`.
+Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. A GitHub name ignores case. murk removes and lists every key with that name. When more than one key matches, murk lists the keys before asking for confirmation. Without a terminal it refuses unless you pass `--force`.
 
 A group whose values no current recipient can read is orphaned. Its values stay readable only by revoked keys, and no recipient can rotate them. murk refuses a revoke that orphans a group, names the group and its keys, and writes nothing. To keep the values, ask a member of the group to add another member first. To revoke anyway, pass `--allow-orphan`. murk then names the orphaned group and its keys. `murk rotate --list` and `murk doctor` continue to list them. Any recipient can clear an orphaned group: run `murk rm KEY --group GROUP` for each of its keys, then `murk group rm GROUP`.
 

@@ -399,7 +399,7 @@ pub enum Command {
     // Recipients & groups
     /// Manage recipients
     ///
-    /// With no subcommand, lists the vault's recipients.
+    /// With no subcommand, lists the vault's recipients. The text list groups GitHub names regardless of case.
     #[command(alias = "recipients")]
     Circle {
         #[command(subcommand)]
@@ -504,7 +504,8 @@ pub enum Command {
         /// holds as a revoked agent grant, again (its public key, or its name
         /// in the vault). Repeat for each key. A vault signed by or listing a
         /// removed key, or holding a revoked grant, is never trusted without
-        /// it
+        /// it. GitHub display names ignore case. If the name matches more
+        /// than one recorded removal or revoked grant key, use a public key.
         #[arg(long = "re-add", value_name = "KEY", conflicts_with = "print_key")]
         re_add: Vec<String>,
         /// Another vault file in this checkout with the same vault id. murk
@@ -819,6 +820,8 @@ pub enum AgentCommand {
 #[derive(Subcommand)]
 pub enum CircleCommand {
     /// Add a recipient to the vault
+    ///
+    /// GitHub usernames ignore case. murk stores new GitHub display names in lowercase.
     Authorize {
         /// Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental)
         pubkey: String,
@@ -840,6 +843,8 @@ pub enum CircleCommand {
     },
 
     /// Remove a recipient from the vault
+    ///
+    /// A GitHub name ignores case. murk removes and lists every key that matches it.
     Revoke {
         /// Recipient pubkey, display name, or github:username
         recipient: String,
@@ -886,7 +891,7 @@ pub enum GroupCommand {
     Add {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to add
+        /// Recipient pubkey or display name to add. GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: String,
         /// Vault filename
@@ -898,7 +903,7 @@ pub enum GroupCommand {
     Rm {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to remove (omit to delete the group)
+        /// Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: Option<String>,
         /// Vault filename

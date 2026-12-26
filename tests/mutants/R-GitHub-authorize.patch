@@ -1,0 +1,9 @@
+diff --git a/src/commands/recipients.rs b/src/commands/recipients.rs
+--- a/src/commands/recipients.rs
++++ b/src/commands/recipients.rs
+@@ -70,4 +70,4 @@
+     if let Some(user) = pubkey.strip_prefix("github:") {
+-        let username = &user.to_ascii_lowercase();
++        let username = user;
+         // Fetch all SSH keys from GitHub.
+         let all_keys = try_or_die(murk_cli::fetch_keys(username).map_err(|e| e.to_string()));

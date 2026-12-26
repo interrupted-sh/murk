@@ -231,13 +231,13 @@ complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcom
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l force -d 'Accept changed GitHub keys. Without it, authorize stops when a user\'s keys differ from the pinned set'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -l allow-ssh-rsa -d 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
-complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from authorize" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l values-from -d 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l rotate -d 'Rotate the secrets they had access to in the same session'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l force -d 'Revoke every key of a multi-key GitHub user without confirmation'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -l allow-orphan -d 'Revoke even if a group that holds values is left with no member who is a recipient'
-complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "authorize" -d 'Add a recipient to the vault'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "revoke" -d 'Remove a recipient from the vault'
 complete -c murk -n "__fish_murk_using_subcommand circle; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
@@ -263,10 +263,10 @@ complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l json -d 'Output as JSON'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l member -d 'Recipient pubkey or display name to add' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l member -d 'Recipient pubkey or display name to add. GitHub display names ignore case and must match one key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l member -d 'Recipient pubkey or display name to remove (omit to delete the group)' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l member -d 'Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from help" -f -a "create" -d 'Create a new recipient group (you become its first member)'
@@ -277,7 +277,7 @@ complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand verify" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand verify" -l signature-only -d 'Check only the vault signature, with no key'
 complete -c murk -n "__fish_murk_using_subcommand verify" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c murk -n "__fish_murk_using_subcommand trust" -l re-add -d 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it' -r
+complete -c murk -n "__fish_murk_using_subcommand trust" -l re-add -d 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one recorded removal or revoked grant key, use a public key' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l shares-identity-with -d 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l yes -d 'Accept without asking, for scripts. Review the vault first'

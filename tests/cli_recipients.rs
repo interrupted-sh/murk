@@ -399,15 +399,16 @@ fn revoke_github_user_by_name_removes_every_key() {
     let dir = TempDir::new().unwrap();
     let (key, alice) = init_vault(&dir);
     let (laptop, desktop) = (ssh_pubkey(1), ssh_pubkey(2));
-    authorize(&dir, &key, &laptop, Some("octo@github"));
+    authorize(&dir, &key, &laptop, Some("Octo@github"));
     authorize(&dir, &key, &desktop, Some("octo@github"));
     let carol = age_pubkey();
     authorize(&dir, &key, &carol, Some("carol"));
     let recipients = || vault_json(&dir)["recipients"].clone();
     let before = recipients();
 
+    common::rows::decisive("R-GitHub-revoke");
     murk(&dir, &key)
-        .args(["circle", "revoke", "octo@github", "--vault", "test.murk"])
+        .args(["circle", "revoke", "OCTO@github", "--vault", "test.murk"])
         .assert()
         .failure()
         .stderr(predicate::str::contains(&laptop))
@@ -425,8 +426,194 @@ fn revoke_github_user_by_name_removes_every_key() {
             "test.murk",
         ])
         .assert()
-        .success();
+        .success()
+        .stderr(predicate::str::contains("from recipients\n"))
+        .stderr(predicate::str::contains(&laptop))
+        .stderr(predicate::str::contains(&desktop));
     assert_eq!(recipients(), serde_json::json!([alice, carol]));
+}
+
+#[test]
+fn circle_groups_legacy_github_spellings() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    authorize(&dir, &key, &ssh_pubkey(1), Some("Octo@github"));
+    authorize(&dir, &key, &ssh_pubkey(2), Some("octo@github"));
+
+    murk(&dir, &key)
+        .args(["circle", "--vault", "test.murk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 keys)"));
+}
+
+fn trust_re_add_one_of_two_github_keys(name: &str) {
+    let dir = TempDir::new().unwrap();
+    let other_home = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    let bob = ssh_pubkey(1);
+    authorize(&dir, &key, &bob, Some("octo@github"));
+    authorize(&dir, &key, &ssh_pubkey(2), Some("octo@github"));
+    murk(&dir, &key)
+        .args(["add", "VALUE", "--vault", "test.murk"])
+        .write_stdin("value\n")
+        .assert()
+        .success();
+    murk(&dir, &key)
+        .args(["circle", "revoke", &bob, "--vault", "test.murk"])
+        .assert()
+        .success();
+
+    let other = || {
+        let mut cmd = murk_bin(other_home.path());
+        cmd.current_dir(dir.path())
+            .env("MURK_KEY", &key)
+            .env("MURK_VAULT", "test.murk");
+        cmd
+    };
+    other().args(["trust", "--yes"]).assert().success();
+    other()
+        .args(["circle", "authorize", &bob, "--name", "octo@github"])
+        .assert()
+        .success();
+
+    murk(&dir, &key)
+        .args(["get", "VALUE", "--vault", "test.murk"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--re-add"));
+    common::rows::decisive("R-GitHub-re-add");
+    murk(&dir, &key)
+        .args(["trust", "--yes", "--re-add", name, "--vault", "test.murk"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "◆ trusted test.murk on this machine",
+        ));
+    murk(&dir, &key)
+        .args(["circle", "--vault", "test.murk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("octo@github  (2 keys)"));
+}
+
+#[test]
+fn trust_re_add_exact_github_name_selects_only_the_removed_key() {
+    trust_re_add_one_of_two_github_keys("octo@github");
+}
+
+#[test]
+fn trust_re_add_matches_the_case_of_a_github_display_name() {
+    trust_re_add_one_of_two_github_keys("Octo@GitHub");
+}
+
+#[test]
+fn trust_re_add_reports_a_name_without_a_recorded_key() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    authorize(&dir, &key, &ssh_pubkey(1), Some("octo@github"));
+
+    for name in ["nobody@github", "Octo@GitHub"] {
+        murk(&dir, &key)
+            .args(["trust", "--yes", "--re-add", name, "--vault", "test.murk"])
+            .assert()
+            .failure()
+            .stderr(format!(
+                "✕ {name} is not a key this machine recorded as removed or as a revoked agent grant\n"
+            ));
+    }
+}
+
+#[test]
+fn trust_re_add_refuses_ambiguous_records_before_readmitting_any_key() {
+    for removed in 0..=2 {
+        let dir = TempDir::new().unwrap();
+        let (key, _) = init_vault(&dir);
+        let mut candidates = [age_pubkey(), age_pubkey()];
+        candidates.sort();
+        for candidate in &candidates {
+            authorize(&dir, &key, candidate, Some("octo@github"));
+        }
+
+        // Model the records left by a machine that saw these keys removed,
+        // or saw them as grants before a later vault listed them again.
+        let pin_path = fs::read_dir(dir.path().join(".config/murk/signer-pins"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension().is_some_and(|ext| ext == "json")
+                    && !path.to_string_lossy().ends_with(".lineage.json")
+            })
+            .unwrap();
+        let mut pin: murk_cli::pins::TrustPin =
+            serde_json::from_slice(&fs::read(&pin_path).unwrap()).unwrap();
+        for (i, candidate) in candidates.iter().enumerate() {
+            pin.trusted.remove(candidate);
+            if i < removed {
+                pin.removed.insert(candidate.clone(), pin.generation);
+            } else {
+                pin.grants.insert(candidate.clone());
+            }
+        }
+        let pin_bytes = serde_json::to_vec(&pin).unwrap();
+        fs::write(&pin_path, &pin_bytes).unwrap();
+        let before = vault_json(&dir);
+
+        common::rows::decisive("R-GitHub-re-add-ambiguous");
+        murk(&dir, &key)
+            .args([
+                "trust", "--yes", "--re-add", "octo@github", "--vault", "test.murk",
+            ])
+            .assert()
+            .failure()
+            .stderr(format!(
+                "✕ ambiguous name \"octo@github\" matches 2 recorded keys\n  hint use a public key with --re-add:\n  hint {}\n  hint {}\n",
+                candidates[0], candidates[1],
+            ));
+        assert_eq!(fs::read(&pin_path).unwrap(), pin_bytes);
+        assert_eq!(vault_json(&dir), before);
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn authorize_github_uses_one_name_across_case_and_key_changes() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    let (laptop, desktop) = (ssh_pubkey(1), ssh_pubkey(2));
+    let keys = dir.path().join("octo.keys");
+    fs::write(&keys, &laptop).unwrap();
+    fs::write(dir.path().join("Octo.keys"), &laptop).unwrap();
+
+    let command = || {
+        let mut cmd = murk(&dir, &key);
+        cmd.env("MURK_TEST_GITHUB_KEYS_DIR", dir.path())
+            .env("MURK_VAULT", "test.murk");
+        cmd
+    };
+    common::rows::decisive("R-GitHub-authorize");
+    command()
+        .args(["circle", "authorize", "github:Octo"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("authorized octo@github"));
+    fs::write(&keys, format!("{laptop}\n{desktop}\n")).unwrap();
+    command()
+        .args(["circle", "authorize", "github:OCTO"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "keys changed since last authorization",
+        ));
+    command()
+        .args(["circle", "authorize", "github:octo", "--force"])
+        .assert()
+        .success();
+    command()
+        .args(["circle"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("octo@github  (2 keys)"));
 }
 
 /// A vault murk 0.13.0 wrote listing bob's SSH key twice (with and without

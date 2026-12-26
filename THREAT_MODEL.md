@@ -719,7 +719,7 @@ These rules guard against accidents. They do not contain a process that runs as 
 - The pin covers the full upstream key set, including `ssh-rsa` keys murk will not authorize, so rotation is still detected even when no new recipient ends up in the vault.
 - A fingerprint is the SHA-256 of the decoded key blob, the value `ssh-keygen -l` and GitHub's key settings show, so a key in the diff can be checked against either.
 - Pins written before 0.14 hashed the key text instead. They still match, and the next `murk circle authorize` rewrites them.
-- Usernames match case-insensitively, as on GitHub.
+- Usernames match regardless of case, including when murk compares pins during a merge. `murk circle revoke github:USER` lists and removes every key labeled `USER@github` in any case, including labels from `--name` or SSH key comments, and asks first if more than one key matches unless you pass `--force`.
 
 **SSH keys in the vault are just longer pubkey strings.** The vault format is unchanged: `vault.recipients` stores `ssh-ed25519 AAAA...` strings alongside `age1...` strings. Every existing integrity protection (MAC, per-value encryption) applies equally to SSH recipients.
 
@@ -1013,7 +1013,7 @@ The key file name that `murk init` and `murk agent check` use hashes the literal
 - On non-Unix platforms there is no `O_NOFOLLOW` and no file-permission hardening.
 - The `.envrc` append and the zero-overwrite in `overwrite_and_remove` (`src/commands/secrets.rs`) open without `O_NOFOLLOW`. The `.envrc` append is guarded only by a prior symlink check.
 
-**Race conditions, TOCTOU (CWE-367).** Vault writes are atomic. The vault goes to a temporary file in the same directory, which is set to `0600`, fsynced and renamed over the vault, and then the directory is fsynced (`vault::write`). Read-modify-write cycles hold an exclusive lock on `.murk.lock` (`vault::lock`). `.env` writes use `O_NOFOLLOW` at open time, so a symlink planted after the check is still refused. Key files are written to a temporary file and renamed into place, which replaces such a link instead of following it. *Gaps:* reads check for a symlink and then open the file by path (`read_with_raw`, `read_secret_file`), which leaves a window between the check and the open. The lock on non-Unix platforms is check-then-create, as `vault::lock` notes.
+**Race conditions, TOCTOU (CWE-367).** Vault writes are atomic. murk syncs the temporary vault file and publishes it in the same directory. On Unix, murk then syncs that directory, even for a bare `.murk` path. A failed directory sync warns that the published vault may not survive a crash. Read-modify-write cycles hold an exclusive lock on `.murk.lock` (`vault::lock`). `.env` writes use `O_NOFOLLOW` at open time, so a symlink planted after the check is still refused. Key files are written to a temporary file and renamed into place, which replaces such a link instead of following it. *Gaps:* reads check for a symlink and then open the file by path (`read_with_raw`, `read_secret_file`), which leaves a window between the check and the open. The lock on non-Unix platforms is check-then-create, as `vault::lock` notes.
 
 **Insecure temporary files (CWE-377).** `murk edit` writes the plaintext to a `0600` file made with the `tempfile` crate.
 

@@ -1921,6 +1921,21 @@ fn check_base(
     }
 }
 
+fn github_pin_sets(meta: &Meta) -> BTreeMap<String, Vec<String>> {
+    let mut users = BTreeMap::<_, Vec<_>>::new();
+    for (user, pins) in &meta.github_pins {
+        users
+            .entry(user.to_ascii_lowercase())
+            .or_default()
+            .extend(pins.iter().cloned());
+    }
+    for pins in users.values_mut() {
+        pins.sort_unstable();
+        pins.dedup();
+    }
+    users
+}
+
 /// Merge the three decrypted metas for `merged`, appending conflicts. Returns
 /// a meta without MAC, MAC key or signature: the caller fills those in, and
 /// adds its own signer-registry entry.
@@ -1980,17 +1995,11 @@ fn merge_meta(
     );
 
     // GitHub pins, three-way per user.
-    let sorted_pins = |m: &Meta| -> BTreeMap<String, Vec<String>> {
-        m.github_pins
-            .iter()
-            .map(|(user, pins)| (user.clone(), pins.clone()))
-            .collect()
-    };
     let github_pins = merge_meta_entries(
         "github_pins",
-        base_meta.map(sorted_pins).as_ref(),
-        &sorted_pins(ours_meta),
-        &sorted_pins(theirs_meta),
+        base_meta.map(github_pin_sets).as_ref(),
+        &github_pin_sets(ours_meta),
+        &github_pin_sets(theirs_meta),
         (str::to_string, OnConflict::KeepOurs),
         conflicts,
     )
@@ -2100,8 +2109,18 @@ fn merge_meta_two_way(ours: &Meta, theirs: &Meta, conflicts: &mut Vec<MergeConfl
                 }),
         );
     }
-    fn sorted<V>(map: &std::collections::HashMap<String, V>) -> BTreeMap<String, &V> {
-        map.iter().map(|(k, v)| (k.clone(), v)).collect()
+    fn names(meta: &Meta) -> BTreeMap<String, std::borrow::Cow<'_, str>> {
+        meta.recipients
+            .iter()
+            .map(|(key, name)| {
+                let name = if crate::github::display_user(name).is_some() {
+                    std::borrow::Cow::Owned(name.to_ascii_lowercase())
+                } else {
+                    std::borrow::Cow::Borrowed(name.as_str())
+                };
+                (key.clone(), name)
+            })
+            .collect()
     }
     differ(
         "grants",
@@ -2112,8 +2131,8 @@ fn merge_meta_two_way(ours: &Meta, theirs: &Meta, conflicts: &mut Vec<MergeConfl
     );
     differ(
         "names",
-        &sorted(&ours.recipients),
-        &sorted(&theirs.recipients),
+        &names(ours),
+        &names(theirs),
         recipient_label,
         conflicts,
     );
@@ -2126,8 +2145,8 @@ fn merge_meta_two_way(ours: &Meta, theirs: &Meta, conflicts: &mut Vec<MergeConfl
     );
     differ(
         "github_pins",
-        &sorted(&ours.github_pins),
-        &sorted(&theirs.github_pins),
+        &github_pin_sets(ours),
+        &github_pin_sets(theirs),
         str::to_string,
         conflicts,
     );
@@ -5056,6 +5075,62 @@ mod tests {
         merge_meta_two_way(&ours, &theirs, &mut conflicts);
         let fields: Vec<&str> = conflicts.iter().map(|c| c.field.as_str()).collect();
         assert_eq!(fields, ["names.age1alice", "github_pins.octo"]);
+    }
+
+    #[test]
+    fn github_aliases_do_not_split_pins_or_conflict_on_case_alone() {
+        let ours = Meta {
+            recipients: [("age1alice".into(), "Octo@github".into())].into(),
+            github_pins: [("Octo".into(), vec!["fp1".into(), "fp2".into()])].into(),
+            ..Meta::default()
+        };
+        let mut theirs = Meta {
+            recipients: [("age1alice".into(), "octo@github".into())].into(),
+            github_pins: [
+                ("OCTO".into(), vec!["fp2".into()]),
+                ("octo".into(), vec!["fp1".into()]),
+            ]
+            .into(),
+            ..Meta::default()
+        };
+        let mut conflicts = Vec::new();
+        eprintln!("ROW R-GitHub-merge-two-way DECISIVE");
+        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+
+        theirs
+            .github_pins
+            .get_mut("octo")
+            .unwrap()
+            .push("fp3".into());
+        merge_meta_two_way(&ours, &theirs, &mut conflicts);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].field, "github_pins.octo");
+    }
+
+    #[test]
+    fn three_way_github_pins_merge_under_one_username() {
+        let base = base_vault();
+        let mut merged = base.clone();
+        let meta = |user: &str, fingerprint: &str| Meta {
+            github_pins: [(user.into(), vec![fingerprint.into()])].into(),
+            ..Meta::default()
+        };
+        let old = meta("Octo", "old");
+        let ours = meta("OCTO", "ours");
+        let theirs = meta("octo", "theirs");
+        let mut conflicts = Vec::new();
+        eprintln!("ROW R-GitHub-merge-three-way DECISIVE");
+        let result = merge_meta(
+            &mut merged,
+            (&base, Some(&old)),
+            (&base, &ours),
+            (&base, &theirs),
+            &mut conflicts,
+        );
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].field, "github_pins.octo");
+        assert_eq!(result.github_pins, meta("octo", "ours").github_pins);
     }
 
     /// Control for G7 end to end: ours revoked grant G (its set holds G's
