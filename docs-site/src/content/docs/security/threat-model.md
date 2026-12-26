@@ -719,7 +719,7 @@ These rules guard against accidents. They don't contain a process that runs as y
 - The pin covers the full upstream key set, including `ssh-rsa` keys murk won't authorize, so rotation is still detected even when no new recipient ends up in the vault.
 - A fingerprint is the SHA-256 of the decoded key blob, the value `ssh-keygen -l` and GitHub's key settings show, so a key in the diff can be checked against either.
 - Pins written before 0.14 hashed the key text instead. They still match, and the next `murk circle authorize` rewrites them.
-- Usernames match case-insensitively, as on GitHub.
+- Usernames match regardless of case, including when murk compares pins during a merge. Revoking a GitHub name removes and lists every key stored for that name, even if older versions stored different spellings.
 
 **SSH keys in the vault are just longer pubkey strings.** The vault format is unchanged: `vault.recipients` stores `ssh-ed25519 AAAA...` strings alongside `age1...` strings. Every existing integrity protection (MAC, per-value encryption) applies equally to SSH recipients.
 

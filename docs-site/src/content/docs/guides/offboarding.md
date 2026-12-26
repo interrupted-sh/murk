@@ -28,9 +28,9 @@ matches 2 recipients`). In that case, list the full keys with
 
 A teammate added with `github:` has one recipient for each key on their
 account, all named `carol@github`. Revoking `carol@github` or `github:carol`
-removes all of those keys. When there is more than one key, murk lists them
-and asks you to confirm. Without a terminal, it refuses unless you pass
-`--force`.
+removes and lists all those keys, regardless of the case of the stored names.
+When there is more than one key, murk asks you to confirm. Without a terminal,
+it refuses unless you pass `--force`.
 
 Another recipient must run the command. murk refuses to revoke your own key,
 so a member who leaves cannot remove themselves. They ask a teammate to run

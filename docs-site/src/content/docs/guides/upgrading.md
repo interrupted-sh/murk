@@ -73,6 +73,10 @@ Do these steps on each machine that uses murk.
 
 ## Behavior changes to check
 
+- **GitHub names ignore case.** Revoking `github:USER` or `USER@github` now
+  removes and lists every matching key, including keys with older mixed-case names.
+  No vault migration is needed.
+
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
   `MURK_KEY_FILE` were unset. murk now takes its key only from those two

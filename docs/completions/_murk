@@ -471,8 +471,8 @@ _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
 '--force[Accept changed GitHub keys. Without it, authorize stops when a user'\''s keys differ from the pinned set]' \
 '--allow-ssh-rsa[Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':pubkey -- Public key (age1...), ssh\:path, ssh\: (default ~/.ssh/id_ed25519.pub), or github\:username (experimental):_default' \
 && ret=0
 ;;
@@ -483,8 +483,8 @@ _arguments "${_arguments_options[@]}" : \
 '--rotate[Rotate the secrets they had access to in the same session]' \
 '--force[Revoke every key of a multi-key GitHub user without confirmation]' \
 '--allow-orphan[Revoke even if a group that holds values is left with no member who is a recipient]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':recipient -- Recipient pubkey, display name, or github\:username:_default' \
 && ret=0
 ;;
@@ -575,7 +575,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (add)
 _arguments "${_arguments_options[@]}" : \
-'--member=[Recipient pubkey or display name to add]:MEMBER:_default' \
+'--member=[Recipient pubkey or display name to add. GitHub display names ignore case and must match one key]:MEMBER:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -584,7 +584,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (rm)
 _arguments "${_arguments_options[@]}" : \
-'--member=[Recipient pubkey or display name to remove (omit to delete the group)]:MEMBER:_default' \
+'--member=[Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key]:MEMBER:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -641,7 +641,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (trust)
 _arguments "${_arguments_options[@]}" : \
-'(--print-key)*--re-add=[Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it]:KEY:_default' \
+'(--print-key)*--re-add=[Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one key, use a public key]:KEY:_default' \
 '(--print-key)--shares-identity-with=[Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here\: this machine trusts the vault at --vault and refuses the other path from then on]:PATH:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--yes[Accept without asking, for scripts. Review the vault first]' \

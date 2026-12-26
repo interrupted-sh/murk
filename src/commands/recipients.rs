@@ -67,7 +67,8 @@ pub(crate) fn cmd_authorize(
     let mut current = murk;
     let operator_pubkey = identity.pubkey_string().unwrap_or_else(|e| die(&e, 1));
 
-    if let Some(username) = pubkey.strip_prefix("github:") {
+    if let Some(user) = pubkey.strip_prefix("github:") {
+        let username = &user.to_ascii_lowercase();
         // Fetch all SSH keys from GitHub.
         let all_keys = try_or_die(murk_cli::fetch_keys(username).map_err(|e| e.to_string()));
 
@@ -504,6 +505,15 @@ pub(crate) fn cmd_revoke(
         "◆".magenta(),
         display.bold(),
     );
+    if recipient.starts_with("github:") || murk_cli::github::display_user(recipient).is_some() {
+        for entries in &targets {
+            eprintln!(
+                "  {} {}",
+                "▸".dimmed(),
+                murk_cli::terminal_text(&entries[0], false)
+            );
+        }
+    }
     for (group, key) in &stale {
         eprintln!(
             "{} you are not in group {group}, so {} could not be re-encrypted: {display} can still decrypt its current value until a member of {group} rotates it (`murk rotate --list` keeps listing it)",
@@ -891,10 +901,10 @@ pub(crate) fn cmd_recipients(json: bool, vault_path: &str) {
     let mut groups: Vec<(Option<&str>, Vec<&murk_cli::RecipientEntry>)> = Vec::new();
     for entry in &entries {
         let name = entry.display_name.as_deref();
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|(n, _)| *n == name && name.is_some())
-        {
+        if let Some(group) = groups.iter_mut().find(|(n, _)| {
+            n.zip(name)
+                .is_some_and(|(a, b)| murk_cli::github::same_display_name(a, b))
+        }) {
             group.1.push(entry);
         } else {
             groups.push((name, vec![entry]));

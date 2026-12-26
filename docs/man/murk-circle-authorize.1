@@ -7,6 +7,8 @@ murk\-circle\-authorize \- Add a recipient to the vault
 \fBmurk circle authorize\fR [\fB\-\-name\fR] [\fB\-\-group\fR] [\fB\-\-force\fR] [\fB\-\-allow\-ssh\-rsa\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPUBKEY\fR> 
 .SH DESCRIPTION
 Add a recipient to the vault
+.PP
+GitHub usernames ignore case. murk stores new GitHub display names in lowercase.
 .SH OPTIONS
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
@@ -25,7 +27,7 @@ Allow ssh\-rsa keys. They are refused or skipped by default, so prefer ed25519
 Vault filename
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIPUBKEY\fR>
 Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental)

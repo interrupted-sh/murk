@@ -728,7 +728,7 @@ Remove the policy. Agent mode becomes unrestricted again
 
 Manage recipients
 
-With no subcommand, lists the vault's recipients.
+With no subcommand, lists the vault's recipients. The text list groups GitHub names regardless of case.
 
 **Usage:** `murk circle [OPTIONS] [COMMAND]`
 
@@ -749,6 +749,8 @@ With no subcommand, lists the vault's recipients.
 ## `murk circle authorize`
 
 Add a recipient to the vault
+
+GitHub usernames ignore case. murk stores new GitHub display names in lowercase.
 
 **Usage:** `murk circle authorize [OPTIONS] <PUBKEY>`
 
@@ -771,6 +773,8 @@ Add a recipient to the vault
 ## `murk circle revoke`
 
 Remove a recipient from the vault
+
+A GitHub name ignores case. murk removes and lists every key that matches it.
 
 **Usage:** `murk circle revoke [OPTIONS] <RECIPIENT>`
 
@@ -850,7 +854,7 @@ Add a member to a group
 
 ###### **Options:**
 
-* `--member <MEMBER>` — Recipient pubkey or display name to add
+* `--member <MEMBER>` — Recipient pubkey or display name to add. GitHub display names ignore case and must match one key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -869,7 +873,7 @@ Remove a member from a group, or delete the group entirely
 
 ###### **Options:**
 
-* `--member <MEMBER>` — Recipient pubkey or display name to remove (omit to delete the group)
+* `--member <MEMBER>` — Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -905,7 +909,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 
 * `--yes` — Accept without asking, for scripts. Review the vault first
 * `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit
-* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
+* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one key, use a public key
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
 * `--vault <VAULT>` — Vault filename
 

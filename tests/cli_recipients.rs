@@ -399,15 +399,16 @@ fn revoke_github_user_by_name_removes_every_key() {
     let dir = TempDir::new().unwrap();
     let (key, alice) = init_vault(&dir);
     let (laptop, desktop) = (ssh_pubkey(1), ssh_pubkey(2));
-    authorize(&dir, &key, &laptop, Some("octo@github"));
+    authorize(&dir, &key, &laptop, Some("Octo@github"));
     authorize(&dir, &key, &desktop, Some("octo@github"));
     let carol = age_pubkey();
     authorize(&dir, &key, &carol, Some("carol"));
     let recipients = || vault_json(&dir)["recipients"].clone();
     let before = recipients();
 
+    common::rows::decisive("R-GitHub-revoke");
     murk(&dir, &key)
-        .args(["circle", "revoke", "octo@github", "--vault", "test.murk"])
+        .args(["circle", "revoke", "OCTO@github", "--vault", "test.murk"])
         .assert()
         .failure()
         .stderr(predicate::str::contains(&laptop))
@@ -425,8 +426,110 @@ fn revoke_github_user_by_name_removes_every_key() {
             "test.murk",
         ])
         .assert()
-        .success();
+        .success()
+        .stderr(predicate::str::contains("from recipients\n"))
+        .stderr(predicate::str::contains(&laptop))
+        .stderr(predicate::str::contains(&desktop));
     assert_eq!(recipients(), serde_json::json!([alice, carol]));
+}
+
+#[test]
+fn circle_groups_legacy_github_spellings() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    authorize(&dir, &key, &ssh_pubkey(1), Some("Octo@github"));
+    authorize(&dir, &key, &ssh_pubkey(2), Some("octo@github"));
+
+    murk(&dir, &key)
+        .args(["circle", "--vault", "test.murk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 keys)"));
+}
+
+#[test]
+fn trust_re_add_matches_the_case_of_a_github_display_name() {
+    let dir = TempDir::new().unwrap();
+    let other_home = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    let bob = ssh_pubkey(1);
+    authorize(&dir, &key, &bob, Some("Octo@github"));
+    murk(&dir, &key)
+        .args(["circle", "revoke", &bob, "--vault", "test.murk"])
+        .assert()
+        .success();
+
+    let other = || {
+        let mut cmd = murk_bin(other_home.path());
+        cmd.current_dir(dir.path())
+            .env("MURK_KEY", &key)
+            .env("MURK_VAULT", "test.murk");
+        cmd
+    };
+    other().args(["trust", "--yes"]).assert().success();
+    other()
+        .args(["circle", "authorize", &bob, "--name", "Octo@github"])
+        .assert()
+        .success();
+
+    common::rows::decisive("R-GitHub-re-add");
+    murk(&dir, &key)
+        .args([
+            "trust",
+            "--yes",
+            "--re-add",
+            "octo@github",
+            "--vault",
+            "test.murk",
+        ])
+        .assert()
+        .success();
+    murk(&dir, &key)
+        .args(["circle", "--vault", "test.murk"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Octo@github"));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn authorize_github_uses_one_name_across_case_and_key_changes() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    let (laptop, desktop) = (ssh_pubkey(1), ssh_pubkey(2));
+    let keys = dir.path().join("octo.keys");
+    fs::write(&keys, &laptop).unwrap();
+    fs::write(dir.path().join("Octo.keys"), &laptop).unwrap();
+
+    let command = || {
+        let mut cmd = murk(&dir, &key);
+        cmd.env("MURK_TEST_GITHUB_KEYS_DIR", dir.path())
+            .env("MURK_VAULT", "test.murk");
+        cmd
+    };
+    common::rows::decisive("R-GitHub-authorize");
+    command()
+        .args(["circle", "authorize", "github:Octo"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("authorized octo@github"));
+    fs::write(&keys, format!("{laptop}\n{desktop}\n")).unwrap();
+    command()
+        .args(["circle", "authorize", "github:OCTO"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "keys changed since last authorization",
+        ));
+    command()
+        .args(["circle", "authorize", "github:octo", "--force"])
+        .assert()
+        .success();
+    command()
+        .args(["circle"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("octo@github  (2 keys)"));
 }
 
 /// A vault murk 0.13.0 wrote listing bob's SSH key twice (with and without

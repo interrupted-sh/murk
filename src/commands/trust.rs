@@ -42,20 +42,31 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
 
     // Revoked agent grants the user names with --re-add: shown, confirmed and
     // re-admitted first, so the vault is judged below with them re-admitted.
-    let grant_keys = revoked_grant_keys(re_add, &inspected);
-    let re_add: Vec<String> = re_add
+    let mut re_add: Vec<String> = re_add
         .iter()
-        .filter(|arg| {
-            let key = resolve_key(arg, &inspected.murk.recipients, |k| grant_keys.contains(k));
-            let removed = inspected
-                .assessment
-                .pin
-                .as_ref()
-                .is_some_and(|p| key.as_ref().is_some_and(|k| p.removed.contains_key(k)));
-            key.is_none() || removed
+        .map(|arg| {
+            if murk_cli::github::display_user(arg).is_some() {
+                // A re-add names one key, not every key of an account.
+                try_or_die(murk_cli::resolve_member(
+                    &inspected.vault,
+                    &inspected.murk,
+                    arg,
+                ))
+            } else {
+                arg.clone()
+            }
         })
-        .cloned()
         .collect();
+    let grant_keys = revoked_grant_keys(&re_add, &inspected);
+    re_add.retain(|arg| {
+        let key = resolve_key(arg, &inspected.murk.recipients, |k| grant_keys.contains(k));
+        let removed = inspected
+            .assessment
+            .pin
+            .as_ref()
+            .is_some_and(|p| key.as_ref().is_some_and(|k| p.removed.contains_key(k)));
+        key.is_none() || removed
+    });
     if !grant_keys.is_empty() {
         readmit_grants(yes, vault_path, &inspected, &grant_keys);
         inspected = try_or_die(murk_cli::inspect_vault(vault_path));

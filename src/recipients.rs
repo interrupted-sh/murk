@@ -257,7 +257,7 @@ pub fn revoke_targets(
     } else {
         murk.recipients
             .iter()
-            .filter(|(_, n)| n.as_str() == name)
+            .filter(|(_, n)| crate::github::same_display_name(n, name))
             .map(|(pk, _)| canonical_recipient(pk))
             .collect()
     };
@@ -267,7 +267,7 @@ pub fn revoke_targets(
             crate::validate::show_key(recipient)
         )));
     }
-    if keys.len() > 1 && !name.ends_with("@github") {
+    if keys.len() > 1 && crate::github::display_user(name).is_none() {
         return Err(MurkError::Recipient(format!(
             "ambiguous name \"{recipient}\" matches {} recipients — use a pubkey to revoke",
             keys.len()
@@ -555,7 +555,11 @@ fn group_recipients(entries: &[RecipientEntry]) -> Vec<RecipientGroup<'_>> {
     let mut groups: Vec<RecipientGroup<'_>> = Vec::new();
     for entry in entries {
         let name = entry.display_name.as_deref();
-        if let Some(group) = groups.iter_mut().find(|g| g.name == name && name.is_some()) {
+        if let Some(group) = groups.iter_mut().find(|g| {
+            g.name
+                .zip(name)
+                .is_some_and(|(a, b)| crate::github::same_display_name(a, b))
+        }) {
             group.entries.push(entry);
             if entry.is_self {
                 group.is_self = true;
@@ -968,7 +972,13 @@ mod tests {
     /// name (or `github:<user>`) names one person and revokes all their keys.
     #[test]
     fn revoke_github_user_by_name_removes_every_key() {
-        for spec in ["alice@github", "github:alice"] {
+        for spec in [
+            "alice@github",
+            "ALICE@github",
+            "Alice@GitHub",
+            "github:alice",
+            "github:ALICE",
+        ] {
             let (_, pk_owner) = generate_keypair();
             let (_, pk_ssh1) = generate_keypair();
             let (_, pk_ssh2) = generate_keypair();
@@ -978,7 +988,7 @@ mod tests {
             murk.recipients
                 .insert(pk_ssh1.clone(), "alice@github".into());
             murk.recipients
-                .insert(pk_ssh2.clone(), "alice@github".into());
+                .insert(pk_ssh2.clone(), "Alice@github".into());
 
             let result = revoke_recipient(&mut vault, &mut murk, spec).unwrap();
             assert_eq!(result.display_name.as_deref(), Some("alice@github"));
@@ -1236,7 +1246,7 @@ mod tests {
         let entries = vec![
             RecipientEntry {
                 pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGVkey1sample".into(),
-                display_name: Some("alice@github".into()),
+                display_name: Some("Alice@github".into()),
                 is_self: false,
             },
             RecipientEntry {

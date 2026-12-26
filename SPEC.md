@@ -284,6 +284,7 @@ The `meta` field is a single age blob encrypted to every recipient except agent 
 ```
 
 `recipients` maps public keys to display names. This is the only place names are stored.
+GitHub authorization writes lowercase `user@github` labels. murk matches these labels without regard to case, even in older vaults, and matches other names exactly.
 
 `mac` is a keyed integrity hash over the vault's encrypted content (see [Integrity](#integrity)).
 
@@ -300,6 +301,7 @@ The agent is excluded from the `everyone` layer and from the meta. Its access is
 The `expires_at` TTL is enforced by the murk binary at read time, though not cryptographically (see THREAT_MODEL.md). An expired grant, or one with no or an unreadable `expires_at`, fails closed. The next save removes an expired grant (record, recipient and scoped copies) and marks its keys as owed a rotation.
 
 `github_pins` maps a GitHub username to the SHA-256 fingerprints of the keys that `circle authorize github:USER` fetched. On the next authorize for that user, murk compares them and stops if the set changed (unless you pass `--force`). The signature covers `github_pins`, and the MAC does not. The field is omitted when empty.
+A merge compares pins by lowercase username and combines the fingerprints of aliases within each input. A two-way merge does not treat a change in the case of a GitHub display name as a name conflict.
 
 `revoked_grants` maps a canonical grant key to its revocation ids: each id is 16 random bytes as 32 lowercase hex characters. It records that the key was an agent grant in this vault and its grant record left. The signature covers it (through the meta ciphertext), and the MAC does not, so the MAC prefix stays `blake3v8:`. murk 0.15.2 and earlier parse the meta without it and drop it on their next save. The field is omitted when empty. Rule 10 under [Trust](#trust) says how loads use it. Writes follow these rules:
 
