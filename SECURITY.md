@@ -69,6 +69,8 @@ Workflow `GITHUB_TOKEN` permissions follow least privilege: read-only by default
 
 Any job that runs on `main` can write the shared Actions cache, and tag runs restore it. So a job that holds a secret or a write token, or that builds a published artifact, restores no cache on the runs where it does so. That includes the caches that setup actions turn on by themselves: setup-node's package cache, setup-qemu's binfmt image, setup-buildx's binary, and CodeQL's TRAP, dependency and overlay database caches. The release binaries, the npm bindings and PyPI wheels on tags, and the published demo GIFs build from scratch. Codecov uploads run in a job of their own, apart from the cached test jobs.
 
+The advisories workflow builds updated crates, which runs their build scripts, in a job that holds no secret and no write permission. The jobs that hold its tokens build nothing, and read the build's result as untrusted input: only the two lockfiles, the PR title and the PR and issue bodies, each a regular file of bounded size, and the title one printable line. A lockfile that takes a crate from anywhere but crates.io, or changes a source or checksum, is never auto-merged.
+
 ## Supported Versions
 
 murk is pre-1.0 software. Only the latest 0.x release receives security fixes.

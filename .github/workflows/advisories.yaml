@@ -21,24 +21,67 @@ env:
   BRANCH: deps/rustsec-fixes
   ISSUE_TITLE: Unfixable RustSec advisories
 
+# Four jobs, so the build never shares a runner with a token:
+# - disarm: a clean checkout that builds nothing. Turns off auto-merge on the
+#   open fix PR, every day, before anything else.
+# - fix: builds, so it runs the updated crates' build scripts. Holds no secret
+#   and no write permission; its result is an artifact.
+# - pr and issue: clean checkouts that build nothing. They read the artifact
+#   as untrusted input (scripts/advisories-pr.sh says how) and hold the
+#   tokens that write.
+# None restores a cache: any job that runs on main can write the shared
+# Actions cache.
 jobs:
-  fix:
-    name: Fix advisories
+  disarm:
+    name: Turn off auto-merge
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: write
     steps:
-      # Always build the fix from the default branch, even when dispatched from
-      # another branch, so the PR never carries unrelated work. Full history
-      # lets the push step find the fix branch's commits since main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
           persist-credentials: false
-      # No rust-cache: this job later holds a token that can push and merge,
-      # and any job that runs on main can write the shared Actions cache.
+      # A PR opened with GITHUB_TOKEN does not trigger CI, so the PR is opened
+      # with a GitHub App installation token. This reuses the app release
+      # preflight mints its read-only token from. That app needs Contents:
+      # write and Pull requests: write granted in its settings (and accepted
+      # on the murk installation); each job down-scopes its own token.
+      - name: Mint PR token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          app-id: ${{ secrets.PREFLIGHT_APP_ID }}
+          private-key: ${{ secrets.PREFLIGHT_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - name: Turn off auto-merge on the fix PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: scripts/advisories-pr.sh disarm
+
+  fix:
+    name: Fix advisories
+    needs: disarm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      fixed: ${{ steps.fix.outputs.fixed }}
+      unfixable: ${{ steps.fix.outputs.unfixable }}
+    steps:
+      # Always build the fix from the default branch, even when dispatched from
+      # another branch, so the PR never carries unrelated work.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # Recorded before anything builds: the pr job proposes the fix only on
+      # this commit.
+      - name: Record the commit the fix builds from
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-rust
       - uses: taiki-e/install-action@f092c064826410a38929a5791d2c0225b94432fe # cargo-audit, cargo-deny
         with:
@@ -50,20 +93,47 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/advisories"
           scripts/fix-advisories.sh "$out"
-          echo "out=$out" >>"$GITHUB_OUTPUT"
           if [ -s "$out/fixed.tsv" ]; then echo "fixed=true" >>"$GITHUB_OUTPUT"; fi
           if [ -s "$out/unfixable.tsv" ]; then echo "unfixable=true" >>"$GITHUB_OUTPUT"; fi
 
-      # A PR opened with GITHUB_TOKEN does not trigger CI, so open it with a
-      # GitHub App installation token. This reuses the app release preflight
-      # mints its read-only token from. That app needs Contents: write and Pull
-      # requests: write granted in its settings (and accepted on the murk
-      # installation); each workflow down-scopes its own token, so release
-      # preflight stays read-only. It is minted on every run that was not
-      # cancelled, also when there is no fix or the fix step failed, because
-      # the next step then still turns off auto-merge left from an earlier run.
+      # Only these files leave the job.
+      - name: Collect the result
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/advisories" result="$RUNNER_TEMP/result"
+          mkdir -p "$result/fuzz"
+          cp Cargo.lock "$result/Cargo.lock"
+          cp fuzz/Cargo.lock "$result/fuzz/Cargo.lock"
+          for f in commit-message pr-body.md issue-body.md fixed.tsv unfixable.tsv; do
+            if [ -f "$out/$f" ]; then cp "$out/$f" "$result/$f"; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisories
+          path: ${{ runner.temp }}/result
+          if-no-files-found: error
+          retention-days: 1
+
+  pr:
+    name: Open or update the fix PR
+    needs: fix
+    if: needs.fix.result == 'success' && needs.fix.outputs.fixed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Full history lets the script find the fix branch's commits since the
+      # default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: advisories
+          path: ${{ runner.temp }}/result
       - name: Mint PR token
-        if: ${{ !cancelled() }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
@@ -71,39 +141,31 @@ jobs:
           private-key: ${{ secrets.PREFLIGHT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-
-      # Open, update or leave the fix PR, and turn its auto-merge on or off.
-      # The script says what it guarantees; it is the default branch's, not
-      # the PR's.
-      - name: Fix PR
-        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
+      - name: Open or update the fix PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          OUT: ${{ steps.fix.outputs.out }}
-          FIXED: ${{ steps.fix.outputs.fixed }}
           BASE: ${{ github.event.repository.default_branch }}
-        run: scripts/advisories-pr.sh
+          BASE_SHA: ${{ needs.fix.outputs.base }}
+        run: scripts/advisories-pr.sh pr "$RUNNER_TEMP/result"
 
-      - name: Open or update the unfixable-advisories issue
-        if: steps.fix.outputs.unfixable == 'true'
+  issue:
+    name: Open or update the unfixable-advisories issue
+    needs: fix
+    if: needs.fix.result == 'success' && needs.fix.outputs.unfixable == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: advisories
+          path: ${{ runner.temp }}/result
+      - name: Open or update the issue
         env:
           GH_TOKEN: ${{ github.token }}
-          OUT: ${{ steps.fix.outputs.out }}
-        run: |
-          set -euo pipefail
-          body="$OUT/issue-body.md"
-          issue=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
-            --jq "map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty")
-          if [ -z "$issue" ]; then
-            gh issue create --title "$ISSUE_TITLE" --body-file "$body"
-            exit 0
-          fi
-          # Comment only when the set of unfixable advisories changed, so the
-          # issue does not collect an identical comment every day.
-          marker=$(grep -m1 '^<!-- advisories:' "$body")
-          last=$(gh issue view "$issue" --json body,comments --jq '[.body] + [.comments[].body] | last')
-          if grep -qxF "$marker" <<<"$last"; then
-            echo "Issue #$issue already lists these advisories"
-          else
-            gh issue comment "$issue" --body-file "$body"
-          fi
+        run: scripts/advisories-pr.sh issue "$RUNNER_TEMP/result"

@@ -21,10 +21,16 @@ jobs:
       - name: Turn off auto-merge from an earlier push
         run: |
           set -euo pipefail
-          on=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          shopt -s inherit_errexit
+          # A reply without the field is an error; null is GitHub's "off".
+          state() {
+            gh pr view "$PR_URL" --json autoMergeRequest \
+              | jq -r 'if has("autoMergeRequest") then .autoMergeRequest != null else error("no autoMergeRequest field") end'
+          }
+          on=$(state)
           if [ "$on" = true ]; then
             gh pr merge --disable-auto "$PR_URL"
-            on=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+            on=$(state)
           fi
           [ "$on" = false ] || { echo "::error::cannot confirm that auto-merge is off (read: $on)"; exit 1; }
         env:
