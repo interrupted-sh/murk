@@ -287,6 +287,7 @@ The `meta` field is a single age blob encrypted to every recipient except agent 
 
 `recipients` maps public keys to display names. This is the only place names are stored.
 GitHub authorization writes lowercase `user@github` labels. murk matches these labels without regard to case, even in older vaults, and matches other names exactly.
+`circle revoke github:USER` lists and removes every key labeled `USER@github` in any case, including labels from `--name` or SSH key comments, and asks first if more than one key matches unless you pass `--force`.
 
 `mac` is a keyed integrity hash over the vault's encrypted content (see [Integrity](#integrity)).
 

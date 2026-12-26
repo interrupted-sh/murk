@@ -293,7 +293,7 @@ Sets the agent allow-list. Default-deny once set (see [Policy](https://github.co
 
 ## `murk circle`
 
-Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`.
+Lists all recipients. With `MURK_KEY`, shows display names from the encrypted meta and marks the current user with `◆`. `--json` prints an array of objects with `pubkey`, `name` and `is_self`. It keeps the stored spelling of each name.
 
 ## `murk circle authorize`
 

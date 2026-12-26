@@ -267,7 +267,8 @@ impl Staged {
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "warn vault written, but could not sync directory {}: {e}. The save may not survive a crash",
             dir.display()
         );
