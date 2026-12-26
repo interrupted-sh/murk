@@ -407,6 +407,8 @@ A re-add of a removed key made with murk 0.15.2 or earlier does not count for th
 
 `murk trust` never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two files with one vault id (use `--shares-identity-with`), or a revoked agent grant (use `--re-add`). For these it prints "refusing to trust it".
 
+Under `MURK_AGENT`, `murk trust` refuses to run with any flag except `--print-key`, before it asks or writes anything: "murk trust is refused under MURK_AGENT: an agent never decides what this machine trusts". A person reviews the vault and runs `murk trust` in a shell without `MURK_AGENT`. CI uses `MURK_TRUSTED_SIGNERS`.
+
 ## `murk doctor`
 
 Checks the surrounding repo for hygiene issues: inline keys in `.env`, key files sitting next to the vault, state that would be bad to commit. If a vault is present it also reads the plaintext schema and reports keys overdue for rotation or past/near their `expires_at`. That read is never integrity-checked. With no key `doctor` says so on stderr (see [Header reads](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#header-reads)). Use `murk rotate --list` or `murk verify` where the result must be trusted. When a key loads the vault, `doctor` also reports the keys of each orphaned group (see [`murk circle revoke`](#murk-circle-revoke)) and the commands that clear them. Exits 1 on findings.

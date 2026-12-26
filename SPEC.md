@@ -698,7 +698,7 @@ What `murk trust` does depends on the vault it accepts. A murk 0.13 file is hand
 - **Another vault's file.** Accepting it replaces the trust state for that vault.
 - **Anything else** is pinned as shown, a rollback or fork acceptance resetting the branch's mark.
 
-`murk trust` refuses vaults signed by a grant key, with a changed signing key, or with a `generation` above 2^53 − 1. It also refuses to run for a grant identity. It never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two vault files with one vault id (see `--shares-identity-with` below), or a revoked agent grant (see `--re-add` below).
+`murk trust` refuses vaults signed by a grant key, with a changed signing key, or with a `generation` above 2^53 − 1. It also refuses to run for a grant identity. Under `MURK_AGENT` it refuses to run with any flag except `--print-key`, before it asks or writes anything, and a load refusal that `murk trust` could accept says that a person runs it in a shell without `MURK_AGENT`. It never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two vault files with one vault id (see `--shares-identity-with` below), or a revoked agent grant (see `--re-add` below).
 
 A vault signed by a key recorded in `removed` is refused on every branch, and one that lists such a key is refused where its removal applies (rule 8). It is accepted only when each such key is named with `--re-add KEY` (its public key or its name in the vault). Naming it takes the key out of `removed`. When the vault does not list a named key, `murk trust --re-add` shows that the vault does not list it, asks, clears the record and writes nothing: "K can be listed again in P on this machine. The vault file is unchanged".
 

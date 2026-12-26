@@ -1,0 +1,11 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -3413,7 +3413,7 @@
+ /// The step that accepts a refused vault after review. Under `MURK_AGENT`
+ /// the agent's own `murk trust` is refused, so it names a person's step.
+ fn review_step(vault_path: &str) -> String {
+-    if crate::hardening::agent_context() {
++    if crate::hardening::agent_context() && false {
+         format!(
+             "a person must review `git log -p -- {vault_path}` and `murk diff`, then run `murk trust --vault {vault_path}` in a shell without MURK_AGENT if they accept the vault"
+         )

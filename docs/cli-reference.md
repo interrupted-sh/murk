@@ -897,7 +897,7 @@ Verify vault integrity without exporting secrets
 
 Review who signed the vault and what changed, then trust it on this machine
 
-Needed once per vault on a new clone, whenever a teammate's first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled-back vault). Shows the signer's key and signing-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key.
+Needed once per vault on a new clone, whenever a teammate's first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled-back vault). Shows the signer's key and signing-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key. Refused under MURK_AGENT, except --print-key: a person runs it in a shell without MURK_AGENT.
 
 **Usage:** `murk trust [OPTIONS]`
 

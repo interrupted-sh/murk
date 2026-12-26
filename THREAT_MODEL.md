@@ -310,6 +310,7 @@ What it does with each kind of vault:
 - Suppose `murk trust` accepts an older murk 0.13 copy of this vault for another reason, after this machine saw the vault in 0.14 form. (For example, the copy is signed by a key this machine did not trust yet.) The acceptance then adds what the user accepted: the copy's signer and recipients become trusted. It narrows nothing. Members who joined after the copy was written stay trusted, nobody is recorded as removed, and the pinned groups stay.
 - Accepting another vault's file is unchanged: it replaces the trust state for that vault, as before. An unsigned or stripped murk 0.13 file of another vault is the exception. Once the pin has a vault id, it is refused as another vault (not as unsigned or stripped). `murk trust` refuses to accept it at all, so it is never re-signed under this vault's id.
 - It refuses a vault signed by a grant key, and refuses to run for a grant identity.
+- It refuses to run under `MURK_AGENT`, with any flag except `--print-key`, before it asks or writes anything. A person reviews the vault and runs `murk trust` in a shell without `MURK_AGENT`. A refusal that `murk trust` could accept names that step under `MURK_AGENT`. Like every agent-context rule, this holds only while the agent leaves `MURK_AGENT` set.
 
 **CI and opting out.** `MURK_TRUSTED_SIGNERS` names the signers allowed to sign, separated by commas or newlines. An age signer is `age1…:<base64 verifying key>`, and an ssh-ed25519 signer is its public key line. `murk trust --print-key` prints your own entry. The variable:
 
