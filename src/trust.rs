@@ -456,8 +456,18 @@ pub fn env_trusted_signers_needed() -> Result<Option<TrustedSigners>, String> {
 /// Read [`TRUSTED_SIGNERS_VAR`] as [`env_trusted_signers`] says, with
 /// `way_on` as the last line of a refusal.
 fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> {
+    trusted_signers_text(way_on)?
+        .map(|raw| parse_trusted_signers(&raw, way_on))
+        .transpose()
+}
+
+/// The text of [`TRUSTED_SIGNERS_VAR`], read by every reader of the
+/// variable, 3.x and 4.0 alike. `Ok(None)` only when unset: a value that is
+/// not valid text is an error, never taken for unset, with `way_on` as its
+/// last line, and no part of the value is shown.
+pub(crate) fn trusted_signers_text(way_on: &str) -> Result<Option<String>, String> {
     match std::env::var(TRUSTED_SIGNERS_VAR) {
-        Ok(raw) => parse_trusted_signers(&raw, way_on).map(Some),
+        Ok(raw) => Ok(Some(raw)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!(
             "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{way_on}"
@@ -466,27 +476,34 @@ fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> 
 }
 
 /// Parse a value of [`TRUSTED_SIGNERS_VAR`]: signer entries separated by
-/// commas or newlines. A value that names no signer is an error, with
-/// `way_on` as its last line: it usually comes from a CI secret that is
-/// missing, and must not leave the trust decision to whatever else this
-/// machine trusts.
+/// commas or newlines (see [`signer_entries`]).
 fn parse_trusted_signers(raw: &str, way_on: &str) -> Result<TrustedSigners, String> {
     let mut out = TrustedSigners::new();
-    for entry in raw
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-    {
+    for entry in signer_entries(raw, way_on)? {
         let (key, vk) =
             parse_trusted_signer(entry).map_err(|e| format!("{TRUSTED_SIGNERS_VAR}: {e}"))?;
         out.insert(key, vk);
     }
-    if out.is_empty() {
+    Ok(out)
+}
+
+/// The entries of a value of [`TRUSTED_SIGNERS_VAR`], separated by commas or
+/// newlines, each trimmed, blank ones left out. A value that names no entry
+/// (empty, blank or only separators) is an error, with `way_on` as its last
+/// line: it usually comes from a CI secret that is missing, and must not
+/// leave the trust decision to whatever else this machine trusts.
+pub(crate) fn signer_entries<'a>(raw: &'a str, way_on: &str) -> Result<Vec<&'a str>, String> {
+    let entries: Vec<&str> = raw
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect();
+    if entries.is_empty() {
         return Err(format!(
             "{TRUSTED_SIGNERS_VAR} is set but names no signer — a missing CI secret or variable arrives as an empty value\n{way_on}"
         ));
     }
-    Ok(out)
+    Ok(entries)
 }
 
 /// The way on from a [`TRUSTED_SIGNERS_VAR`] murk cannot use, where the

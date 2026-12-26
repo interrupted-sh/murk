@@ -75,12 +75,15 @@ pub fn agent_context() -> bool {
     flag("MURK_AGENT")
 }
 
-/// Whether murk appears to be running in CI (the conventional `CI` variable set
-/// truthy). Advisory only: it decides whether a 4.0 review or trust prints
-/// advice for an unattended run, and unlike [`agent_context`] it never flips
-/// strict mode, so existing pipelines are never silently changed.
+/// Whether murk runs in CI: the conventional `CI` variable, read by
+/// [`flag_from`] like the restricting flags, so every value but unset, empty,
+/// `0`, `false`, `no` and `off` is CI, and so is a value that is not valid
+/// text. It decides refusals: under CI a 4.0 review or `murk trust` refuses
+/// what only a person at a terminal outside CI accepts, even with a terminal
+/// attached, and leaves out the advice it gives elsewhere. Unlike
+/// [`agent_context`] it never turns strict mode on.
 pub fn ci_context() -> bool {
-    truthy(&std::env::var("CI").unwrap_or_default())
+    flag("CI")
 }
 
 /// Whether the operator opted into self-scoping: honoring the vault's agent
@@ -92,8 +95,8 @@ pub fn self_scope() -> bool {
     flag("MURK_SELF_SCOPE") || agent_context()
 }
 
-/// Whether the restricting flag `name` (`MURK_STRICT`, `MURK_AGENT`,
-/// `MURK_SELF_SCOPE`) is on, read by [`flag_from`].
+/// Whether the flag `name` (`MURK_STRICT`, `MURK_AGENT`, `MURK_SELF_SCOPE`,
+/// `CI`) is on, read by [`flag_from`].
 fn flag(name: &str) -> bool {
     flag_from(std::env::var_os(name).as_deref())
 }
@@ -113,16 +116,6 @@ fn strict_from(val: &str) -> bool {
     !matches!(
         val.trim().to_ascii_lowercase().as_str(),
         "" | "0" | "false" | "no" | "off"
-    )
-}
-
-/// Conventional truthiness (`1`, `true`, `yes`; case-insensitive, trimmed) for
-/// `CI`, which murk only reads to decide whether to print an advisory and which
-/// CI systems set to values of their own.
-fn truthy(val: &str) -> bool {
-    matches!(
-        val.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
     )
 }
 

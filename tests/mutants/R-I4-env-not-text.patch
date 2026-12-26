@@ -1,10 +1,12 @@
 --- a/src/trust.rs
 +++ b/src/trust.rs
-@@ -459,6 +459,7 @@
-     match std::env::var(TRUSTED_SIGNERS_VAR) {
-         Ok(raw) => parse_trusted_signers(&raw, way_on).map(Some),
-         Err(std::env::VarError::NotPresent) => Ok(None),
-+        Err(std::env::VarError::NotUnicode(_)) if true => Ok(None),
-         Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-             "{TRUSTED_SIGNERS_VAR} is set but is not valid text\n{way_on}"
-         )),
+@@ -456,7 +456,8 @@
+ /// Read [`TRUSTED_SIGNERS_VAR`] as [`env_trusted_signers`] says, with
+ /// `way_on` as the last line of a refusal.
+ fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> {
+-    trusted_signers_text(way_on)?
++    trusted_signers_text(way_on)
++        .unwrap_or(None)
+         .map(|raw| parse_trusted_signers(&raw, way_on))
+         .transpose()
+ }
