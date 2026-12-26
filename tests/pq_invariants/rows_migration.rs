@@ -1659,6 +1659,109 @@ fn row_pq_m6_unproven_ci_values() {
     });
 }
 
+/// `who`'s `murk trust` with their legacy key on a pseudo-terminal,
+/// answering yes, with `MURK_TRUSTED_SIGNERS` set to `signers` (`None`:
+/// unset).
+fn trust_with_signers(t: &Team, who: &str, signers: Option<&std::ffi::OsStr>) -> Ran {
+    let legacy = legacy_path(&t.w, who).display().to_string();
+    let mut cmd = terminal::std_command(t.m(who), &[(RETIRING_VAR, legacy.as_str())]);
+    cmd.arg("trust").env("NO_COLOR", "1").env("TERM", "dumb");
+    if let Some(value) = signers {
+        cmd.env("MURK_TRUSTED_SIGNERS", value);
+    }
+    terminal::run_on_pty(cmd, &["y", "n"].map(String::from), None)
+}
+
+/// Rule 8 and M10: `murk trust` refuses a `MURK_TRUSTED_SIGNERS` murk cannot
+/// use before the review of a recovery asks or writes anything. In
+/// [`unproven_recovery_world`], carol's `murk trust` of the kept switch on a
+/// pseudo-terminal, answering yes, with an empty `MURK_TRUSTED_SIGNERS` (a
+/// missing CI secret) refuses naming the variable before it shows the
+/// recovery (where it could ask which kept pin judges the path), and every
+/// file in carol's home directory and checkout, `.git` included, is as it
+/// was. Unset, she takes the kept move.
+///
+/// Mutant: `murk trust` checks the variable only in the review of a vault
+/// that is no move.
+#[test]
+fn row_pq_t_env_recovery() {
+    check("PQ-T-env:recovery", |p| {
+        let t = unproven_recovery_world()?;
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let refused = trust_with_signers(&t, "carol", Some(std::ffi::OsStr::new("")));
+        p.target(
+            refused.refused()
+                && refused.says("MURK_TRUSTED_SIGNERS is set but names no signer")
+                && !refused.says("another move than the one this machine recorded"),
+            format!(
+                "the recovery review with an empty MURK_TRUSTED_SIGNERS refuses naming it, before it shows the recovery: {}",
+                refused.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        let taken = trust_with_signers(&t, "carol", None);
+        p.target(
+            taken.ok && taken.says("the kept move replaces the one this machine recorded"),
+            format!("unset, carol takes the kept move: {}", taken.summary()),
+        );
+        Ok(())
+    });
+}
+
+/// Rule 8 and M6: `murk trust` refuses a `MURK_TRUSTED_SIGNERS` murk cannot
+/// use before the review of a move asks or writes anything. In the world of
+/// PQ-M6-unproven, carol's `murk trust` of the move on a pseudo-terminal,
+/// answering yes, with an empty `MURK_TRUSTED_SIGNERS` refuses naming the
+/// variable before it shows the move, and every file in carol's home
+/// directory and checkout, `.git` included, is as it was. Unset, she takes
+/// the move.
+///
+/// Mutant: every reader on the path of `murk trust` of a move (the check at
+/// its start, the preflight and the judgement) takes a value murk cannot use
+/// for unset.
+#[test]
+fn row_pq_t_env_move() {
+    check("PQ-T-env:move", |p| {
+        let mut t = unproven_team(|_| Ok(()))?;
+        for who in UNPROVEN_ORDER {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.move_setup(&[], "alice")?;
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let before = every_file(t.m("carol"));
+        p.reached();
+        let refused = trust_with_signers(&t, "carol", Some(std::ffi::OsStr::new("")));
+        p.target(
+            refused.refused()
+                && refused.says("MURK_TRUSTED_SIGNERS is set but names no signer")
+                && !refused.says("this vault moved from 3.x"),
+            format!(
+                "the review of the move with an empty MURK_TRUSTED_SIGNERS refuses naming it, before it shows the move: {}",
+                refused.summary()
+            ),
+        );
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            moved.is_empty(),
+            format!("the refusal writes nothing: {moved:?}"),
+        );
+        let taken = trust_with_signers(&t, "carol", None);
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            taken.ok && !moved.is_empty(),
+            format!("unset, carol takes the move: {}", taken.summary()),
+        );
+        Ok(())
+    });
+}
+
 /// S4: bob is the only former member of `ops` on carol's machine, and his
 /// statement is unproven there, so the switch is refused there; `murk
 /// trust` at a terminal takes it, putting bob's new key in his place in the
@@ -5098,6 +5201,57 @@ fn row_pq_m12_what_others_see() {
                 review.summary()
             ),
         );
+        Ok(())
+    });
+}
+
+/// M12 and rule 8: on a vault that moved, only a list of 3.x entries and
+/// nothing else is refused as naming no post-quantum signer. A mistyped pair
+/// entry, and a list that mixes alice's pair with bob's 3.x entry, are each
+/// refused with the entry's own error (`is not a pair entry`), never as
+/// naming no post-quantum signer; the load writes nothing.
+///
+/// Mutant: any entry that is not a pair makes the list one of legacy keys.
+#[test]
+fn row_pq_m12_entry_errors() {
+    check("PQ-M12:entry-errors", |p| {
+        let mut t = Team::new(&["alice", "bob"])?;
+        let legacy_bob = t.legacy["bob"]
+            .trusted_signer_entry()
+            .ok_or("bob's 3.x entry")?;
+        t.w.machine("ci", "bob")?;
+        // The move's own checks are targets: the decisive step starts here,
+        // as in PQ-M12.
+        p.reached();
+        if !t.move_all(p, &["alice", "bob"], "alice") {
+            return Ok(());
+        }
+        t.w.pull("ci")?;
+        t.w.wipe_trust("ci")?;
+        let alice_pair = t.pq("alice").pair_entry();
+        for (what, value) in [
+            (
+                "a mistyped pair entry",
+                "pq SHA256:zzz SHA256:yyy".to_string(),
+            ),
+            (
+                "alice's pair next to bob's 3.x entry",
+                format!("{alice_pair}\n{legacy_bob}"),
+            ),
+        ] {
+            let ran = driver::murk_env(
+                t.m("ci"),
+                &["export", "--json"],
+                &[("MURK_TRUSTED_SIGNERS", &value)],
+            );
+            p.target(
+                ran.refused()
+                    && ran.says("is not a pair entry")
+                    && !ran.says("names no post-quantum signer"),
+                format!("{what} keeps its own error: {}", ran.summary()),
+            );
+        }
+        p.target(t.files("ci").is_empty(), "the CI loads write nothing");
         Ok(())
     });
 }

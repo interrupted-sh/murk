@@ -511,10 +511,15 @@ fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
     let migrated = file.body.migrated.as_ref()?;
     let var = crate::trust::TRUSTED_SIGNERS_VAR;
     let raw = crate::trust::trusted_signers_text("").ok()??;
+    // Only a list of 3.x entries and nothing else: a mistyped pair entry,
+    // or a list that mixes a pair with a 3.x entry, keeps its own error.
     let legacy = crate::trust::signer_entries(&raw, "")
         .ok()?
         .into_iter()
-        .any(|e| format::pair_entry(&json::Path::root().at(var), e).is_err());
+        .all(|e| {
+            format::pair_entry(&json::Path::root().at(var), e).is_err()
+                && crate::trust::parse_trusted_signer(e).is_ok()
+        });
     legacy.then(|| {
         format!(
             "{var} names no post-quantum signer of vault {}, which moved to post-quantum keys at generation {}. Set pair entries: `murk trust --print-key` on each signer's machine prints theirs",
@@ -522,6 +527,19 @@ fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
             migrated.base_generation + 1
         )
     })
+}
+
+/// The check of `MURK_TRUSTED_SIGNERS` at the start of `murk trust` of the
+/// 4.0 vault at `path`, before any of its paths (a move, a recovery, the
+/// review) asks or writes anything (rule 8). As in 3.0, the variable does not
+/// decide `murk trust`, but a value murk cannot use refuses it, as it refuses
+/// a load: on a vault that moved, a list of entries for legacy keys only is
+/// refused as [`legacy_signers_refusal`] says.
+pub fn trust_signers_usable(path: &Path) -> Result<(), String> {
+    match read_file(path).ok().and_then(|b| format::parse(&b).ok()) {
+        Some(file) => env_set(&file).map(|_| ()),
+        None => env_pairs().map(|_| ()),
+    }
 }
 
 /// The display name each recipient of the 4.0 vault `v` has in its meta, by

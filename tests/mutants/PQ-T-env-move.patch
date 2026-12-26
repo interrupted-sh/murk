@@ -1,0 +1,32 @@
+--- a/src/commands/pq.rs
++++ b/src/commands/pq.rs
+@@ -1391,9 +1391,6 @@
+ /// the vault are lost. Shows the vault id, the counter, the signer's full
+ /// pair and every recipient's full pair, and asks (or takes `--yes`).
+ fn trust(yes: bool, re_add: &[String], vault_path: &str) {
+-    // A `MURK_TRUSTED_SIGNERS` murk cannot use refuses every path below,
+-    // before any of them asks or writes anything (rule 8).
+-    try_or_die(vault4::trust_signers_usable(Path::new(vault_path)));
+     if trust_move(yes, re_add, vault_path) {
+         return;
+     }
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
+@@ -419,7 +419,7 @@
+     // The version first: a newer file says it needs a newer murk, whatever
+     // else is wrong; then the variable's own form.
+     let file = format::parse(bytes)?;
+-    let env_set = env_set(&file)?;
++    let env_set = if for_trust { false } else { env_set(&file)? };
+     // A vault of another id at a path whose pin names a post-quantum vault
+     // loads only after `murk trust` at a terminal (rule 7).
+     pqtrust::identity_gate(&path.to_string_lossy(), &file.body.vault_id)?;
+@@ -856,7 +856,7 @@
+     place: &Place,
+     path: &Path,
+ ) -> Result<(), String> {
+-    judge_in(v, h, me, records, env_pairs()?.as_ref(), place, path)
++    judge_in(v, h, me, records, env_pairs().ok().flatten().as_ref(), place, path)
+ }
+ 
+ /// [`judge`] with the variable's signers given (`None`: this machine's

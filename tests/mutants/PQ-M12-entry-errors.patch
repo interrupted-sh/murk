@@ -1,0 +1,14 @@
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
+@@ -516,10 +516,7 @@
+     let legacy = crate::trust::signer_entries(&raw, "")
+         .ok()?
+         .into_iter()
+-        .all(|e| {
+-            format::pair_entry(&json::Path::root().at(var), e).is_err()
+-                && crate::trust::parse_trusted_signer(e).is_ok()
+-        });
++        .any(|e| format::pair_entry(&json::Path::root().at(var), e).is_err());
+     legacy.then(|| {
+         format!(
+             "{var} names no post-quantum signer of vault {}, which moved to post-quantum keys at generation {}. Set pair entries: `murk trust --print-key` on each signer's machine prints theirs",

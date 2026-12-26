@@ -1391,6 +1391,9 @@ fn describe(
 /// the vault are lost. Shows the vault id, the counter, the signer's full
 /// pair and every recipient's full pair, and asks (or takes `--yes`).
 fn trust(yes: bool, re_add: &[String], vault_path: &str) {
+    // A `MURK_TRUSTED_SIGNERS` murk cannot use refuses every path below,
+    // before any of them asks or writes anything (rule 8).
+    try_or_die(vault4::trust_signers_usable(Path::new(vault_path)));
     if trust_move(yes, re_add, vault_path) {
         return;
     }
