@@ -21,7 +21,7 @@ stored key. murk now takes its key only from `MURK_KEY` or `MURK_KEY_FILE`.
 The key resolver never looks one up. Such an agent has no key, unless it loads
 the `.env` pointer (`source .env`) or runs `murk init` in a plain shell. That
 command writes the pointer and prints the export line. Under `MURK_AGENT` or
-`MURK_STRICT`, `murk init` over a stored key names no path and writes nothing.
+`MURK_STRICT`, `murk init` names no path and writes nothing when it stops at a key that is stored for the vault but not loaded.
 With no stored key, it still makes and stores a new key and prints its
 recovery words, though it names no path and writes no `.env`. So a person runs
 the first `murk init`, not an agent. An agent can unset those variables too.

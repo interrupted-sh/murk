@@ -2707,10 +2707,11 @@ fn row_r_i25_trust() {
     });
 }
 
-/// A load that `murk trust` could accept ends with the step that accepts
-/// it. Under `MURK_AGENT` that step is a person's, in a shell without
-/// `MURK_AGENT`, since the agent's own `murk trust` is refused. Control:
-/// outside agent context the hint stays "run `murk trust` if you accept it".
+/// The refusal of a vault this machine does not trust yet ends with the step
+/// that accepts it. Under `MURK_AGENT` that step is a person's, in a shell
+/// without `MURK_AGENT`, since the agent's own `murk trust` is refused.
+/// Control: outside agent context the hint stays "run `murk trust` if you
+/// accept it".
 #[test]
 fn row_r_i25_hint() {
     rows::check("R-I25:hint", |p| {

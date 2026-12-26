@@ -3410,7 +3410,8 @@ fn recipient_change_lines(loaded: &Loaded<'_>, pin: Option<&TrustPin>) -> String
     lines
 }
 
-/// The step that accepts a refused vault after review. Under `MURK_AGENT`
+/// The review step that several load refusals end with (not trusted yet, an
+/// untrusted signer, a rollback, another vault, a fork). Under `MURK_AGENT`
 /// the agent's own `murk trust` is refused, so it names a person's step.
 fn review_step(vault_path: &str) -> String {
     if crate::hardening::agent_context() {
