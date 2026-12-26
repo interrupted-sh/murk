@@ -534,12 +534,13 @@ fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
 /// review) asks or writes anything (rule 8). As in 3.0, the variable does not
 /// decide `murk trust`, but a value murk cannot use refuses it, as it refuses
 /// a load: on a vault that moved, a list of entries for legacy keys only is
-/// refused as [`legacy_signers_refusal`] says.
+/// refused as [`legacy_signers_refusal`] says. The version first: a file
+/// murk cannot read or parse (one from a newer murk included) is refused with
+/// that error, before the variable, since a path of `murk trust` can ask
+/// (which 3.x pin judges a move) before it parses the file.
 pub fn trust_signers_usable(path: &Path) -> Result<(), String> {
-    match read_file(path).ok().and_then(|b| format::parse(&b).ok()) {
-        Some(file) => env_set(&file).map(|_| ()),
-        None => env_pairs().map(|_| ()),
-    }
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    env_set(&format::parse(&bytes)?).map(|_| ())
 }
 
 /// The display name each recipient of the 4.0 vault `v` has in its meta, by

@@ -620,3 +620,79 @@ fn salvage_counts_just_pulled_removals() {
     let seen = salvage_removed(&r, &current, 5, &rev);
     assert_eq!(seen, [k('E'), k('F')].into());
 }
+
+/// Every file under `dir` with its bytes.
+fn files_under(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.insert(p.clone(), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Rule 8: [`trust`], the library's `murk trust`, refuses a
+/// `MURK_TRUSTED_SIGNERS` that names no signer for every caller, not only
+/// for the command that checks it first: it asks nothing and writes nothing.
+#[test]
+fn trust_refuses_an_unusable_trusted_signers_list_and_writes_nothing() {
+    let _lock = crate::testutil::ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _home = crate::testutil::temp_home();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let (me, v, _) = fixture();
+    let path = home.join("repo").join(".murk");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, v.to_bytes()).unwrap();
+    let before = files_under(&home);
+    unsafe { std::env::set_var(crate::trust::TRUSTED_SIGNERS_VAR, "") };
+    let refused = trust(
+        &path,
+        &me,
+        &[],
+        None,
+        |_| panic!("asked to confirm"),
+        |_| panic!("asked to verify"),
+    );
+    unsafe { std::env::remove_var(crate::trust::TRUSTED_SIGNERS_VAR) };
+    let Err(err) = refused else {
+        panic!("an empty MURK_TRUSTED_SIGNERS is refused")
+    };
+    assert!(
+        err.contains("MURK_TRUSTED_SIGNERS is set but names no signer"),
+        "{err}"
+    );
+    assert_eq!(files_under(&home), before, "nothing is written");
+}
+
+/// The version first: `murk trust`'s early check of `MURK_TRUSTED_SIGNERS`
+/// refuses a file from a newer murk as one, even with an empty variable.
+#[test]
+fn trust_signers_check_says_a_newer_file_first() {
+    let _lock = crate::testutil::ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _home = crate::testutil::temp_home();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let (_, v, _) = fixture();
+    let text = String::from_utf8(v.to_bytes()).unwrap();
+    let newer = text.replacen("\"version\": \"4.0\"", "\"version\": \"5.0\"", 1);
+    assert_ne!(newer, text, "the fixture names its version");
+    let path = home.join(".murk");
+    std::fs::write(&path, newer).unwrap();
+    unsafe { std::env::set_var(crate::trust::TRUSTED_SIGNERS_VAR, "") };
+    let refused = trust_signers_usable(&path);
+    unsafe { std::env::remove_var(crate::trust::TRUSTED_SIGNERS_VAR) };
+    let Err(err) = refused else {
+        panic!("a newer file is refused")
+    };
+    assert!(err.contains("written by a newer murk"), "{err}");
+}

@@ -1053,6 +1053,11 @@ pub fn trust(
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // The version first: a newer file says so, whatever else is wrong.
     let v = format::parse(&bytes)?;
+    // As in 3.0, the variable does not decide `murk trust`, but a value murk
+    // cannot use refuses it. The command checks it before any of its paths
+    // shows or asks anything ([`super::trust_signers_usable`]); this check
+    // holds it for every other caller of this function.
+    super::env_pairs()?;
     let id = v.body.vault_id.clone();
     let (mut records, lost) = match pqtrust::read(&path_str, &id) {
         Ok(r) => (r, false),
