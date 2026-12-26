@@ -12526,3 +12526,87 @@ fn row_r_l_verify() {
         Ok(())
     });
 }
+
+/// A key variable that is set but is not valid text still names a key: the
+/// process can repair the value and use it. `murk agent check` does not take
+/// it for unset, and a command refuses it instead of using the other
+/// variable or reporting no key. No part of the value is printed.
+#[cfg(unix)]
+#[test]
+fn a_key_variable_that_is_not_valid_text_is_never_taken_for_unset() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = agent_exec_vault();
+    let grant = dir.path().join("exec.key");
+    let sandbox = TempDir::new().unwrap();
+    let operator = fs::read_to_string(stored_key_file(&dir)).unwrap();
+    let mut bytes = operator.trim().as_bytes().to_vec();
+    bytes.push(0xff);
+    let bad = std::ffi::OsStr::from_bytes(&bytes);
+    for (name, other) in [
+        ("MURK_KEY", Some(("MURK_KEY_FILE", grant.as_os_str()))),
+        ("MURK_KEY_FILE", None),
+    ] {
+        let run = |home: &std::path::Path, args: &[&str]| {
+            let mut cmd = murk_bin(home);
+            cmd.current_dir(dir.path())
+                .args(args)
+                .args(["--vault", "test.murk"])
+                .env(name, bad);
+            if let Some((k, v)) = other {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
+        };
+        let said = format!("{name} is set but is not valid text");
+        let check = run(sandbox.path(), &["agent", "check"]);
+        let check_out = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            !check.status.success(),
+            "{name}: agent check passed\n{check_out}"
+        );
+        assert!(check_out.contains(&said), "{name}: {check_out}");
+        let get = run(dir.path(), &["get", "DB_URL"]);
+        let get_err = String::from_utf8_lossy(&get.stderr);
+        assert!(!get.status.success(), "{name}: get read the vault");
+        assert!(get.stdout.is_empty(), "{name}: get printed a value");
+        assert!(get_err.contains(&said), "{name}: {get_err}");
+        for out in [&check.stdout, &check.stderr, &get.stdout, &get.stderr] {
+            let text = String::from_utf8_lossy(out);
+            assert!(
+                !text.contains("AGE-SECRET-KEY") && !text.contains('\u{fffd}'),
+                "{name}: printed the value\n{text}"
+            );
+        }
+    }
+}
+
+/// `murk agent check` never blocks on the key file: a FIFO that
+/// MURK_KEY_FILE names outside the key store, with no writer, is not a
+/// readable key file. The check fails at once instead of waiting.
+#[cfg(unix)]
+#[test]
+fn agent_check_never_waits_on_a_fifo_key_file() {
+    let dir = agent_exec_vault();
+    let sandbox = TempDir::new().unwrap();
+    let fifo = sandbox.path().join("key.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo");
+    let out = murk_bin(sandbox.path())
+        .current_dir(dir.path())
+        .args(["agent", "check", "--vault", "test.murk"])
+        .env("MURK_KEY_FILE", &fifo)
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(stdout.contains("not a regular file"), "{stdout}");
+    assert!(
+        stdout.contains("murk could not confirm that the configured key is a grant"),
+        "{stdout}"
+    );
+}

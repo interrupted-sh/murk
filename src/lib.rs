@@ -69,6 +69,7 @@ mod property_tests;
 // Re-exports: keep the flat murk_cli::foo() API for main.rs
 pub use agent::{AgentPlan, AgentPlanKey, agent_plan, format_agent_plan_text};
 pub use dotenv::parse_env;
+pub use env::read_key_file_for_check;
 pub use env::{
     ENVRC_DOTENV_LINE, EnvrcStatus, KeySource, NO_KEY_ERROR, StagedKeyFile, StoredKey,
     UncommittedKeyFile, agent_key_file_path, agent_keys_dir, dotenv_has_murk_key,
@@ -120,7 +121,7 @@ mod signature;
 
 pub use load::{
     InspectedVault, RevisionTrust, decrypt_vault, decrypt_vault_revision, inspect_vault,
-    load_parsed_vault, load_vault, lock_for_write, verify_grant_signature,
+    inspect_vault_with, load_parsed_vault, load_vault, lock_for_write, verify_grant_signature,
 };
 /// Escape and truncate vault-supplied text for display (see `validate::show`).
 // Internal helpers surfaced at the crate root only for the split-out unit and
