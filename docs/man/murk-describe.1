@@ -8,7 +8,7 @@ murk\-describe \- Set a secret\*(Aqs description, example, tags and rotation or 
 .SH DESCRIPTION
 Set a secret\*(Aqs description, example, tags and rotation or expiry policy
 .PP
-Each call replaces the description. It also replaces the example: omitting `\-\-example` clears it. `\-\-tag` replaces the tags only when given. `\-\-rotate\-every` and `\-\-expires` change only when given. New tags the agent policy does not allow take the key out of every grant.
+Each call replaces the description. It also replaces the example: omitting `\-\-example` clears it. `\-\-tag` replaces the tags only when given. `\-\-rotate\-every` and `\-\-expires` change only when given. If none of the key\*(Aqs new tags is one the agent policy allows, the key leaves every grant.
 .SH OPTIONS
 .TP
 \fB\-\-example\fR \fI<EXAMPLE>\fR

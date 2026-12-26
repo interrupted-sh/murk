@@ -5012,7 +5012,7 @@ fn merge_driver_conflict_exit_code() {
         .stderr(
             predicate::str::contains("conflict")
                 .and(predicate::str::contains("DB_URL"))
-                .and(predicate::str::contains("ours kept for each conflict"))
+                .and(predicate::str::contains("is only a conflict file"))
                 .and(predicate::str::contains("do not commit it as it is")),
         );
 }

@@ -1,11 +1,11 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -322,7 +322,7 @@
-         .grants
-         .values()
-         .flat_map(|g| &g.scope)
--        .filter(|key| !crate::policy::is_agent_key_allowed(vault, key))
-+        .filter(|key| !crate::policy::is_agent_key_allowed(vault, key) || vault.policy.is_some())
-         .map(String::as_str)
-         .collect();
-     let keep = |key: &String| still_shared(key) && !forbidden.contains(key.as_str());
+@@ -432,7 +432,7 @@
+         .iter()
+         .filter(|k| shared(k))
+         .chain(copies)
+-        .filter(|k| !crate::policy::is_agent_key_allowed(vault, k))
++        .filter(|k| !crate::policy::is_agent_key_allowed(vault, k) || vault.policy.is_some())
+         .cloned()
+         .collect()
+ }

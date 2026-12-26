@@ -8,7 +8,9 @@ murk\-policy\-set \- Set the agent allow\-list: agents may only receive secrets 
 .SH DESCRIPTION
 Set the agent allow\-list: agents may only receive secrets carrying one of these tags
 .PP
-Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation. Loosening the list later gives nothing back.
+Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation, unless the same save gave it a new value. Loosening the list later gives nothing back.
+.PP
+Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag and issue new grants (`murk agent init`). Do not restore the older vault file from git: murk refuses it as a rollback.
 .SH OPTIONS
 .TP
 \fB\-\-allow\-tag\fR \fI<ALLOW_TAG>\fR

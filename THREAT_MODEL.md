@@ -214,7 +214,7 @@ This is an accident guard, not a security boundary. Masking catches an `env` dum
 This is explicitly NOT access control. It is a machine-enforceable guardrail. Its scope and limits:
 
 - It constrains the *murk binary*. It does nothing against a human insider using age directly, or an older murk build that predates the policy MAC version.
-- A murk release from before the cut ignores the policy when it saves. A teammate on one keeps encrypting new values of a key to a grant the policy shuts out, until a current murk saves the vault.
+- A murk release from before the cut ignores the policy when it saves. A teammate on one keeps encrypting new values of a key to a grant the policy shuts out, while the grant still holds the key, until a current murk saves the vault.
 - It gates what reaches agents, not what recipients can decrypt.
 - It travels with the repo, so the same constraint applies in CI.
 
@@ -793,7 +793,7 @@ The common ancestor must pass its MAC and signature checks. Then it is an author
 - its signer is in this machine's current trusted set (or `MURK_TRUSTED_SIGNERS`), and was not recorded as removed
 - it is the same vault as the pin and both sides.
 
-With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, and the merge keeps ours and signs nothing. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore cannot decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
+With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, and the merge keeps ours (apart from the agent policy cut) and signs nothing. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it after the agent policy cut. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore cannot decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
 
 The keyed merge then checks ours and theirs the way a load does:
 
@@ -811,7 +811,7 @@ The keyed merge then checks ours and theirs the way a load does:
 
 **A stale vault a member signed.** A merge credits a change to group G only to ours or theirs, signed by a member of G, numbered after this machine's last change to G, whose state differs from the common ancestor's; the ancestor never vouches. A member's own save on a branch from before a change to G does not pin that branch's membership of G on the member's machine: an own save replaces only the groups it changed, and records only the values it changed. So a branch tip a member signed before they removed someone, or before someone was added, only carries that older state and vouches for nothing, also when the member saved on that branch. Neither does the vault of such a save committed again on a parent of a writer's choosing: a merge result that puts back a member this machine accepted leaving a group, or holds a value its record for the branch replaced, is a conflict whatever the sides' signatures. The cost: a merge of two branches that both only carry a member's group change this machine has not accepted yet is a conflict. Load the branch that holds the change (if this machine accepted that branch before and its vault is above that branch's mark), or review it and run `murk trust` on that branch.
 
-A merge with field conflicts gets no new MAC and no signature and keeps ours' meta, so the written file normally fails the next load. It still holds the merge of both sides' secrets and recipients. Resolve the conflict by taking one side (`git checkout --ours` or `--theirs`) and redoing the other side's changes with murk, not by editing the file.
+A merge with field conflicts gets no new MAC and no signature and keeps ours' meta, so the written file normally fails the next load. It still holds the merge of both sides' secrets and recipients, and the agent policy cut, so it is only a conflict file. Resolve the conflict by taking one side (`git checkout --ours` or `--theirs`) and redoing the other side's changes with murk, not by editing the file.
 
 When the inputs and the result pass, the merged vault is signed by the merging key, so it loads without a re-signing step. A key that cannot sign leaves it unsigned, and teammates' machines then refuse it until someone reviews it and runs `murk trust`. The driver writes the result under the pin lock (see **Publishing a vault** under [Vault signatures](#vault-signatures)). It writes no pin. The next load records the result.
 

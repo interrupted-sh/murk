@@ -359,7 +359,7 @@ Import secrets from a .env file
 
 Set a secret's description, example, tags and rotation or expiry policy
 
-Each call replaces the description. It also replaces the example: omitting `--example` clears it. `--tag` replaces the tags only when given. `--rotate-every` and `--expires` change only when given. New tags the agent policy does not allow take the key out of every grant.
+Each call replaces the description. It also replaces the example: omitting `--example` clears it. `--tag` replaces the tags only when given. `--rotate-every` and `--expires` change only when given. If none of the key's new tags is one the agent policy allows, the key leaves every grant.
 
 **Usage:** `murk describe [OPTIONS] <KEY> <DESCRIPTION>`
 
@@ -699,7 +699,9 @@ Show the agent access policy (works without a key)
 
 Set the agent allow-list: agents may only receive secrets carrying one of these tags
 
-Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation. Loosening the list later gives nothing back.
+Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation, unless the same save gave it a new value. Loosening the list later gives nothing back.
+
+Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag and issue new grants (`murk agent init`). Do not restore the older vault file from git: murk refuses it as a rollback.
 
 **Usage:** `murk policy set [OPTIONS] --allow-tag <ALLOW_TAG>`
 

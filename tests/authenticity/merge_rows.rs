@@ -3966,3 +3966,149 @@ fn row_r_ap_merge_empty() {
         Ok(())
     });
 }
+
+/// What [`stale_two_way`] builds: alice, her repo, the ancestor, ours and
+/// theirs, and the grant's key.
+type StaleTwoWay = (Machine, PathBuf, [Vec<u8>; 3], String);
+
+/// Ours is what an older murk leaves after narrowing the policy to `keep`:
+/// the grant `bot` still holds `DB_URL`, which the policy now forbids, and
+/// `K`, which it allows. Theirs is the same content saved once more; the
+/// ancestor is a forged unsigned file, so the merge is two-way and finds no
+/// difference.
+fn stale_two_way(base: &Path) -> Result<StaleTwoWay, String> {
+    let (alice, repo) = alice_repo(base);
+    murk_ok(&alice, &repo, &["describe", "DB_URL", "db", "--tag", "a"]);
+    alice
+        .murk(&repo)
+        .args(["add", "K", "--tag", "a", "--tag", "keep"])
+        .write_stdin("k-value\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "a"]);
+    grant_bot(
+        alice.murk(&repo),
+        &["DB_URL", "K"],
+        false,
+        &base.join("bot.key"),
+    );
+    let granted = working(&repo);
+    let copies: Vec<String> = parse(&granted).unwrap().secrets["DB_URL"]
+        .private
+        .keys()
+        .cloned()
+        .collect();
+    if copies.len() != 1 {
+        return Err("the grant holds the one copy of DB_URL".into());
+    }
+    let identity = murk_cli::crypto::parse_identity(&alice.secret_key()).unwrap();
+    let mut ours = parse(&granted).unwrap();
+    ours.policy = Some(murk_cli::types::Policy {
+        agent_allow_tags: vec!["keep".into()],
+    });
+    ours.generation += 1;
+    forgery::reseal(&mut ours, &identity);
+    let mut theirs = ours.clone();
+    theirs.generation += 1;
+    forgery::reseal(&mut theirs, &identity);
+    let ancestor = forged_ancestor(&alice, &granted, &["DB_URL", "K"], true);
+    Ok((
+        alice,
+        repo,
+        [ancestor, to_file(&ours), to_file(&theirs)],
+        copies[0].clone(),
+    ))
+}
+
+/// A two-way merge through the real driver makes the agent policy cut: the
+/// result is signed and written, holds no copy of `DB_URL` for the grant,
+/// marks it owed, and the driver says so.
+#[test]
+fn row_r_ap_merge_two_way() {
+    check("R-AP-merge:two-way", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (alice, repo, files, bot) = stale_two_way(tmp.path())?;
+        let dir = tmp.path().join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let [a, o, t] = &files;
+        p.require(
+            parse(o).unwrap().secrets["DB_URL"]
+                .private
+                .contains_key(&bot),
+            "ours still holds the grant's copy of DB_URL",
+        )?;
+        let driven = drive(alice.murk(&repo), &dir, [a, o, t], None);
+        p.note(driven.stderr.clone());
+        p.reached();
+        let v = parse(&driven.result);
+        p.target(driven.ok, "the merge is clean");
+        p.target(
+            v.as_ref().is_some_and(|v| v.sig.is_some()),
+            "the merged vault is signed",
+        );
+        p.target(
+            driven
+                .stderr
+                .contains("grant bot lost DB_URL: the agent policy does not allow it"),
+            "the driver says the grant lost DB_URL",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| !v.secrets["DB_URL"].private.contains_key(&bot)),
+            "the merged vault holds no copy of DB_URL for the grant",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| v.secrets["K"].private.contains_key(&bot)),
+            "the grant keeps its copy of K",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| v.schema["DB_URL"].revoked_at.is_some()),
+            "DB_URL owes a rotation",
+        );
+        Ok(())
+    });
+}
+
+/// The same two-way merge with a working file that cannot be replaced (its
+/// directory is read-only): nothing is written, so nothing is announced, and
+/// ours stays byte for byte.
+#[cfg(unix)]
+#[test]
+fn row_r_ap_merge_unwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    check("R-AP-merge:unwritten", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (alice, repo, files, _) = stale_two_way(tmp.path())?;
+        let dir = tmp.path().join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let [base, ours, theirs] = ["base.murk", "ours.murk", "theirs.murk"].map(|n| dir.join(n));
+        for (path, bytes) in [&base, &ours, &theirs].into_iter().zip(&files) {
+            fs::write(path, bytes).unwrap();
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let out = alice
+            .murk(&repo)
+            .arg("merge-driver")
+            .args([&base, &ours, &theirs])
+            .arg(".murk")
+            .output()
+            .unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        p.note(stderr.clone());
+        p.require(
+            stderr.contains("writing merged vault"),
+            "the driver reached the write and failed it",
+        )?;
+        p.reached();
+        p.target(!out.status.success(), "the driver exits non-zero");
+        p.target(!stderr.contains("lost"), "no cut is announced");
+        p.target(
+            fs::read(&ours).unwrap() == files[1],
+            "ours stays byte for byte",
+        );
+        Ok(())
+    });
+}

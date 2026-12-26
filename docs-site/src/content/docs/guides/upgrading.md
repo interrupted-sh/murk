@@ -134,8 +134,11 @@ Do these steps on each machine that uses murk.
   agent policy does not allow out of each grant, with the grant's copies,
   and prints `grant NAME lost KEY: the agent policy does not allow it`. The
   first save after the upgrade does this for a policy or tag change an older
-  murk saved. A key a grant lost owes a rotation: `murk rotate --list` shows
-  it.
+  murk saved. A key a grant lost owes a rotation, unless the same save gave
+  it a new value: `murk rotate --list` shows it. Check the tag before you
+  save: a mistyped tag cuts at once. To fix it, set the right tag and issue
+  new grants with `murk agent init`; do not restore the older vault file
+  from git, murk refuses it as a rollback.
 - **`murk trust` refuses to run under `MURK_AGENT`.** Only
   `murk trust --print-key` still runs. A person reviews the vault and runs
   `murk trust` in a shell without `MURK_AGENT`. CI uses

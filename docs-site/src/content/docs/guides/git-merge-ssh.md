@@ -124,7 +124,7 @@ The ancestor is an authority on what changed only when your key can read
 it, it is signed, and its signer is one this machine trusts now (and has
 not recorded as removed). Then the merge is three-way. Otherwise the merge is
 two-way: every difference between ours and theirs is a conflict, the driver
-keeps ours, and it signs nothing. So an unsigned or forged ancestor, or one
+keeps ours (apart from the agent policy cut), and it signs nothing. So an unsigned or forged ancestor, or one
 that a removed member signed, can't set values back. The one exception is a
 merge where both sides are still 0.13 vaults. That merge is three-way over
 the ancestor as it is.
@@ -366,7 +366,9 @@ stops the merge in these cases:
 
 When the common ancestor is not an authority (above), the driver is
 stricter. Every difference between ours and theirs conflicts, and the
-driver keeps ours.
+driver keeps ours, apart from the agent policy cut. A merge that stops with
+a conflict leaves only a conflict file: take one side and redo the other
+side's change with murk.
 
 To avoid recipient conflicts, authorize and revoke teammates on the main
 branch, not on a side branch that also changes secrets. A revoke on a side

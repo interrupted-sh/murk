@@ -911,6 +911,11 @@ pub struct MergeDriverOutput {
     /// ours' MAC and signature, kept in the merged meta, may no longer verify),
     /// or theirs changed its encrypted meta (which would be silently dropped).
     pub needs_key: Option<&'static str>,
+    /// The lines that report the grants the agent policy cut, empty unless
+    /// the merge was sealed. The caller prints them once, after the merged
+    /// vault is written and reads back: a merge that writes nothing cut
+    /// nothing.
+    pub policy_cut: Vec<String>,
 }
 
 /// Whether two vaults agree on every plaintext field that the MAC and the
@@ -957,7 +962,7 @@ pub fn run_merge_driver(
         return Err("agent grants are read-only; ask the operator to make this change".into());
     }
 
-    let (mut result, meta_regenerated) = match merge_identity() {
+    let (mut result, sealed) = match merge_identity() {
         Some(identity) => merge_keyed(
             &base_vault,
             &ours_vault,
@@ -971,9 +976,10 @@ pub fn run_merge_driver(
         // file that keeps ours' meta and so does not load.
         None => (
             merge_vaults(Base::Authority(&base_vault), &ours_vault, &theirs_vault),
-            false,
+            None,
         ),
     };
+    let meta_regenerated = sealed.is_some();
     // Without a key (or before a side passed its checks), a re-keyed secret
     // could have lost a value change on either side: never merge it silently.
     for key in std::mem::take(&mut result.rekeyed) {
@@ -1015,6 +1021,7 @@ pub fn run_merge_driver(
         result,
         meta_regenerated,
         needs_key,
+        policy_cut: sealed.unwrap_or_default(),
     })
 }
 
@@ -1127,14 +1134,15 @@ fn merge_identity() -> Option<crate::crypto::MurkIdentity> {
 /// 3. [`regenerate_meta`] merges the meta, seals and signs the result, and
 ///    checks that this machine accepts it.
 ///
-/// Returns the result and whether it was sealed.
+/// Returns the result and, when it was sealed, the lines that report the
+/// grants the agent policy cut (see [`MergeDriverOutput::policy_cut`]).
 fn merge_keyed(
     base: &Vault,
     ours: &Vault,
     theirs: &Vault,
     vault_path: &str,
     identity: &crate::crypto::MurkIdentity,
-) -> Result<(MergeResult, bool), String> {
+) -> Result<(MergeResult, Option<Vec<String>>), String> {
     let ancestor = match authenticate_inputs(vault_path, base, ours, theirs, identity) {
         Ok(ancestor) => ancestor,
         Err(conflict) => {
@@ -1143,7 +1151,7 @@ fn merge_keyed(
                 conflicts: vec![conflict],
                 rekeyed: BTreeSet::new(),
             };
-            return Ok((refused, false));
+            return Ok((refused, None));
         }
     };
     let both_0_13 = [ours, theirs]
@@ -1173,11 +1181,6 @@ fn merge_keyed(
         &mut result.rekeyed,
     )?
     .is_some();
-    if sealed {
-        for line in crate::save::policy_cut_lines(&cut) {
-            eprintln!("{line}");
-        }
-    }
     if let (Base::TwoWay, Ancestor::NotAuthority(why)) = (mode, &ancestor)
         && !result.conflicts.is_empty()
     {
@@ -1186,12 +1189,12 @@ fn merge_keyed(
             MergeConflict {
                 field: "ancestor".into(),
                 reason: format!(
-                    "the common ancestor is not an authority on what changed ({why}). The merge is two-way: every difference between ours and theirs is a conflict, and the merge keeps ours"
+                    "the common ancestor is not an authority on what changed ({why}). The merge is two-way: every difference between ours and theirs is a conflict, and the merge keeps ours, apart from the agent policy cut"
                 ),
             },
         );
     }
-    Ok((result, sealed))
+    Ok((result, sealed.then(|| crate::save::policy_cut_lines(&cut))))
 }
 
 /// The inputs of a keyed merge, and what the authority test found.
@@ -2056,34 +2059,34 @@ fn merge_meta(
 }
 
 /// Take out of each merged grant the keys the merged agent policy does not
-/// allow, with the grant's copies of them, as every save does (see
-/// [`crate::save`]): one side may have tightened the policy or a key's tags
-/// while the other kept the grant. Either side gave the grant the value it
-/// is cut off from, so every key cut owes a rotation. A grant left with no
-/// key is dropped, and its key then leaves the recipients as for any grant
-/// lost in a merge. Returns the cuts, to report once the merge is signed.
+/// allow, with the grant's stored copies of them (scoped or not, under any
+/// spelling of its key, see [`crate::save::shut_out_keys`]), as every save
+/// does: one side may have tightened the policy or a key's tags while the
+/// other kept the grant. Either side gave the grant the value it is cut off
+/// from, so every key cut owes a rotation. A scope entry for a key with no
+/// shared value leaves too, as a save drops it, with no cut or debt. A grant
+/// left with no key is dropped, and its key then leaves the recipients as for
+/// any grant lost in a merge. Returns the cuts, to report once the merge is
+/// written.
 fn cut_by_policy(
     merged: &mut Vault,
     grants: &mut BTreeMap<String, crate::types::GrantEntry>,
 ) -> Vec<crate::save::PolicyCut> {
     let now = crate::time::UtcTime::now();
+    let shared =
+        |vault: &Vault, key: &String| vault.secrets.get(key).is_some_and(|e| !e.shared.is_empty());
     let mut cut = Vec::new();
     for (name, grant) in grants.iter_mut() {
-        let (kept, keys): (Vec<String>, Vec<String>) = std::mem::take(&mut grant.scope)
-            .into_iter()
-            .partition(|key| {
-                crate::policy::is_agent_key_allowed(merged, key)
-                    || merged.secrets.get(key).is_none_or(|e| e.shared.is_empty())
-            });
-        grant.scope = kept;
+        let keys =
+            crate::save::shut_out_keys(merged, &grant.pubkey, &grant.scope, |k| shared(merged, k));
+        grant
+            .scope
+            .retain(|k| shared(merged, k) && !keys.contains(k));
         if keys.is_empty() {
             continue;
         }
-        for key in &keys {
-            if let Some(entry) = merged.secrets.get_mut(key) {
-                entry.private.remove(&grant.pubkey);
-            }
-        }
+        crate::save::drop_grant_copies(merged, &grant.pubkey, &keys);
+        let keys: Vec<String> = keys.into_iter().collect();
         crate::mark_revoked(merged, &keys, now);
         cut.push(crate::save::PolicyCut {
             grant: name.clone(),
@@ -3849,7 +3852,8 @@ mod tests {
     /// the merge result and whether it was sealed. Caller holds ENV_LOCK.
     fn keyed(base: &Vault, ours: &Vault, theirs: &Vault, vault_path: &str) -> (MergeResult, bool) {
         let identity = merge_identity().expect("MURK_KEY is set");
-        merge_keyed(base, ours, theirs, vault_path, &identity).unwrap()
+        let (result, sealed) = merge_keyed(base, ours, theirs, vault_path, &identity).unwrap();
+        (result, sealed.is_some())
     }
 
     // -- regenerate_meta: rebuilds names, prunes stale groups --
@@ -5086,13 +5090,15 @@ mod tests {
         );
     }
 
-    /// A clean two-way merge signs ours' content anew, so it makes the agent
-    /// policy cut too: a grant keeping a key loses the forbidden one with its
-    /// copy (owed a rotation, reported), and a grant left with no key leaves
-    /// the recipients with a conflict.
-    #[test]
-    fn row_r_ap_merge_two_way() {
-        let bot = "age1bot";
+    /// A merged vault whose policy allows tag `keep`: `API_KEY` carries it and
+    /// `DB_URL` does not. Both hold a shared value, a copy for the grant key
+    /// `bot` (filed under `stored`) and someone else's override. The grant
+    /// `bot` holds `scope`.
+    fn cut_world(
+        bot: &str,
+        stored: &str,
+        scope: &[&str],
+    ) -> (Vault, BTreeMap<String, crate::types::GrantEntry>) {
         let mut merged = base_vault();
         merged.policy = Some(policy(&["keep"]));
         merged.recipients.push(bot.into());
@@ -5107,43 +5113,114 @@ mod tests {
             },
         );
         for entry in merged.secrets.values_mut() {
-            entry.private.insert(bot.into(), "bot-copy".into());
+            entry.private.insert(stored.into(), "bot-copy".into());
+            entry
+                .private
+                .insert("age1someoneelse".into(), "their-override".into());
         }
         let mut grant = grant_for(bot, "age1alice");
-        grant.scope = vec!["API_KEY".into(), "DB_URL".into()];
+        grant.scope = scope.iter().map(ToString::to_string).collect();
+        (merged, BTreeMap::from([("bot".to_string(), grant)]))
+    }
+
+    /// A clean two-way merge signs ours' content anew, so it makes the agent
+    /// policy cut too: a grant keeping a key loses the forbidden one with its
+    /// copy (owed a rotation, reported).
+    #[test]
+    fn a_two_way_merge_cuts_a_forbidden_key() {
+        let (mut merged, grants) = cut_world("age1bot", "age1bot", &["API_KEY", "DB_URL"]);
         let meta = crate::types::Meta {
-            grants: BTreeMap::from([("bot".to_string(), grant)]),
+            grants,
             ..Default::default()
         };
         let (mut conflicts, mut cut) = (Vec::new(), Vec::new());
 
         let out = merge_meta_two_way(&mut merged, (&meta, &meta), &mut conflicts, &mut cut);
-        eprintln!("ROW R-AP-merge:two-way DECISIVE");
         assert!(conflicts.is_empty(), "{conflicts:?}");
         assert_eq!(out.grants["bot"].scope, ["API_KEY"]);
-        assert!(!merged.secrets["DB_URL"].private.contains_key(bot));
-        assert!(merged.secrets["API_KEY"].private.contains_key(bot));
+        assert!(!merged.secrets["DB_URL"].private.contains_key("age1bot"));
+        assert!(merged.secrets["API_KEY"].private.contains_key("age1bot"));
         assert!(merged.schema["DB_URL"].revoked_at.is_some());
         assert_eq!(
             crate::save::policy_cut_lines(&cut),
             [
                 "◆ grant bot lost DB_URL: the agent policy does not allow it",
                 "  it could read DB_URL — rotate them to close it fully (`murk rotate --list` tracks them)",
+                "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init`",
             ]
         );
+    }
 
-        // Shut out of every key, the grant goes, and so does its key.
-        merged.policy = Some(policy(&[]));
+    /// A two-way merge that shuts a grant out of every key drops the grant,
+    /// and its key leaves the recipients with a conflict.
+    #[test]
+    fn a_two_way_merge_that_empties_a_grant_conflicts() {
+        let (mut merged, grants) = cut_world("age1bot", "age1bot", &["DB_URL"]);
+        let meta = crate::types::Meta {
+            grants,
+            ..Default::default()
+        };
         let (mut conflicts, mut cut) = (Vec::new(), Vec::new());
+
         let out = merge_meta_two_way(&mut merged, (&meta, &meta), &mut conflicts, &mut cut);
         assert!(out.grants.is_empty(), "{:?}", out.grants);
-        assert!(!merged.recipients.iter().any(|r| r == bot));
+        assert!(!merged.recipients.iter().any(|r| r == "age1bot"));
         assert!(
             conflicts
                 .iter()
                 .any(|c| c.reason.contains("lost its grant")),
             "{conflicts:?}"
         );
+    }
+
+    /// A merge cuts the grant's copy of a forbidden key outside its scope, and
+    /// one filed under another spelling of the grant key (an uppercase age
+    /// key, an SSH key with a comment). The grant keeps its allowed key, and
+    /// everyone else's copies stay.
+    #[test]
+    fn a_merge_cuts_every_forbidden_copy_of_the_grant() {
+        let ssh = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBotGrantKeyForTheSpellingTest";
+        let ssh_stored = format!("{ssh} bot@laptop");
+        for (bot, stored, scope) in [
+            ("age1bot", "age1bot", &["API_KEY"][..]),
+            ("age1bot", "AGE1BOT", &["API_KEY", "DB_URL"][..]),
+            (ssh, ssh_stored.as_str(), &["API_KEY", "DB_URL"][..]),
+        ] {
+            let (mut merged, mut grants) = cut_world(bot, stored, scope);
+
+            let cut = cut_by_policy(&mut merged, &mut grants);
+            assert_eq!(grants["bot"].scope, ["API_KEY"], "{stored}");
+            assert!(
+                !merged.secrets["DB_URL"]
+                    .private
+                    .keys()
+                    .any(|pk| crate::recipients::same_recipient(pk, bot)),
+                "{stored}: {:?}",
+                merged.secrets["DB_URL"].private
+            );
+            assert!(merged.secrets["API_KEY"].private.contains_key(stored));
+            assert!(
+                merged.secrets["DB_URL"]
+                    .private
+                    .contains_key("age1someoneelse")
+            );
+            assert!(merged.schema["DB_URL"].revoked_at.is_some(), "{stored}");
+            assert_eq!(cut.len(), 1, "{stored}");
+            assert_eq!(cut[0].keys, ["DB_URL"]);
+        }
+    }
+
+    /// A merge drops a scope entry for a key with no shared value, as a save
+    /// does, with no cut, no debt and no schema entry for it.
+    #[test]
+    fn a_merge_drops_a_scope_entry_for_a_key_with_no_shared_value() {
+        let (mut merged, mut grants) = cut_world("age1bot", "age1bot", &["API_KEY", "GONE"]);
+        merged.policy = None;
+
+        let cut = cut_by_policy(&mut merged, &mut grants);
+        assert_eq!(grants["bot"].scope, ["API_KEY"]);
+        assert!(cut.is_empty(), "{cut:?}");
+        assert!(!merged.schema.contains_key("GONE"));
     }
 
     /// A two-way merge in which only theirs holds a revocation id for a key:
