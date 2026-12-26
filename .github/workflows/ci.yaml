@@ -359,9 +359,10 @@ jobs:
             exit 1
           fi
       # The Codecov job uploads it: this job restores the rust-cache, so it
-      # holds no secret.
+      # holds no secret. A failed upload never decides the Test check.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: codecov-junit-${{ matrix.os }}
           path: target/nextest/ci/junit.xml
@@ -477,8 +478,9 @@ jobs:
           tool: cargo-llvm-cov
       - run: cargo llvm-cov --codecov --output-path codecov.json -- --test-threads=1
       # The Codecov job uploads it: this job restores the rust-cache, so it
-      # holds no secret.
+      # holds no secret. A failed upload never fails this job.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: codecov-coverage
           path: codecov.json
@@ -507,6 +509,8 @@ jobs:
           DIR: ${{ runner.temp }}/codecov
         run: |
           set -euo pipefail
+          # No matching artifact leaves no folder: that is zero reports.
+          mkdir -p "$DIR"
           junit=$(find "$DIR" -name junit.xml | sort | paste -sd, -)
           coverage=$(find "$DIR" -name codecov.json | head -n1)
           echo "Test results: ${junit:-none}; coverage: ${coverage:-none}"
@@ -519,11 +523,13 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ steps.reports.outputs.junit }}
+          disable_search: true
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         if: steps.reports.outputs.coverage != ''
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ steps.reports.outputs.coverage }}
+          disable_search: true
           fail_ci_if_error: false
 
   demo-test:
@@ -592,6 +598,10 @@ jobs:
           path: target/release/
       - run: chmod +x target/release/murk
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # These GIFs are published: if buildx has to be installed, take no
+          # binary from the Actions cache.
+          cache-binary: false
       - name: Build VHS image with git and direnv
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

@@ -67,7 +67,7 @@ Release and CI automation uses these long-lived secrets. Each must be held to th
 
 Workflow `GITHUB_TOKEN` permissions follow least privilege: read-only by default, elevated per job only where a step needs it (for example `id-token: write` for OIDC publishing and build provenance, `security-events: write` for code scanning).
 
-Any job that runs on `main` can write the shared Actions cache, and tag runs restore it. So a job that holds a secret or a write token, or that builds a published artifact, restores no cache. The release binaries, the npm bindings on tags and the published demo GIFs build from scratch. Codecov uploads run in a job of their own, apart from the cached test jobs.
+Any job that runs on `main` can write the shared Actions cache, and tag runs restore it. So a job that holds a secret or a write token, or that builds a published artifact, restores no cache on the runs where it does so. That includes the caches that setup actions turn on by themselves: setup-node's package cache, setup-qemu's binfmt image, setup-buildx's binary, and CodeQL's TRAP, dependency and overlay database caches. The release binaries, the npm bindings and PyPI wheels on tags, and the published demo GIFs build from scratch. Codecov uploads run in a job of their own, apart from the cached test jobs.
 
 ## Supported Versions
 

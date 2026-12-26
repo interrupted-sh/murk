@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       security-events: write
+    env:
+      # No overlay database: in automatic mode the action restores an
+      # overlay-base database from the Actions cache.
+      CODEQL_OVERLAY_DATABASE_MODE: none
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +35,7 @@ jobs:
           languages: ${{ matrix.language }}
           config-file: ./.github/codeql/codeql-config.yml
           dependency-caching: false
+          trap-caching: false
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
