@@ -76,6 +76,7 @@ Do these steps on each machine that uses murk.
 - **GitHub names ignore case.** Revoking `github:USER` or `USER@github` now
   removes and lists every matching key, including keys with older mixed-case names.
   No vault migration is needed.
+  murk 0.15 and earlier still match a GitHub display name in its exact case.
 
 - **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
   directory when the vault path is just `.murk`. A sync warning means the file

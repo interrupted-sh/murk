@@ -49,9 +49,6 @@ impl clap::builder::TypedValueParser for NewText {
 }
 
 /// Encrypted secrets manager for developers.
-///
-/// On Unix, murk syncs the vault directory after publishing a save, including when the path is just `.murk`.
-/// If the sync fails, murk warns. The save is visible, but it may not survive a crash.
 #[derive(Parser)]
 #[command(name = "murk", version, about)]
 pub struct Cli {
@@ -508,7 +505,7 @@ pub enum Command {
         /// in the vault). Repeat for each key. A vault signed by or listing a
         /// removed key, or holding a revoked grant, is never trusted without
         /// it. GitHub display names ignore case. If the name matches more
-        /// than one key, use a public key.
+        /// than one recorded removal or revoked grant key, use a public key.
         #[arg(long = "re-add", value_name = "KEY", conflicts_with = "print_key")]
         re_add: Vec<String>,
         /// Another vault file in this checkout with the same vault id. murk

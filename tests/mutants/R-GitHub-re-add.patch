@@ -1,9 +1,10 @@
 diff --git a/src/commands/trust.rs b/src/commands/trust.rs
 --- a/src/commands/trust.rs
 +++ b/src/commands/trust.rs
-@@ -46,4 +46,4 @@
+@@ -561,5 +561,5 @@
+     let mut matches: BTreeSet<_> = names
          .iter()
-         .map(|arg| {
--            if murk_cli::github::display_user(arg).is_some() {
-+            if murk_cli::github::display_user(arg).is_some() && arg.is_empty() {
-                 // A re-add names one key, not every key of an account.
+-        .filter(|(_, name)| murk_cli::github::same_display_name(name, arg))
++        .filter(|(_, name)| name.as_str() == arg)
+         .map(|(pk, _)| murk_cli::canonical_recipient(pk))
+         .filter(|key| wanted(key))

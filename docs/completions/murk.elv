@@ -18,8 +18,8 @@ set edit:completion:arg-completer[murk] = {|@words|
     }
     var completions = [
         &'murk'= {
-            cand -h 'Print help (see more with ''--help'')'
-            cand --help 'Print help (see more with ''--help'')'
+            cand -h 'Print help'
+            cand --help 'Print help'
             cand init 'Initialize a vault or reuse its existing key'
             cand env 'Write a .envrc for direnv integration'
             cand restore 'Print the key encoded by a BIP39 recovery phrase (saves nothing)'
@@ -457,7 +457,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;trust'= {
-            cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one key, use a public key'
+            cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one recorded removal or revoked grant key, use a public key'
             cand --shares-identity-with 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on'
             cand --vault 'Vault filename'
             cand --yes 'Accept without asking, for scripts. Review the vault first'

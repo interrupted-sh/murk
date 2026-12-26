@@ -69,9 +69,7 @@ These rules hold for every command.
 
 ## `murk`
 
-Encrypted secrets manager for developers.
-
-On Unix, murk syncs the vault directory after publishing a save, including when the path is just `.murk`. If the sync fails, murk warns. The save is visible, but it may not survive a crash.
+Encrypted secrets manager for developers: one file, age encryption, git-friendly
 
 **Usage:** `murk <COMMAND>`
 
@@ -911,7 +909,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 
 * `--yes` — Accept without asking, for scripts. Review the vault first
 * `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit
-* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one key, use a public key
+* `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again (its public key, or its name in the vault). Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it. GitHub display names ignore case. If the name matches more than one recorded removal or revoked grant key, use a public key
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
 * `--vault <VAULT>` — Vault filename
 
