@@ -162,7 +162,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "CI",
-                summary: "Truthy (`1`, `true` or `yes`). Read only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it. It changes nothing else, and never turns on strict mode.",
+                summary: "Any value except unset, empty, `0`, `false`, `no` and `off` counts as CI, in any letter case, so a value a CI system sets of its own, such as `on`, counts too. A value that is not valid text counts as CI. Read only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it and leaves out the advice it gives outside CI. It changes nothing else, and never turns on strict mode.",
             },
             EnvVar {
                 name: "EDITOR, VISUAL",
