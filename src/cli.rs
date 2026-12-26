@@ -841,9 +841,12 @@ pub enum AgentCommand {
     /// listable, and whether MURK_AGENT and strict mode are on. Exits 1 when
     /// it finds an operator key or a retiring key, cannot read the key store
     /// (or HOME is unset), or cannot confirm a named key is a grant, so a
-    /// container recipe or CI step can fail on it. With no key named and an
-    /// empty or absent key store it exits 0. It checks only this HOME's key
-    /// store and the keys this process names: a pass does not verify isolation
+    /// container recipe or CI step can fail on it. A key variable that is set
+    /// but is not valid text, and a key file that is not a regular file, are
+    /// not confirmed: the check never takes the variable for unset and never
+    /// waits on the file. With no key named and an empty or absent key store
+    /// it exits 0. It checks only this HOME's key store and the keys this
+    /// process names: a pass does not verify isolation
     Check {
         /// Vault filename
         #[arg(long, env = "MURK_VAULT", default_value = ".murk")]

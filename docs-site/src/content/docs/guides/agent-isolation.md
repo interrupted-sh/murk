@@ -126,6 +126,10 @@ It exits with status 1 when any of these hold:
 - `HOME` is unset or empty, so there is no key store to check.
 - murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is
   a grant.
+  A key variable that is set but is not valid text counts here, because the
+  process can repair the value: the check never takes it for unset and never
+  shows it. So does a key file that is not a regular file, such as a FIFO: the
+  check opens it without waiting for a writer.
 
 The verdict for the first five is `the operator key is reachable by this OS
 user; a grant is not isolation here`. For the next two it is `murk could not

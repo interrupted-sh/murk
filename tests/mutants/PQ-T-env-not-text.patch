@@ -1,0 +1,11 @@
+--- a/src/vault4/judge.rs
++++ b/src/vault4/judge.rs
+@@ -42,7 +42,7 @@
+ /// last line of a refusal of the value.
+ fn read_pairs(way_on: &str) -> Result<Option<BTreeMap<String, String>>, String> {
+     let var = crate::trust::TRUSTED_SIGNERS_VAR;
+-    let Some(raw) = crate::trust::trusted_signers_text(way_on)? else {
++    let Some(raw) = crate::trust::trusted_signers_text(way_on).unwrap_or(None) else {
+         return Ok(None);
+     };
+     let mut out = BTreeMap::new();

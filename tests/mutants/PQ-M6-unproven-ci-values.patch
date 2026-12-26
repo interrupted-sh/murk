@@ -1,0 +1,11 @@
+--- a/src/hardening.rs
++++ b/src/hardening.rs
+@@ -83,7 +83,7 @@
+ /// attached, and leaves out the advice it gives elsewhere. Unlike
+ /// [`agent_context`] it never turns strict mode on.
+ pub fn ci_context() -> bool {
+-    flag("CI")
++    std::env::var("CI").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+ }
+ 
+ /// Whether the operator opted into self-scoping: honoring the vault's agent
