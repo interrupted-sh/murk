@@ -23,8 +23,9 @@
 //     Each NEW comes from a job that ran the updated crates' build scripts,
 //     so it is read strictly: only lines Cargo writes, every new or changed
 //     crate from crates.io with a checksum, no source changed, the same
-//     checksum for a crate version both lockfiles have, and no workspace
-//     crate added, dropped or changed. Anything else waits for review.
+//     checksum for a crate version both lockfiles have, no workspace crate
+//     added, dropped or changed, and no crate moved down or to a
+//     pre-release. Anything else waits for review.
 //
 // Either way, an update that touches a dependency murk's security rests on
 // waits for review: encryption, signing, hashing, randomness, key encoding,
@@ -168,25 +169,44 @@ function lockIssues(oldText, newText) {
   }
   const local = (pkgs) => pkgs.filter((p) => !p.source).map(key).sort().join(", ");
   if (local(before) !== local(after)) issues.push(`workspace crates changed: ${local(after)}`);
-  // A fix only moves crates up: a version that goes down waits for review.
+  // A fix only moves crates up to releases. A new version that is a
+  // pre-release waits for review. Otherwise it is compared within its
+  // compatible line (same major, or same 0.minor), so a fix may patch two
+  // lines of one crate at once: it waits if it is below a version of its line
+  // that it replaces, or, when it replaces none, below every version the
+  // crate had.
   const versions = (pkgs, name) => pkgs.filter((p) => p.name === name).map((p) => p.version);
   for (const name of new Set(after.map((p) => p.name))) {
     const [was, now] = [versions(before, name), versions(after, name)];
+    const added = now.filter((v) => !was.includes(v));
     const removed = was.filter((v) => !now.includes(v));
-    if (now.some((v) => !was.includes(v) && removed.some((r) => versionBelow(v, r)))) issues.push(`${name} goes down`);
+    const down = (v) => {
+      const same = removed.filter((r) => compatLine(r) === compatLine(v));
+      return same.length ? same.some((r) => versionBelow(v, r)) : was.length > 0 && was.every((r) => versionBelow(v, r));
+    };
+    if (added.some((v) => v.split("+")[0].includes("-"))) issues.push(`${name} goes to a pre-release`);
+    else if (added.some(down)) issues.push(`${name} goes down`);
   }
   return issues;
 }
 
-// versionBelow(a, b) -> whether version a sorts below version b, by major,
-// minor and patch; a pre-release sorts below its release.
+// compatLine(v) -> the semver-compatible line of release v: "1" for 1.y.z,
+// "0.3" for 0.3.z, "0.0.4" for 0.0.4.
+function compatLine(v) {
+  const [major, minor, patch] = v.split(/[-+]/)[0].split(".").map(Number);
+  if (major > 0) return `${major}`;
+  return minor > 0 ? `0.${minor}` : `0.0.${patch}`;
+}
+
+// versionBelow(a, b) -> whether release a sorts below release b, by major,
+// minor and patch. Pre-releases are held before they get here.
 function versionBelow(a, b) {
-  const parts = (v) => v.split("+")[0].split(/[.-]/);
-  const [x, y] = [parts(a), parts(b)];
+  const core = (v) => v.split(/[-+]/)[0].split(".").map(Number);
+  const [x, y] = [core(a), core(b)];
   for (let i = 0; i < 3; i++) {
-    if (Number(x[i]) !== Number(y[i])) return Number(x[i]) < Number(y[i]);
+    if (x[i] !== y[i]) return x[i] < y[i];
   }
-  return x.length > 3 && y.length === 3;
+  return false;
 }
 
 // lockPackages(text) -> Map of package name to its sorted "version source
@@ -281,6 +301,13 @@ function selfTest() {
     ["tempfile removed", lock(["clap", "4.6.1"], ["keccak", "0.1.5"]), "tempfile", ""],
     ["unchanged", base, "", ""],
   ];
+  // Two lines of one crate: both patched at once may merge; one going down
+  // waits.
+  const twoLines = lock(["clap", "4.6.1"], ["rand_core", "0.6.4"], ["rand_core", "0.9.3"]);
+  check("lockfile both lines patched: strict",
+    lockIssues(twoLines, lock(["clap", "4.6.1"], ["rand_core", "0.6.5"], ["rand_core", "0.9.4"])).length, 0);
+  check("lockfile one line down: waits for review",
+    lockIssues(twoLines, lock(["clap", "4.6.1"], ["rand_core", "0.6.5"], ["rand_core", "0.9.2"])).length > 0, true);
   for (const [label, next, wantChanged, wantHeld] of lockfiles) {
     const changed = changedCrates(base, next);
     check(`lockfile ${label}: changed`, changed.join(","), wantChanged);
@@ -300,13 +327,14 @@ function selfTest() {
     ["loose spacing", base.replace('source = "', 'source  = "')],
     ["clap goes down", lock(["clap", "4.6.0"], ["keccak", "0.1.5"], ["tempfile", "3.27.0"])],
     ["tempfile to a pre-release", lock(["clap", "4.6.1"], ["keccak", "0.1.5"], ["tempfile", "3.27.0-rc.1"])],
+    ["clap to a later pre-release", lock(["clap", "4.7.0-rc.2"], ["keccak", "0.1.5"], ["tempfile", "3.27.0"])],
   ];
   for (const [label, next] of strict) {
     check(`lockfile ${label}: waits for review`, lockIssues(base, next).length > 0, true);
   }
 
   if (!ok) process.exit(1);
-  console.log(`self-test OK (${dependabot.length} Dependabot cases, ${lockfiles.length + strict.length} lockfile cases)`);
+  console.log(`self-test OK (${dependabot.length} Dependabot cases, ${lockfiles.length + strict.length + 2} lockfile cases)`);
 }
 
 function lockfileMode(paths) {

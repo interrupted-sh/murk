@@ -76,11 +76,17 @@ regular() {
   fi
 }
 
-# take REL — print the artifact's REL, checked again right before it is read.
+# take REL — print the artifact's REL, checked right before it is read.
 take() {
   regular "$1"
   cat "$dir/$1"
 }
+
+# A private folder for this run's copies. Each mode copies the artifact's
+# files here with take right after intake, before it changes anything, and
+# never reads the artifact again.
+own=$(mktemp -d)
+trap 'rm -rf "$own"' EXIT
 
 # intake NAME... — check every entry of the artifact in $dir, and that it has
 # NAME... The listing is NUL-separated and its status checked, so no name and
@@ -157,14 +163,13 @@ case "$mode" in
     : "${ISSUE_TITLE:?}" "${GH_TOKEN:?}"
     dir=${2:?usage: advisories-pr.sh issue DIR}
     intake issue-body.md
-    body="$dir/issue-body.md"
-    text=$(take issue-body.md)
-    marker=$(grep -m1 -x '<!-- advisories: [^>]* -->' <<<"$text") \
+    body="$own/issue-body.md"
+    take issue-body.md >"$body"
+    marker=$(grep -m1 -x '<!-- advisories: [^>]* -->' "$body") \
       || { echo "::error::issue-body.md has no advisories marker" >&2; exit 1; }
     issue=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
       --jq "map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty")
     if [ -z "$issue" ]; then
-      regular issue-body.md
       gh issue create --title "$ISSUE_TITLE" --body-file "$body"
       exit 0
     fi
@@ -174,7 +179,6 @@ case "$mode" in
     if grep -qxF "$marker" <<<"$last"; then
       echo "Issue #$issue already lists these advisories"
     else
-      regular issue-body.md
       gh issue comment "$issue" --body-file "$body"
     fi
     exit 0
@@ -189,21 +193,21 @@ esac
 dir=${2:?usage: advisories-pr.sh pr DIR}
 : "${BASE_SHA:?}"
 intake Cargo.lock fuzz/Cargo.lock commit-message pr-body.md
-title=$(take commit-message)
+mkdir "$own/fuzz"
+for f in Cargo.lock fuzz/Cargo.lock commit-message pr-body.md; do take "$f" >"$own/$f"; done
+title=$(cat "$own/commit-message")
 if ! [[ $title =~ ^[[:print:]]{1,200}$ ]]; then
   echo "::error::commit-message in the artifact is not one printable line of at most 200 characters" >&2
   exit 1
 fi
-body="$dir/pr-body.md"
+body="$own/pr-body.md"
 start=$(git rev-parse HEAD)
 if [ "$start" != "$BASE_SHA" ]; then
   echo "::notice::The default branch moved since the fix job built from $BASE_SHA; leaving the fix for the next run"
   exit 0
 fi
-# shellcheck disable=SC2094 # take reads the artifact's copy, not this one
-take Cargo.lock >Cargo.lock
-# shellcheck disable=SC2094
-take fuzz/Cargo.lock >fuzz/Cargo.lock
+cp "$own/Cargo.lock" Cargo.lock
+cp "$own/fuzz/Cargo.lock" fuzz/Cargo.lock
 if git diff --quiet -- Cargo.lock fuzz/Cargo.lock; then
   echo "::notice::The fix job's lockfiles equal the default branch's; nothing to propose"
   exit 0
@@ -265,10 +269,8 @@ else
   git push -q --force-with-lease="refs/heads/$BRANCH:$remote_sha" "$remote" "HEAD:refs/heads/$BRANCH"
 fi
 if [ -n "$pr" ]; then
-  regular pr-body.md
   gh pr edit "$pr" --title "$title" --body-file "$body"
 else
-  regular pr-body.md
   gh pr create --head "$BRANCH" --base "$BASE" --title "$title" --body-file "$body"
   pr=$(find_pr)
   [ -n "$pr" ] || { echo "::error::opened a PR from $BRANCH but cannot find it" >&2; exit 1; }
@@ -296,8 +298,7 @@ if [ -n "$others" ]; then
   echo "::notice::PR #$pr changes more than lockfiles ($(paste -sd, - <<<"$others")), leaving it for review"
   exit 0
 fi
-locks=$(mktemp -d)
-trap 'rm -rf "$locks"' EXIT
+locks="$own/judge"
 mkdir -p "$locks/from/fuzz" "$locks/judged/fuzz"
 for f in Cargo.lock fuzz/Cargo.lock; do
   git show "$from:$f" >"$locks/from/$f"

@@ -53,20 +53,21 @@ CI checks dependencies against the RustSec advisory database on pushes to `main`
 
 A daily workflow (`.github/workflows/advisories.yaml`, logic in `scripts/fix-advisories.sh`) updates each affected crate to the lowest semver-compatible patched version. It opens or refreshes one PR from the `deps/rustsec-fixes` branch. Run `scripts/fix-advisories.sh` locally to apply the same fixes.
 
-That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. The policy also holds a lockfile that takes a crate from anywhere but crates.io, changes a crate's source or checksum, or has a line Cargo does not write. Otherwise the PR waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)).
+That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. The policy also holds a lockfile that takes a crate from anywhere but crates.io, changes a crate's source or checksum, moves a crate down or to a pre-release, or has a line Cargo does not write. Otherwise the PR waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)).
 
 The workflow builds the updated crates in a job that holds no secret and no write permission. The jobs that hold its tokens build nothing: they check out the default branch and take only the two lockfiles, the PR title and the PR body from the build's result, after checking them as untrusted input ([`scripts/advisories-pr.sh`](scripts/advisories-pr.sh)).
 
 What the workflow guarantees:
 
 - It acts only on a PR whose branch is in this repository, never on a fork's PR with the same branch name.
-- Each run first turns auto-merge off and checks that it is off, in a job that builds nothing. If it cannot, the run stops there, red, and a person must turn auto-merge off.
-- Turning auto-merge on is the last thing the PR job does, and only for the commit it judged. Once this run's first job has turned auto-merge off, a run that has no fix, whose build fails, or that finds manual commits on the branch leaves it off, and so does a PR job that fails at any later step. If that first job fails, auto-merge stays as the last run left it, and the run is red.
+- Each run first turns auto-merge off and checks that it is off, in a job that builds nothing. If it cannot, the run stops there, red.
+- Turning auto-merge on is the last thing the PR job does, and only for the commit it judged. Once this run's first job has turned auto-merge off, a run that has no fix, whose build fails, or that finds manual commits on the branch leaves it off, and so does a PR job that fails at any later step. If that first job fails, the run is red and cannot say whether auto-merge is on: a person checks the PR.
 
 What it does not guarantee:
 
 - GitHub turns auto-merge off only for a push by someone without write access. When someone with write access pushes to the branch after a run turned auto-merge on, auto-merge stays on, and the new commit merges unread once CI is green. The next daily run comes too late to stop that.
 - A cancelled run stops between steps, so it may already have pushed the branch before it was cancelled.
+- If GitHub accepts the arm but its reply is lost, the run fails red although auto-merge may be on: a person checks the PR.
 - Dependabot PRs have the same limit: auto-merge stays on across a push. The new push starts the Dependabot workflow, whose first step turns auto-merge off. The required checks of the new commit usually take longer than that step, but nothing makes them wait for it. If that step fails, the job is red and a person must turn auto-merge off.
 
 Once anyone else pushes a commit to the branch, the job stops updating it and leaves the PR for review.

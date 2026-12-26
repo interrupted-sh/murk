@@ -45,6 +45,7 @@ case "$*" in
   "api repos/interrupted-sh/murk/pulls?"*) fails list; cat "$ST/pulls" ;;
   "pr create "*)
     fails create
+    cat "${@: -1}" >"$ST/body"
     jq '. + [{"number":50,"head":{"ref":"deps/rustsec-fixes","repo":{"full_name":"interrupted-sh/murk"}}}]' \
       "$ST/pulls" >"$ST/pulls.new" && mv "$ST/pulls.new" "$ST/pulls"
     echo "https://github.com/interrupted-sh/murk/pull/50" ;;
@@ -65,7 +66,7 @@ case "$*" in
     want=${*: -1}
     [ "$want" = "$(branch_head)" ] || { echo "GraphQL: Head branch was modified" >&2; exit 1; }
     echo true >"$ST/auto"; echo "$want" >"$ST/armed_for" ;;
-  "pr edit 50 "*) fails edit ;;
+  "pr edit 50 "*) fails edit; cat "${@: -1}" >"$ST/body" ;;
   "pr comment 50 "*) cat >>"$ST/comments" ;;
   "issue list "*) cat "$ST/issue" ;;
   "issue create "*) echo 7 >"$ST/issue"; cp "${@: -1}" "$ST/issue_last" ;;
@@ -74,10 +75,15 @@ case "$*" in
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 EOF
-# A git that fails `git log` when FAKE_GIT_FAIL is "log".
+# A git that fails `git log` when FAKE_GIT_FAIL is "log". With FAKE_SWAP_BODY
+# set, `git ls-remote` (after intake, before the push) first puts a symlink
+# in place of the artifact's pr-body.md.
 cat >"$work/bin/git" <<EOF
 #!/bin/sh
 if [ "\${FAKE_GIT_FAIL:-}" = log ] && [ "\$1" = log ]; then echo "fatal: bad object" >&2; exit 128; fi
+if [ -n "\${FAKE_SWAP_BODY:-}" ] && [ "\$1" = ls-remote ]; then
+  rm -f "$work/in/pr-body.md"; ln -s "$work/gitconfig" "$work/in/pr-body.md"
+fi
 exec "$real_git" "\$@"
 EOF
 # A find that fails without listing anything when FAKE_FIND_FAIL is set.
@@ -308,7 +314,12 @@ done
 # stands in place of a lockfile.
 # Some shells load find as a builtin, which the fake cannot stand in for.
 if [ "$(bash -c 'type -t find')" = builtin ]; then
-  echo "skip find-fails, find-fails-symlink: find is a builtin of this bash"
+  if [ "${CI:-}" = true ]; then
+    echo "FAIL find-fails, find-fails-symlink cannot run: find is a builtin of this bash"
+    failures=$((failures + 1))
+  else
+    echo "skip find-fails, find-fails-symlink: find is a builtin of this bash"
+  fi
 else
   day rearm true clap 4.6.12 keccak 0.1.5
   FAKE_FIND_FAIL=1 day find-fails true clap 4.6.14 keccak 0.1.5
@@ -317,6 +328,11 @@ else
   FAKE_FIND_FAIL=1 HOSTILE=symlink day find-fails-symlink true clap 4.6.14 keccak 0.1.5
   expect find-fails-symlink "rc=error pushed=no auto=false armed=none"
 fi
+# The artifact's pr-body.md turns into a symlink after intake: the run uses
+# its own copy, read once before anything changed.
+day rearm true clap 4.6.12 keccak 0.1.5
+FAKE_SWAP_BODY=1 day body-swapped true clap 4.6.14 keccak 0.1.5
+expect body-swapped "rc=ok pushed=yes auto=true armed=head" '[ "$(cat "$ST/body")" = body ]'
 # A lockfile that takes a crate from a git source is proposed, never armed.
 day rearm true clap 4.6.15 keccak 0.1.5
 HOSTILE=git-source day hostile-git-source true clap 4.6.16 keccak 0.1.5
