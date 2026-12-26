@@ -394,7 +394,7 @@ Shows who signed the vault, then asks before it records the vault in the local t
 
 `--yes` accepts without asking. Without a terminal and without `--yes`, it only shows and exits 1.
 
-`--print-key` prints your own trusted-signer entry to stdout (`age1…:<verifying key>`, or the ssh-ed25519 key line) and your fingerprint to stderr, then exits.
+`--print-key` prints your own trusted-signer entry to stdout, in the form of the vault, then exits. In a 3.x vault it is `age1…:<verifying key>` or the ssh-ed25519 key line, and your fingerprint goes to stderr. In a post-quantum vault it is your pair entry, `pq SHA256:<recipient> SHA256:<signer>`.
 
 `--re-add KEY` (repeatable) trusts again a key this machine holds as removed or as a revoked agent grant. KEY is a public key, or the name of a recipient that the vault lists. For a key the vault no longer lists, give its public key: the refusal prints it.
 

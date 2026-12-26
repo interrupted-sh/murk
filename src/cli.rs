@@ -570,8 +570,9 @@ pub enum Command {
         /// Accept without asking, for scripts. Review the vault first
         #[arg(long)]
         yes: bool,
-        /// Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and
-        /// signing-key fingerprint (for teammates to confirm), then exit
+        /// Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS), in
+        /// the form of the vault: in a 3.x vault also the signing-key
+        /// fingerprint (for teammates to confirm). Then exit
         #[arg(long, conflicts_with = "yes")]
         print_key: bool,
         /// Trust a key this machine recorded as removed from the vault, or

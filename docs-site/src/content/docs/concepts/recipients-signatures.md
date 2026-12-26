@@ -137,7 +137,7 @@ Confirmation spreads. A machine that confirmed the key writes a vault whose sign
 
 ### CI
 
-A CI runner has no pin. Set `MURK_TRUSTED_SIGNERS` to the people who write the vault, separated by commas or newlines. An age signer is `age1...:<verifying key>`. An `ssh-ed25519` signer is its public key line. Each signer runs `murk trust --print-key` to get their entry.
+A CI runner has no pin. Set `MURK_TRUSTED_SIGNERS` to the people who write the vault, separated by commas or newlines. For a 3.x vault, an age signer is `age1...:<verifying key>` and an `ssh-ed25519` signer is its public key line. A post-quantum vault takes pair entries, `pq SHA256:<recipient> SHA256:<signer>`, instead. Each signer runs `murk trust --print-key` in the vault to get their entry in its form.
 
 Set it only from a CI secret or the real process environment, never from a file in the repository or a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts. The CLI never loads `.env` into its environment, so it never takes the variable from there. The Python and Node bindings read the process environment. A `load_dotenv()` or `dotenv.config()` call before you load the vault therefore lets a repo `.env` choose the trust anchor.
 

@@ -329,7 +329,7 @@ What it does with each kind of vault:
 - Accepting another vault's file is unchanged: it replaces the trust state for that vault, as before. An unsigned or stripped murk 0.13 file of another vault is the exception. Once the pin has a vault id, it's refused as another vault (not as unsigned or stripped). `murk trust` refuses to accept it at all, so it's never re-signed under this vault's id.
 - It refuses a vault signed by a grant key, and refuses to run for a grant identity.
 
-**CI and opting out.** `MURK_TRUSTED_SIGNERS` names the signers allowed to sign, separated by commas or newlines. An age signer is `age1…:<base64 verifying key>`, and an ssh-ed25519 signer is its public key line. `murk trust --print-key` prints your own entry. The variable:
+**CI and opting out.** `MURK_TRUSTED_SIGNERS` names the signers allowed to sign, separated by commas or newlines. For a 3.x vault, an age signer is `age1…:<base64 verifying key>`, and an ssh-ed25519 signer is its public key line. A post-quantum vault takes pair entries, `pq SHA256:<recipient> SHA256:<signer>`. `murk trust --print-key` prints your own entry in the form of the vault. The variable:
 
 - replaces the pin's trusted set
 - pins those verifying keys for the load

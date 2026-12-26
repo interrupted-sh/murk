@@ -60,12 +60,14 @@ Strict mode runs these checks:
 
 Strict mode does not stop a process from writing values elsewhere.
 
-A `MURK_TRUSTED_SIGNERS` entry takes one of two forms:
+For a 3.x vault, a `MURK_TRUSTED_SIGNERS` entry takes one of two forms:
 
 - An age signer is `age1...:<verifying key>`: the recipient, a colon, and the base64 Ed25519 verifying key.
 - An `ssh-ed25519` signer is its public key line.
 
-`murk trust --print-key` prints the entry for your own key. An entry in neither form is an error, including a bare `age1...` key without its verifying key. When the variable is set:
+For a post-quantum vault, each entry is a pair entry, `pq SHA256:<recipient> SHA256:<signer>`: the fingerprints of the member's recipient key and signing key.
+
+`murk trust --print-key` prints the entry for your own key, in the form of the vault it runs in. Any other entry is an error, including a bare `age1...` key without its verifying key and a 3.x entry for a post-quantum vault. When the variable is set:
 
 - It replaces the pin's trusted set. An age signer's signature has to verify under the verifying key given in its entry.
 - It makes an unsigned vault an error, even for a key that can't sign.

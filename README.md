@@ -315,9 +315,10 @@ This needs murk-action v1.2.0 or later, which `@v1` gives. The key file carries 
 
 A CI runner has no trust pin and nobody to run `murk trust`. Any key other than a grant key file, such as a bare key line or a full key, needs `MURK_TRUSTED_SIGNERS`. This variable lists the people who write the vault, separated by commas or newlines:
 
-- An age signer is `age1...:<verifying key>`. A bare `age1...` key without its verifying key is an error.
-- An `ssh-ed25519` signer is its public key line.
-- Each signer runs `murk trust --print-key` to get their entry. The entry goes to stdout and the fingerprint to stderr.
+- For a 3.x vault, an age signer is `age1...:<verifying key>`. A bare `age1...` key without its verifying key is an error.
+- For a 3.x vault, an `ssh-ed25519` signer is its public key line.
+- For a post-quantum vault, each signer is a pair entry, `pq SHA256:<recipient> SHA256:<signer>`.
+- Each signer runs `murk trust --print-key` in the vault to get their entry in its form. The entry goes to stdout; in a 3.x vault the fingerprint goes to stderr.
 
 Store the value as a secret next to `MURK_KEY`. Set it only from a CI secret or the real process environment, never from a file in the repository or a `.env` that an app's dotenv loader reads, because it decides which signers the machine trusts. Pass it as murk-action's `trusted-signers` input, or in the step's `env:` on a murk-action older than v1.2.0. A later step that runs `murk` itself needs both variables in its own `env:`.
 
