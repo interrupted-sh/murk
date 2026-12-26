@@ -59,9 +59,11 @@ jobs:
       # mints its read-only token from. That app needs Contents: write and Pull
       # requests: write granted in its settings (and accepted on the murk
       # installation); each workflow down-scopes its own token, so release
-      # preflight stays read-only.
+      # preflight stays read-only. It is minted on every run that was not
+      # cancelled, also when there is no fix or the fix step failed, because
+      # the next step then still turns off auto-merge left from an earlier run.
       - name: Mint PR token
-        if: steps.fix.outputs.fixed == 'true'
+        if: ${{ !cancelled() }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
@@ -70,82 +72,17 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Open or update the fix PR
-        if: steps.fix.outputs.fixed == 'true'
+      # Open, update or leave the fix PR, and turn its auto-merge on or off.
+      # The script says what it guarantees; it is the default branch's, not
+      # the PR's.
+      - name: Fix PR
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           OUT: ${{ steps.fix.outputs.out }}
+          FIXED: ${{ steps.fix.outputs.fixed }}
           BASE: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          title=$(cat "$OUT/commit-message")
-          name="github-actions[bot]"
-          email="41898282+github-actions[bot]@users.noreply.github.com"
-          git config user.name "$name"
-          git config user.email "$email"
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          start=$(git rev-parse HEAD)
-          pr=$(scripts/advisories-fix-pr.sh "$BRANCH" "$BASE")
-
-          # The branch is only rebuilt when every commit on it since main was
-          # made by this workflow. A maintainer's commit (say, a deny.toml
-          # ignore for an unfixable advisory) must survive the next daily run.
-          remote_sha='' manual=''
-          if git ls-remote --exit-code --heads "$remote" "$BRANCH" >/dev/null; then
-            git fetch -q "$remote" "refs/heads/$BRANCH"
-            remote_sha=$(git rev-parse FETCH_HEAD)
-            manual=$(git log --format='%an <%ae>%n%cn <%ce>' "HEAD..$remote_sha" \
-              | grep -vxF "$name <$email>" | sort -u || true)
-          else
-            rc=$?
-            # 2 means the branch does not exist; anything else is a real error.
-            [ "$rc" -eq 2 ] || exit "$rc"
-          fi
-
-          if [ -n "$manual" ]; then
-            judged=$remote_sha
-            echo "::warning::$BRANCH has commits from others ($(paste -sd, - <<<"$manual")); leaving it alone"
-            marker="<!-- rustsec-fixes: manual commits -->"
-            if [ -n "$pr" ]; then
-              noted=$(gh pr view "$pr" --json comments \
-                --jq "[.comments[].body | select(contains(\"$marker\"))] | length")
-              if [ "$noted" = 0 ]; then
-                printf '%s\n\n%s\n' \
-                  "This branch has manual commits, so the daily advisories job is leaving it alone. It will not push here again until those commits are gone (merge or close this PR, or reset the branch). Its latest fixes: $title." \
-                  "$marker" | gh pr comment "$pr" --body-file -
-              fi
-            fi
-          else
-            git switch -C "$BRANCH"
-            git add -A
-            git commit -q -m "$title"
-            judged=$(git rev-parse HEAD)
-            if [ -z "$remote_sha" ]; then
-              git push -q "$remote" "HEAD:refs/heads/$BRANCH"
-            elif [ "$(git rev-parse "$remote_sha^{tree}")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-              # Same content already pushed: skip, so CI does not rerun daily.
-              # The branch keeps its own commit, not the one just made, so
-              # that is the commit to judge and merge.
-              echo "$BRANCH is already up to date"
-              judged=$remote_sha
-            else
-              git push -q --force-with-lease="refs/heads/$BRANCH:$remote_sha" "$remote" "HEAD:refs/heads/$BRANCH"
-            fi
-            if [ -n "$pr" ]; then
-              gh pr edit "$pr" --title "$title" --body-file "$OUT/pr-body.md"
-            else
-              gh pr create --head "$BRANCH" --base "$BASE" --title "$title" --body-file "$OUT/pr-body.md"
-              pr=$(scripts/advisories-fix-pr.sh "$BRANCH" "$BASE")
-              [ -n "$pr" ] || { echo "::error::opened a PR from $BRANCH but cannot find it"; exit 1; }
-            fi
-          fi
-          [ -n "$pr" ] || exit 0
-
-          # Turn auto-merge on or off. It judges the commit the branch holds
-          # (judged) against the default branch this run started from (start),
-          # arms auto-merge only while the PR's head is that commit, and the
-          # script is the default branch's, not the PR's.
-          scripts/advisories-automerge.sh "$pr" "$start" "$judged" "$manual"
+        run: scripts/advisories-pr.sh
 
       - name: Open or update the unfixable-advisories issue
         if: steps.fix.outputs.unfixable == 'true'

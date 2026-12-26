@@ -8,20 +8,39 @@ jobs:
   auto-merge:
     # Only Dependabot's PRs from a branch in this repository, never a fork's
     # PR, whoever pushed to it.
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
+      # First, before anything that can fail: a new push (a rebase, a newer
+      # version, or anyone else's commit) turns off auto-merge an earlier run
+      # armed, and the run reads it back. Only a qualifying push by Dependabot
+      # arms it again, as the last step.
+      - name: Turn off auto-merge from an earlier push
+        run: |
+          set -euo pipefail
+          on=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$on" = true ]; then
+            gh pr merge --disable-auto "$PR_URL"
+            on=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          fi
+          [ "$on" = false ] || { echo "::error::cannot confirm that auto-merge is off (read: $on)"; exit 1; }
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Fetch Dependabot metadata
+        if: github.actor == 'dependabot[bot]'
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # The policy comes from the base branch, never from the pull request.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.actor == 'dependabot[bot]'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts/automerge-policy.cjs
@@ -33,31 +52,21 @@ jobs:
       # a human approval. A grouped or multi-directory PR merges only if every
       # dependency in it qualifies, so the policy reads the full list.
       - name: Decide whether the update may merge without review
+        if: github.actor == 'dependabot[bot]'
         id: policy
         run: node scripts/automerge-policy.cjs
         env:
           UPDATED_DEPENDENCIES: ${{ steps.meta.outputs.updated-dependencies-json }}
 
-      # Arm auto-merge for the commit this run judged only: if the head has
-      # moved since, the merge call fails instead of merging unread commits.
+      # The last step. Arm auto-merge for the commit this run judged only: if
+      # the head has moved since, the merge call fails instead of merging
+      # unread commits.
       - name: Approve and auto-merge
-        if: steps.policy.outputs.automerge == 'true'
+        if: github.actor == 'dependabot[bot]' && steps.policy.outputs.automerge == 'true'
         run: |
           gh pr review --approve "$PR_URL"
           gh pr merge --auto --rebase --match-head-commit "$HEAD_SHA" "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # A later push (a rebase, or a newer version) can turn a qualifying
-      # update into one that needs review; turn off auto-merge set earlier.
-      - name: Leave the update for review
-        if: steps.policy.outputs.automerge != 'true'
-        run: |
-          if [ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')" = true ]; then
-            gh pr merge --disable-auto "$PR_URL"
-          fi
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -112,7 +112,7 @@ jobs:
       - name: Check the auto-merge policy holds security-relevant updates for review
         run: |
           node scripts/automerge-policy.cjs --self-test
-          bash scripts/test-advisories-automerge.sh
+          bash scripts/test-advisories-pr.sh
       - name: Check which changes leave the macOS jobs out
         run: bash scripts/test-need-macos.sh
       - name: Check the Test and Grid matrices for each kind of run

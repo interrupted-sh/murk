@@ -53,7 +53,15 @@ CI checks dependencies against the RustSec advisory database on pushes to `main`
 
 A daily workflow (`.github/workflows/advisories.yaml`, logic in `scripts/fix-advisories.sh`) updates each affected crate to the lowest semver-compatible patched version. It opens or refreshes one PR from the `deps/rustsec-fixes` branch. Run `scripts/fix-advisories.sh` locally to apply the same fixes.
 
-That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. Otherwise it waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)). The job only uses a PR whose branch is in this repository, never a fork's PR with the same branch name. It judges the commit on the branch and turns on auto-merge for that commit only. If the PR's head is a different commit, it turns auto-merge off and fails.
+That PR merges automatically once CI is green only if it changes nothing but `Cargo.lock` and `fuzz/Cargo.lock` and moves no crate that [`scripts/automerge-policy.cjs`](scripts/automerge-policy.cjs) holds for review. Otherwise it waits for a maintainer (see [Roles and responsibilities](#roles-and-responsibilities)).
+
+What the job guarantees ([`scripts/advisories-pr.sh`](scripts/advisories-pr.sh)):
+
+- It acts only on a PR whose branch is in this repository, never on a fork's PR with the same branch name.
+- Each run first turns auto-merge off and checks that it is off. If it cannot, the run pushes nothing and fails.
+- Turning auto-merge on is the last thing a run does, and only for the commit that run judged. A run that fails after the first step, has no fix (or whose fix step failed), or finds manual commits leaves auto-merge off. A cancelled run, or one that cannot get its GitHub App token, changes nothing.
+
+What it does not guarantee: GitHub turns auto-merge off only for a push by someone without write access. If someone with write access pushes to the branch after a run turned auto-merge on, the new commit merges once CI is green, unread. The next daily run turns auto-merge off again and judges the branch anew.
 
 Once anyone else pushes a commit to the branch, the job stops updating it and leaves the PR for review.
 
