@@ -83,6 +83,9 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v3
         with:
           platforms: arm64
+          # These wheels are published: load no binfmt image from the
+          # Actions cache.
+          cache-image: false
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1

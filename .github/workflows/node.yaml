@@ -82,10 +82,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The bindings built here are what the publish job uploads to npm, so no
+      # cache feeds them outside pull requests: any job that runs on main can
+      # write the Actions cache a tag or main run restores. A pull request's
+      # bindings are never published, so its run keeps the rust-cache.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !matrix.settings.docker }}
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - uses: ./.github/actions/setup-rust
         if: ${{ !matrix.settings.docker }}
@@ -93,7 +98,7 @@ jobs:
           targets: ${{ matrix.settings.target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ !matrix.settings.docker }}
+        if: ${{ !matrix.settings.docker && github.event_name == 'pull_request' }}
 
       - name: Install dependencies
         working-directory: node
@@ -172,6 +177,7 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
