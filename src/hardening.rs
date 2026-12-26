@@ -95,6 +95,22 @@ pub fn self_scope() -> bool {
     flag("MURK_SELF_SCOPE") || agent_context()
 }
 
+/// The line a refusal under CI adds after its first line: it names the `CI`
+/// variable, which a shell or an editor may set for another tool, and the way
+/// on outside CI.
+const CI_SET: &str =
+    "CI is set in this environment; if this is not CI, unset CI and run the command again.";
+
+/// Add [`CI_SET`] on a line of its own to `text`, a refusal because of
+/// [`ci_context`]. In [`agent_context`] it adds nothing: murk suggests no
+/// change of the environment to an agent.
+pub fn push_ci_set(text: &mut String) {
+    if !agent_context() {
+        text.push('\n');
+        text.push_str(CI_SET);
+    }
+}
+
 /// Whether the flag `name` (`MURK_STRICT`, `MURK_AGENT`, `MURK_SELF_SCOPE`,
 /// `CI`) is on, read by [`flag_from`].
 fn flag(name: &str) -> bool {

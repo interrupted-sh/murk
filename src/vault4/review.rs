@@ -1423,11 +1423,14 @@ pub fn trust(
         } else {
             "Nothing was written"
         };
-        return Err(format!(
-            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.\n{}",
+        let mut text = format!(
+            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.",
             never_compared.join("; "),
-            crate::migration::judge::NO_CI_ROUTE
-        ));
+        );
+        crate::hardening::push_ci_set(&mut text);
+        text.push('\n');
+        text.push_str(crate::migration::judge::NO_CI_ROUTE);
+        return Err(text);
     }
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written. (A change of vault id

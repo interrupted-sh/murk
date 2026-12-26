@@ -1568,6 +1568,15 @@ fn row_pq_m6_unproven_ci() {
                 review.summary()
             ),
         );
+        p.target(
+            review.says(
+                "CI is set in this environment; if this is not CI, unset CI and run the command again.",
+            ),
+            format!(
+                "the refusal names the CI variable and the way on outside CI: {}",
+                review.summary()
+            ),
+        );
         let moved = changed_files(&before, &every_file(t.m("carol")));
         p.target(
             moved.is_empty(),
