@@ -55,7 +55,7 @@ Then they commit and push `.murk`.
 
 **Confirm your signing-key fingerprint (age keys only).** Your first write after you are authorized is refused once on each teammate's machine. It stays refused until that teammate confirms the key you sign with:
 
-- `murk init` printed your fingerprint (`signing key SHA256:…`). To see it again, run `murk trust --print-key`. It prints your signer entry on stdout and the fingerprint on stderr.
+- `murk init` printed your fingerprint (`signing key SHA256:…`). To see it again, run `murk trust --print-key`. In a 3.x vault it prints your signer entry on stdout and the fingerprint on stderr. In a post-quantum vault it prints only your pair entry, on stdout.
 - Read the fingerprint to each teammate over something other than the repo.
 - Each teammate compares it with the one `murk trust` shows, then accepts.
 
