@@ -61,11 +61,12 @@ jobs:
             || { echo "::error::Tag ${GITHUB_REF_NAME} ($TAG_SHA) is not on main; refusing to deploy docs."; exit 1; }
           echo "Tag ${GITHUB_REF_NAME} ($TAG_SHA) is on main."
 
+      # No npm cache: this job holds the Cloudflare token and deploys the
+      # site, and any job that runs on main can write the Actions cache.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: docs-site/package-lock.json
+          package-manager-cache: false
 
       - name: Install dependencies
         working-directory: docs-site

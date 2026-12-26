@@ -67,6 +67,8 @@ Release and CI automation uses these long-lived secrets. Each must be held to th
 
 Workflow `GITHUB_TOKEN` permissions follow least privilege: read-only by default, elevated per job only where a step needs it (for example `id-token: write` for OIDC publishing and build provenance, `security-events: write` for code scanning).
 
+Any job that runs on `main` can write the shared Actions cache, and tag runs restore it. So a job that holds a secret or a write token, or that builds a published artifact, restores no cache. The release binaries, the npm bindings on tags and the published demo GIFs build from scratch. Codecov uploads run in a job of their own, apart from the cached test jobs.
+
 ## Supported Versions
 
 murk is pre-1.0 software. Only the latest 0.x release receives security fixes.

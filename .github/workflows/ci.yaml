@@ -358,11 +358,15 @@ jobs:
             echo "::error title=Test wrote into HOME::a test wrote murk state into HOME; give it crate::testutil::temp_home() or a murk_bin(home) spawn"
             exit 1
           fi
-      - uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1
+      # The Codecov job uploads it: this job restores the rust-cache, so it
+      # holds no secret.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: target/nextest/ci/junit.xml
+          name: codecov-junit-${{ matrix.os }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   # The authority grid rows, in the shards the matrices job lists and
   # explains.
@@ -472,10 +476,54 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - run: cargo llvm-cov --codecov --output-path codecov.json -- --test-threads=1
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
+      # The Codecov job uploads it: this job restores the rust-cache, so it
+      # holds no secret.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codecov-coverage
+          path: codecov.json
+          retention-days: 1
+
+  # The Test and Coverage jobs restore the shared rust-cache, which any job
+  # that runs on main can write, so the Codecov token lives here instead: no
+  # cache, and nothing built, only the reports they left as artifacts.
+  codecov:
+    name: Codecov
+    needs: [test, coverage]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      # Codecov maps report paths onto the repository's files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: codecov-*
+          path: ${{ runner.temp }}/codecov
+      - name: List the reports
+        id: reports
+        env:
+          DIR: ${{ runner.temp }}/codecov
+        run: |
+          set -euo pipefail
+          junit=$(find "$DIR" -name junit.xml | sort | paste -sd, -)
+          coverage=$(find "$DIR" -name codecov.json | head -n1)
+          echo "Test results: ${junit:-none}; coverage: ${coverage:-none}"
+          {
+            echo "junit=$junit"
+            echo "coverage=$coverage"
+          } >>"$GITHUB_OUTPUT"
+      - uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1
+        if: steps.reports.outputs.junit != ''
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: codecov.json
+          files: ${{ steps.reports.outputs.junit }}
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
+        if: steps.reports.outputs.coverage != ''
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ steps.reports.outputs.coverage }}
           fail_ci_if_error: false
 
   demo-test:
@@ -484,7 +532,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # On a release tag the binary built here records the demo GIFs the VHS
+      # job publishes, so that run builds without the shared cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
       - run: sudo apt-get install -y direnv
       - run: make test-demos
       # Hand the release binary the rehearsal just built to vhs-record — the
@@ -547,8 +598,9 @@ jobs:
           context: .github/vhs
           tags: vhs-git
           load: true
-          cache-from: type=gha,scope=vhs-git
-          cache-to: type=gha,mode=max,scope=vhs-git
+          # No layer cache: this image records the GIFs the VHS job
+          # publishes, and any job that runs on main can write the Actions
+          # cache.
       # The host-built glibc binary must run inside the image (its glibc must
       # be >= the runner's). Verify before recording so a runner-image bump
       # that outpaces upstream vhs fails here with a clear name, not mid-tape.
