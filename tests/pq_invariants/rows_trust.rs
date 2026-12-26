@@ -4790,3 +4790,80 @@ fn row_pq_t_trust_records_expected_vault() {
         Ok(())
     });
 }
+
+/// `MURK_TRUSTED_SIGNERS` holding `value`, a value murk cannot use, on
+/// alice's machine, which holds her trust records for the team vault: a
+/// keyed load, `murk trust --yes` and a keyed merge of bob's save are each
+/// refused naming the variable and `cause`, and none writes the vault, the
+/// merge result or a trust file. With the variable unset, the same three go
+/// through (control, after the refusals).
+fn signers_env_refused(p: &mut Probe, value: &std::ffi::OsStr, cause: &str) -> Result<(), String> {
+    let w = World::team(&["alice", "bob"])?;
+    let base = w.vault("alice")?.bytes();
+    driver::add(w.m("bob"), "B_KEY", "b", None).need("bob saves a value")?;
+    let theirs = w.vault("bob")?.bytes();
+    driver::add(w.m("alice"), "A_KEY", "a", None).need("alice saves a value")?;
+    let ours = w.vault("alice")?.bytes();
+    let alice = w.m("alice");
+    let before = snapshot(alice);
+    let env = [("MURK_TRUSTED_SIGNERS", value)];
+
+    p.reached();
+    for (what, args) in [
+        ("a keyed load", &["export", "--json"][..]),
+        ("murk trust --yes", &["trust", "--yes"][..]),
+    ] {
+        let ran = driver::murk_env_os(alice, args, &env);
+        refused(p, what, &ran, alice, &before);
+        p.target(
+            ran.says(cause),
+            format!("{what} names the cause, {cause:?}"),
+        );
+    }
+    let (ran, left) = driver::merge_driver_os(alice, &base, &ours, &theirs, &env)?;
+    refused(p, "a keyed merge", &ran, alice, &before);
+    p.target(
+        ran.says(cause),
+        format!("a keyed merge names the cause, {cause:?}"),
+    );
+    p.target(left == ours, "a keyed merge leaves our side as it was");
+
+    driver::load(alice).need("unset, alice's load goes through")?;
+    driver::trust(alice).need("unset, alice's murk trust --yes goes through")?;
+    let (ran, _) = driver::merge_driver(alice, &base, &ours, &theirs, &[])?;
+    ran.need("unset, the keyed merge goes through")?;
+    Ok(())
+}
+
+/// SPEC.md, Trust in a 4.0 vault, rule 8: `MURK_TRUSTED_SIGNERS` that is set
+/// but empty names no signer, and is refused by name, never taken for unset.
+/// A missing CI secret arrives as an empty value.
+///
+/// Mutant: take an empty value of the 4.0 reader for unset.
+#[test]
+fn row_pq_t_env_empty() {
+    check("PQ-T-env:empty", |p| {
+        signers_env_refused(
+            p,
+            std::ffi::OsStr::new(""),
+            "MURK_TRUSTED_SIGNERS is set but names no signer",
+        )
+    });
+}
+
+/// SPEC.md, Trust in a 4.0 vault, rule 8: `MURK_TRUSTED_SIGNERS` that is set
+/// but is not valid text is refused by name, never taken for unset.
+///
+/// Mutant: take a value of the 4.0 reader that is not valid text for unset.
+#[cfg(unix)]
+#[test]
+fn row_pq_t_env_not_text() {
+    use std::os::unix::ffi::OsStrExt;
+    check("PQ-T-env:not-text", |p| {
+        signers_env_refused(
+            p,
+            std::ffi::OsStr::from_bytes(b"\xff"),
+            "MURK_TRUSTED_SIGNERS is set but is not valid text",
+        )
+    });
+}

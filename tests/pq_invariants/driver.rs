@@ -287,12 +287,24 @@ pub fn murk_keyless(m: &Machine, args: &[&str], env: &[(&str, &str)]) -> Ran {
 
 /// A murk command on `m` with extra environment.
 pub fn murk_env(m: &Machine, args: &[&str], env: &[(&str, &str)]) -> Ran {
+    murk_env_os(m, args, &os_env(env))
+}
+
+/// [`murk_env`] with values that need not be valid text.
+pub fn murk_env_os(m: &Machine, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Ran {
     let mut cmd = m.murk();
     cmd.args(args);
     for (k, v) in env {
         cmd.env(k, v);
     }
     run(cmd, None)
+}
+
+/// `env` with its values as `OsStr`.
+fn os_env<'a>(env: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a std::ffi::OsStr)> {
+    env.iter()
+        .map(|(k, v)| (*k, std::ffi::OsStr::new(*v)))
+        .collect()
 }
 
 /// [`murk_env`] with `stdin` piped in.
@@ -512,6 +524,17 @@ pub fn merge_driver(
     theirs: &[u8],
     env: &[(&str, &str)],
 ) -> Result<(Ran, Vec<u8>), String> {
+    merge_driver_os(m, base, ours, theirs, &os_env(env))
+}
+
+/// [`merge_driver`] with values that need not be valid text.
+pub fn merge_driver_os(
+    m: &Machine,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(Ran, Vec<u8>), String> {
     let path = |name: &str| m.home.join(format!("merge-{name}.murk"));
     for (name, bytes) in [("base", base), ("ours", ours), ("theirs", theirs)] {
         fs::write(path(name), bytes).map_err(|e| e.to_string())?;
@@ -521,7 +544,7 @@ pub fn merge_driver(
         path("ours").display().to_string(),
         path("theirs").display().to_string(),
     );
-    let ran = murk_env(m, &["merge-driver", "--", &b, &o, &t, ".murk"], env);
+    let ran = murk_env_os(m, &["merge-driver", "--", &b, &o, &t, ".murk"], env);
     let merged = fs::read(path("ours")).map_err(|e| e.to_string())?;
     Ok((ran, merged))
 }

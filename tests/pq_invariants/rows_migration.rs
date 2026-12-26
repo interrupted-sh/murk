@@ -1577,6 +1577,88 @@ fn row_pq_m6_unproven_ci() {
     });
 }
 
+/// M6 step 4 and M14, with the values CI systems set: `CI` counts as set for
+/// every value but unset, empty, `0`, `false`, `no` and `off`, and so does a
+/// value that is not valid text. In the world of PQ-M6-unproven, carol's
+/// `murk trust` on a pseudo-terminal, answering yes, with `CI=on`,
+/// `CI=enabled` and (on Unix) a `CI` that is not valid text, refuses the move
+/// whose statement for bob is unproven there as `CI=1` does, names CI and
+/// writes nothing. With `CI=false` the review is not refused under CI (she
+/// answers no), and with an empty `CI` she takes the move at the terminal.
+///
+/// Mutant: read `CI` as only `1`, `true` and `yes`.
+#[test]
+fn row_pq_m6_unproven_ci_values() {
+    check("PQ-M6-unproven:ci-values", |p| {
+        let mut t = unproven_team(|_| Ok(()))?;
+        for who in UNPROVEN_ORDER {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.move_setup(&[], "alice")?;
+        t.use_pq("carol");
+        t.w.pull("carol")?;
+        let legacy = legacy_path(&t.w, "carol").display().to_string();
+        let before = every_file(t.m("carol"));
+        let review = |ci: &std::ffi::OsStr, answers: &[&str]| {
+            let mut cmd = terminal::std_command(t.m("carol"), &[(RETIRING_VAR, legacy.as_str())]);
+            cmd.arg("trust")
+                .env("CI", ci)
+                .env("NO_COLOR", "1")
+                .env("TERM", "dumb");
+            terminal::run_on_pty(
+                cmd,
+                &answers.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            )
+        };
+        let mut refusing: Vec<(&str, std::ffi::OsString)> =
+            vec![("CI=on", "on".into()), ("CI=enabled", "enabled".into())];
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            refusing.push((
+                "a CI that is not valid text",
+                std::ffi::OsString::from_vec(vec![0xff]),
+            ));
+        }
+        p.reached();
+        for (what, ci) in &refusing {
+            let ran = review(ci, &["y", "n"]);
+            p.target(
+                ran.refused() && ran.says("unproven handover of bob") && ran.says("under CI"),
+                format!(
+                    "`murk trust` on a terminal with {what} refuses bob's unproven statement under CI: {}",
+                    ran.summary()
+                ),
+            );
+            let moved = changed_files(&before, &every_file(t.m("carol")));
+            p.target(
+                moved.is_empty(),
+                format!("with {what} the refusal writes nothing: {moved:?}"),
+            );
+        }
+        let declined = review(std::ffi::OsStr::new("false"), &["n", "n"]);
+        p.target(
+            !declined.says("under CI"),
+            format!(
+                "with CI=false the review is not refused under CI: {}",
+                declined.summary()
+            ),
+        );
+        let taken = review(std::ffi::OsStr::new(""), &["y", "n"]);
+        let moved = changed_files(&before, &every_file(t.m("carol")));
+        p.target(
+            taken.ok && !taken.says("under CI") && !moved.is_empty(),
+            format!(
+                "with an empty CI carol takes the move at the terminal: {}",
+                taken.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// S4: bob is the only former member of `ops` on carol's machine, and his
 /// statement is unproven there, so the switch is refused there; `murk
 /// trust` at a terminal takes it, putting bob's new key in his place in the

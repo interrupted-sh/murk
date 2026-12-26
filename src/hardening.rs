@@ -379,8 +379,19 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("CI").ok();
 
-        unsafe { std::env::set_var("CI", "1") };
-        assert!(ci_context(), "CI=1 is CI context");
+        for on in ["1", "on", "enabled", "TRUE"] {
+            unsafe { std::env::set_var("CI", on) };
+            assert!(ci_context(), "CI={on:?} is CI context");
+        }
+        {
+            use std::os::unix::ffi::OsStrExt;
+            unsafe { std::env::set_var("CI", OsStr::from_bytes(b"\xff")) };
+            assert!(ci_context(), "a CI that is not valid text is CI context");
+        }
+        for off in ["", "0", "false", "No", " off "] {
+            unsafe { std::env::set_var("CI", off) };
+            assert!(!ci_context(), "CI={off:?} is not CI context");
+        }
         unsafe { std::env::remove_var("CI") };
         assert!(!ci_context(), "unset CI is not CI context");
 
