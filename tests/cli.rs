@@ -10293,28 +10293,17 @@ fn way_back(stderr: &str, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Run a command line murk printed, through the shell, in `dir` as `key`,
-/// with this build's murk first on `PATH`.
-fn run_printed(dir: &TempDir, key: &str, line: &str) -> std::process::Output {
-    let bin = std::path::Path::new(assert_cmd::cargo::cargo_bin!("murk"));
-    let path = format!(
-        "{}:{}",
-        bin.parent().unwrap().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let mut cmd = std::process::Command::new("sh");
-    for var in MURK_CONTEXT_VARS {
-        cmd.env_remove(var);
-    }
-    cmd.arg("-c")
-        .arg(line)
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .env("MURK_KEY", key)
-        .env("PATH", path)
-        .output()
-        .unwrap()
+/// Run a command line murk printed in `dir` as `key`, with `envs` on top
+/// (see [`common::run_printed`]).
+fn run_printed(
+    dir: &TempDir,
+    key: &str,
+    line: &str,
+    envs: &[(&str, &str)],
+) -> std::process::Output {
+    let mut all: Vec<(&str, &std::ffi::OsStr)> = vec![("MURK_KEY", key.as_ref())];
+    all.extend(envs.iter().map(|(k, v)| (*k, std::ffi::OsStr::new(*v))));
+    common::run_printed(line, dir.path(), dir.path(), &all)
 }
 
 /// The grant key murk stored in its own place for grant `name`.
@@ -10407,7 +10396,7 @@ fn row_r_ap_way_back_scope() {
         );
         p.target(
             line.as_deref()
-                == Some("murk agent grant --name bot --only B --only C --ttl 2h --renew --vault test.murk"),
+                == Some("murk agent grant --name=bot --only B --only C --ttl 2h --renew --vault=test.murk"),
             format!("the way back names the grant's own scope only: {line:?}"),
         );
         murk_says(
@@ -10423,7 +10412,7 @@ fn row_r_ap_way_back_scope() {
             ],
             "",
         );
-        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("false"));
+        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("murk false"), &[]);
         p.target(
             ran.status.success(),
             format!("the printed line runs: {ran:?}"),
@@ -10495,7 +10484,7 @@ fn row_r_ap_way_back_vault() {
         p.reached();
         p.target(
             line.as_deref()
-                == Some("murk agent init --name bot --only A --ttl 15m --vault 'my team.murk'"),
+                == Some("murk agent init --name=bot --only A --ttl 15m --vault='my team.murk'"),
             format!("the way back names the vault, quoted, and the time limit: {line:?}"),
         );
         murk_says(
@@ -10504,7 +10493,7 @@ fn row_r_ap_way_back_vault() {
             &["policy", "set", "--allow-tag", "agents", "--vault", team],
             "",
         );
-        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("false"));
+        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("murk false"), &[]);
         p.target(
             ran.status.success(),
             format!("the printed line runs: {ran:?}"),
@@ -10533,6 +10522,91 @@ fn row_r_ap_way_back_vault() {
                 "the new grant reads A from the vault the line names",
             );
         }
+        Ok(())
+    });
+}
+
+#[test]
+fn row_r_ap_way_back_default() {
+    // A shell that names another vault in MURK_VAULT, and a cut made with an
+    // explicit `--vault .murk`: the printed line must name `.murk` too, or
+    // run as printed it would grant access in the other vault.
+    common::rows::check("R-AP-way-back:default", |p| {
+        let dir = TempDir::new().unwrap();
+        let (key, _) = init_vault(&dir);
+        for vault in [".murk", "other.murk"] {
+            murk_says(
+                &dir,
+                &key,
+                &["init", "--reuse-key", "--vault", vault],
+                "owner\n",
+            );
+            murk_says(
+                &dir,
+                &key,
+                &["add", "A", "--tag", "agents", "--vault", vault],
+                "a-value\n",
+            );
+            murk_says(
+                &dir,
+                &key,
+                &["policy", "set", "--allow-tag", "agents", "--vault", vault],
+                "",
+            );
+        }
+        murk_says(
+            &dir,
+            &key,
+            &[
+                "agent", "grant", "--name", "bot", "--only", "A", "--out", "bot.key", "--vault",
+                ".murk",
+            ],
+            "",
+        );
+        let other = fs::read(dir.path().join("other.murk")).unwrap();
+
+        let out = murk(&dir, &key)
+            .env("MURK_VAULT", "other.murk")
+            .args(["policy", "set", "--allow-tag", "keep", "--vault", ".murk"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        p.require(out.status.success(), format!("the cut saves: {said}"))?;
+        p.note(said.clone());
+        let line = way_back(&said, "bot");
+        p.reached();
+        p.target(
+            line.as_deref() == Some("murk agent init --name=bot --only A --ttl 2h --vault=.murk"),
+            format!("the way back names .murk: {line:?}"),
+        );
+        murk_says(
+            &dir,
+            &key,
+            &["policy", "set", "--allow-tag", "agents", "--vault", ".murk"],
+            "",
+        );
+        let ran = run_printed(
+            &dir,
+            &key,
+            line.as_deref().unwrap_or("murk false"),
+            &[("MURK_VAULT", "other.murk")],
+        );
+        p.target(
+            ran.status.success(),
+            format!("the printed line runs: {ran:?}"),
+        );
+        p.target(
+            fs::read(dir.path().join("other.murk")).unwrap() == other,
+            "the vault MURK_VAULT names stays byte for byte",
+        );
+        let listed = murk(&dir, &key)
+            .args(["agent", "ls", "--json", "--vault", ".murk"])
+            .output()
+            .unwrap();
+        p.target(
+            String::from_utf8_lossy(&listed.stdout).contains("\"bot\""),
+            "the grant is back in .murk",
+        );
         Ok(())
     });
 }
@@ -10582,7 +10656,7 @@ fn an_expired_grant_the_policy_cuts_comes_back_with_agent_init() {
     let line = way_back(&said, "short");
     assert_eq!(
         line.as_deref(),
-        Some("murk agent init --name short --only B --only A --ttl 3s --vault test.murk"),
+        Some("murk agent init --name=short --only B --only A --ttl 3s --vault=test.murk"),
         "{said}"
     );
     murk_says(
@@ -10598,7 +10672,7 @@ fn an_expired_grant_the_policy_cuts_comes_back_with_agent_init() {
         ],
         "",
     );
-    let ran = run_printed(&dir, &key, line.as_deref().unwrap());
+    let ran = run_printed(&dir, &key, line.as_deref().unwrap(), &[]);
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(grant_scope(&dir, &key, "short"), ["A", "B"]);
 }

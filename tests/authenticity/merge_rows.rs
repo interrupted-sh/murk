@@ -4262,3 +4262,112 @@ fn row_r_ap_forged_binding() {
         Ok(())
     });
 }
+
+/// The way-back command a merge printed after cutting grant `name`.
+fn printed_way_back(stderr: &str, name: &str) -> Option<String> {
+    let header = format!("◆ grant {name} lost");
+    stderr
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with(&header))
+        .skip(1)
+        .find(|l| l.contains("fixing the policy does not give a lost key back"))
+        .and_then(|l| l.split('`').nth(1))
+        .map(str::to_string)
+}
+
+/// A merge started in a subfolder that cuts a grant of `team/work.murk`
+/// prints a line that names that vault by its absolute path. Run as printed
+/// from the same subfolder, it renews the grant there, and the repository's
+/// own `.murk` stays byte for byte.
+#[test]
+fn a_merge_from_a_subfolder_prints_a_way_back_that_runs_there() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let (alice, repo) = alice_repo(base);
+    let team = repo.join("team");
+    fs::create_dir_all(&team).unwrap();
+    let work = |args: &[&str]| {
+        alice
+            .murk(&team)
+            .args(args)
+            .args(["--vault", "work.murk"])
+            .write_stdin("v\n")
+            .assert()
+            .success();
+    };
+    work(&["init", "--reuse-key"]);
+    work(&["add", "DB_URL", "--tag", "a", "--tag", "b"]);
+    work(&["add", "K", "--tag", "a", "--tag", "b"]);
+    work(&["policy", "set", "--allow-tag", "a"]);
+    work(&[
+        "agent", "grant", "--name", "bot", "--only", "DB_URL", "--only", "K", "--out", "bot.key",
+    ]);
+    use_merge_driver(&repo);
+    fs::write(repo.join(".gitattributes"), "*.murk merge=murk\n").unwrap();
+    commit(&repo, "every vault file merges with the driver");
+    git_ok(&repo, &["checkout", "-q", "-b", "theirs"]);
+    let second = Laptop::new(base, "second", &alice);
+    second.ok(&team, &["trust", "--yes", "--vault", "work.murk"]);
+    second.ok(
+        &team,
+        &["policy", "set", "--allow-tag", "b", "--vault", "work.murk"],
+    );
+    commit(&repo, "theirs narrows the policy");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    work(&["describe", "DB_URL", "db", "--tag", "a"]);
+    commit(&repo, "ours retags DB_URL");
+    let root_vault = working(&repo);
+
+    let (ok, stderr) = git_merge(&alice, &team, "theirs");
+    assert!(ok, "{stderr}");
+    let line = printed_way_back(&stderr, "bot").unwrap_or_else(|| panic!("no way back: {stderr}"));
+    let words = common::shell_words(&line);
+    let vault = words
+        .iter()
+        .find_map(|w| w.strip_prefix("--vault="))
+        .unwrap_or_else(|| panic!("no --vault in {line}"));
+    assert_eq!(
+        Path::new(vault),
+        common::real_path(&team).join("work.murk"),
+        "{line}"
+    );
+    assert_eq!(
+        words[..words.len() - 1],
+        [
+            "murk",
+            "agent",
+            "grant",
+            "--name=bot",
+            "--only",
+            "K",
+            "--only",
+            "DB_URL",
+            "--ttl",
+            "2h",
+            "--renew"
+        ],
+        "{line}"
+    );
+
+    work(&["policy", "set", "--allow-tag", "a", "--allow-tag", "b"]);
+    let key_file = alice.key_file();
+    let ran = common::run_printed(
+        &line,
+        &team,
+        &alice.home,
+        &[("MURK_KEY_FILE", key_file.as_os_str())],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        working(&repo),
+        root_vault,
+        "the root .murk stays byte for byte"
+    );
+    let listed = alice
+        .murk(&team)
+        .args(["agent", "ls", "--json", "--vault", "work.murk"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("\"DB_URL\""), "{listed}");
+}

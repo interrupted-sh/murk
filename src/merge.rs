@@ -1196,7 +1196,14 @@ fn merge_keyed(
     }
     Ok((
         result,
-        sealed.then(|| crate::save::policy_cut_lines(&cut, vault_path)),
+        sealed.then(|| {
+            // The driver runs at the top of the work tree and `%P` is relative
+            // to it: name the vault file by its absolute path, so the line
+            // runs from any folder.
+            let shown = std::path::absolute(vault_path)
+                .map_or_else(|_| vault_path.to_string(), |p| p.display().to_string());
+            crate::save::policy_cut_lines(&cut, &shown)
+        }),
     ))
 }
 
@@ -5163,7 +5170,7 @@ mod tests {
             [
                 "◆ grant bot lost DB_URL: the agent policy does not allow it",
                 "  it could read DB_URL — rotate them to close it fully (`murk rotate --list` tracks them)",
-                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name bot --only API_KEY --only DB_URL --ttl 365d --renew`; the agent then needs the new key file",
+                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name=bot --only API_KEY --only DB_URL --ttl 365d --renew --vault=.murk`; the agent then needs the new key file",
             ]
         );
     }
