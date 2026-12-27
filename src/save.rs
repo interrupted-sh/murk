@@ -318,6 +318,11 @@ fn prune_grants(
         .collect();
     let still_shared =
         |key: &String| current.values.contains_key(key) || unreadable_shared.contains(key);
+    // The grant read the shared value only if the key held one at load; it
+    // is the value to compare only if the key still holds one.
+    let shared_throughout = |key: &String| {
+        (original.values.contains_key(key) || unreadable_shared.contains(key)) && still_shared(key)
+    };
     // Policy and tags are plaintext header fields, so every writer judges
     // them alike, whatever values its key can read.
     let shut: BTreeMap<&str, BTreeSet<String>> = current
@@ -374,7 +379,9 @@ fn prune_grants(
             .collect();
         let owed: Vec<String> = lost
             .iter()
-            .filter(|k| held(k) && value_unchanged(vault, original, current, k, still_shared(k)))
+            .filter(|k| {
+                held(k) && value_unchanged(vault, original, current, k, shared_throughout(k))
+            })
             .cloned()
             .collect();
         crate::mark_revoked(vault, &owed, now);
@@ -394,7 +401,7 @@ fn prune_grants(
             if expired(name, grant) {
                 let same: Vec<String> = kept
                     .into_iter()
-                    .filter(|k| value_unchanged(vault, original, current, k, still_shared(k)))
+                    .filter(|k| value_unchanged(vault, original, current, k, shared_throughout(k)))
                     .collect();
                 crate::mark_revoked(vault, &same, now);
             }
@@ -414,11 +421,13 @@ fn prune_grants(
     Ok(Some(Pruned { state: pruned, cut }))
 }
 
-/// Whether this save leaves the value a grant could read of `key` as it was:
-/// the shared value while the key holds one (`shared`), else its group
-/// values. A group-only key counts as changed only when every group value
-/// it held at load was replaced or removed; one the writer cannot read
-/// counts as unchanged.
+/// Whether this save leaves the value a grant could read of `key` as it was.
+/// When the key held a shared value at load and still holds one (`shared`),
+/// that is the shared value. In every other case (a group-only key, one
+/// that loses its shared value, one that gains its first) it is the group
+/// values: they count as changed only when every group value the key held
+/// at load was replaced or removed, and one the writer cannot read counts
+/// as unchanged.
 fn value_unchanged(
     vault: &types::Vault,
     original: &types::Murk,
@@ -3967,6 +3976,170 @@ mod tests {
             vault.schema["B"].revoked_at.as_deref(),
             Some("2026-06-01T00:00:00Z")
         );
+    }
+
+    /// A's shared value at load, for the debt tests.
+    enum LoadShared {
+        Readable(&'static str),
+        /// One the writer cannot read.
+        Unread,
+        Absent,
+    }
+
+    /// One shape of A at load and after the save, and whether a grant that
+    /// held A owes a rotation for it.
+    struct DebtCase {
+        name: &'static str,
+        load_shared: LoadShared,
+        load_groups: &'static [(&'static str, &'static str)],
+        after_shared: Option<&'static str>,
+        after_groups: &'static [(&'static str, &'static str)],
+        owed: bool,
+    }
+
+    /// Shape A in `vault` and `state` as `case` has it at load, and return
+    /// the state after the save.
+    fn debt_shape(
+        vault: &mut types::Vault,
+        state: &mut types::Murk,
+        case: &DebtCase,
+    ) -> types::Murk {
+        let groups = |g: &[(&str, &str)]| -> HashMap<String, zeroize::Zeroizing<String>> {
+            g.iter()
+                .map(|(k, v)| ((*k).to_string(), secret(v)))
+                .collect()
+        };
+        match case.load_shared {
+            LoadShared::Readable(v) => {
+                state.values.insert("A".into(), secret(v));
+            }
+            LoadShared::Unread => {
+                state.values.remove("A");
+            }
+            LoadShared::Absent => {
+                state.values.remove("A");
+                vault.secrets.get_mut("A").unwrap().shared.clear();
+            }
+        }
+        state.grouped.insert("A".into(), groups(case.load_groups));
+        let mut current = state.clone();
+        match case.after_shared {
+            Some(v) => {
+                current.values.insert("A".into(), secret(v));
+            }
+            None => {
+                current.values.remove("A");
+            }
+        }
+        current
+            .grouped
+            .insert("A".into(), groups(case.after_groups));
+        current
+    }
+
+    /// Whether a cut of A (it leaves the grant's scope) leaves A owed.
+    fn owed_after_cut(case: &DebtCase) -> bool {
+        let (mut vault, mut original, _) = policy_world(&["A", "B"], &["keep"], &["B"]);
+        let current = debt_shape(&mut vault, &mut original, case);
+        let pruned = prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the policy cuts A");
+        let owed = pruned.cut[0].owed == ["A"];
+        assert_eq!(
+            owed,
+            vault.schema["A"].revoked_at.is_some(),
+            "{}",
+            case.name
+        );
+        owed
+    }
+
+    /// Whether an expired grant that kept A leaves A owed.
+    fn owed_after_expiry(case: &DebtCase) -> bool {
+        let (mut vault, mut original, _) = grant_world(&["A"], &["A"], EXPIRED);
+        let current = debt_shape(&mut vault, &mut original, case);
+        prune_grants(&mut vault, &original, &current, june_2026())
+            .unwrap()
+            .expect("the grant expired");
+        vault.schema["A"].revoked_at.is_some()
+    }
+
+    const OPS_ONE: &[(&str, &str)] = &[("ops", "ops one")];
+
+    /// A key that is group-only at load and gains a shared value in the save:
+    /// the group value the grant may know still stands, so it owes a rotation.
+    const GAINS_SHARED: DebtCase = DebtCase {
+        name: "group-only key gains a shared value",
+        load_shared: LoadShared::Absent,
+        load_groups: OPS_ONE,
+        after_shared: Some("new shared"),
+        after_groups: OPS_ONE,
+        owed: true,
+    };
+
+    #[test]
+    fn a_group_only_key_that_gains_a_shared_value_owes_a_rotation_when_cut() {
+        assert!(owed_after_cut(&GAINS_SHARED));
+    }
+
+    #[test]
+    fn a_group_only_key_that_gains_a_shared_value_owes_a_rotation_on_expiry() {
+        assert!(owed_after_expiry(&GAINS_SHARED));
+    }
+
+    /// The shared value decides the debt only when the key held one at load
+    /// and still holds one; else the group values do. Each case runs for a
+    /// cut and, where A keeps a shared value, for an expired grant.
+    #[test]
+    fn the_debt_follows_the_value_the_grant_could_read() {
+        let cases = [
+            DebtCase {
+                name: "shared and group, the shared value removed",
+                load_shared: LoadShared::Readable("value"),
+                load_groups: OPS_ONE,
+                after_shared: None,
+                after_groups: OPS_ONE,
+                owed: true,
+            },
+            DebtCase {
+                name: "shared kept, only a group value written",
+                load_shared: LoadShared::Readable("value"),
+                load_groups: OPS_ONE,
+                after_shared: Some("value"),
+                after_groups: &[("ops", "ops two")],
+                owed: true,
+            },
+            DebtCase {
+                name: "shared replaced",
+                load_shared: LoadShared::Readable("value"),
+                load_groups: &[],
+                after_shared: Some("new shared"),
+                after_groups: &[],
+                owed: false,
+            },
+            DebtCase {
+                name: "unread shared value overwritten",
+                load_shared: LoadShared::Unread,
+                load_groups: &[],
+                after_shared: Some("new shared"),
+                after_groups: &[],
+                owed: false,
+            },
+            DebtCase {
+                name: "group-only key, every group value replaced",
+                load_shared: LoadShared::Absent,
+                load_groups: OPS_ONE,
+                after_shared: None,
+                after_groups: &[("ops", "ops two")],
+                owed: false,
+            },
+        ];
+        for case in &cases {
+            assert_eq!(owed_after_cut(case), case.owed, "cut: {}", case.name);
+            if case.after_shared.is_some() {
+                assert_eq!(owed_after_expiry(case), case.owed, "expired: {}", case.name);
+            }
+        }
     }
 
     /// For a group-only key the debt stands until every group value it held

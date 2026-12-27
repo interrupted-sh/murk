@@ -134,9 +134,9 @@ Do these steps on each machine that uses murk.
   agent policy does not allow out of each grant, with the grant's copies,
   and prints `grant NAME lost KEY: the agent policy does not allow it`. The
   first save after the upgrade does this for a policy or tag change an older
-  murk saved. A key a grant lost owes a rotation, unless the same save gave
-  it a new value: `murk rotate --list` shows it. Check the tag before you
-  save: a mistyped tag cuts at once. To fix it, set the right tag, then run
+  murk saved. A key a grant lost owes a rotation, unless the same save
+  replaced the value the grant could read: `murk rotate --list` shows it.
+  Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag, then run
   the command murk printed for each grant (`murk agent init` for a removed
   grant, `murk agent grant ... --renew` for one that kept a key). It names
   only the grant's own keys, its time limit and the vault; the new key goes

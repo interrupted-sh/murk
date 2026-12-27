@@ -1,9 +1,9 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -375,5 +375,5 @@
-         let owed: Vec<String> = lost
+@@ -381,5 +381,5 @@
              .iter()
--            .filter(|k| held(k) && value_unchanged(vault, original, current, k, still_shared(k)))
-+            .filter(|k| held(k))
+             .filter(|k| {
+-                held(k) && value_unchanged(vault, original, current, k, shared_throughout(k))
++                held(k)
+             })
              .cloned()
-             .collect();

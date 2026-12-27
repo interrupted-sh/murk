@@ -931,8 +931,9 @@ pub enum PolicyCommand {
     ///
     /// Each grant loses the keys the new list does not allow, with its copies,
     /// and murk names each key a grant lost that still holds a shared or group
-    /// value. A key a grant lost owes a rotation, unless the same save gave it
-    /// a new value. Loosening the list later gives nothing back.
+    /// value. A key a grant lost owes a rotation, unless the same save
+    /// replaced the value the grant could read. Loosening the list later gives
+    /// nothing back.
     ///
     /// Check the tag before you save: a mistyped tag cuts at once. To fix it,
     /// set the right tag, then run the command murk printed for the grant: a
