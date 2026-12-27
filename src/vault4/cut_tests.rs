@@ -311,6 +311,7 @@ fn schema() -> BTreeMap<String, SchemaEntry> {
 /// owes a rotation. The copy a scoped grant holds is of the shared value
 /// (else of a value the key holds); a copy outside the scope holds the
 /// first value the key holds.
+#[allow(clippy::many_single_char_names)] // the mix's four value sets, as the oracle names them
 fn run(w: &World, m: Mix, (sl, gl, sa, ga): &Values) -> (bool, bool) {
     let expires = if m.mode == Mode::Expired {
         EXPIRED
@@ -421,6 +422,8 @@ fn run(w: &World, m: Mix, (sl, gl, sa, ga): &Values) -> (bool, bool) {
 #[test]
 fn the_rotation_debt_over_every_mix_in_a_4_0_save() {
     let w = World::new();
+    eprintln!("ROW PQ-AP-debt:save DECISIVE");
+    eprintln!("ROW PQ-AP-debt:expired DECISIVE");
     let (mut judged, mut not_judged, mut wrong) = (0, 0, Vec::new());
     for m in every_mix() {
         if m.shared_at_load == SharedAtLoad::Unread {

@@ -1,0 +1,9 @@
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
+@@ -209,5 +209,5 @@
+             .collect();
+         if !lost.is_empty() {
+-            let owed: Vec<String> = lost.iter().filter(|k| stands(k)).cloned().collect();
++            let owed: Vec<String> = lost.clone();
+             p.owed.extend(owed.iter().cloned());
+             p.cut.push(crate::save::PolicyCut {

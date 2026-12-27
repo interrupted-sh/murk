@@ -1,7 +1,6 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -1335,10 +1335,7 @@ fn merge(
-                 }
+@@ -1456,8 +1456,5 @@
              }
              Some(_) => {}
 -            None => conflicts.push(format!(
@@ -11,4 +10,3 @@
 +            None => {}
          }
      }
-     let grant_keys: BTreeSet<String> = grants.values().map(|g| g.pubkey.clone()).collect();

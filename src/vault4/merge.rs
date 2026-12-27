@@ -1418,7 +1418,14 @@ fn merge(
                 } else {
                     Some(g.clone())
                 };
-                if raw.flatten() != kept.as_ref() {
+                // The cut decided the record when no input's pick gives it,
+                // or when the change the sides made is the cut itself (each
+                // changed side holds the ancestor's record, cut).
+                let is_cut_of_base = rules_known
+                    && kept.is_some()
+                    && gb.is_some_and(|gb| kept.as_ref() != Some(gb))
+                    && kept == cut_record(gb);
+                if raw.flatten() != kept.as_ref() || is_cut_of_base {
                     decided_by_cut.insert(name.clone());
                 }
                 match kept {
@@ -1434,7 +1441,18 @@ fn merge(
                         });
                     }
                 }
-                picked_grants.insert(name.clone(), g);
+                // The way back names the record as an input holds it.
+                let recorded = raw
+                    .flatten()
+                    .or_else(|| {
+                        [go, gt, gb]
+                            .into_iter()
+                            .flatten()
+                            .find(|x| cut_record(Some(x)).as_ref() == Some(&g))
+                    })
+                    .cloned()
+                    .unwrap_or(g);
+                picked_grants.insert(name.clone(), recorded);
             }
             Some(_) => {}
             None => conflicts.push(format!(
@@ -1871,6 +1889,15 @@ fn merge(
             continue;
         }
         if !grant_keys.contains(k) {
+            // A side whose change to a grant the merge drops is the cut of
+            // the ancestor's record changed nothing the merge loses.
+            let record_of = |m: &Meta4| m.grants.values().find(|g| g.pubkey == *k).cloned();
+            let base_cut = rules_known
+                .then(|| cut_record(record_of(b_meta).as_ref()))
+                .flatten();
+            let cut_only = |s: &Side<'_>| base_cut.is_some() && record_of(&s.meta) == base_cut;
+            let y = y.filter(|_| !cut_only(o));
+            let z = z.filter(|_| !cut_only(t));
             if y != x && y.is_some() || z != x && z.is_some() {
                 conflicts.push(format!(
                     "agents.{k}: the record of a grant the merged vault no longer holds changed on a side; {RECOVER}"
@@ -1892,15 +1919,16 @@ fn merge(
             }
             continue;
         }
-        // A record the cut decided: the `agents` record of a side that holds
-        // it as it is, else that record sealed again to the grant.
-        let holding = [Some(o), Some(t), b]
+        // A record the cut decided: the `agents` record the inputs that hold
+        // it as it is agree on, else that record sealed again to the grant.
+        let holding: BTreeSet<&String> = [Some(o), Some(t), b]
             .into_iter()
             .flatten()
             .filter(|s| s.meta.grants.get(name) == Some(record))
-            .find_map(|s| s.v.body.agents.get(k));
-        let blob = match holding {
-            Some(blob) => blob.clone(),
+            .filter_map(|s| s.v.body.agents.get(k))
+            .collect();
+        let blob = match holding.first().filter(|_| holding.len() == 1) {
+            Some(blob) => (*blob).clone(),
             None => {
                 let gfp = fp_of(k);
                 let to =
@@ -2418,3 +2446,7 @@ mod tests {
         assert_eq!(ancestor_groups(&v, &h, &me), meta.groups);
     }
 }
+
+#[cfg(test)]
+#[path = "merge_cut_tests.rs"]
+mod cut_tests;

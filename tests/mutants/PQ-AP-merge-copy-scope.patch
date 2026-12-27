@@ -1,0 +1,13 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1806,9 +1806,5 @@
+             // A copy of a key outside the merged scope of its grant, or of a
+             // grant the cut removes, goes on every input, without a conflict.
+-            if removed_by_cut.contains(k)
+-                || grant_scope
+-                    .get(k)
+-                    .is_some_and(|scope| !scope.contains(name))
+-            {
++            if removed_by_cut.contains(k) {
+                 continue;
+             }

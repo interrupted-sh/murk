@@ -1,0 +1,9 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -1400,5 +1400,5 @@
+         let picked = match raw {
+             Some(g) => Some(g.cloned()),
+-            None if rules_known => pick(&cut_record(gb), &cut_record(go), &cut_record(gt)),
++            None if rules_known => None,
+             None => None,
+         };
