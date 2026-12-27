@@ -1,0 +1,11 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -448,7 +448,7 @@
+         if let Some(entry) = vault.secrets.get_mut(key) {
+             entry
+                 .private
+-                .retain(|pk, _| !crate::recipients::same_recipient(pk, pubkey));
++                .retain(|pk, _| pk != pubkey);
+         }
+     }
+ }

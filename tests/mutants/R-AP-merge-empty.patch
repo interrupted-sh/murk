@@ -1,0 +1,8 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -2096,5 +2096,4 @@
+         });
+     }
+-    grants.retain(|_, grant| !grant.scope.is_empty());
+     cut
+ }

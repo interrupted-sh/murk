@@ -222,12 +222,13 @@ This is a check in the murk binary. An agent that can read `~/.config/murk/keys`
 Masking catches an `env` dump or a debug line, not a determined command. An encoded, transformed, partial, or file-written value isn't caught, nor is one split between the two streams. A command that wants to leak a value it was handed can.
 :::
 
-**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. The MAC covers it, so a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag.
+**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. The MAC covers it, so a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag. A save that tightens the policy or changes a tag, and every later save and keyed merge, takes the keys the policy no longer allows out of each grant, with the grant's copies, and names each key a grant lost that still holds a shared or group value (a leftover copy of a key with no value left goes without a line). A key the grant held then owes a rotation, since the agent saw its value, unless the same save replaced the value the grant could read.
 
 :::note[A guardrail, not access control]
 Its scope and limits:
 
 - It constrains the *murk binary*. It does nothing against a human insider using age directly, or an older murk build that predates the policy MAC version.
+- A murk release from before the cut ignores the policy when it saves. A teammate on one keeps encrypting new values of a key to a grant the policy shuts out, while the grant still holds the key, until a current murk saves the vault.
 - It gates what reaches agents, not what recipients can decrypt.
 - It travels with the repo, so the same constraint applies in CI.
 
@@ -792,7 +793,7 @@ The common ancestor must pass its MAC and signature checks. Then it's an authori
 - its signer is in this machine's current trusted set (or `MURK_TRUSTED_SIGNERS`), and wasn't recorded as removed
 - it's the same vault as the pin and both sides.
 
-With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, the merge keeps ours, and nothing is signed. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore can't decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
+With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, the merge keeps ours (apart from the agent policy cut), and nothing is signed. A two-way merge with no differences (its content equals ours) is clean after the agent policy cut, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore can't decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
 
 The keyed merge then checks ours and theirs the way a load does:
 
@@ -808,7 +809,7 @@ The keyed merge then checks ours and theirs the way a load does:
 
 **The merge result.** Before it signs, the driver checks the merged vault the way a load on this machine would. When this machine would refuse it, the driver writes nothing and says "this machine would refuse the merged vault, so murk does not sign it", with the reason. One case is a member's first write: when this machine hasn't confirmed the member's own signing key yet, a merge can't be that member's first signed write. Make one ordinary save first, then merge. The driver also stops with a conflict when the merge changes a group's membership and the merging key isn't a member of that group, and when the merge leaves a group that holds values with no member who is a recipient.
 
-A merge with field conflicts gets no new MAC and no signature and keeps ours' meta, so the written file normally fails the next load. It still holds the merge of both sides' secrets and recipients. Resolve the conflict by taking one side (`git checkout --ours` or `--theirs`) and redoing the other side's changes with murk, not by editing the file.
+A merge with field conflicts gets no new MAC and no signature and keeps ours' meta, so the written file normally fails the next load. It still holds the merge of both sides' secrets and recipients, and the agent policy cut, so it is only a conflict file. Resolve the conflict by taking one side (`git checkout --ours` or `--theirs`) and redoing the other side's changes with murk, not by editing the file.
 
 When the inputs and the result pass, the merged vault is signed by the merging key, so it loads without a re-signing step. A key that can't sign leaves it unsigned, and teammates' machines then refuse it until someone reviews it and runs `murk trust`. The driver writes the result under the pin lock (see **Publishing a vault** under [Vault signatures](#vault-signatures)). It writes no pin. The next load records the result.
 

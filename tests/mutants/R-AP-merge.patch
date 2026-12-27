@@ -1,0 +1,10 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1968,7 +1968,6 @@
+         conflicts,
+     );
+     grants.retain(|_, grant| merged.recipients.contains(&grant.pubkey));
+-    cut.extend(cut_by_policy(merged, &mut grants));
+     remove_ungranted_agent_keys(
+         merged,
+         [base_meta, Some(ours_meta), Some(theirs_meta)],
