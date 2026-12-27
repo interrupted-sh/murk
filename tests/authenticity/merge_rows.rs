@@ -4326,9 +4326,12 @@ fn a_merge_from_a_subfolder_prints_a_way_back_that_runs_there() {
         .iter()
         .find_map(|w| w.strip_prefix("--vault="))
         .unwrap_or_else(|| panic!("no --vault in {line}"));
+    // One folder can have two spellings (a Windows short name, a symlinked
+    // temp dir), so compare the files the paths name, not the text.
+    assert!(Path::new(vault).is_absolute(), "{line}");
     assert_eq!(
-        Path::new(vault),
-        common::real_path(&team).join("work.murk"),
+        common::real_path(Path::new(vault)),
+        common::real_path(&team.join("work.murk")),
         "{line}"
     );
     assert_eq!(
