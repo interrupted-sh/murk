@@ -498,7 +498,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help'
         }
         &'murk;group;add'= {
-            cand --member 'Recipient pubkey or display name to add. GitHub display names ignore case and must match one key'
+            cand --member 'Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key'
             cand --pair 'Post-quantum vaults: the member''s pair you checked out of band'
             cand --bundle 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key'
             cand --vault 'Vault filename'
@@ -508,7 +508,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help'
         }
         &'murk;group;rm'= {
-            cand --member 'Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key'
+            cand --member 'Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'

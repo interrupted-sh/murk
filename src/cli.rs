@@ -337,9 +337,9 @@ pub enum Command {
     ///
     /// Each call replaces the description. It also replaces the example:
     /// omitting `--example` clears it. `--tag` replaces the tags only when
-    /// given. `--rotate-every` and `--expires` change only when given. If
-    /// none of the key's new tags is one the agent policy allows, the key
-    /// leaves every grant.
+    /// given. `--rotate-every` and `--expires` change only when given. In a
+    /// 3.x vault, if none of the key's new tags is one the agent policy
+    /// allows, the key leaves every grant.
     Describe {
         /// Name of the secret
         key: String,
@@ -448,7 +448,7 @@ pub enum Command {
     // Recipients & groups
     /// Manage recipients
     ///
-    /// With no subcommand, lists the vault's recipients. The text list groups GitHub names regardless of case.
+    /// With no subcommand, lists the vault's recipients. For a 3.x vault, the text list groups GitHub names regardless of case.
     #[command(alias = "recipients")]
     Circle {
         #[command(subcommand)]
@@ -567,8 +567,8 @@ pub enum Command {
     /// signer, an unsigned or rolled-back vault). Shows the signer's key and
     /// signing-key fingerprint, the recipient changes since this machine last
     /// trusted the vault, and asks before recording it. An unsigned vault is
-    /// signed with your key. Refused under MURK_AGENT, except --print-key: a
-    /// person runs it in a shell without MURK_AGENT.
+    /// signed with your key. For a 3.x vault, refused under MURK_AGENT,
+    /// except --print-key: a person runs it in a shell without MURK_AGENT.
     Trust {
         /// Accept without asking, for scripts. Review the vault first
         #[arg(long)]
@@ -961,7 +961,7 @@ pub enum CircleCommand {
 
     /// Remove a recipient from the vault
     ///
-    /// A GitHub name ignores case. murk removes and lists every key that matches it.
+    /// In a 3.x vault, a GitHub name ignores case. murk removes and lists every key that matches it.
     Revoke {
         /// Recipient pubkey, display name, or github:username
         recipient: String,
@@ -1060,7 +1060,7 @@ pub enum GroupCommand {
     Add {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to add. GitHub display names ignore case and must match one key.
+        /// Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: String,
         /// Post-quantum vaults: do not ask to compare the member's pair; a pair held on another member's word stays as it was
@@ -1081,7 +1081,7 @@ pub enum GroupCommand {
     Rm {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key.
+        /// Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: Option<String>,
         /// Vault filename
@@ -1122,11 +1122,11 @@ pub enum PolicyCommand {
 
     /// Set the agent allow-list: agents may only receive secrets carrying one of these tags
     ///
-    /// Each grant loses the keys the new list does not allow, with its copies,
-    /// and murk names each key a grant lost that still holds a shared or group
-    /// value. A key a grant lost owes a rotation, unless the same save
-    /// replaced the value the grant could read. Loosening the list later gives
-    /// nothing back.
+    /// In a 3.x vault, each grant loses the keys the new list does not allow,
+    /// with its copies, and murk names each key a grant lost that still holds
+    /// a shared or group value. A key a grant lost owes a rotation, unless the
+    /// same save replaced the value the grant could read. Loosening the list
+    /// later gives nothing back.
     ///
     /// Check the tag before you save: a mistyped tag cuts at once. To fix it,
     /// set the right tag, then run the command murk printed for the grant: a

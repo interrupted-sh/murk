@@ -334,14 +334,14 @@ complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcomm
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -l json -d 'Output as JSON'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from ls" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l member -d 'Recipient pubkey or display name to add. GitHub display names ignore case and must match one key' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l member -d 'Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l pair -d 'Post-quantum vaults: the member\'s pair you checked out of band' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l bundle -d 'Post-quantum vaults: the member\'s key bundle from a file (`-` for stdin), the source of their signing key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -l yes -d 'Post-quantum vaults: do not ask to compare the member\'s pair; a pair held on another member\'s word stays as it was'
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
-complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l member -d 'Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key' -r
+complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l member -d 'Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand group; and __fish_seen_subcommand_from rm" -s h -l help -d 'Print help'

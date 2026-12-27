@@ -130,8 +130,9 @@ Do these steps on each machine that uses murk.
   the secret, or remove the variable from the job.
 - **`MURK_STRICT`, `MURK_AGENT` and `MURK_SELF_SCOPE` that aren't valid text
   turn on.** Before, murk took such a value for unset.
-- **A tighter agent policy cuts grants.** Every save now takes the keys the
-  agent policy does not allow out of each grant, with the grant's copies,
+- **A tighter agent policy cuts grants in 3.x vaults.** Every save of a 3.x
+  vault now takes the keys the agent policy does not allow out of each grant,
+  with the grant's copies,
   and prints `grant NAME lost KEY: the agent policy does not allow it`. The
   first save after the upgrade does this for a policy or tag change an older
   murk saved. A key a grant lost owes a rotation, unless the same save
@@ -143,7 +144,7 @@ Do these steps on each machine that uses murk.
   and the vault; the new key goes to the default place unless you add
   `--out`. The agent then needs the new key file. Do not restore the older vault file from git: on a branch where
   murk loaded the newer vault, it refuses the older file as a rollback.
-- **`murk trust` refuses to run under `MURK_AGENT`.** Only
+- **`murk trust` of a 3.x vault refuses to run under `MURK_AGENT`.** Only
   `murk trust --print-key` still runs. A person reviews the vault and runs
   `murk trust` in a shell without `MURK_AGENT`. CI uses
   `MURK_TRUSTED_SIGNERS`.

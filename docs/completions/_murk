@@ -651,7 +651,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (add)
 _arguments "${_arguments_options[@]}" : \
-'--member=[Recipient pubkey or display name to add. GitHub display names ignore case and must match one key]:MEMBER:_default' \
+'--member=[Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key]:MEMBER:_default' \
 '*--pair=[Post-quantum vaults\: the member'\''s pair you checked out of band]:RECIPIENT_FP:_default:RECIPIENT_FP:_default' \
 '--bundle=[Post-quantum vaults\: the member'\''s key bundle from a file (\`-\` for stdin), the source of their signing key]:FILE:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
@@ -664,7 +664,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (rm)
 _arguments "${_arguments_options[@]}" : \
-'--member=[Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key]:MEMBER:_default' \
+'--member=[Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key]:MEMBER:_default' \
 '--vault=[Vault filename]:VAULT:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '-h[Print help]' \

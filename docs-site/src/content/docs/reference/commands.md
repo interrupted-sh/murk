@@ -290,7 +290,7 @@ Prints the agent access policy. Works without a key, because the policy is in th
 
 ## `murk policy set`
 
-Sets the agent allow-list. Default-deny once set (see [Policy](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#policy) in SPEC.md). Writes the policy into the header, where the MAC and signature cover it. In the same save, each grant loses the keys the new list does not allow, with its copies, and murk prints which grant lost which key (a key that still holds a shared or group value), which keys now owe a rotation, and, for a grant that lost a key of its own scope that still holds a shared value, the command that gives the grant those keys back once the policy allows them, naming the vault. That command writes the new key to the default place unless you add `--out`.
+Sets the agent allow-list. Default-deny once set (see [Policy](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#policy) in SPEC.md). Writes the policy into the header, where the MAC and signature cover it. In a 3.x vault, in the same save, each grant loses the keys the new list does not allow, with its copies, and murk prints which grant lost which key (a key that still holds a shared or group value), which keys now owe a rotation, and, for a grant that lost a key of its own scope that still holds a shared value, the command that gives the grant those keys back once the policy allows them, naming the vault. That command writes the new key to the default place unless you add `--out`.
 
 ## `murk circle`
 
@@ -302,7 +302,7 @@ Adds a new recipient. Re-encrypts all shared secrets to include the new public k
 
 ## `murk circle revoke`
 
-Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. A GitHub name ignores case. murk removes and lists every key with that name. When more than one key matches, murk lists the keys before asking for confirmation. Without a terminal it refuses unless you pass `--force`.
+Removes a recipient by pubkey, display name or `github:username`. Re-encrypts all shared secrets without their key. Removes their private entries. murk refuses to revoke your own key, whether you name it directly or through your display name, before it prompts or writes anything. Another recipient has to revoke you. In a 3.x vault, a GitHub name ignores case. murk removes and lists every key with that name. When more than one key matches, murk lists the keys before asking for confirmation. Without a terminal it refuses unless you pass `--force`.
 
 A group whose values no current recipient can read is orphaned. Its values stay readable only by revoked keys, and no recipient can rotate them. murk refuses a revoke that orphans a group, names the group and its keys, and writes nothing. To keep the values, ask a member of the group to add another member first. To revoke anyway, pass `--allow-orphan`. murk then names the orphaned group and its keys. `murk rotate --list` and `murk doctor` continue to list them. Any recipient can clear an orphaned group: run `murk rm KEY --group GROUP` for each of its keys, then `murk group rm GROUP`.
 
@@ -408,7 +408,7 @@ A re-add of a removed key made with murk 0.15.2 or earlier does not count for th
 
 `murk trust` never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two files with one vault id (use `--shares-identity-with`), or a revoked agent grant (use `--re-add`). For these it prints "refusing to trust it".
 
-Under `MURK_AGENT`, `murk trust` refuses to run with any flag except `--print-key`, before it asks or writes anything: "murk trust is refused under MURK_AGENT: an agent never decides what this machine trusts". A person reviews the vault and runs `murk trust` in a shell without `MURK_AGENT`. CI uses `MURK_TRUSTED_SIGNERS`.
+For a 3.x vault, under `MURK_AGENT`, `murk trust` refuses to run with any flag except `--print-key`, before it asks or writes anything: "murk trust is refused under MURK_AGENT: an agent never decides what this machine trusts". A person reviews the vault and runs `murk trust` in a shell without `MURK_AGENT`. CI uses `MURK_TRUSTED_SIGNERS`.
 
 ## `murk doctor`
 

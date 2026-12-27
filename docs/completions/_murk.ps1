@@ -564,7 +564,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;group;add' {
-            [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to add. GitHub display names ignore case and must match one key')
+            [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key')
             [CompletionResult]::new('--pair', '--pair', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s pair you checked out of band')
             [CompletionResult]::new('--bundle', '--bundle', [CompletionResultType]::ParameterName, 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
@@ -575,7 +575,7 @@ Register-ArgumentCompleter -Native -CommandName 'murk' -ScriptBlock {
             break
         }
         'murk;group;rm' {
-            [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key')
+            [CompletionResult]::new('--member', '--member', [CompletionResultType]::ParameterName, 'Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key')
             [CompletionResult]::new('--vault', '--vault', [CompletionResultType]::ParameterName, 'Vault filename')
             [CompletionResult]::new('--retiring-key', '--retiring-key', [CompletionResultType]::ParameterName, 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')

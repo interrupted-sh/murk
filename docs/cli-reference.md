@@ -376,7 +376,7 @@ Import secrets from a .env file
 
 Set a secret's description, example, tags and rotation or expiry policy
 
-Each call replaces the description. It also replaces the example: omitting `--example` clears it. `--tag` replaces the tags only when given. `--rotate-every` and `--expires` change only when given. If none of the key's new tags is one the agent policy allows, the key leaves every grant.
+Each call replaces the description. It also replaces the example: omitting `--example` clears it. `--tag` replaces the tags only when given. `--rotate-every` and `--expires` change only when given. In a 3.x vault, if none of the key's new tags is one the agent policy allows, the key leaves every grant.
 
 **Usage:** `murk describe [OPTIONS] <KEY> <DESCRIPTION>`
 
@@ -716,7 +716,7 @@ Show the agent access policy (works without a key)
 
 Set the agent allow-list: agents may only receive secrets carrying one of these tags
 
-Each grant loses the keys the new list does not allow, with its copies, and murk names each key a grant lost that still holds a shared or group value. A key a grant lost owes a rotation, unless the same save replaced the value the grant could read. Loosening the list later gives nothing back.
+In a 3.x vault, each grant loses the keys the new list does not allow, with its copies, and murk names each key a grant lost that still holds a shared or group value. A key a grant lost owes a rotation, unless the same save replaced the value the grant could read. Loosening the list later gives nothing back.
 
 Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag, then run the command murk printed for the grant: a new grant (`murk agent init`) when the grant was removed, or `murk agent grant ... --renew` when it kept a key. The command names the grant's own keys, its time limit and always the vault; a grant that lost only keys outside its scope or group-only keys gets none. It writes the new key to the default place, so add `--out` if the agent's key lives elsewhere. The agent then needs the new key file. Do not restore the older vault file from git: on a branch where murk loaded the newer vault, it refuses the older file as a rollback.
 
@@ -749,7 +749,7 @@ Remove the policy. Agent mode becomes unrestricted again
 
 Manage recipients
 
-With no subcommand, lists the vault's recipients. The text list groups GitHub names regardless of case.
+With no subcommand, lists the vault's recipients. For a 3.x vault, the text list groups GitHub names regardless of case.
 
 **Usage:** `murk circle [OPTIONS] [COMMAND]`
 
@@ -799,7 +799,7 @@ GitHub usernames ignore case. murk stores new GitHub display names in lowercase.
 
 Remove a recipient from the vault
 
-A GitHub name ignores case. murk removes and lists every key that matches it.
+In a 3.x vault, a GitHub name ignores case. murk removes and lists every key that matches it.
 
 **Usage:** `murk circle revoke [OPTIONS] <RECIPIENT>`
 
@@ -907,7 +907,7 @@ Add a member to a group
 
 ###### **Options:**
 
-* `--member <MEMBER>` — Recipient pubkey or display name to add. GitHub display names ignore case and must match one key
+* `--member <MEMBER>` — Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key
 * `--yes` — Post-quantum vaults: do not ask to compare the member's pair; a pair held on another member's word stays as it was
 * `--pair <RECIPIENT_FP>` — Post-quantum vaults: the member's pair you checked out of band
 * `--bundle <FILE>` — Post-quantum vaults: the member's key bundle from a file (`-` for stdin), the source of their signing key
@@ -929,7 +929,7 @@ Remove a member from a group, or delete the group entirely
 
 ###### **Options:**
 
-* `--member <MEMBER>` — Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key
+* `--member <MEMBER>` — Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key
 * `--vault <VAULT>` — Vault filename
 
   Default value: `.murk`
@@ -1002,7 +1002,7 @@ Verify vault integrity without exporting secrets
 
 Review who signed the vault and what changed, then trust it on this machine
 
-Needed once per vault on a new clone, whenever a teammate's first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled-back vault). Shows the signer's key and signing-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key. Refused under MURK_AGENT, except --print-key: a person runs it in a shell without MURK_AGENT.
+Needed once per vault on a new clone, whenever a teammate's first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled-back vault). Shows the signer's key and signing-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key. For a 3.x vault, refused under MURK_AGENT, except --print-key: a person runs it in a shell without MURK_AGENT.
 
 **Usage:** `murk trust [OPTIONS]`
 
