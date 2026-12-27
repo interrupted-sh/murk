@@ -423,20 +423,8 @@ fn prune_grants(
 }
 
 /// Whether a value the grant could have known of `key` still stands after
-/// this save, so the key owes a rotation. `in_scope` says the key was in the
-/// grant's scope as loaded.
-///
-/// What the grant could have known: for a key in its scope that held a
-/// shared value at load, that shared value; for anything else (a stored copy
-/// outside the scope, or no shared value at load), every value the key held
-/// at load, shared and group, since nothing tells which one the copy holds.
-///
-/// A known value stands when a value the key holds after the save equals it,
-/// in the shared tier or in any group (plaintext), or when it is one the
-/// writer could not read and the save carries it over unread (overwritten,
-/// it is gone). A key in the scope whose shared value goes in this save also
-/// stands while a group value it held at load stands. A key that held no
-/// value at all at load counts as standing.
+/// this save, so the key owes a rotation (see [`crate::debt`]). `in_scope`
+/// says the key was in the grant's scope as loaded.
 fn known_value_stands(
     vault: &types::Vault,
     original: &types::Murk,
@@ -444,47 +432,28 @@ fn known_value_stands(
     key: &str,
     in_scope: bool,
 ) -> bool {
-    let shared_at_load = original.values.get(key).map(|v| v.as_str());
-    let unread_shared =
-        shared_at_load.is_none() && vault.secrets.get(key).is_some_and(|e| !e.shared.is_empty());
-    let shared_after = current.values.get(key).map(|v| v.as_str());
-    // A shared value the writer cannot read stays unless the save writes one.
-    let unread_shared_carried = unread_shared && shared_after.is_none();
-    // The writer can neither change nor drop a group value it cannot read.
-    let unread_group_carried = unread_group_value(vault, original, key);
-    let groups_at_load: Vec<&str> = original
-        .grouped
-        .get(key)
-        .into_iter()
-        .flat_map(|m| m.values().map(|v| v.as_str()))
-        .collect();
-    let after: Vec<&str> = shared_after
-        .into_iter()
-        .chain(
-            current
-                .grouped
-                .get(key)
-                .into_iter()
-                .flat_map(|m| m.values().map(|v| v.as_str())),
-        )
-        .collect();
-    let stands = |v: &str| after.contains(&v);
-
-    if in_scope && (shared_at_load.is_some() || unread_shared) {
-        let shared_goes = shared_after.is_none() && !unread_shared_carried;
-        return unread_shared_carried
-            || shared_at_load.is_some_and(stands)
-            || (shared_goes && (unread_group_carried || groups_at_load.iter().any(|g| stands(g))));
+    fn groups<'a>(m: &'a types::Murk, key: &str) -> Vec<&'a str> {
+        m.grouped
+            .get(key)
+            .into_iter()
+            .flat_map(|g| g.values().map(|v| v.as_str()))
+            .collect()
     }
-    let held_nothing = shared_at_load.is_none()
-        && !unread_shared
-        && groups_at_load.is_empty()
-        && !unread_group_carried;
-    held_nothing
-        || unread_shared_carried
-        || unread_group_carried
-        || shared_at_load.is_some_and(stands)
-        || groups_at_load.iter().any(|g| stands(g))
+    let shared_at_load = original.values.get(key).map(|v| v.as_str());
+    crate::debt::known_value_stands(
+        &crate::debt::KeyValues {
+            shared_at_load,
+            unread_shared: shared_at_load.is_none()
+                && vault.secrets.get(key).is_some_and(|e| !e.shared.is_empty()),
+            groups_at_load: groups(original, key),
+            // The writer can neither change nor drop a group value it cannot
+            // read.
+            unread_group_carried: unread_group_value(vault, original, key),
+            shared_after: current.values.get(key).map(|v| v.as_str()),
+            groups_after: groups(current, key),
+        },
+        in_scope,
+    )
 }
 
 /// Whether `key` holds a stored group value of a group the writer could
@@ -607,11 +576,14 @@ pub(crate) struct WayBack {
     /// The grant's original time limit as a `--ttl` value, if its record
     /// gives one.
     pub(crate) ttl: Option<String>,
+    /// A grant minted again is minted by `murk agent init` (a 3.x vault);
+    /// else by `murk agent grant`, which a 4.0 vault takes.
+    pub(crate) init: bool,
 }
 
 impl WayBack {
-    /// The way back for `grant`, which keeps `kept` and lost `lost`;
-    /// `grantable` says which keys still hold a shared value.
+    /// The way back for `grant` of a 3.x vault, which keeps `kept` and lost
+    /// `lost`; `grantable` says which keys still hold a shared value.
     pub(crate) fn of(
         grant: &types::GrantEntry,
         kept: &[String],
@@ -619,9 +591,28 @@ impl WayBack {
         renew: bool,
         grantable: impl Fn(&String) -> bool,
     ) -> Option<Self> {
+        Self::for_record(
+            (&grant.scope, &grant.issued_at, &grant.expires_at),
+            kept,
+            lost,
+            renew,
+            grantable,
+        )
+        .map(|w| Self { init: true, ..w })
+    }
+
+    /// The way back for a grant whose recorded scope, issue time and expiry
+    /// are `recorded`, minted again (if it is) by `murk agent grant`.
+    pub(crate) fn for_record(
+        (scope, issued_at, expires_at): (&[String], &str, &str),
+        kept: &[String],
+        lost: &[String],
+        renew: bool,
+        grantable: impl Fn(&String) -> bool,
+    ) -> Option<Self> {
         let regained: Vec<String> = lost
             .iter()
-            .filter(|k| grant.scope.contains(k) && grantable(k))
+            .filter(|k| scope.contains(k) && grantable(k))
             .cloned()
             .collect();
         if regained.is_empty() {
@@ -630,7 +621,8 @@ impl WayBack {
         Some(Self {
             renew,
             only: kept.iter().cloned().chain(regained).collect(),
-            ttl: crate::grants::ttl_arg(&grant.issued_at, &grant.expires_at),
+            ttl: crate::grants::ttl_arg(issued_at, expires_at),
+            init: false,
         })
     }
 }
@@ -682,8 +674,10 @@ pub(crate) fn policy_cut_lines(cut: &[PolicyCut], vault_path: &str) -> Vec<Strin
         args.push_str(&crate::env::shell_escape(vault_path));
         let command = if way.renew {
             format!("renew the grant with `murk agent grant {args}`")
-        } else {
+        } else if way.init {
             format!("issue a new grant with `murk agent init {args}`")
+        } else {
+            format!("issue a new grant with `murk agent grant {args}`")
         };
         let default_ttl = if way.ttl.is_none() {
             " (its time limit is unknown, so the default of 2h applies)"
@@ -4507,190 +4501,7 @@ mod tests {
 
     // -- the rotation debt over every mix of values --
 
-    /// A's shared value at load.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum SharedAtLoad {
-        Absent,
-        V1,
-        /// One the writer cannot read.
-        Unread,
-    }
-
-    /// A's group values at load.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum GroupsAtLoad {
-        None,
-        /// `ops` holds a value of its own.
-        Own,
-        /// `ops` holds the same value as the shared one.
-        SameAsShared,
-        /// A group the writer cannot read.
-        Unread,
-        /// `ops` and `dev`, each with a value of its own.
-        Two,
-    }
-
-    /// A's shared value after the save.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum SharedAfter {
-        Absent,
-        Unchanged,
-        New,
-        EqualToOldGroup,
-    }
-
-    /// A's readable group values after the save.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum GroupsAfter {
-        Gone,
-        Unchanged,
-        New,
-        EqualToOldShared,
-        /// Of two groups, `ops` unchanged and `dev` new.
-        OneOfTwoNew,
-        /// Of two groups, `ops` new and `dev` takes the old `ops` value: a
-        /// value that moves from one group to another.
-        MovedToOtherGroup,
-    }
-
-    /// How the grant held A.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Held {
-        ScopeWithCopy,
-        ScopeWithoutCopy,
-        CopyOutsideScope,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Mode {
-        Cut,
-        Expired,
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    struct Mix {
-        shared_at_load: SharedAtLoad,
-        groups_at_load: GroupsAtLoad,
-        shared_after: SharedAfter,
-        groups_after: GroupsAfter,
-        held: Held,
-        mode: Mode,
-    }
-
-    /// A value in the oracle: a plaintext the writer reads, or one it cannot
-    /// read (named by where it lives).
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Val {
-        Plain(&'static str),
-        Unread(&'static str),
-    }
-
-    /// A's values: shared at load, groups at load, shared after, groups
-    /// after. A value the writer cannot read is in the "after" sets only while
-    /// the save carries it over.
-    type Values = (Option<Val>, Vec<Val>, Option<Val>, Vec<Val>);
-
-    impl Mix {
-        /// A's values for this mix, or `None` for a mix that cannot exist.
-        fn values(self) -> Option<Values> {
-            use GroupsAfter as GA;
-            use GroupsAtLoad as GL;
-            use SharedAfter as SA;
-            use SharedAtLoad as SL;
-            let shared_at_load = match self.shared_at_load {
-                SL::Absent => None,
-                SL::V1 => Some(Val::Plain("v1")),
-                SL::Unread => Some(Val::Unread("shared")),
-            };
-            let groups_at_load: Vec<Val> = match self.groups_at_load {
-                GL::None => vec![],
-                GL::Own => vec![Val::Plain("g1")],
-                // Only a readable shared value can be matched.
-                GL::SameAsShared if self.shared_at_load != SL::V1 => return None,
-                GL::SameAsShared => vec![Val::Plain("v1")],
-                GL::Unread => vec![Val::Unread("group")],
-                GL::Two => vec![Val::Plain("g1"), Val::Plain("g2")],
-            };
-            let old_group = groups_at_load.iter().find_map(|v| match v {
-                Val::Plain(g) if *g != "v1" => Some(*g),
-                _ => None,
-            });
-            let shared_after = match (self.shared_after, self.shared_at_load) {
-                // Only removing the whole key drops a value nobody here
-                // reads, and an absent value cannot stay unchanged.
-                (SA::Absent, SL::Unread) | (SA::Unchanged, SL::Absent) => return None,
-                (SA::Absent, _) => None,
-                (SA::Unchanged, _) => shared_at_load,
-                (SA::New, _) => Some(Val::Plain("new shared")),
-                (SA::EqualToOldGroup, _) => Some(Val::Plain(old_group?)),
-            };
-            let groups_after: Vec<Val> = match (self.groups_after, self.groups_at_load) {
-                // A group the writer cannot read stays as it is (adding
-                // another group beside it is a dimension left out). With no
-                // group at load, Unchanged is the same as Gone. The two-group
-                // moves need two groups.
-                (GA::Unchanged, GL::Unread | GL::Own | GL::SameAsShared | GL::Two) => {
-                    groups_at_load.clone()
-                }
-                (_, GL::Unread)
-                | (GA::Unchanged, GL::None)
-                | (
-                    GA::OneOfTwoNew | GA::MovedToOtherGroup,
-                    GL::None | GL::Own | GL::SameAsShared,
-                ) => {
-                    return None;
-                }
-                (GA::OneOfTwoNew, GL::Two) => vec![Val::Plain("g1"), Val::Plain("new dev")],
-                (GA::MovedToOtherGroup, GL::Two) => vec![Val::Plain("new ops"), Val::Plain("g1")],
-                (GA::Gone, _) => vec![],
-                (GA::New, GL::Two) => vec![Val::Plain("new ops"), Val::Plain("new dev")],
-                (GA::New, _) => vec![Val::Plain("new ops")],
-                (GA::EqualToOldShared, _) if self.shared_at_load != SL::V1 => return None,
-                (GA::EqualToOldShared, _) => vec![Val::Plain("v1")],
-            };
-            Some((shared_at_load, groups_at_load, shared_after, groups_after))
-        }
-    }
-
-    /// What the save should do about A, from the rule alone, on the values:
-    /// `None` when it does not judge A (no cut of A, or an expired grant that
-    /// did not keep it), else whether A owes a rotation.
-    ///
-    /// The save cuts A when a value is left in the key and the grant held a
-    /// copy of it, or had it in its scope with a shared value still there. An
-    /// expired grant is judged on the keys of its scope that still hold a
-    /// shared value.
-    ///
-    /// The grant could have known the shared value, if A was in its scope and
-    /// held one at load; else every value A held at load. A known value
-    /// stands when the same value is in A after the save, in any tier; one
-    /// nobody here can read stands only while it is carried over. A owes a
-    /// rotation when a known value stands, when it was in the scope, its
-    /// shared value goes and a value it held in a group stands, or when it
-    /// held no value at all at load. So, on purpose, not owed: a key in the
-    /// scope whose shared `v1` goes while a new, unrelated group value comes
-    /// (`v1` is gone from every tier), and a copy outside the scope whose only
-    /// value at load was an unread shared one that the save overwrites.
-    fn debt_oracle(m: Mix, (sl, gl, sa, ga): &Values) -> Option<bool> {
-        let in_scope = m.held != Held::CopyOutsideScope;
-        let copy = m.held != Held::ScopeWithoutCopy;
-        let judged = match m.mode {
-            Mode::Cut => (sa.is_some() || !ga.is_empty()) && (copy || (in_scope && sa.is_some())),
-            Mode::Expired => in_scope && sa.is_some(),
-        };
-        if !judged {
-            return None;
-        }
-        let after: Vec<Val> = sa.iter().chain(ga).copied().collect();
-        let stands = |v: &Val| after.contains(v);
-        if in_scope && sl.is_some() {
-            return Some(
-                sl.as_ref().is_some_and(stands) || (sa.is_none() && gl.iter().any(stands)),
-            );
-        }
-        let known: Vec<Val> = sl.iter().chain(gl).copied().collect();
-        Some(known.is_empty() || known.iter().any(stands))
-    }
+    use crate::debt::mixes::*;
 
     /// Build the vault and the two states for `m`, run the save, and return
     /// whether it reported a cut of A and whether A owes a rotation.
@@ -4747,50 +4558,6 @@ mod tests {
             assert_eq!(cut.owed.iter().any(|k| k == "A"), owed, "{m:?}");
         }
         (cut.is_some(), owed)
-    }
-
-    /// Every mix the debt rule covers, possible or not (see [`Mix::values`]).
-    fn every_mix() -> Vec<Mix> {
-        use GroupsAfter as GA;
-        use GroupsAtLoad as GL;
-        use SharedAfter as SA;
-        use SharedAtLoad as SL;
-        let mut mixes = Vec::new();
-        for mode in [Mode::Cut, Mode::Expired] {
-            for held in [
-                Held::ScopeWithCopy,
-                Held::ScopeWithoutCopy,
-                Held::CopyOutsideScope,
-            ] {
-                for shared_at_load in [SL::Absent, SL::V1, SL::Unread] {
-                    for groups_at_load in [GL::None, GL::Own, GL::SameAsShared, GL::Unread, GL::Two]
-                    {
-                        for shared_after in
-                            [SA::Absent, SA::Unchanged, SA::New, SA::EqualToOldGroup]
-                        {
-                            for groups_after in [
-                                GA::Gone,
-                                GA::Unchanged,
-                                GA::New,
-                                GA::EqualToOldShared,
-                                GA::OneOfTwoNew,
-                                GA::MovedToOtherGroup,
-                            ] {
-                                mixes.push(Mix {
-                                    shared_at_load,
-                                    groups_at_load,
-                                    shared_after,
-                                    groups_after,
-                                    held,
-                                    mode,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        mixes
     }
 
     /// The rotation debt over every mix of values a key can have at load and

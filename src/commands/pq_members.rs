@@ -374,7 +374,7 @@ pub(crate) fn authorize(
             .unwrap_or_else(|| die(&format_args!("group {} does not exist", g.bold()), 1));
         members.insert(r.clone());
     }
-    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
+    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes)).report();
     eprintln!(
         "{} authorized {}{}",
         "◆".magenta(),
@@ -410,7 +410,7 @@ pub(crate) fn group_create(name: &str, vault_path: &str) {
     changes
         .groups
         .insert(name.to_string(), BTreeSet::from([fp_text(&me.fp)]));
-    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
+    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes)).report();
     eprintln!("{} created group {}", "◆".magenta(), name.bold());
 }
 
@@ -617,7 +617,7 @@ pub(crate) fn group_add(name: &str, member: &str, how: &Confirming<'_>, vault_pa
         .get_mut(name)
         .expect("the group exists")
         .insert(r.clone());
-    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
+    try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes)).report();
     eprintln!("{} added {label} to group {}", "◆".magenta(), name.bold());
     if let Some(recorded) = note {
         let after = records(vault_path, &o);
@@ -693,7 +693,7 @@ pub(crate) fn group_confirm(name: &str, how: &Confirming<'_>, vault_path: &str) 
             name.bold()
         );
     } else {
-        try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes));
+        try_or_die(vault4::save(Path::new(vault_path), &o, &me, &changes)).report();
         eprintln!(
             "{} confirmed {} pair{} in group {}",
             "◆".magenta(),
@@ -792,7 +792,7 @@ pub(crate) struct Revoking<'a> {
 /// command's own refusals passed, then save `changes`.
 fn save_recorded(vault_path: &str, me: &Member, o: &Opened, changes: &Changes) {
     super::pq::record_open(vault_path, me, o);
-    try_or_die(vault4::save(Path::new(vault_path), o, me, changes));
+    try_or_die(vault4::save(Path::new(vault_path), o, me, changes)).report();
 }
 
 /// The labels of the members of `group` other than `except`, for a message.

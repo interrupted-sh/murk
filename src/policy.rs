@@ -186,10 +186,24 @@ fn key_allowed(vault: &Vault, policy: &Policy, key: &str) -> bool {
 /// tag. The public, per-key form of [`check_agent_keys`], used by self-scope
 /// filtering (e.g. `murk export`).
 pub fn is_agent_key_allowed(vault: &Vault, key: &str) -> bool {
-    match &vault.policy {
-        None => true,
-        Some(policy) => key_allowed(vault, policy, key),
-    }
+    agent_key_allowed(vault.policy.as_ref(), &vault.schema, key)
+}
+
+/// [`is_agent_key_allowed`] for a policy and schema read from any vault
+/// format.
+pub(crate) fn agent_key_allowed(
+    policy: Option<&Policy>,
+    schema: &std::collections::BTreeMap<String, crate::types::SchemaEntry>,
+    key: &str,
+) -> bool {
+    policy.is_none_or(|policy| {
+        schema.get(key).is_some_and(|entry| {
+            entry
+                .tags
+                .iter()
+                .any(|t| policy.agent_allow_tags.contains(t))
+        })
+    })
 }
 
 #[cfg(test)]

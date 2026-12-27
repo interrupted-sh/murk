@@ -187,9 +187,12 @@ pub(crate) fn mint(
     let staged = out.stage(&key_text, name, vault_path);
     super::pq::record_open(vault_path, &me, &o);
     // `die` exits without running destructors, so drop the staged key first.
-    if let Err(e) = vault4::save(Path::new(vault_path), &o, &me, &changes) {
-        drop(staged);
-        die(&e, 1);
+    match vault4::save(Path::new(vault_path), &o, &me, &changes) {
+        Ok(saved) => saved.report(),
+        Err(e) => {
+            drop(staged);
+            die(&e, 1);
+        }
     }
 
     if renewing {
@@ -288,7 +291,8 @@ pub(crate) fn revoke(name: &str, rotate: bool, values_from: Option<&str>, vault_
         &o,
         &me,
         &changes,
-    ));
+    ))
+    .report();
 
     print_revoked(name, outcome.as_ref(), &exposed);
 }

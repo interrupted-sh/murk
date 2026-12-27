@@ -35,6 +35,7 @@ pub(crate) mod codename;
 pub mod connect;
 pub mod console;
 pub mod crypto;
+pub(crate) mod debt;
 pub mod dotenv;
 pub(crate) mod env;
 pub mod error;

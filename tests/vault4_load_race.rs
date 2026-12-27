@@ -57,7 +57,7 @@ fn ops_vault(dir: &Path, sub: &str) -> (PathBuf, String, String, String) {
     c.groups
         .insert("ops".into(), BTreeSet::from([a.clone(), b.clone()]));
     c.values.insert("DB".into(), Zeroizing::new("db-0".into()));
-    vault4::save(&path, &o, &alice, &c).unwrap();
+    vault4::save(&path, &o, &alice, &c).unwrap().report();
     (path, id, a, b)
 }
 
@@ -524,7 +524,7 @@ fn sibling_revoke_refuses_a_load_and_a_save(dir: &Path, home: &Path, hook: &Path
     let mut c = Changes::of(&o);
     c.values
         .insert("DB".into(), Zeroizing::new("db-main".into()));
-    vault4::save(&path, &o, &alice, &c).unwrap();
+    vault4::save(&path, &o, &alice, &c).unwrap().report();
     git(&repo, &["commit", "-q", "-am", "a save on main"]);
     let sibling = dir.join("sibling");
     git(

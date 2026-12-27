@@ -85,7 +85,9 @@ fn a_revoke_recorded_after_the_load_stops_the_save() {
     // Control: a load then a save, with nothing in between, publishes.
     let (path, me, id) = vault(dir.path(), "a", 21);
     let o = vault4::open(&path, &me).unwrap();
-    vault4::save(&path, &o, &me, &set_db(&o, "db-1")).unwrap();
+    vault4::save(&path, &o, &me, &set_db(&o, "db-1"))
+        .unwrap()
+        .report();
 
     // A revoke recorded between the load and the save.
     let o = vault4::open(&path, &me).unwrap();
@@ -179,7 +181,8 @@ fn a_revoke_recorded_after_the_load_stops_the_save() {
             git(&repo, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
         }
     })
-    .unwrap();
+    .unwrap()
+    .report();
     assert_eq!(attempts, 2, "the save started again after the commit moved");
 }
 

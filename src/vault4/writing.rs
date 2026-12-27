@@ -388,8 +388,26 @@ pub(super) fn rename_with_pending(
 /// without the pin lock, and under it the decisions are made again on the
 /// records held there before the rename. A revoke or acceptance recorded at
 /// any point since the load is seen. The caller holds the vault lock.
-pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<(), String> {
+pub fn save(path: &Path, o: &Opened, me: &Member, changes: &Changes) -> Result<Saved, String> {
     save_with(path, o, me, changes, || {})
+}
+
+/// What a published save has to say: the lines for the grants the agent
+/// policy cut, from the attempt that was published. The caller prints them
+/// ([`Saved::report`]) right after the save, before its own output.
+#[must_use = "a save's policy cut must be reported"]
+#[derive(Debug, Default)]
+pub struct Saved {
+    pub policy_cut: Vec<String>,
+}
+
+impl Saved {
+    /// Print what the save has to say, on stderr.
+    pub fn report(&self) {
+        for line in &self.policy_cut {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// [`save`] for a grant revoke: its replace of the trust file is the one
@@ -400,7 +418,7 @@ pub fn save_grant_revoke(
     o: &Opened,
     me: &Member,
     changes: &Changes,
-) -> Result<(), String> {
+) -> Result<Saved, String> {
     save_at(path, o, me, changes, "grant-revoke", || {})
 }
 
@@ -413,7 +431,7 @@ pub fn save_with(
     me: &Member,
     changes: &Changes,
     before_lock: impl FnMut(),
-) -> Result<(), String> {
+) -> Result<Saved, String> {
     save_at(path, o, me, changes, "pq-json", before_lock)
 }
 
@@ -427,8 +445,10 @@ fn save_at(
     changes: &Changes,
     point: &str,
     mut before_lock: impl FnMut(),
-) -> Result<(), String> {
+) -> Result<Saved, String> {
     let cleared = place_for_write(path, o, "save the vault")?;
+    // Each attempt replaces it, so the one published is the one reported.
+    let cut = std::cell::RefCell::new(Vec::new());
     let old_epochs = epoch_records(
         &o.file.body.envelopes,
         &o.header.shared,
@@ -468,7 +488,8 @@ fn save_at(
             }
             // The revoked-grant ids it writes: the loaded set, those this
             // machine saw, less those it re-admitted (rule 11).
-            let next = next_members(o, changes, records)?;
+            let mut next = next_members(o, changes, records)?;
+            *cut.borrow_mut() = next.take_cut();
             let shared = next.shared.clone();
             let groups = next.groups.clone();
             let bindings = published_bindings(o, me, records, &next, changes);
@@ -603,7 +624,10 @@ fn save_at(
                 },
             ))
         },
-    )
+    )?;
+    Ok(Saved {
+        policy_cut: crate::save::policy_cut_lines(&cut.into_inner(), &path.to_string_lossy()),
+    })
 }
 
 /// The git remote URL for the header, without credentials.
