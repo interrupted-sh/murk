@@ -1194,7 +1194,10 @@ fn merge_keyed(
             },
         );
     }
-    Ok((result, sealed.then(|| crate::save::policy_cut_lines(&cut))))
+    Ok((
+        result,
+        sealed.then(|| crate::save::policy_cut_lines(&cut, vault_path)),
+    ))
 }
 
 /// The inputs of a keyed merge, and what the authority test found.
@@ -2063,12 +2066,12 @@ fn merge_meta(
 /// spelling of its key, see [`crate::save::shut_out_keys`]), as every save
 /// does: one side may have tightened the policy or a key's tags while the
 /// other kept the grant. Either side gave the grant the value it is cut off
-/// from, so every key cut that still holds a shared value owes a rotation
-/// and is reported. A scope entry for a key with no shared value leaves too,
-/// with the grant's copy of it, as a save drops it, with no report or debt.
-/// A grant left with no key is dropped, and its key then leaves the
-/// recipients as for any grant lost in a merge. Returns the cuts, to report
-/// once the merge is written.
+/// from, so every key cut that still holds a shared or group value owes a
+/// rotation and is reported; a copy of a key with no value left goes without
+/// a word. A scope entry for a key with no shared value leaves too, with the
+/// grant's copy of it, as a save drops it. A grant left with no key is
+/// dropped, and its key then leaves the recipients as for any grant lost in
+/// a merge. Returns the cuts, to report once the merge is written.
 fn cut_by_policy(
     merged: &mut Vault,
     grants: &mut BTreeMap<String, crate::types::GrantEntry>,
@@ -2076,8 +2079,15 @@ fn cut_by_policy(
     let now = crate::time::UtcTime::now();
     let shared =
         |vault: &Vault, key: &String| vault.secrets.get(key).is_some_and(|e| !e.shared.is_empty());
+    let live = |vault: &Vault, key: &String| {
+        vault
+            .secrets
+            .get(key)
+            .is_some_and(|e| !e.shared.is_empty() || !e.grouped.is_empty())
+    };
     let mut cut = Vec::new();
     for (name, grant) in grants.iter_mut() {
+        let recorded = grant.clone();
         let keys =
             crate::save::shut_out_keys(merged, &grant.pubkey, &grant.scope, |k| shared(merged, k));
         let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut grant.scope)
@@ -2085,16 +2095,21 @@ fn cut_by_policy(
             .partition(|k| shared(merged, k) && !keys.contains(k));
         grant.scope = kept;
         crate::save::drop_grant_copies(merged, &grant.pubkey, keys.iter().chain(&dropped));
-        let lost: Vec<String> = keys.into_iter().filter(|k| shared(merged, k)).collect();
+        let lost: Vec<String> = keys.into_iter().filter(|k| live(merged, k)).collect();
         if lost.is_empty() {
             continue;
         }
         crate::mark_revoked(merged, &lost, now);
+        let renew = !grant.scope.is_empty();
         cut.push(crate::save::PolicyCut {
             grant: name.clone(),
+            way_back: crate::save::WayBack::of(&recorded, &grant.scope, &lost, renew, |k| {
+                shared(merged, k)
+            }),
+            removed: !renew,
+            expired: false,
             owed: lost.clone(),
             keys: lost,
-            kept: grant.scope.clone(),
         });
     }
     grants.retain(|_, grant| !grant.scope.is_empty());
@@ -5144,11 +5159,11 @@ mod tests {
         assert!(merged.secrets["API_KEY"].private.contains_key("age1bot"));
         assert!(merged.schema["DB_URL"].revoked_at.is_some());
         assert_eq!(
-            crate::save::policy_cut_lines(&cut),
+            crate::save::policy_cut_lines(&cut, ".murk"),
             [
                 "◆ grant bot lost DB_URL: the agent policy does not allow it",
                 "  it could read DB_URL — rotate them to close it fully (`murk rotate --list` tracks them)",
-                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name bot --only API_KEY --only DB_URL --renew`; the agent then needs the new key file",
+                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name bot --only API_KEY --only DB_URL --ttl 365d --renew`; the agent then needs the new key file",
             ]
         );
     }
@@ -5248,8 +5263,27 @@ mod tests {
         assert!(merged.secrets["DB_URL"].private.contains_key("age1bot"));
     }
 
-    /// A forbidden leftover copy of a key with no shared value is deleted
-    /// without a report or debt: the grant lost nothing it could use.
+    /// A forbidden copy of a key that holds only a group value may still be
+    /// the live value: the merge reports it and marks it owed, and the way
+    /// back leaves it out (a grant can only be given a shared value).
+    #[test]
+    fn a_merge_reports_a_forbidden_copy_of_a_group_only_key() {
+        let (mut merged, mut grants) = cut_world("age1bot", "age1bot", &["API_KEY"]);
+        let db = merged.secrets.get_mut("DB_URL").unwrap();
+        db.shared.clear();
+        db.grouped.insert("ops".into(), "ops-cipher".into());
+
+        let cut = cut_by_policy(&mut merged, &mut grants);
+        assert_eq!(grants["bot"].scope, ["API_KEY"]);
+        assert_eq!(cut[0].keys, ["DB_URL"]);
+        assert_eq!(cut[0].owed, ["DB_URL"]);
+        assert!(cut[0].way_back.is_none(), "{cut:?}");
+        assert!(merged.schema["DB_URL"].revoked_at.is_some());
+        assert_eq!(merged.secrets["DB_URL"].grouped["ops"], "ops-cipher");
+    }
+
+    /// A forbidden leftover copy of a key with no shared or group value left
+    /// is deleted without a report or debt: no rotation could settle it.
     #[test]
     fn a_merge_deletes_a_forbidden_leftover_copy_without_a_report() {
         let (mut merged, mut grants) = cut_world("age1bot", "age1bot", &["API_KEY"]);

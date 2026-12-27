@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 /// Shell-escape a string using single quotes, safe for embedding in shell scripts.
 /// If the value is a simple identifier (alphanumeric, `-`, `_`, `.`, `/`), returns it bare.
-fn shell_escape(s: &str) -> String {
+pub(crate) fn shell_escape(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))

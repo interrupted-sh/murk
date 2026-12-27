@@ -1,0 +1,9 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -586,5 +586,5 @@
+             args.push_str(" --renew");
+         }
+-        if vault_path != crate::types::DEFAULT_VAULT_NAME {
++        if false && vault_path != crate::types::DEFAULT_VAULT_NAME {
+             args.push_str(" --vault ");
+             args.push_str(&crate::env::shell_escape(vault_path));

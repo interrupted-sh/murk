@@ -3491,7 +3491,7 @@ pub fn refusal_message(
             signer_key_changed_message(vault_path, signer, loaded, pin)
         }
         Refusal::GrantBindsOperator { grant, key } => format!(
-            "vault {vault_path} binds agent grant {} to {}, which signs this vault as a teammate — agent grants get freshly minted keys, so it has been tampered with\nnothing from it was recorded; restore {vault_path} from git",
+            "vault {vault_path} binds agent grant {} to {}, which this machine knows as a teammate's key — agent grants get freshly minted keys, so it has been tampered with\nnothing from it was recorded; restore {vault_path} from git",
             crate::validate::show(grant),
             label(loaded.names, key)
         ),

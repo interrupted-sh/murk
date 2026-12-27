@@ -699,9 +699,9 @@ Show the agent access policy (works without a key)
 
 Set the agent allow-list: agents may only receive secrets carrying one of these tags
 
-Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation, unless the same save gave it a new value. Loosening the list later gives nothing back.
+Each grant loses the keys the new list does not allow, with its copies, and murk names each key a grant lost that still holds a value. A key a grant lost owes a rotation, unless the same save gave it a new value. Loosening the list later gives nothing back.
 
-Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag, then follow the line murk printed for each grant: `murk agent init --name NAME --only KEY ...` for a removed grant, or `murk agent grant --name NAME --only KEY ... --renew` with every key it needs for one that kept a key. Either way the agent then needs the new key file. Do not restore the older vault file from git: murk refuses it as a rollback on any machine that has loaded the newer vault.
+Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag, then run the command murk printed for the grant: a new grant (`murk agent init`) when the grant was removed, or `murk agent grant ... --renew` when it kept a key. The command names the grant's own keys, its time limit and the vault; it writes the new key to the default place, so add `--out` if the agent's key lives elsewhere. The agent then needs the new key file. Do not restore the older vault file from git: on a branch where murk loaded the newer vault, it refuses the older file as a rollback.
 
 **Usage:** `murk policy set [OPTIONS] --allow-tag <ALLOW_TAG>`
 

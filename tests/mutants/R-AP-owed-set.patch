@@ -1,8 +1,8 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -366,5 +366,4 @@
+@@ -391,5 +391,4 @@
              .cloned()
              .collect();
 -        crate::mark_revoked(vault, &owed, now);
-         // A leftover copy of a key with no shared value (removed in this
-         // save, say) goes without a word: the grant lost nothing it could use.
+         if !lost.is_empty() {
+             let removed = expired(name, grant) || kept.is_empty();

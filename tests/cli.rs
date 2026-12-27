@@ -10249,15 +10249,358 @@ fn murk_stderr(dir: &TempDir, key: &str, args: &[&str], stdin: &str) -> String {
 /// `A`, but the grant still holds `A` and its copy. Built with the library and
 /// signed by the operator, as that release signs it.
 fn old_murk_tightens(dir: &TempDir, key: &str) {
+    old_murk_writes(dir, key, |vault| {
+        vault.policy = Some(murk_cli::types::Policy {
+            agent_allow_tags: vec!["keep".into()],
+        });
+    });
+}
+
+/// A save of `test.murk` by a murk release before the policy cut, or a hand
+/// edit the operator signs: `edit` changes the vault, which is then signed
+/// by the operator one count higher.
+fn old_murk_writes(dir: &TempDir, key: &str, edit: impl FnOnce(&mut murk_cli::types::Vault)) {
     let path = dir.path().join("test.murk");
     let operator = murk_cli::crypto::parse_identity(key).unwrap();
     let mut vault = murk_cli::read_vault(path.to_str().unwrap()).unwrap();
-    vault.policy = Some(murk_cli::types::Policy {
-        agent_allow_tags: vec!["keep".into()],
-    });
+    edit(&mut vault);
     vault.generation += 1;
     common::forgery::reseal(&mut vault, &operator);
     murk_cli::vault::write(&path, &vault).unwrap();
+}
+
+/// Run murk in `dir` as `key` with `args`; it must succeed. Returns stderr.
+fn murk_says(dir: &TempDir, key: &str, args: &[&str], stdin: &str) -> String {
+    let out = murk(dir, key)
+        .args(args)
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "murk {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The way-back command murk printed after cutting grant `name`.
+fn way_back(stderr: &str, name: &str) -> Option<String> {
+    let header = format!("◆ grant {name} lost");
+    stderr
+        .lines()
+        .skip_while(|l| !l.starts_with(&header))
+        .skip(1)
+        .take_while(|l| !l.starts_with('◆'))
+        .find(|l| l.contains("fixing the policy does not give a lost key back"))
+        .and_then(|l| l.split('`').nth(1))
+        .map(str::to_string)
+}
+
+/// Run a command line murk printed, through the shell, in `dir` as `key`,
+/// with this build's murk first on `PATH`.
+fn run_printed(dir: &TempDir, key: &str, line: &str) -> std::process::Output {
+    let bin = std::path::Path::new(assert_cmd::cargo::cargo_bin!("murk"));
+    let path = format!(
+        "{}:{}",
+        bin.parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut cmd = std::process::Command::new("sh");
+    for var in MURK_CONTEXT_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.arg("-c")
+        .arg(line)
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("MURK_KEY", key)
+        .env("PATH", path)
+        .output()
+        .unwrap()
+}
+
+/// The grant key murk stored in its own place for grant `name`.
+fn stored_grant_key(dir: &TempDir, name: &str) -> String {
+    let slot = dir.path().join(".config/murk/agent-keys");
+    let path = fs::read_dir(&slot)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(&format!("-{name}")))
+        .unwrap_or_else(|| panic!("no stored key for {name} in {}", slot.display()));
+    read_agent_key(&path)
+}
+
+/// Whether the grant key `agent_key` reads `key` from `vault`.
+fn agent_reads(dir: &TempDir, agent_key: &str, key: &str, vault: &str) -> bool {
+    murk(dir, agent_key)
+        .args(["get", key, "--vault", vault])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn row_r_ap_way_back_scope() {
+    common::rows::check("R-AP-way-back:scope", |p| {
+        let dir = TempDir::new().unwrap();
+        let (key, _) = init_vault(&dir);
+        for (k, tags) in [
+            ("A", &["agents"][..]),
+            ("B", &["agents", "keep"][..]),
+            ("C", &["agents"][..]),
+        ] {
+            let mut add = vec!["add", k, "--vault", "test.murk"];
+            for t in tags {
+                add.extend(["--tag", t]);
+            }
+            murk_says(&dir, &key, &add, &format!("{k}-value\n"));
+        }
+        murk_says(
+            &dir,
+            &key,
+            &[
+                "policy",
+                "set",
+                "--allow-tag",
+                "agents",
+                "--vault",
+                "test.murk",
+            ],
+            "",
+        );
+        let bot = grant_pubkey(&mint_exec_grant(&dir, &key, "bot", &["B", "C"]));
+        // An older murk or a hand edit left the grant a copy of A, outside
+        // its scope.
+        old_murk_writes(&dir, &key, |vault| {
+            let to = murk_cli::crypto::parse_recipient(&bot).unwrap();
+            let copy = murk_cli::encrypt_value(b"A-value", &[to]).unwrap();
+            vault
+                .secrets
+                .get_mut("A")
+                .unwrap()
+                .private
+                .insert(bot.clone(), copy);
+        });
+        p.require(
+            grant_scope(&dir, &key, "bot") == ["B", "C"],
+            "the grant holds B and C",
+        )?;
+
+        let said = murk_says(
+            &dir,
+            &key,
+            &[
+                "policy",
+                "set",
+                "--allow-tag",
+                "keep",
+                "--vault",
+                "test.murk",
+            ],
+            "",
+        );
+        p.note(said.clone());
+        let line = way_back(&said, "bot");
+        p.reached();
+        p.target(
+            said.contains("grant bot lost A, C: the agent policy does not allow them"),
+            "the save reports both keys, the stray copy included",
+        );
+        p.target(
+            line.as_deref()
+                == Some("murk agent grant --name bot --only B --only C --ttl 2h --renew --vault test.murk"),
+            format!("the way back names the grant's own scope only: {line:?}"),
+        );
+        murk_says(
+            &dir,
+            &key,
+            &[
+                "policy",
+                "set",
+                "--allow-tag",
+                "agents",
+                "--vault",
+                "test.murk",
+            ],
+            "",
+        );
+        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("false"));
+        p.target(
+            ran.status.success(),
+            format!("the printed line runs: {ran:?}"),
+        );
+        p.target(
+            grant_scope(&dir, &key, "bot") == ["B", "C"],
+            "the renewed grant holds B and C",
+        );
+        if ran.status.success() {
+            let renewed = stored_grant_key(&dir, "bot");
+            p.target(
+                agent_reads(&dir, &renewed, "C", "test.murk"),
+                "the renewed grant reads C",
+            );
+            p.target(
+                !agent_reads(&dir, &renewed, "A", "test.murk"),
+                "the renewed grant cannot read A",
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn row_r_ap_way_back_vault() {
+    common::rows::check("R-AP-way-back:vault", |p| {
+        let dir = TempDir::new().unwrap();
+        let (key, _) = init_vault(&dir);
+        let team = "my team.murk";
+        for vault in [team, ".murk"] {
+            murk_says(
+                &dir,
+                &key,
+                &["init", "--reuse-key", "--vault", vault],
+                "owner\n",
+            );
+            murk_says(
+                &dir,
+                &key,
+                &["add", "A", "--tag", "agents", "--vault", vault],
+                "a-value\n",
+            );
+            murk_says(
+                &dir,
+                &key,
+                &["policy", "set", "--allow-tag", "agents", "--vault", vault],
+                "",
+            );
+        }
+        murk_says(
+            &dir,
+            &key,
+            &[
+                "agent", "grant", "--name", "bot", "--only", "A", "--ttl", "15m", "--out",
+                "bot.key", "--vault", team,
+            ],
+            "",
+        );
+        let dot_murk = fs::read(dir.path().join(".murk")).unwrap();
+
+        let said = murk_says(
+            &dir,
+            &key,
+            &["policy", "set", "--allow-tag", "keep", "--vault", team],
+            "",
+        );
+        p.note(said.clone());
+        let line = way_back(&said, "bot");
+        p.reached();
+        p.target(
+            line.as_deref()
+                == Some("murk agent init --name bot --only A --ttl 15m --vault 'my team.murk'"),
+            format!("the way back names the vault, quoted, and the time limit: {line:?}"),
+        );
+        murk_says(
+            &dir,
+            &key,
+            &["policy", "set", "--allow-tag", "agents", "--vault", team],
+            "",
+        );
+        let ran = run_printed(&dir, &key, line.as_deref().unwrap_or("false"));
+        p.target(
+            ran.status.success(),
+            format!("the printed line runs: {ran:?}"),
+        );
+        p.target(
+            fs::read(dir.path().join(".murk")).unwrap() == dot_murk,
+            ".murk in the same folder stays byte for byte",
+        );
+        let out = murk(&dir, &key)
+            .args(["agent", "ls", "--json", "--vault", team])
+            .output()
+            .unwrap();
+        let grants: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let limit = grants.as_array().and_then(|a| a.first()).and_then(|g| {
+            let at = |f: &str| murk_cli::time::UtcTime::parse(g[f].as_str()?);
+            Some(at("expires_at")?.duration_since(at("issued_at")?).as_secs())
+        });
+        p.target(
+            limit.is_some_and(|secs| secs <= 15 * 60),
+            format!("the new grant lasts no longer than 15m: {limit:?}s"),
+        );
+        if ran.status.success() {
+            let minted = stored_grant_key(&dir, "bot");
+            p.target(
+                agent_reads(&dir, &minted, "A", team),
+                "the new grant reads A from the vault the line names",
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_expired_grant_the_policy_cuts_comes_back_with_agent_init() {
+    // A grant that expires in the save that cuts it is removed, so the line
+    // must mint it again: `--renew` would name a grant that no longer exists.
+    let dir = TempDir::new().unwrap();
+    let (key, _) = policy_grant_vault(&dir, true);
+    murk_says(
+        &dir,
+        &key,
+        &[
+            "agent",
+            "grant",
+            "--name",
+            "short",
+            "--only",
+            "A",
+            "--only",
+            "B",
+            "--ttl",
+            "3s",
+            "--out",
+            "short.key",
+            "--vault",
+            "test.murk",
+        ],
+        "",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+
+    let said = murk_says(
+        &dir,
+        &key,
+        &[
+            "policy",
+            "set",
+            "--allow-tag",
+            "keep",
+            "--vault",
+            "test.murk",
+        ],
+        "",
+    );
+    let line = way_back(&said, "short");
+    assert_eq!(
+        line.as_deref(),
+        Some("murk agent init --name short --only B --only A --ttl 3s --vault test.murk"),
+        "{said}"
+    );
+    murk_says(
+        &dir,
+        &key,
+        &[
+            "policy",
+            "set",
+            "--allow-tag",
+            "agents",
+            "--vault",
+            "test.murk",
+        ],
+        "",
+    );
+    let ran = run_printed(&dir, &key, line.as_deref().unwrap());
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(grant_scope(&dir, &key, "short"), ["A", "B"]);
 }
 
 #[test]
