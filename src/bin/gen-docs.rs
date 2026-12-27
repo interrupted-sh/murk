@@ -133,19 +133,19 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "MURK_STRICT",
-                summary: "Experimental. Any value except unset, empty, `0`, `false`, `no` and `off` turns it on, in any letter case, so a typo turns it on. It is a short list of checks, not a guarantee that no plaintext reaches disk. `murk edit` needs a RAM-backed scratch file. `get`, `export` and `diff --show-values` refuse to write to a regular file. murk refuses a result that no key checked, such as `rotate --list` without a key. `murk diff` refuses most revisions it could only show with a warning. One exception: with a key that cannot sign (a hardware or ssh-rsa key) and no `MURK_TRUSTED_SIGNERS`, `murk diff` still shows an unsigned revision with a warning. `murk init` does not name the path of a stored key it finds. It does not stop a process from writing values elsewhere.",
+                summary: "Experimental. Any value except unset, empty, `0`, `false`, `no` and `off` turns it on, in any letter case, so a typo turns it on. A value that is not valid text turns it on too. It is a short list of checks, not a guarantee that no plaintext reaches disk. `murk edit` needs a RAM-backed scratch file. `get`, `export` and `diff --show-values` refuse to write to a regular file. murk refuses a result that no key checked, such as `rotate --list` without a key. `murk diff` refuses most revisions it could only show with a warning. One exception: with a key that cannot sign (a hardware or ssh-rsa key) and no `MURK_TRUSTED_SIGNERS`, `murk diff` still shows an unsigned revision with a warning. `murk init` does not name the path of a stored key it finds. It does not stop a process from writing values elsewhere.",
             },
             EnvVar {
                 name: "MURK_AGENT",
-                summary: "Marks the process as running for an AI agent. Forces strict mode unconditionally. Read like `MURK_STRICT`: any value except unset, empty, `0`, `false`, `no` and `off` turns it on. `murk mcp` refuses to start without it, and then accepts only an agent grant key. `murk agent connect` writes it into the client's MCP config. `murk agent exec` and the `murk_exec` tool of `murk mcp` set it on the command they run.",
+                summary: "Marks the process as running for an AI agent. Forces strict mode unconditionally. Read like `MURK_STRICT`: any value except unset, empty, `0`, `false`, `no` and `off` turns it on, and so does a value that is not valid text. `murk mcp` refuses to start without it, and then accepts only an agent grant key. `murk agent connect` writes it into the client's MCP config. `murk agent exec` and the `murk_exec` tool of `murk mcp` set it on the command they run.",
             },
             EnvVar {
                 name: "MURK_SELF_SCOPE",
-                summary: "Holds your own key to the vault's agent allow-tag policy, as if you were an agent. Implied inside an agent context. Read like `MURK_STRICT`.",
+                summary: "Holds your own key to the vault's agent allow-tag policy, as if you were an agent. Implied inside an agent context. Read like `MURK_STRICT`: a value that is not valid text turns it on.",
             },
             EnvVar {
                 name: "MURK_TRUSTED_SIGNERS",
-                summary: "Signers trusted to sign the vault on this machine, separated by commas or newlines. It replaces the set in the local trust pin. An age signer is `age1...:<verifying key>`. An ssh-ed25519 signer is its public key line. `murk trust --print-key` prints the entry for your own key. Use it on CI runners and other machines with no pin. Any other entry, including a bare age key, is an error. Set it only from a CI secret or the real process environment. Never set it from a file in the repository or from a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts.",
+                summary: "Signers trusted to sign the vault on this machine, separated by commas or newlines. It replaces the set in the local trust pin. For a 3.x vault, an age signer is `age1...:<verifying key>` and an ssh-ed25519 signer is its public key line. For a post-quantum vault, each entry is a pair entry, `pq SHA256:<recipient> SHA256:<signer>`. `murk trust --print-key` prints the entry for your own key, in the form of the vault it runs in. Use it on CI runners and other machines with no pin. Any other entry, including a bare age key, is an error. A value that is set but names no signer (empty, blank, or only commas and newlines) is an error, because a missing CI secret arrives as an empty value. So is a value that is not valid text. murk never takes either for unset: to rely on the pin alone, unset the variable. Set it only from a CI secret or the real process environment. Never set it from a file in the repository or from a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts.",
             },
             EnvVar {
                 name: "MURK_EXPECTED_VAULT",
@@ -162,7 +162,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
         &[
             EnvVar {
                 name: "CI",
-                summary: "Truthy (`1`, `true` or `yes`). Read only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it. It changes nothing else, and never turns on strict mode.",
+                summary: "Any value except unset, empty, `0`, `false`, `no` and `off` counts as CI, in any letter case, so a value a CI system sets of its own, such as `on`, counts too. A value that is not valid text counts as CI. Read only for post-quantum vaults. Under CI, `murk trust` of a vault that moved to post-quantum keys, and its recovery from a recorded move, refuse to take what only a person at a terminal outside CI may accept, such as a group or private value never compared with its 3.x revision. This holds even with a terminal attached, and the review names no way to accept it and leaves out the advice it gives outside CI. It changes nothing else, and never turns on strict mode.",
             },
             EnvVar {
                 name: "EDITOR, VISUAL",

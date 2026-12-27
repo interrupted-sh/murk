@@ -122,7 +122,7 @@ For both pre-0.14 cases, see [Vault ids and upgrading from 0.13](#vault-ids-and-
 
 You need it once per vault on each machine: a fresh clone, a new laptop, and the first run after [upgrading to 0.14](/guides/teams/#upgrading-to-014). After that, you need it again when murk refuses a vault and you've reviewed why, including an age-key teammate's first signed write (next section). The first run on a new machine is a human decision. Check the signer's fingerprint with the person who owns the key, over a channel other than the repo.
 
-`murk trust --print-key` shows your own key instead of reviewing a vault. It prints your `MURK_TRUSTED_SIGNERS` entry to stdout and your signing-key fingerprint to stderr. It fails for a key that can't sign. The fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of the 32-byte verifying key, the form `ssh-keygen -l` prints.
+`murk trust --print-key` shows your own key instead of reviewing a vault. It prints your `MURK_TRUSTED_SIGNERS` entry to stdout, in the form of the vault. In a 3.x vault it also prints your signing-key fingerprint to stderr; in a post-quantum vault the entry is your pair entry, and it prints nothing to stderr. It fails for a key that can't sign. In a 3.x vault, the fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of the 32-byte verifying key, the form `ssh-keygen -l` prints.
 
 ### A new teammate's first write
 
@@ -137,7 +137,7 @@ Confirmation spreads. A machine that confirmed the key writes a vault whose sign
 
 ### CI
 
-A CI runner has no pin. Set `MURK_TRUSTED_SIGNERS` to the people who write the vault, separated by commas or newlines. An age signer is `age1...:<verifying key>`. An `ssh-ed25519` signer is its public key line. Each signer runs `murk trust --print-key` to get their entry.
+A CI runner has no pin. Set `MURK_TRUSTED_SIGNERS` to the people who write the vault, separated by commas or newlines. For a 3.x vault, an age signer is `age1...:<verifying key>` and an `ssh-ed25519` signer is its public key line. A post-quantum vault takes pair entries, `pq SHA256:<recipient> SHA256:<signer>`, instead. Each signer runs `murk trust --print-key` in the vault to get their entry in its form.
 
 Set it only from a CI secret or the real process environment, never from a file in the repository or a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts. The CLI never loads `.env` into its environment, so it never takes the variable from there. The Python and Node bindings read the process environment. A `load_dotenv()` or `dotenv.config()` call before you load the vault therefore lets a repo `.env` choose the trust anchor.
 

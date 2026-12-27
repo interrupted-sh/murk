@@ -181,6 +181,12 @@ The `trusted-signers` input needs murk-action v1.2.0 or later, which `@v1`
 gives. On an older murk-action, set `MURK_TRUSTED_SIGNERS` in the `env:` of
 the step.
 
+When the secret is missing, `${{ secrets.MURK_TRUSTED_SIGNERS }}` expands to
+an empty value. murk refuses a `MURK_TRUSTED_SIGNERS` that is set but names
+no signer, and one that isn't valid text, and never takes it for unset. The
+murk-action input sets the variable only when the input is not empty. Set
+the secret, or leave the variable out of `env:`.
+
 :::caution
 Set `MURK_TRUSTED_SIGNERS` only from a CI secret or the real process
 environment. Never write its value into a file in the repository, such as a
@@ -195,20 +201,24 @@ in the repository choose the signers.
 
 ### The entry format
 
-Each entry names one signer. An age signer is `age1...:<verifying key>`,
-which is the recipient, a colon and the base64 Ed25519 verifying key. An `ssh-ed25519`
-signer is its public key line. Separate the entries with commas or newlines.
+Each entry names one signer. For a 3.x vault, an age signer is
+`age1...:<verifying key>`, which is the recipient, a colon and the base64
+Ed25519 verifying key, and an `ssh-ed25519` signer is its public key line. A
+post-quantum vault takes pair entries instead,
+`pq SHA256:<recipient> SHA256:<signer>`: the fingerprints of the member's
+recipient key and signing key. Separate the entries with commas or newlines.
 
 To build the value, each person who writes the vault runs
-`murk trust --print-key` on their own machine. It prints their entry to
-stdout and their signing-key fingerprint to stderr, so
-`murk trust --print-key > entry.txt` keeps only the entry. Put the entries in
+`murk trust --print-key` on their own machine, in the vault. It prints their
+entry in the form of that vault to stdout (in a 3.x vault, also their
+signing-key fingerprint to stderr), so `murk trust --print-key > entry.txt`
+keeps only the entry. Put the entries in
 the secret, one on each line.
 
 A bare `age1...` key without `:<verifying key>` is an error. murk cannot
 compute an age key's verifying key from its recipient string. A key that
-cannot sign (`ssh-rsa`, hardware) has no entry. Any entry in neither form is
-an error.
+cannot sign (`ssh-rsa`, hardware) has no entry. Any other entry is an error,
+and so is a 3.x entry for a post-quantum vault.
 
 ### Who to list
 

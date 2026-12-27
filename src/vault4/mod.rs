@@ -45,7 +45,7 @@ pub use judge::{
     Preflight, env_pairs, group_removed_listed, no_anchor_message, open, preflight,
     preflight_bytes, preflight_bytes_unrecorded, preflight_trust, preflight_unrecorded, read,
     recipient_names, removed_keys, removed_listed, salvage_removed, signed_by_removed,
-    verify_signature_only,
+    trust_signers_usable, verify_signature_only,
 };
 use judge::{
     Removals, env_set, judge, judge_in, judge_signer, load_baseline, move_under_env,

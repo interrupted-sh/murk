@@ -244,7 +244,7 @@ Reports which credentials this process can reach, so an isolation recipe (a cont
 - whether `MURK_AGENT` and strict mode are on, and
 - whether `MURK_KEY_FILE` points into `~/.config/murk/keys`.
 
-It exits 1 with `the operator key is reachable by this OS user; a grant is not isolation here` when it finds a candidate key path for this vault, when the key directory holds files, when a key that `MURK_KEY` or `MURK_KEY_FILE` names is a full recipient, when `MURK_KEY_FILE` points into the key store, or when a retiring key is named: it is the operator's legacy key, which opens the vault's 3.x revisions, and a missing or unreadable file counts the same. It exits 1 with `murk could not check the key store, so it cannot confirm the operator key is out of reach` when it cannot read the key store (`exists but cannot be read`) or cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`), or when `HOME` is unset or empty. It exits 1 with `murk could not confirm that the configured key is a grant` when it cannot tell what a named key is. It exits 0 when it finds no operator key, either with the note `checked only $HOME/.config/murk/keys and the configured key; isolation is not verified` after a configured grant, or with `no key configured, and no operator key found in this HOME's key store`.
+It exits 1 with `the operator key is reachable by this OS user; a grant is not isolation here` when it finds a candidate key path for this vault, when the key directory holds files, when a key that `MURK_KEY` or `MURK_KEY_FILE` names is a full recipient, when `MURK_KEY_FILE` points into the key store, or when a retiring key is named: it is the operator's legacy key, which opens the vault's 3.x revisions, and a missing or unreadable file counts the same. It exits 1 with `murk could not check the key store, so it cannot confirm the operator key is out of reach` when it cannot read the key store (`exists but cannot be read`) or cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`), or when `HOME` is unset or empty. It exits 1 with `murk could not confirm that the configured key is a grant` when it cannot tell what a named key is: also when a key variable is set but is not valid text, which it never takes for unset or shows, and when the key file is not a regular file, such as a FIFO, which it opens without waiting for a writer. It exits 0 when it finds no operator key, either with the note `checked only $HOME/.config/murk/keys and the configured key; isolation is not verified` after a configured grant, or with `no key configured, and no operator key found in this HOME's key store`.
 
 A pass is not proof of isolation. The command checks only those locations. A key copied elsewhere, or another HOME the same user can read, is not found.
 
@@ -366,7 +366,7 @@ The signature covers the vault as murk parses it, not the file's bytes. A file w
 It exits 0 and prints `ok signature verified by trusted signer <key>` only when the vault parses and a trusted signer signed it. Every other result exits 1 with one reason:
 
 - **Parse error.** The hint names a merge without the murk merge driver and tells you to merge locally after `murk setup-merge-driver`.
-- **No trusted signers.** `MURK_TRUSTED_SIGNERS` is unset or empty. An invalid entry is an error that names the variable.
+- **No trusted signers.** `MURK_TRUSTED_SIGNERS` is unset. A value that names no signer (empty or blank), a value that isn't valid text and an invalid entry are errors that name the variable.
 - **Format 2.x.** The signature is inside the encrypted meta, so the check cannot verify it without a key.
 - **Unsigned.**
 - **Signer not trusted.** The signer is not in `MURK_TRUSTED_SIGNERS`.
@@ -394,7 +394,7 @@ Shows who signed the vault, then asks before it records the vault in the local t
 
 `--yes` accepts without asking. Without a terminal and without `--yes`, it only shows and exits 1.
 
-`--print-key` prints your own trusted-signer entry to stdout (`age1…:<verifying key>`, or the ssh-ed25519 key line) and your fingerprint to stderr, then exits.
+`--print-key` prints your own trusted-signer entry to stdout, in the form of the vault, then exits. In a 3.x vault it is `age1…:<verifying key>` or the ssh-ed25519 key line, and your fingerprint goes to stderr. In a post-quantum vault it is your pair entry, `pq SHA256:<recipient> SHA256:<signer>`.
 
 `--re-add KEY` (repeatable) trusts again a key this machine holds as removed or as a revoked agent grant. KEY is a public key, or the name of a recipient that the vault lists. For a key the vault no longer lists, give its public key: the refusal prints it.
 

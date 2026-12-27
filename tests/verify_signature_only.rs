@@ -214,6 +214,35 @@ fn unsigned_untrusted_and_unset_signers_fail_with_their_reason() {
         .code(1)
         .stderr(predicate::str::contains("MURK_TRUSTED_SIGNERS is not set"));
 
+    // A value murk cannot use is refused, and since this check needs the
+    // variable, the refusal offers only to set it, never to unset it.
+    let set_only = || {
+        predicate::str::contains(
+            "set it to the trusted signer entries (each signer runs `murk trust --print-key` to print theirs)",
+        )
+        .and(predicate::str::contains("unset").not())
+    };
+    check(dir.path(), home.path(), Some(" , "))
+        .code(1)
+        .stderr(predicate::str::contains(
+            "MURK_TRUSTED_SIGNERS is set but names no signer",
+        ))
+        .stderr(set_only());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        murk_bin(home.path())
+            .current_dir(dir.path())
+            .args(["verify", "--signature-only", "--vault", VAULT])
+            .env("MURK_TRUSTED_SIGNERS", std::ffi::OsStr::from_bytes(b"\xff"))
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "MURK_TRUSTED_SIGNERS is set but is not valid text",
+            ))
+            .stderr(set_only());
+    }
+
     check(dir.path(), home.path(), Some(SSH_ED25519_PK))
         .code(1)
         .stderr(predicate::str::contains(

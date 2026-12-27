@@ -59,8 +59,8 @@ pub fn deny_same_user_inspection() {
 /// toggle the strict gates read.
 pub fn strict_mode() -> bool {
     effective_strict_from(
-        &std::env::var("MURK_STRICT").unwrap_or_default(),
-        &std::env::var("MURK_AGENT").unwrap_or_default(),
+        std::env::var_os("MURK_STRICT").as_deref(),
+        std::env::var_os("MURK_AGENT").as_deref(),
     )
 }
 
@@ -72,15 +72,18 @@ pub fn strict_mode() -> bool {
 /// `~/.config/murk/keys` directly is outside murk's boundary — real containment
 /// is OS-level isolation (see the note in `docs/ai-agents.md`).
 pub fn agent_context() -> bool {
-    strict_from(&std::env::var("MURK_AGENT").unwrap_or_default())
+    flag("MURK_AGENT")
 }
 
-/// Whether murk appears to be running in CI (the conventional `CI` variable set
-/// truthy). Advisory only: it decides whether a 4.0 review or trust prints
-/// advice for an unattended run, and unlike [`agent_context`] it never flips
-/// strict mode, so existing pipelines are never silently changed.
+/// Whether murk runs in CI: the conventional `CI` variable, read by
+/// [`flag_from`] like the restricting flags, so every value but unset, empty,
+/// `0`, `false`, `no` and `off` is CI, and so is a value that is not valid
+/// text. It decides refusals: under CI a 4.0 review or `murk trust` refuses
+/// what only a person at a terminal outside CI accepts, even with a terminal
+/// attached, and leaves out the advice it gives elsewhere. Unlike
+/// [`agent_context`] it never turns strict mode on.
 pub fn ci_context() -> bool {
-    truthy(&std::env::var("CI").unwrap_or_default())
+    flag("CI")
 }
 
 /// Whether the operator opted into self-scoping: honoring the vault's agent
@@ -89,14 +92,42 @@ pub fn ci_context() -> bool {
 /// `MURK_AGENT` binds you to the policy even with your own key). A no-op on a
 /// vault with no policy set.
 pub fn self_scope() -> bool {
-    strict_from(&std::env::var("MURK_SELF_SCOPE").unwrap_or_default()) || agent_context()
+    flag("MURK_SELF_SCOPE") || agent_context()
 }
 
-/// Whether a restricting flag (`MURK_STRICT`, `MURK_AGENT`, `MURK_SELF_SCOPE`)
-/// is on. It fails closed: only unset, empty, `0`, `false`, `no` and `off`
-/// (case-insensitive, trimmed) are off, so `on`, `enabled`, `2` or a typo turn
-/// the restriction on rather than silently leaving it off. Split out so the
-/// rules are testable without mutating process-global env state.
+/// The line a refusal under CI adds after its first line: it names the `CI`
+/// variable, which a shell or an editor may set for another tool, and the way
+/// on outside CI.
+const CI_SET: &str =
+    "CI is set in this environment; if this is not CI, unset CI and run the command again.";
+
+/// Add [`CI_SET`] on a line of its own to `text`, a refusal because of
+/// [`ci_context`]. In [`agent_context`] it adds nothing: murk suggests no
+/// change of the environment to an agent.
+pub fn push_ci_set(text: &mut String) {
+    if !agent_context() {
+        text.push('\n');
+        text.push_str(CI_SET);
+    }
+}
+
+/// Whether the flag `name` (`MURK_STRICT`, `MURK_AGENT`, `MURK_SELF_SCOPE`,
+/// `CI`) is on, read by [`flag_from`].
+fn flag(name: &str) -> bool {
+    flag_from(std::env::var_os(name).as_deref())
+}
+
+/// Whether a restricting flag with the raw value `val` is on. It fails
+/// closed: only unset, empty, `0`, `false`, `no` and `off` (case-insensitive,
+/// trimmed) are off, so `on`, `enabled`, `2` or a typo turn the restriction
+/// on rather than silently leaving it off. A value that is not valid text is
+/// on too: murk cannot read it, so it never takes it for unset. Split out so
+/// the rules are testable without mutating process-global env state.
+fn flag_from(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| v.to_str().is_none_or(strict_from))
+}
+
+/// Whether the text value of a restricting flag is on (see [`flag_from`]).
 fn strict_from(val: &str) -> bool {
     !matches!(
         val.trim().to_ascii_lowercase().as_str(),
@@ -104,21 +135,14 @@ fn strict_from(val: &str) -> bool {
     )
 }
 
-/// Conventional truthiness (`1`, `true`, `yes`; case-insensitive, trimmed) for
-/// `CI`, which murk only reads to decide whether to print an advisory and which
-/// CI systems set to values of their own.
-fn truthy(val: &str) -> bool {
-    matches!(
-        val.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
-    )
-}
-
 /// Pure effective-strict decision from raw env values, split out for testing.
-/// Strict is on when `MURK_STRICT` is truthy OR `MURK_AGENT` (agent context) is
-/// truthy; agent context cannot be overridden off.
-fn effective_strict_from(strict: &str, agent: &str) -> bool {
-    strict_from(strict) || strict_from(agent)
+/// Strict is on when `MURK_STRICT` is on OR `MURK_AGENT` (agent context) is
+/// on, each read by [`flag_from`]; agent context cannot be overridden off.
+fn effective_strict_from(
+    strict: Option<&std::ffi::OsStr>,
+    agent: Option<&std::ffi::OsStr>,
+) -> bool {
+    flag_from(strict) || flag_from(agent)
 }
 
 /// The environment variables a child keeps when murk clears its environment
@@ -239,6 +263,7 @@ pub fn stdout_is_regular_file() -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn disables_core_dumps() {
@@ -292,11 +317,31 @@ mod tests {
         ];
         for (strict, agent, expected) in cases {
             assert_eq!(
-                effective_strict_from(strict, agent),
+                effective_strict_from(Some(OsStr::new(strict)), Some(OsStr::new(agent))),
                 expected,
                 "strict={strict:?} agent={agent:?}"
             );
         }
+    }
+
+    #[test]
+    fn unset_flag_is_off() {
+        assert!(!flag_from(None));
+        assert!(!effective_strict_from(None, None));
+        assert!(effective_strict_from(None, Some(OsStr::new("1"))));
+    }
+
+    /// A flag value that is not valid text is on, never taken for unset: on
+    /// its own, and under an explicit off word in the other variable.
+    #[cfg(unix)]
+    #[test]
+    fn flag_that_is_not_text_is_on() {
+        use std::os::unix::ffi::OsStrExt;
+        let not_text = OsStr::from_bytes(b"\xff");
+        assert!(flag_from(Some(not_text)));
+        assert!(effective_strict_from(Some(not_text), Some(OsStr::new("0"))));
+        assert!(effective_strict_from(Some(OsStr::new("0")), Some(not_text)));
+        assert!(effective_strict_from(Some(not_text), None));
     }
 
     #[test]
@@ -350,8 +395,19 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("CI").ok();
 
-        unsafe { std::env::set_var("CI", "1") };
-        assert!(ci_context(), "CI=1 is CI context");
+        for on in ["1", "on", "enabled", "TRUE"] {
+            unsafe { std::env::set_var("CI", on) };
+            assert!(ci_context(), "CI={on:?} is CI context");
+        }
+        {
+            use std::os::unix::ffi::OsStrExt;
+            unsafe { std::env::set_var("CI", OsStr::from_bytes(b"\xff")) };
+            assert!(ci_context(), "a CI that is not valid text is CI context");
+        }
+        for off in ["", "0", "false", "No", " off "] {
+            unsafe { std::env::set_var("CI", off) };
+            assert!(!ci_context(), "CI={off:?} is not CI context");
+        }
         unsafe { std::env::remove_var("CI") };
         assert!(!ci_context(), "unset CI is not CI context");
 

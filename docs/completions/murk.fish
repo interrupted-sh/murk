@@ -375,7 +375,7 @@ complete -c murk -n "__fish_murk_using_subcommand trust" -l forget-branch -d 'Po
 complete -c murk -n "__fish_murk_using_subcommand trust" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r
 complete -c murk -n "__fish_murk_using_subcommand trust" -l yes -d 'Accept without asking, for scripts. Review the vault first'
-complete -c murk -n "__fish_murk_using_subcommand trust" -l print-key -d 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit'
+complete -c murk -n "__fish_murk_using_subcommand trust" -l print-key -d 'Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS), in the form of the vault: in a 3.x vault also the signing-key fingerprint (for teammates to confirm). Then exit'
 complete -c murk -n "__fish_murk_using_subcommand trust" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand doctor" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand doctor" -l retiring-key -d 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault' -r

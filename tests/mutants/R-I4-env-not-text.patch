@@ -1,0 +1,12 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -456,7 +456,8 @@
+ /// Read [`TRUSTED_SIGNERS_VAR`] as [`env_trusted_signers`] says, with
+ /// `way_on` as the last line of a refusal.
+ fn read_trusted_signers(way_on: &str) -> Result<Option<TrustedSigners>, String> {
+-    trusted_signers_text(way_on)?
++    trusted_signers_text(way_on)
++        .unwrap_or(None)
+         .map(|raw| parse_trusted_signers(&raw, way_on))
+         .transpose()
+ }

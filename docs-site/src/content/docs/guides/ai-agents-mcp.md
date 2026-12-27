@@ -170,7 +170,7 @@ It exits with status 1 when any of these hold:
 - `MURK_KEY_FILE` points into the key store.
 - The key store cannot be read (`exists but cannot be read`), or murk cannot determine whether a candidate key path exists (`could not determine whether a candidate key path exists`).
 - `HOME` is unset or empty, so there is no key store to check.
-- murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is a grant.
+- murk could not confirm that every key `MURK_KEY` and `MURK_KEY_FILE` name is a grant. A key variable that is set but is not valid text counts here, because the process can repair the value: the check never takes it for unset and never shows it. So does a key file that is not a regular file, such as a FIFO: the check opens it without waiting for a writer.
 
 The verdict for the first five is `the operator key is reachable by this OS user; a grant is not isolation here`. For the next two it is `murk could not check the key store, so it cannot confirm the operator key is out of reach`. For the last it is `murk could not confirm that the configured key is a grant`.
 
@@ -188,7 +188,7 @@ A grant key works differently. It never reads or writes the pin. It trusts only 
 
 A signer added after the grant was minted is not in the key file. The grant then refuses the vault until you re-mint it with `--renew`, or list that signer in `MURK_TRUSTED_SIGNERS`. A key file with no signer lines, such as one from before 0.14, needs `MURK_TRUSTED_SIGNERS`.
 
-Where there is no pin and the key is not a grant with signer lines, set `MURK_TRUSTED_SIGNERS` to the entries of the people who write the vault. `murk trust --print-key` prints one entry, as `age1...:<verifying key>` or an `ssh-ed25519` public key line. Set it only from a CI secret or the real process environment, never from a file in the repository or a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts. See [CI/CD](/guides/cicd/#telling-ci-who-may-sign-the-vault).
+Where there is no pin and the key is not a grant with signer lines, set `MURK_TRUSTED_SIGNERS` to the entries of the people who write the vault. `murk trust --print-key` prints one entry, in the form of the vault it runs in: `age1...:<verifying key>` or an `ssh-ed25519` public key line for a 3.x vault, and a pair entry, `pq SHA256:<recipient> SHA256:<signer>`, for a post-quantum vault. Set it only from a CI secret or the real process environment, never from a file in the repository or a `.env` that an app's dotenv loader reads, because it decides which signers this machine trusts. See [CI/CD](/guides/cicd/#telling-ci-who-may-sign-the-vault).
 
 **The vault cannot choose the agent's environment.** Whoever last wrote the vault chose its key names. So `murk agent exec` refuses to inject a key with a reserved name, such as `PATH`, `NODE_OPTIONS`, `LD_PRELOAD` or any `MURK_` name, unless you pass `--allow-reserved`. The MCP `murk_exec` tool always refuses them, with no override. [Variable names a vault may not set](/concepts/env-vars/#variable-names-a-vault-may-not-set) has the full list.
 

@@ -1876,6 +1876,108 @@ mv "$1.new" "$1""#,
         .stderr(predicate::str::contains("no changes"));
 }
 
+/// A restricting flag murk cannot read as text is on, never taken for
+/// unset. `var` (`MURK_STRICT` or `MURK_AGENT`) set to a value that is not
+/// valid UTF-8 makes `murk edit` refuse a scratch directory on disk before
+/// the editor runs; the off words, empty and unset still let it write there.
+#[cfg(unix)]
+fn edit_under_a_strict_flag_that_is_not_text(var: &str) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    add(&dir, &key, "K", "v", &[]);
+    let disk = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let log = dir.path().join("editor.log");
+    let script = editor(&dir, "ed.sh", &log, "");
+    let edit = |value: Option<&OsStr>| {
+        let mut cmd = murk(&dir, &key);
+        cmd.args(["edit", "K", "--vault", "test.murk"])
+            .env("XDG_RUNTIME_DIR", disk.path())
+            .env("EDITOR", &script)
+            .env_remove("MURK_STRICT")
+            .env_remove("MURK_AGENT");
+        if let Some(value) = value {
+            cmd.env(var, value);
+        }
+        cmd.assert()
+    };
+    for off in [None, Some(""), Some("0"), Some("off")] {
+        let _ = fs::remove_file(&log);
+        edit(off.map(OsStr::new))
+            .success()
+            .stderr(predicate::str::contains("which is not RAM-backed"));
+        assert!(log.exists(), "{var}={off:?}: the editor did not run");
+    }
+    let _ = fs::remove_file(&log);
+    edit(Some(OsStr::from_bytes(b"\xff")))
+        .failure()
+        .stderr(predicate::str::contains("not RAM-backed"));
+    assert!(!log.exists(), "{var} not text: the editor ran");
+    assert_eq!(fs::read_dir(disk.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_under_murk_strict_that_is_not_text_refuses_to_write_to_disk() {
+    edit_under_a_strict_flag_that_is_not_text("MURK_STRICT");
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_under_murk_agent_that_is_not_text_refuses_to_write_to_disk() {
+    edit_under_a_strict_flag_that_is_not_text("MURK_AGENT");
+}
+
+/// A scope flag murk cannot read as text is on, never taken for unset.
+/// With a policy that allows only tag `ok`, `var` (`MURK_AGENT` or
+/// `MURK_SELF_SCOPE`) set to a value that is not valid UTF-8 makes `murk get`
+/// of an untagged secret refuse it and print nothing; the off words, empty
+/// and unset still read it.
+#[cfg(unix)]
+fn get_under_a_scope_flag_that_is_not_text(var: &str) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new().unwrap();
+    let (key, _) = init_vault(&dir);
+    add(&dir, &key, "OPEN", "seen", &["--tag", "ok"]);
+    add(&dir, &key, "LOCKED", "hidden", &[]);
+    murk(&dir, &key)
+        .args(["policy", "set", "--allow-tag", "ok", "--vault", "test.murk"])
+        .assert()
+        .success();
+    let get = |value: Option<&OsStr>| {
+        let mut cmd = murk(&dir, &key);
+        cmd.args(["get", "LOCKED", "--vault", "test.murk"])
+            .env_remove("MURK_AGENT")
+            .env_remove("MURK_SELF_SCOPE")
+            .env_remove("MURK_STRICT");
+        if let Some(value) = value {
+            cmd.env(var, value);
+        }
+        cmd.assert()
+    };
+    for off in [None, Some(""), Some("0"), Some("off")] {
+        get(off.map(OsStr::new)).success().stdout("hidden\n");
+    }
+    get(Some(OsStr::from_bytes(b"\xff")))
+        .failure()
+        .stdout(predicate::str::contains("hidden").not())
+        .stderr(predicate::str::contains("policy forbids LOCKED"));
+}
+
+#[cfg(unix)]
+#[test]
+fn get_under_murk_agent_that_is_not_text_applies_the_policy() {
+    get_under_a_scope_flag_that_is_not_text("MURK_AGENT");
+}
+
+#[cfg(unix)]
+#[test]
+fn get_under_murk_self_scope_that_is_not_text_applies_the_policy() {
+    get_under_a_scope_flag_that_is_not_text("MURK_SELF_SCOPE");
+}
+
 #[cfg(unix)]
 #[test]
 fn edit_warns_when_the_scratch_file_is_not_in_ram() {

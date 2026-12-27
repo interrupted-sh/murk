@@ -1053,8 +1053,10 @@ pub fn trust(
     let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // The version first: a newer file says so, whatever else is wrong.
     let v = format::parse(&bytes)?;
-    // As in 3.0, the variable does not decide `murk trust`, but a value not
-    // of its form refuses it.
+    // As in 3.0, the variable does not decide `murk trust`, but a value murk
+    // cannot use refuses it. The command checks it before any of its paths
+    // shows or asks anything ([`super::trust_signers_usable`]); this check
+    // holds it for every other caller of this function.
     super::env_pairs()?;
     let id = v.body.vault_id.clone();
     let (mut records, lost) = match pqtrust::read(&path_str, &id) {
@@ -1426,11 +1428,14 @@ pub fn trust(
         } else {
             "Nothing was written"
         };
-        return Err(format!(
-            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.\n{}",
+        let mut text = format!(
+            "refusing under CI to take what only a person at a terminal outside CI accepts: {}. {written}.",
             never_compared.join("; "),
-            crate::migration::judge::NO_CI_ROUTE
-        ));
+        );
+        crate::hardening::push_ci_set(&mut text);
+        text.push('\n');
+        text.push_str(crate::migration::judge::NO_CI_ROUTE);
+        return Err(text);
     }
     // A key that needs a person is refused where no person answers, before
     // the place decision or anything else is written. (A change of vault id

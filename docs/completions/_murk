@@ -759,7 +759,7 @@ _arguments "${_arguments_options[@]}" : \
 '--vault=[Vault filename]:VAULT:_default' \
 '--retiring-key=[The legacy key of a vault that moved to post-quantum keys\: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault]:FILE:_default' \
 '--yes[Accept without asking, for scripts. Review the vault first]' \
-'(--yes)--print-key[Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit]' \
+'(--yes)--print-key[Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS), in the form of the vault\: in a 3.x vault also the signing-key fingerprint (for teammates to confirm). Then exit]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0

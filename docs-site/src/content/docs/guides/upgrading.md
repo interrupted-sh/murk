@@ -111,6 +111,14 @@ Do these steps on each machine that uses murk.
 - **`MURK_EXPECTED_VAULT` set but empty is an error.** A missing CI secret
   expands to an empty string, so murk fails closed. To turn the check off,
   unset the variable.
+- **`MURK_TRUSTED_SIGNERS` set but empty is an error.** Before, murk took an
+  empty or blank value for unset and let the trust pin decide. Now it
+  refuses the value, and a value that isn't valid text too. Find each job
+  that passes the variable from a secret that can be missing, such as
+  `MURK_TRUSTED_SIGNERS: ${{ secrets.MURK_TRUSTED_SIGNERS }}` in `env:`. Set
+  the secret, or remove the variable from the job.
+- **`MURK_STRICT`, `MURK_AGENT` and `MURK_SELF_SCOPE` that aren't valid text
+  turn on.** Before, murk took such a value for unset.
 - **A member's first write cannot be a merge.** A teammate who joined with
   an age key makes one ordinary save first (for example `murk describe`),
   commits it, then merges.

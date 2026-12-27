@@ -1918,6 +1918,7 @@ pub fn ci_refusal(judged: &Judged) -> Option<String> {
         "refusing under CI to take what only a person at a terminal outside CI accepts: {}. Nothing was changed.",
         escapes.join("; ")
     );
+    crate::hardening::push_ci_set(&mut text);
     if let Some(hint) = judged.key_hint {
         text.push('\n');
         text.push_str(hint);

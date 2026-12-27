@@ -17,19 +17,36 @@ use crate::validate::show;
 
 /// `MURK_TRUSTED_SIGNERS` for a 4.0 vault (rule 8): pair entries
 /// `pq SHA256:<recipient> SHA256:<signer>`, separated by commas or newlines,
-/// as recipient → signer fingerprint. `None` when unset or empty, as in 3.0.
-/// Any other entry, or two pairs for one recipient, is an error.
+/// as recipient → signer fingerprint. `None` only when unset: the variable is
+/// read as in 3.x ([`crate::trust::env_trusted_signers`]), so a value that is
+/// not valid text or names no entry is refused by name, never taken for
+/// unset. Any other entry, or two pairs for one recipient, is an error. The
+/// refusal offers to set or unset the variable.
 pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
+    read_pairs(&format!(
+        "{SET_PAIRS}, or unset {}",
+        crate::trust::TRUSTED_SIGNERS_VAR
+    ))
+}
+
+/// [`env_pairs`] for a command that cannot run without the variable
+/// (`murk verify --signature-only`): the refusal offers only to set it.
+pub fn env_pairs_needed() -> Result<Option<BTreeMap<String, String>>, String> {
+    read_pairs(SET_PAIRS)
+}
+
+/// The way on from a `MURK_TRUSTED_SIGNERS` a 4.0 vault cannot use.
+const SET_PAIRS: &str = "set it to the trusted signers' pair entries (each signer runs `murk trust --print-key` to print theirs)";
+
+/// Read `MURK_TRUSTED_SIGNERS` as [`env_pairs`] says, with `way_on` as the
+/// last line of a refusal of the value.
+fn read_pairs(way_on: &str) -> Result<Option<BTreeMap<String, String>>, String> {
     let var = crate::trust::TRUSTED_SIGNERS_VAR;
-    let Ok(raw) = std::env::var(var) else {
+    let Some(raw) = crate::trust::trusted_signers_text(way_on)? else {
         return Ok(None);
     };
     let mut out = BTreeMap::new();
-    for entry in raw
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-    {
+    for entry in crate::trust::signer_entries(&raw, way_on)? {
         let (r, s) = format::pair_entry(&json::Path::root().at(var), entry).map_err(|_| {
             format!(
                 "{var}: {} is not a pair entry. A post-quantum vault takes `pq SHA256:<recipient> SHA256:<signer>` (`murk trust --print-key` prints yours)",
@@ -42,7 +59,7 @@ pub fn env_pairs() -> Result<Option<BTreeMap<String, String>>, String> {
             return Err(format!("{var} names two signing keys for {r}"));
         }
     }
-    Ok((!out.is_empty()).then_some(out))
+    Ok(Some(out))
 }
 
 /// Rule 10's refusal of a vault signed by `key`, a key this machine
@@ -178,9 +195,9 @@ pub fn read(path: &Path) -> Result<(Vault4, check::Header), String> {
 pub fn verify_signature_only(path: &Path) -> Result<String, String> {
     let (_, h) = read(path)?;
     let var = crate::trust::TRUSTED_SIGNERS_VAR;
-    let env = env_pairs()?.ok_or_else(|| {
+    let env = env_pairs_needed()?.ok_or_else(|| {
         format!(
-            "{var} is not set, so `murk verify --signature-only` has no signer to accept\nset it to the trusted signers' pair entries (each signer runs `murk trust --print-key` to print theirs)"
+            "{var} is not set, so `murk verify --signature-only` has no signer to accept\n{SET_PAIRS}"
         )
     })?;
     let signer = fp_text(&h.signer);
@@ -493,12 +510,16 @@ pub(crate) fn move_under_env(vault_id: &str) -> String {
 fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
     let migrated = file.body.migrated.as_ref()?;
     let var = crate::trust::TRUSTED_SIGNERS_VAR;
-    let raw = std::env::var(var).ok()?;
-    let legacy = raw
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .any(|e| format::pair_entry(&json::Path::root().at(var), e).is_err());
+    let raw = crate::trust::trusted_signers_text("").ok()??;
+    // Only a list of 3.x entries and nothing else: a mistyped pair entry,
+    // or a list that mixes a pair with a 3.x entry, keeps its own error.
+    let legacy = crate::trust::signer_entries(&raw, "")
+        .ok()?
+        .into_iter()
+        .all(|e| {
+            format::pair_entry(&json::Path::root().at(var), e).is_err()
+                && crate::trust::parse_trusted_signer(e).is_ok()
+        });
     legacy.then(|| {
         format!(
             "{var} names no post-quantum signer of vault {}, which moved to post-quantum keys at generation {}. Set pair entries: `murk trust --print-key` on each signer's machine prints theirs",
@@ -506,6 +527,20 @@ fn legacy_signers_refusal(file: &Vault4) -> Option<String> {
             migrated.base_generation + 1
         )
     })
+}
+
+/// The check of `MURK_TRUSTED_SIGNERS` at the start of `murk trust` of the
+/// 4.0 vault at `path`, before any of its paths (a move, a recovery, the
+/// review) asks or writes anything (rule 8). As in 3.0, the variable does not
+/// decide `murk trust`, but a value murk cannot use refuses it, as it refuses
+/// a load: on a vault that moved, a list of entries for legacy keys only is
+/// refused as [`legacy_signers_refusal`] says. The version first: a file
+/// murk cannot read or parse (one from a newer murk included) is refused with
+/// that error, before the variable, since a path of `murk trust` can ask
+/// (which 3.x pin judges a move) before it parses the file.
+pub fn trust_signers_usable(path: &Path) -> Result<(), String> {
+    let bytes = read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    env_set(&format::parse(&bytes)?).map(|_| ())
 }
 
 /// The display name each recipient of the 4.0 vault `v` has in its meta, by

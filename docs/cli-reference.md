@@ -581,7 +581,7 @@ List active agent grants and their TTLs (experimental)
 
 Report which credentials this process can reach, without printing key material (experimental)
 
-Shows each key that MURK_KEY and MURK_KEY_FILE name and whether it is an agent grant, whether a retiring key is named (MURK_RETIRING_KEY_FILE or --retiring-key: the operator's legacy key, never opened), whether a candidate key path for this vault exists here, whether ~/.config/murk/keys is listable, and whether MURK_AGENT and strict mode are on. Exits 1 when it finds an operator key or a retiring key, cannot read the key store (or HOME is unset), or cannot confirm a named key is a grant, so a container recipe or CI step can fail on it. With no key named and an empty or absent key store it exits 0. It checks only this HOME's key store and the keys this process names: a pass does not verify isolation
+Shows each key that MURK_KEY and MURK_KEY_FILE name and whether it is an agent grant, whether a retiring key is named (MURK_RETIRING_KEY_FILE or --retiring-key: the operator's legacy key, never opened), whether a candidate key path for this vault exists here, whether ~/.config/murk/keys is listable, and whether MURK_AGENT and strict mode are on. Exits 1 when it finds an operator key or a retiring key, cannot read the key store (or HOME is unset), or cannot confirm a named key is a grant, so a container recipe or CI step can fail on it. A key variable that is set but is not valid text, and a key file that is not a regular file, are not confirmed: the check never takes the variable for unset and never waits on the file. With no key named and an empty or absent key store it exits 0. It checks only this HOME's key store and the keys this process names: a pass does not verify isolation
 
 **Usage:** `murk agent check [OPTIONS]`
 
@@ -1001,7 +1001,7 @@ Needed once per vault on a new clone, whenever a teammate's first signed write a
 ###### **Options:**
 
 * `--yes` — Accept without asking, for scripts. Review the vault first
-* `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS) and signing-key fingerprint (for teammates to confirm), then exit
+* `--print-key` — Print your own trusted-signer entry (for MURK_TRUSTED_SIGNERS), in the form of the vault: in a 3.x vault also the signing-key fingerprint (for teammates to confirm). Then exit
 * `--re-add <KEY>` — Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again. In 4.0, give the full recipient fingerprint (SHA256:…) or public key. In recovery, give the full fingerprint, or the legacy key this machine's move record maps. A 3.x vault also accepts a name. Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it
 * `--shares-identity-with <PATH>` — Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on
 * `--unverify <RECIPIENT_FP>` — Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag

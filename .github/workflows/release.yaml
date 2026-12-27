@@ -21,9 +21,11 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-rust
+      # This job holds the App key: no cache, not even setup-node's automatic one.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+          package-manager-cache: false
 
       # Reading main's full branch protection needs the `administration` scope,
       # which the workflow GITHUB_TOKEN cannot carry. Mint a short-lived (~1h)
@@ -128,16 +130,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.target }}
-      # Key the cache by target. Without a key every Linux job here shares one
-      # cache (the default key is only the job id, runner OS/arch and a rust
-      # environment hash), and so does Node's `build` job on the same tag. Cross
-      # mounts target/ into its container, which has an older glibc than the
-      # runner, so a build script compiled on the runner by another job fails
-      # to run there (GLIBC_2.25 not found). With a per-target key, a cross
-      # target only restores caches that cross built for that same target.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: release-${{ matrix.target }}
+      # No rust-cache: these binaries are what the release job attests and
+      # publishes, and any job that runs on main can write the Actions cache a
+      # tag run restores. Every release builds from a clean target/.
 
       - name: Install cross
         if: matrix.cross
