@@ -35,10 +35,19 @@ pub(crate) fn stage_0600(dir: &Path, parts: &[&[u8]]) -> std::io::Result<tempfil
     Ok(tmp)
 }
 
-/// Fsync the directory `dir`, so a rename in it survives power loss. Errors
-/// are ignored: the rename is already done.
+/// Fsync the directory `dir` on Unix, so a vault renamed into it survives
+/// power loss. A failure cannot undo the rename, so it warns and the caller
+/// goes on to record the save; a warning that cannot be written (stderr
+/// closed) is dropped.
 pub(crate) fn sync_dir(dir: &Path) {
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
+    #[cfg(unix)]
+    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "warn vault written, but could not sync directory {}: {e}. The save may not survive a crash",
+            dir.display()
+        );
     }
+    #[cfg(not(unix))]
+    let _ = dir;
 }

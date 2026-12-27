@@ -208,6 +208,9 @@ pub(crate) fn route(command: &Command) -> bool {
             vault,
         } if pq_vault(vault) => {
             let path = murk_cli::resolve_vault_path(vault);
+            if !*print_key || unverify.is_some() || forget_branch.is_some() {
+                super::trust::refuse_in_agent_context(&path);
+            }
             if shares_identity_with.is_some() {
                 die(
                     &"`--shares-identity-with` is not available for post-quantum vaults. Keep one vault file, delete the copy, then review the kept one with `murk trust`",

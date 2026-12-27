@@ -1348,6 +1348,17 @@ fn unattended_trusts(t: &Team, who: &str) -> Vec<(&'static str, Ran)> {
     ]
 }
 
+/// What a run of [`unattended_trusts`] named `what` says when it refuses:
+/// `murk trust` in agent context is refused before any review, as an agent's
+/// trust; the others say `reason`.
+fn unattended_reason<'a>(what: &str, reason: &'a str) -> &'a str {
+    if what == "murk trust in agent context" {
+        AGENT_TRUST_REFUSED
+    } else {
+        reason
+    }
+}
+
 /// S4 and C1 (M6 step 4): a statement that no key on carol's machine proves
 /// leaves bob's legacy key unresolved there, so the switch is refused
 /// there: by a load, which names bob and the ways forward, and by every
@@ -1767,6 +1778,300 @@ fn row_pq_t_env_move() {
             taken.ok && !moved.is_empty(),
             format!("unset, carol takes the move: {}", taken.summary()),
         );
+        Ok(())
+    });
+}
+
+/// What `murk trust` says under `MURK_AGENT`, on a vault of either format.
+const AGENT_TRUST_REFUSED: &str = "murk trust is refused under MURK_AGENT";
+
+/// One way into `murk trust`: what it is, its arguments and its environment.
+type TrustCase<'a> = (&'a str, Vec<&'a str>, Vec<(&'a str, &'a str)>);
+
+/// `murk trust ARGS` on `m` at a pseudo-terminal, answering yes, with `env`.
+fn trust_on_terminal(m: &Machine, args: &[&str], env: &[(&str, &str)]) -> Ran {
+    let args: Vec<String> = std::iter::once("trust")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    terminal::on_terminal(m, &args, env, &["y", "y", "y"].map(String::from), false)
+}
+
+/// Rule 6 for agents: under `MURK_AGENT`, `murk trust` of a post-quantum
+/// vault, with any flag but `--print-key`, is refused as it is for a 3.x
+/// vault, before it takes a lock, shows a review, asks or writes anything.
+/// The decisive step is a review on a machine with no trust records for the
+/// vault, at a terminal, answering yes. The cases: `--yes`, `--re-add`,
+/// `--shares-identity-with`, `--unverify`, `--forget-branch`, an empty
+/// `MURK_TRUSTED_SIGNERS` (the agent refusal comes first), a vault file that
+/// does not parse, a move from 3.x whose statements are all proven, and a
+/// recovery. Each says the same refusal and leaves every file in the home
+/// directory and checkout, `.git` included, as it was. `--print-key` still
+/// prints the pair entry.
+///
+/// Mutant: the post-quantum `murk trust` does not check for agent context.
+#[test]
+fn row_pq_t_agent_trust() {
+    check("PQ-T-agent-trust", |p| {
+        let agent = [("MURK_AGENT", "1")];
+        let mut w = World::team(&["alice", "bob"])?;
+        driver::add(w.m("bob"), "X", "x-1", None).need("bob adds X")?;
+        w.commit_push("bob", "bob adds X")?;
+        let fresh = w.machine("alice-new", "alice")?;
+        let bob_fp = w.key("bob").recipient_fp().to_string();
+        let refused_alike = |p: &mut Probe,
+                             m: &Machine,
+                             what: &str,
+                             ran: &Ran,
+                             before: &BTreeMap<PathBuf, Vec<u8>>| {
+            let moved = changed_files(before, &every_file(m));
+            p.target(
+                ran.refused()
+                    && ran.says(AGENT_TRUST_REFUSED)
+                    && ran.says("in a shell without MURK_AGENT"),
+                format!("{what} is refused as an agent's trust: {}", ran.summary()),
+            );
+            p.target(
+                moved.is_empty(),
+                format!("{what} writes nothing: {moved:?}"),
+            );
+        };
+
+        let before = every_file(&fresh);
+        p.reached();
+        let ran = trust_on_terminal(&fresh, &[], &agent);
+        refused_alike(
+            p,
+            &fresh,
+            "a review at a terminal under MURK_AGENT",
+            &ran,
+            &before,
+        );
+        let cases: [TrustCase; 7] = [
+            ("`murk trust --yes`", vec!["trust", "--yes"], agent.to_vec()),
+            (
+                "`murk trust --re-add`",
+                vec!["trust", "--re-add", &bob_fp],
+                agent.to_vec(),
+            ),
+            (
+                "`murk trust --shares-identity-with`",
+                vec!["trust", "--shares-identity-with", "other.murk"],
+                agent.to_vec(),
+            ),
+            (
+                "`murk trust --unverify`",
+                vec!["trust", "--unverify", &bob_fp],
+                agent.to_vec(),
+            ),
+            (
+                "`murk trust --forget-branch`",
+                vec!["trust", "--forget-branch", "gone", "--yes"],
+                agent.to_vec(),
+            ),
+            (
+                "`murk trust` with an empty MURK_TRUSTED_SIGNERS",
+                vec!["trust", "--yes"],
+                vec![("MURK_AGENT", "1"), ("MURK_TRUSTED_SIGNERS", "")],
+            ),
+            ("a run with no terminal", vec!["trust"], agent.to_vec()),
+        ];
+        for (what, args, env) in cases {
+            let before = every_file(&fresh);
+            let ran = driver::murk_env(&fresh, &args, &env);
+            refused_alike(p, &fresh, what, &ran, &before);
+        }
+        let printed = driver::murk_env(&fresh, &["trust", "--print-key"], &agent);
+        p.target(
+            printed.ok && printed.stdout.starts_with("pq SHA256:"),
+            format!(
+                "`murk trust --print-key` still prints the pair entry: {}",
+                printed.summary()
+            ),
+        );
+
+        // A vault file that does not parse: half of the real one.
+        let bytes = fresh.vault();
+        std::fs::write(fresh.dir.join(".murk"), &bytes[..bytes.len() / 2])
+            .map_err(|e| format!("cut the vault file: {e}"))?;
+        let before_cut = every_file(&fresh);
+        let ran = driver::murk_env(&fresh, &["trust", "--yes"], &agent);
+        refused_alike(
+            p,
+            &fresh,
+            "`murk trust` of a vault file that does not parse",
+            &ran,
+            &before_cut,
+        );
+
+        // A move from 3.x whose statements are all proven.
+        let mut t = Team::new(&["alice", "bob"])?;
+        for who in ["bob", "alice"] {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.move_setup(&[], "alice")?;
+        t.use_pq("bob");
+        t.w.pull("bob")?;
+        let before_move = every_file(t.m("bob"));
+        let legacy = legacy_path(&t.w, "bob").display().to_string();
+        let ran = trust_on_terminal(
+            t.m("bob"),
+            &[],
+            &[(RETIRING_VAR, legacy.as_str()), ("MURK_AGENT", "1")],
+        );
+        refused_alike(
+            p,
+            t.m("bob"),
+            "the review of a proven move under MURK_AGENT",
+            &ran,
+            &before_move,
+        );
+        let taken = trust_on_terminal(t.m("bob"), &[], &[(RETIRING_VAR, legacy.as_str())]);
+        p.target(
+            taken.ok && !changed_files(&before_move, &every_file(t.m("bob"))).is_empty(),
+            format!(
+                "without MURK_AGENT, bob takes the proven move: {}",
+                taken.summary()
+            ),
+        );
+
+        // A recovery refuses with the same refusal, not one of its own.
+        let r = unproven_recovery_world()?;
+        let before_recovery = every_file(r.m("carol"));
+        let legacy = legacy_path(&r.w, "carol").display().to_string();
+        let ran = trust_on_terminal(
+            r.m("carol"),
+            &[],
+            &[(RETIRING_VAR, legacy.as_str()), ("MURK_AGENT", "1")],
+        );
+        refused_alike(
+            p,
+            r.m("carol"),
+            "the review of a recovery under MURK_AGENT",
+            &ran,
+            &before_recovery,
+        );
+        p.target(
+            !ran.says("never under agent context"),
+            format!(
+                "a recovery says one refusal under MURK_AGENT: {}",
+                ran.summary()
+            ),
+        );
+        Ok(())
+    });
+}
+
+/// Run `murk ARGS` on `m` with stderr closed (Unix): a warning murk cannot
+/// write must not stop the save.
+#[cfg(unix)]
+fn murk_stderr_closed(m: &Machine, args: &[&str], stdin: &str) -> Ran {
+    use std::io::Write as _;
+    let base = m.murk();
+    let mut cmd = std::process::Command::new("sh");
+    terminal::carry_env(&base, &mut cmd);
+    cmd.arg("-c")
+        .arg("exec 2>&-; exec \"$0\" \"$@\"")
+        .arg(base.get_program())
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn sh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait");
+    Ran {
+        ok: out.status.success(),
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::new(),
+    }
+}
+
+/// Set the mode of `m`'s checkout: 0300 lets murk write and rename in it but
+/// not open it, so the fsync of the directory after a rename fails.
+#[cfg(unix)]
+fn checkout_mode(m: &Machine, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&m.dir, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("chmod {mode:o} {}: {e}", m.dir.display()))
+}
+
+#[cfg(unix)]
+const SYNC_WARNING: &str = "could not sync directory .";
+
+/// Durability (SPEC.md, File Format and Publication and locks): when the
+/// fsync of the folder after a published vault fails, murk warns that the
+/// save may not survive a crash and goes on to record it, for a vault named
+/// without a folder (`.murk`). The decisive step is a save of a post-quantum
+/// vault in a checkout murk can write but not open. The cases: the same save
+/// with stderr closed (no warning can be written, the save still stands), a
+/// 3.x save, and the switch of a move from 3.x (`circle migrate --finish`),
+/// which the move records. Unix only: murk syncs folders only there.
+///
+/// Mutant: a failed folder sync says nothing.
+#[test]
+fn row_pq_t_sync_warning() {
+    #[cfg(not(unix))]
+    not_applicable("PQ-T-sync-warning", "murk syncs a folder only on Unix");
+    #[cfg(unix)]
+    check("PQ-T-sync-warning", |p| {
+        let w = World::team(&["alice"])?;
+        let alice = w.m("alice");
+        checkout_mode(alice, 0o300)?;
+        p.reached();
+        let saved = driver::add(alice, "SYNCED", "s-1", None);
+        let closed = murk_stderr_closed(alice, &["add", "SYNCED_QUIET"], "q-1");
+        checkout_mode(alice, 0o700)?;
+        p.target(
+            saved.ok && saved.says(SYNC_WARNING) && saved.says("may not survive a crash"),
+            format!(
+                "a 4.0 save whose folder sync fails warns and succeeds: {}",
+                saved.summary()
+            ),
+        );
+        let values = driver::load(alice).values();
+        p.target(
+            values.get("SYNCED").map(String::as_str) == Some("s-1"),
+            format!("the 4.0 save is recorded: {values:?}"),
+        );
+        p.target(
+            closed.ok && values.get("SYNCED_QUIET").map(String::as_str) == Some("q-1"),
+            format!(
+                "with stderr closed the 4.0 save still succeeds: {} {values:?}",
+                closed.summary()
+            ),
+        );
+
+        let mut t = Team::new(&["alice", "bob"])?;
+        checkout_mode(t.m("bob"), 0o300)?;
+        let legacy = t.murk("bob", &["describe", "SEED_BOB", "after the sync"]);
+        checkout_mode(t.m("bob"), 0o700)?;
+        p.target(
+            legacy.ok && legacy.says(SYNC_WARNING),
+            format!(
+                "a 3.x save whose folder sync fails warns and succeeds: {}",
+                legacy.summary()
+            ),
+        );
+        for who in ["bob", "alice"] {
+            t.hand_over_and_push(who)
+                .need(&format!("{who} hands over"))?;
+        }
+        t.w.pull("alice")?;
+        checkout_mode(t.m("alice"), 0o300)?;
+        let switched = t.finish("alice", &[]);
+        checkout_mode(t.m("alice"), 0o700)?;
+        p.target(
+            switched.ok && switched.says(SYNC_WARNING) && t.has_pq_records("alice"),
+            format!("the switch of a move warns when its folder sync fails, and the move is recorded: {}", switched.summary()),
+        );
+        t.use_pq("alice");
         Ok(())
     });
 }
@@ -3464,7 +3769,9 @@ fn row_pq_m7_unchecked_no_key() {
         }
         for (what, ran) in unattended_trusts(&t, "carol") {
             p.target(
-                ran.refused() && ran.says("never compared") && t.files("carol") == before,
+                ran.refused()
+                    && ran.says(unattended_reason(what, "never compared"))
+                    && t.files("carol") == before,
                 format!(
                     "{what} refuses prod uncompared and records nothing: {}",
                     ran.summary()
@@ -3476,10 +3783,11 @@ fn row_pq_m7_unchecked_no_key() {
 }
 
 /// M7, no legacy key: no run that a person does not answer takes an
-/// audience uncompared, whatever is piped in. `murk trust --yes`, in agent
-/// context, under `MURK_STRICT` and with no terminal, each with `y` piped
-/// on stdin, refuse prod naming it as never compared, record nothing, and
-/// leave it listed.
+/// audience uncompared, whatever is piped in. `murk trust --yes`, under
+/// `MURK_STRICT` and with no terminal, each with `y` piped on stdin, refuse
+/// prod naming it as never compared; in agent context `murk trust` is
+/// refused as an agent's trust. None records anything, and prod stays
+/// listed.
 ///
 /// Mutant: the unattended refusal of `murk trust` leaves out an audience
 /// that no legacy key compares.
@@ -3491,7 +3799,9 @@ fn row_pq_m7_unchecked_no_key_piped() {
         p.reached();
         for (what, ran) in unattended_trusts(&t, "carol") {
             p.target(
-                ran.refused() && ran.says("never compared") && t.files("carol") == before,
+                ran.refused()
+                    && ran.says(unattended_reason(what, "never compared"))
+                    && t.files("carol") == before,
                 format!(
                     "{what}, with y piped in, refuses prod uncompared and records nothing: {}",
                     ran.summary()

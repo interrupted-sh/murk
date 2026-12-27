@@ -233,7 +233,7 @@ impl Staged {
     pub fn persist(self, path: &Path) -> Result<(), VaultError> {
         let dir = self.dir;
         self.tmp.persist(path).map_err(|e| e.error)?;
-        sync_dir(&dir);
+        crate::fsutil::sync_dir(&dir);
         Ok(())
     }
 
@@ -242,25 +242,9 @@ impl Staged {
     fn persist_noclobber(self, path: &Path) -> Result<(), VaultError> {
         let dir = self.dir;
         self.tmp.persist_noclobber(path).map_err(|e| e.error)?;
-        sync_dir(&dir);
+        crate::fsutil::sync_dir(&dir);
         Ok(())
     }
-}
-
-/// Sync the published directory entry on Unix. A failure cannot undo the
-/// rename, so warn without stopping callers from recording the save.
-fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
-        use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr(),
-            "warn vault written, but could not sync directory {}: {e}. The save may not survive a crash",
-            dir.display()
-        );
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
 }
 
 #[cfg(test)]

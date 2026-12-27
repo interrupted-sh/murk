@@ -3000,9 +3000,10 @@ fn new_id_vault(w: &World, by: &Member) -> Vault4 {
 /// whose pin names another post-quantum vault id, the records of that id
 /// judge the makers". bob, a vault member outside `prod`, writes a whole new
 /// vault (a new vault id) with the same members and `prod`, whose key he
-/// made, at alice's path. Her load refuses it; `murk trust --yes` and `murk
-/// trust` in agent context are refused at the identity gate, naming both
-/// ids, and write nothing; her terminal review shows the id change and
+/// made, at alice's path. Her load refuses it; `murk trust --yes` is refused
+/// at the identity gate, naming both ids, and `murk trust` in agent context
+/// before it, as an agent's trust; neither writes anything; her terminal
+/// review shows the id change and
 /// bob's standing. A new id made by alice, a member of every audience (as
 /// `murk init --pq --from-copy` makes it), is refused under `--yes` as
 /// well, and taken by dave's terminal review. The decisive step is alice's
@@ -3039,9 +3040,9 @@ fn row_pq_t_trust_new_keys_new_id() {
         let agent = trust_tty(&w, &[("MURK_AGENT", "1")], &["y", "n"]);
         refused(p, "murk trust in agent context", &agent, alice, &before);
         p.target(
-            agent.says(&old) && agent.says("names vault"),
+            agent.says("murk trust is refused under MURK_AGENT"),
             format!(
-                "agent context is refused at the identity gate: {}",
+                "agent context is refused before the identity gate, as an agent's trust: {}",
                 agent.summary()
             ),
         );

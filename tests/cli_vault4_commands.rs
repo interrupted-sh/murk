@@ -1182,7 +1182,12 @@ fn row_pq_k_no_key_writes() {
             ),
             ("agent revoke", vec!["agent", "revoke", "ci"], ""),
         ];
-        s.judge_keyless(p, &commands, |_, _, _| false);
+        // Under MURK_AGENT, `murk trust` is refused before it looks for a key.
+        s.judge_keyless(p, &commands, |label, context, stderr| {
+            label == "trust"
+                && context.contains(&("MURK_AGENT", "1"))
+                && stderr.contains("murk trust is refused under MURK_AGENT")
+        });
         Ok(())
     });
 }
