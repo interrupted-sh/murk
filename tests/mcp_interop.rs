@@ -135,31 +135,74 @@ async fn mcp_a_revoke_applies_to_the_next_call() {
     stop_server(client, stderr).await;
 }
 
+/// `murk policy set --allow-tag TAG` on the vault in `dir`.
+fn set_policy(dir: &Path, key: &str, tag: &str) {
+    murk(dir, key)
+        .args(["policy", "set", "--allow-tag", tag, "--vault", "test.murk"])
+        .assert()
+        .success();
+}
+
 #[tokio::test]
-async fn mcp_a_tightened_policy_applies_to_the_next_call() {
+async fn mcp_a_policy_that_forbids_every_granted_key_ends_the_grant() {
     let dir = assert_fs::TempDir::new().unwrap();
     let (key, grant) = setup_grant(dir.path());
     let (client, stderr) = start_server(dir.path(), &grant, &[]).await;
 
     assert_eq!(text(&get(&client, "API_KEY").await), "reload-secret");
 
-    // API_KEY carries `agents` and `api`; a policy of only `other` forbids it.
-    murk(dir.path(), &key)
-        .args([
-            "policy",
-            "set",
-            "--allow-tag",
-            "other",
-            "--vault",
-            "test.murk",
-        ])
-        .assert()
-        .success();
+    // API_KEY carries `agents` and `api`; a policy of only `other` forbids
+    // it. It is the grant's only key, so the save removes the grant, and the
+    // running server is refused as after a revoke.
+    set_policy(dir.path(), &key, "other");
 
     let after = get(&client, "API_KEY").await;
     assert_eq!(after.is_error, Some(true));
-    assert!(text(&after).contains("policy forbids"), "{}", text(&after));
-    assert!(!text(&plan(&client).await).contains("API_KEY"));
+    assert!(!text(&after).contains("reload-secret"), "{}", text(&after));
+    let plan = plan(&client).await;
+    assert_eq!(plan.is_error, Some(true), "{}", text(&plan));
+    assert!(!text(&plan).contains("API_KEY"), "{}", text(&plan));
+    assert!(!text(&plan).contains("OTHER_KEY"), "{}", text(&plan));
+    stop_server(client, stderr).await;
+}
+
+#[tokio::test]
+async fn mcp_a_policy_that_forbids_one_granted_key_applies_to_the_next_call() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let (key, _) = setup_grant(dir.path());
+    let grant = dir.path().join("two.key");
+    murk(dir.path(), &key)
+        .args(["agent", "init", "--name", "two"])
+        .args(["--only", "API_KEY", "--only", "OTHER_KEY"])
+        .args(["--allow-tag", "agents", "--out"])
+        .arg(&grant)
+        .args(["--vault", "test.murk"])
+        .assert()
+        .success();
+    let (client, stderr) = start_server(dir.path(), &grant, &[]).await;
+
+    assert_eq!(text(&get(&client, "API_KEY").await), "reload-secret");
+    assert_eq!(text(&get(&client, "OTHER_KEY").await), "other-secret");
+
+    // A policy of only `api` forbids OTHER_KEY (tag `agents`) and still
+    // allows API_KEY (tags `agents`, `api`): the grant keeps API_KEY.
+    set_policy(dir.path(), &key, "api");
+
+    let forbidden = get(&client, "OTHER_KEY").await;
+    assert_eq!(forbidden.is_error, Some(true));
+    assert!(
+        text(&forbidden).starts_with("policy forbids OTHER_KEY in agent mode"),
+        "{}",
+        text(&forbidden)
+    );
+    assert!(!text(&forbidden).contains("other-secret"));
+    let allowed = get(&client, "API_KEY").await;
+    assert_eq!(allowed.is_error, Some(false), "{}", text(&allowed));
+    assert_eq!(text(&allowed), "reload-secret");
+    let plan = plan(&client).await;
+    assert_eq!(plan.is_error, Some(false), "{}", text(&plan));
+    assert!(text(&plan).contains("API_KEY"), "{}", text(&plan));
+    assert!(!text(&plan).contains("OTHER_KEY"), "{}", text(&plan));
     stop_server(client, stderr).await;
 }
 
