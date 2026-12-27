@@ -67,6 +67,11 @@ pub(crate) fn known_value_stands<V: PartialEq + Copy>(k: &KeyValues<V>, in_scope
 /// rule's expected debt for each, stated on plaintext sets apart from the
 /// product code. Shared by the 3.x and 4.0 tests, which each build the mix
 /// in their own format and compare.
+///
+/// It takes nothing from the product code: [`Mix::values`] decides which
+/// mixes can exist, and [`debt_oracle`] decides alone which ones a write
+/// judges (it reports a cut, or keeps an expired grant's key) and which
+/// owe a rotation.
 #[cfg(test)]
 pub(crate) mod mixes {
 
