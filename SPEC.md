@@ -103,6 +103,8 @@ None of this contains a process that runs as the same OS user, which can read `~
 
 ## File Format
 
+This section describes the 3.x format. A post-quantum vault has a format of its own (see [Post-quantum vaults (format 4.0)](#post-quantum-vaults-format-40)).
+
 A `.murk` file is a single JSON document. All fields are plaintext except the encrypted values, the meta blob and the per-grant `agents` blobs.
 
 ```json
@@ -168,7 +170,7 @@ A `.murk` file is a single JSON document. All fields are plaintext except the en
 
 `agents` maps an agent grant's pubkey to that grant's own record, encrypted to that grant only, and is omitted when the vault has no grants (see [Agent grants](#agent-grants)). `sig` is the signature over the rest of the file (see [Signatures](#signatures)).
 
-On Unix, murk syncs the vault's parent directory after publishing a save, including `.` for a bare path such as `.murk`. If the sync fails, murk warns and continues recording the save because the vault file has already changed.
+On Unix, murk syncs the vault's parent directory after publishing a save, including `.` for a bare path such as `.murk`. If the sync of a 3.x vault fails, murk warns and continues recording the save because the vault file has already changed.
 
 ### Vault identity and counter
 
@@ -182,7 +184,7 @@ A load also refuses a `generation` more than 1,000,000 above this machine's over
 
 ### Version
 
-The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other version is rejected on load: one of that shape with a major above 3 (e.g. `4.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
+The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. A `4.0` vault is read as a post-quantum vault. Any other version is rejected on load: one of that shape with a major above 4 (e.g. `5.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
 
 Major 3 means the MAC (`blake3v8:`) and the signature (signed view 2) cover the header identity fields. Major 2 is the format of murk 0.13 and older ([B1](#b1-format-2x-vaults)).
 
@@ -863,7 +865,7 @@ A vault merge that would exit 0 first reads the written file back. If it does no
 
 A keyed merge authenticates all three inputs before it merges anything.
 
-**The ancestor.** The common ancestor must pass its MAC check (when the merging key can read it) and, when signed, its signature check under the key pinned for its signer. An ancestor that fails is refused (see **A failed input** below). An ancestor that passes is an **authority** only when the merging key can read it, it is signed, and `trust::ancestor_verdict` accepts it: its signer is in the current trusted set (the pin's, or `MURK_TRUSTED_SIGNERS`), was not recorded as removed, and it is the same vault as the pin and both sides. With an authority the merge is three-way. Without one it is **two-way**: the result is ours (apart from the agent policy cut, see [Policy](#policy)), every entry where ours and theirs differ is a conflict ("ours and theirs differ here, and no authority shows which side changed it, so the merge keeps ours"), and nothing is signed when any entry differs; a two-way merge with no differences (its content equals ours) is clean after the agent policy cut, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. The first conflict names the reason ("the common ancestor is not an authority on what changed (…)"). One exception: when ours and theirs are both murk 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. That choice looks at ours and theirs only, never at the ancestor. An ancestor from before 0.14 is covered in [B5](#b5-merges-with-013-inputs).
+**The ancestor.** The common ancestor must pass its MAC check (when the merging key can read it) and, when signed, its signature check under the key pinned for its signer. An ancestor that fails is refused (see **A failed input** below). An ancestor that passes is an **authority** only when the merging key can read it, it is signed, and `trust::ancestor_verdict` accepts it: its signer is in the current trusted set (the pin's, or `MURK_TRUSTED_SIGNERS`), was not recorded as removed, and it is the same vault as the pin and both sides. With an authority the merge is three-way. Without one it is **two-way**: the result is ours (apart from the agent policy cut of a 3.x vault, see [Policy](#policy)), every entry where ours and theirs differ is a conflict ("ours and theirs differ here, and no authority shows which side changed it, so the merge keeps ours"), and nothing is signed when any entry differs; a two-way merge with no differences (its content equals ours) is clean after the agent policy cut of a 3.x vault, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. The first conflict names the reason ("the common ancestor is not an authority on what changed (…)"). One exception: when ours and theirs are both murk 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. That choice looks at ours and theirs only, never at the ancestor. An ancestor from before 0.14 is covered in [B5](#b5-merges-with-013-inputs).
 
 **The sides.** The driver then checks ours and theirs the way a load does:
 
@@ -910,7 +912,7 @@ Then you abort the merge and redo it with a key. A clean keyless merge keeps OUR
 
 ### Refusals and conflicts
 
-The refusals that write nothing (no key, the save-counter limit, an unaccepted 0.13 side, an agent grant key, an input that fails authentication, a result this machine would refuse, a failed write of the merged vault, and any other error of the vault merge) leave OURS unchanged without markers. Each says so plainly: nothing was written, the working file is still ours, theirs was not merged, and committing it as it is drops their changes. If a failed write left the file different from ours, the message says that it may hold part of the merge instead. It then says how to finish (set the key and redo the merge, or keep one side and redo the other side's changes). A merge with field conflicts exits 1 and says that the working file is only a conflict file: it keeps ours for each conflict (apart from the agent policy cut, see [Policy](#policy)), keeps ours' integrity data, and must not be committed as it is.
+The refusals that write nothing (no key, the save-counter limit, an unaccepted 0.13 side, an agent grant key, an input that fails authentication, a result this machine would refuse, a failed write of the merged vault, and any other error of the vault merge) leave OURS unchanged without markers. Each says so plainly: nothing was written, the working file is still ours, theirs was not merged, and committing it as it is drops their changes. If a failed write left the file different from ours, the message says that it may hold part of the merge instead. It then says how to finish (set the key and redo the merge, or keep one side and redo the other side's changes). A merge with field conflicts exits 1 and says that the working file is only a conflict file: it keeps ours for each conflict (apart from the agent policy cut of a 3.x vault, see [Policy](#policy)), keeps ours' integrity data, and must not be committed as it is.
 
 ### The driver in git
 
@@ -921,7 +923,7 @@ A merge done without the driver (GitHub's web merge, merge queues) either confli
 **Cherry-pick and revert.** A cherry-pick, a revert and `git apply --3way` of a vault commit run the driver with the commit's parent (for a revert, the commit itself) as the common ancestor.
 
 - When that ancestor is an authority, the change applies as in git, and the merging key signs the result. That includes a change this branch already contains or later undid: it comes back.
-- When the ancestor is not an authority, the merge is two-way and keeps ours, apart from the agent policy cut (see [Policy](#policy)).
+- When the ancestor is not an authority, the merge is two-way and keeps ours, apart from the agent policy cut of a 3.x vault (see [Policy](#policy)).
 - When the side's vault file is older than the ancestor's (a revert commit cherry-picked, or a file restored over later vault work), the side is refused as rolled back, and the working file stays ours byte for byte. So `git revert` of a vault commit that a later vault commit follows stops with a conflict.
 - Reverting the newest vault commit needs no merge: git writes the older file, and the next load refuses it as rolled back until `murk trust` (rule 6).
 
@@ -2103,7 +2105,7 @@ To write on a branch before merging the upgrade, run `murk trust` there first. T
 
 ### B5. Merges with 0.13 inputs
 
-**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours (apart from the agent policy cut) and signs nothing. A two-way merge with no differences (its content equals ours) is clean after the agent policy cut, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
+**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours (apart from the agent policy cut of a 3.x vault) and signs nothing. A two-way merge with no differences (its content equals ours) is clean after the agent policy cut of a 3.x vault, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
 
 When ours and theirs are both 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. A side's counter is not compared with it, since it has none.
 
