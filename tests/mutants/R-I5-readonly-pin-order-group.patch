@@ -1,6 +1,6 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -584,7 +584,6 @@
+@@ -931,7 +931,6 @@ fn save(
              .map_err(MurkError::Trust)?
          {
              Publish::Published => {
@@ -8,7 +8,7 @@
                  for line in dropped {
                      eprintln!("warn {line}");
                  }
-@@ -854,6 +853,7 @@
+@@ -1202,6 +1201,7 @@ fn prepare_save(
      refuse_revoked_grants(vault_path, vault, original, current, pin)?;
      check_against_pin(vault_path, vault, on_disk.as_ref(), current, &saver, pin)?;
      let revoked = revoked_grants_for_save(vault_path, original, current, pin);

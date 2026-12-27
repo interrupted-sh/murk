@@ -1,0 +1,10 @@
+diff --git a/src/merge.rs b/src/merge.rs
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -2111,5 +2111,5 @@
+             .iter()
+             .map(|(key, name)| {
+-                let name = if crate::github::display_user(name).is_some() {
++                let name = if crate::github::display_user(name).is_some() && name.is_empty() {
+                     std::borrow::Cow::Owned(name.to_ascii_lowercase())
+                 } else {

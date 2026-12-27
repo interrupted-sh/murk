@@ -789,10 +789,16 @@ pub const ROWS: &[Row] = &[
     ),
     row("group rm idle (delete)", &["group", "rm", "idle"], write(&[]), OPS),
     // ── Policy and agents ──────────────────────────────────────────────
+    // AGENT_OK carries no tag `other`, so the grant scoped to it loses it.
     row(
         "policy set --allow-tag other",
         &["policy", "set", "--allow-tag", "other"],
-        write(&[]),
+        Check::Write {
+            touches: &[],
+            gains: &[],
+            losses: &[("AGENT_OK", "grant")],
+            creates: &[],
+        },
         ANY,
     ),
     row("policy clear", &["policy", "clear"], write(&[]), ANY),

@@ -42,6 +42,17 @@ pub fn is_valid_username(username: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// The username in a GitHub recipient display name.
+pub fn display_user(name: &str) -> Option<&str> {
+    let (user, suffix) = name.split_once('@')?;
+    (suffix.eq_ignore_ascii_case("github") && is_valid_username(user)).then_some(user)
+}
+
+/// Compare recipient labels. Only GitHub display names ignore case.
+pub fn same_display_name(a: &str, b: &str) -> bool {
+    a == b || (display_user(a).is_some() && a.eq_ignore_ascii_case(b))
+}
+
 /// Fetch all SSH public keys for a GitHub user.
 ///
 /// Hits `https://github.com/{username}.keys` (no auth needed) and parses

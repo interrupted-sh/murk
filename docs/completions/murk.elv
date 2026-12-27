@@ -366,8 +366,8 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --allow-tag 'Tag agents are allowed to receive (repeatable, required)'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
-            cand -h 'Print help'
-            cand --help 'Print help'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;policy;clear'= {
             cand --vault 'Vault filename'
@@ -410,8 +410,8 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --force 'Accept changed GitHub keys. Without it, authorize stops when a user''s keys differ from the pinned set'
             cand --allow-ssh-rsa 'Allow ssh-rsa keys. They are refused or skipped by default, so prefer ed25519'
             cand --yes 'Post-quantum vaults: do not ask to compare the bundle''s pair with the new member; the pair stays unverified'
-            cand -h 'Print help'
-            cand --help 'Print help'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;circle;revoke'= {
             cand --values-from 'With --rotate, read new values from a dotenv file of KEY=value lines (`-` for stdin)'
@@ -422,8 +422,8 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --force 'Revoke every key of a multi-key GitHub user without confirmation'
             cand --allow-orphan 'Revoke even if a group that holds values is left with no member who is a recipient'
             cand --yes 'Post-quantum vaults: do not ask before deleting the groups --delete-groups names. 3.x vaults: while a move to post-quantum keys is under way, do not ask before deleting the revoked member''s private values'
-            cand -h 'Print help'
-            cand --help 'Print help'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;circle;migrate'= {
             cand --to-key 'Your post-quantum key (AGE-SECRET-KEY-PQ-1…). When FILE does not exist, murk makes a new key there and shows its recovery phrase'
@@ -498,7 +498,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help'
         }
         &'murk;group;add'= {
-            cand --member 'Recipient pubkey or display name to add'
+            cand --member 'Recipient pubkey or display name to add. GitHub display names ignore case and must match one key'
             cand --pair 'Post-quantum vaults: the member''s pair you checked out of band'
             cand --bundle 'Post-quantum vaults: the member''s key bundle from a file (`-` for stdin), the source of their signing key'
             cand --vault 'Vault filename'
@@ -508,7 +508,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help'
         }
         &'murk;group;rm'= {
-            cand --member 'Recipient pubkey or display name to remove (omit to delete the group)'
+            cand --member 'Recipient pubkey or display name to remove (omit to delete the group). GitHub display names ignore case and must match one key'
             cand --vault 'Vault filename'
             cand --retiring-key 'The legacy key of a vault that moved to post-quantum keys: opens its 3.x revision, which the first load of the move on a machine compares with the 4.0 vault'
             cand -h 'Print help'
@@ -561,7 +561,7 @@ set edit:completion:arg-completer[murk] = {|@words|
             cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;trust'= {
-            cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again. In 4.0, give the full recipient fingerprint (SHA256:…) or public key. In recovery, give the full fingerprint, or the legacy key this machine''s move record maps. A 3.x vault also accepts a name. Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it'
+            cand --re-add 'Trust a key this machine recorded as removed from the vault, or holds as a revoked agent grant, again. In 4.0, give the full recipient fingerprint (SHA256:…) or public key. In recovery, give the full fingerprint, or the legacy key this machine''s move record maps. A 3.x vault also accepts a name: GitHub display names ignore case, and if the name matches more than one recorded removal or revoked grant key, use a public key. Repeat for each key. A vault signed by or listing a removed key, or holding a revoked grant, is never trusted without it'
             cand --shares-identity-with 'Another vault file in this checkout with the same vault id. murk cannot tell two files with one vault id apart, and refuses such a vault. Review both files, then name the other file here: this machine trusts the vault at --vault and refuses the other path from then on'
             cand --unverify 'Post-quantum vaults: clear the verified flag of the pair this machine records for this recipient fingerprint, after a comparison at a terminal. Takes no other flag'
             cand --forget-branch 'Post-quantum vaults: forget what this machine recorded for this branch (its mark, and the groups, epochs, members and value record kept at the mark), to make room in a trust file that grew too large. Asks at a terminal first; never under --yes, in agent context or under MURK_STRICT. The checked-out branch is refused. Takes no other flag but --vault'

@@ -128,7 +128,7 @@ pub fn resolve_member(
     let matched: Vec<&String> = murk
         .recipients
         .iter()
-        .filter(|(_, name)| name.as_str() == spec)
+        .filter(|(_, name)| crate::github::same_display_name(name, spec))
         .map(|(pk, _)| pk)
         .collect();
     match matched.as_slice() {
@@ -322,6 +322,31 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("ambiguous"), "{err}");
+    }
+
+    #[test]
+    fn github_group_member_lookup_matches_case_but_requires_a_key_if_ambiguous() {
+        let vault = types::Vault {
+            recipients: vec!["age1alice".into(), "age1bob".into(), "age1carol".into()],
+            ..empty_vault()
+        };
+        let mut murk = empty_murk();
+        murk.recipients
+            .insert("age1alice".into(), "Octo@github".into());
+        murk.recipients.insert("age1carol".into(), "Carol".into());
+        eprintln!("ROW R-GitHub-group DECISIVE");
+        assert_eq!(
+            resolve_member(&vault, &murk, "octo@github").unwrap(),
+            "age1alice"
+        );
+        assert!(resolve_member(&vault, &murk, "carol").is_err());
+
+        murk.recipients
+            .insert("age1bob".into(), "octo@github".into());
+        let err = resolve_member(&vault, &murk, "Octo@github")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matches 2 recipients"), "{err}");
     }
 
     #[test]

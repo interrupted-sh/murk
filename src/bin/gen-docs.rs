@@ -137,7 +137,7 @@ const ENV_GROUPS: &[(&str, &[EnvVar])] = &[
             },
             EnvVar {
                 name: "MURK_AGENT",
-                summary: "Marks the process as running for an AI agent. Forces strict mode unconditionally. Read like `MURK_STRICT`: any value except unset, empty, `0`, `false`, `no` and `off` turns it on, and so does a value that is not valid text. `murk mcp` refuses to start without it, and then accepts only an agent grant key. `murk agent connect` writes it into the client's MCP config. `murk agent exec` and the `murk_exec` tool of `murk mcp` set it on the command they run.",
+                summary: "Marks the process as running for an AI agent. Forces strict mode unconditionally. Read like `MURK_STRICT`: any value except unset, empty, `0`, `false`, `no` and `off` turns it on, and so does a value that is not valid text. `murk mcp` refuses to start without it, and then accepts only an agent grant key. `murk trust` refuses to run under it, except `murk trust --print-key`. `murk agent connect` writes it into the client's MCP config. `murk agent exec` and the `murk_exec` tool of `murk mcp` set it on the command they run.",
             },
             EnvVar {
                 name: "MURK_SELF_SCOPE",

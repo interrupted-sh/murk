@@ -1,0 +1,12 @@
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1063,6 +1063,9 @@
+         // least as new as the token, so a change after any of them is seen.
+         let snapshot = Snapshot::take(vault_path, target)?;
+         let output = run_merge_driver(base, ours, theirs, vault_path)?;
++        for line in &output.policy_cut {
++            eprintln!("{line}");
++        }
+         if !output.writes_result() {
+             return Ok((output, false));
+         }
