@@ -4112,3 +4112,153 @@ fn row_r_ap_merge_unwritten() {
         Ok(())
     });
 }
+
+/// A member who never signed (no signing-key registry entry) holds a
+/// personal value of `X`, outside any grant. Another member forges a grant
+/// record that binds the first member's key, scoped to `K`, under a policy
+/// that forbids `X`, and signs the vault. On a machine whose pin holds that
+/// member, a load, a save (`policy set`) and a keyed merge are refused, and
+/// the personal value stays in the file byte for byte: the agent policy cut
+/// never takes a person's value.
+#[test]
+fn row_r_ap_forged_binding() {
+    check("R-AP-forged-binding", |p| {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let (alice, repo) = alice_repo(base);
+        let bob = Machine::new(base, "bob");
+        bob.init(&base.join("bob-scratch"), "bob");
+        authorize(&alice, &repo, &bob, "bob");
+        let bob_pk = bob.pubkey();
+        alice
+            .murk(&repo)
+            .args(["add", "K", "--tag", "keep"])
+            .write_stdin("k-value\n")
+            .assert()
+            .success();
+        alice.add(&repo, "X", "x-value");
+        murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "keep"]);
+
+        // Bob's personal value of X, written into the vault by alice's own
+        // code, as an older murk could: Bob never saves, so never signs.
+        let identity = murk_cli::crypto::parse_identity(&alice.secret_key()).unwrap();
+        let bob_recipient = murk_cli::crypto::parse_recipient(&bob_pk).unwrap();
+        let mut genuine = parse(&working(&repo)).unwrap();
+        let bobs_value =
+            murk_cli::encrypt_value(b"bobs-own-x", std::slice::from_ref(&bob_recipient)).unwrap();
+        genuine
+            .secrets
+            .get_mut("X")
+            .unwrap()
+            .private
+            .insert(bob_pk.clone(), bobs_value.clone());
+        genuine.generation += 1;
+        forgery::reseal(&mut genuine, &identity);
+        fs::write(repo.join(".murk"), to_file(&genuine)).unwrap();
+        p.require(
+            alice
+                .murk(&repo)
+                .args(["get", "K"])
+                .assert()
+                .try_success()
+                .is_ok(),
+            "alice's machine loads the vault with Bob's personal value",
+        )?;
+        let meta = murk_cli::decrypt_meta(&genuine, &identity)
+            .unwrap()
+            .unwrap();
+        p.require(
+            !meta.signers.contains_key(&bob_pk),
+            "Bob has no signing-key registry entry",
+        )?;
+        let genuine_file = working(&repo);
+
+        // The forgery: a grant record bound to Bob's key, with its agents
+        // record, signed by alice.
+        let forge = |generation: u64| {
+            let mut forged = parse(&genuine_file).unwrap();
+            forged.generation = generation;
+            let grant = murk_cli::types::GrantEntry {
+                pubkey: bob_pk.clone(),
+                scope: vec!["K".into()],
+                issued_at: "2026-01-01T00:00:00Z".into(),
+                expires_at: "2999-01-01T00:00:00Z".into(),
+                issuer: alice.pubkey(),
+                anchors: Vec::new(),
+            };
+            let record = murk_cli::types::AgentMeta {
+                name: "bot".into(),
+                grant: grant.clone(),
+            };
+            forged.agents.insert(
+                bob_pk.clone(),
+                murk_cli::encrypt_value(
+                    &serde_json::to_vec(&record).unwrap(),
+                    std::slice::from_ref(&bob_recipient),
+                )
+                .unwrap(),
+            );
+            forgery::rewrite_meta(&mut forged, &identity, |meta| {
+                meta.grants.insert("bot".into(), grant);
+            });
+            to_file(&forged)
+        };
+        let forged = forge(genuine.generation + 1);
+        let forged_next = forge(genuine.generation + 2);
+        let holds_bobs_value = |file: &[u8]| {
+            parse(file).is_some_and(|v| v.secrets["X"].private.get(&bob_pk) == Some(&bobs_value))
+        };
+        p.require(
+            holds_bobs_value(&forged),
+            "the forged vault holds Bob's value",
+        )?;
+        fs::write(repo.join(".murk"), &forged).unwrap();
+
+        p.reached();
+        let binds = "binds agent grant bot";
+        let load = alice.murk(&repo).args(["get", "K"]).output().unwrap();
+        let load_err = String::from_utf8_lossy(&load.stderr).into_owned();
+        p.note(format!("load: {load_err}"));
+        p.target(
+            !load.status.success() && load_err.contains(binds),
+            "the load is refused as a grant bound to a teammate",
+        );
+        let save = alice
+            .murk(&repo)
+            .args(["policy", "set", "--allow-tag", "keep"])
+            .output()
+            .unwrap();
+        let save_err = String::from_utf8_lossy(&save.stderr).into_owned();
+        p.note(format!("save: {save_err}"));
+        p.target(
+            !save.status.success() && save_err.contains(binds),
+            "the save is refused as a grant bound to a teammate",
+        );
+        p.target(
+            working(&repo) == forged,
+            "the save leaves the file byte for byte",
+        );
+        let dir = base.join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let merged = drive(
+            alice.murk(&repo),
+            &dir,
+            [&genuine_file, &forged, &forged_next],
+            None,
+        );
+        p.note(format!("merge: {}", merged.stderr));
+        p.target(
+            !merged.ok && merged.stderr.contains(binds),
+            "the merge is refused as a grant bound to a teammate",
+        );
+        p.target(
+            merged.result == forged,
+            "the merge leaves ours byte for byte",
+        );
+        p.target(
+            holds_bobs_value(&working(&repo)) && holds_bobs_value(&merged.result),
+            "Bob's personal value is still in the file",
+        );
+        Ok(())
+    });
+}

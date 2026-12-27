@@ -366,11 +366,18 @@ fn prune_grants(
             .cloned()
             .collect();
         crate::mark_revoked(vault, &owed, now);
-        if !shut_out.is_empty() {
+        // A leftover copy of a key with no shared value (removed in this
+        // save, say) goes without a word: the grant lost nothing it could use.
+        let lost: Vec<String> = shut_out
+            .iter()
+            .filter(|k| still_shared(k))
+            .cloned()
+            .collect();
+        if !lost.is_empty() {
             cut.push(PolicyCut {
                 grant: name.clone(),
-                keys: shut_out.iter().cloned().collect(),
-                removed: kept.is_empty(),
+                keys: lost,
+                kept: kept.clone(),
                 owed,
             });
         }
@@ -466,9 +473,10 @@ struct Pruned {
 #[derive(Debug)]
 pub(crate) struct PolicyCut {
     pub(crate) grant: String,
+    /// The keys the grant lost: each still holds a shared value.
     pub(crate) keys: Vec<String>,
-    /// The grant had no other key, so it is removed.
-    pub(crate) removed: bool,
+    /// The keys the grant keeps; none means the grant is removed.
+    pub(crate) kept: Vec<String>,
     /// The keys cut that owe a rotation: the grant held their value, and the
     /// write leaves it unchanged.
     pub(crate) owed: Vec<String>,
@@ -480,7 +488,7 @@ pub(crate) fn policy_cut_lines(cut: &[PolicyCut]) -> Vec<String> {
     let mut lines = Vec::new();
     for c in cut {
         let them = if c.keys.len() == 1 { "it" } else { "them" };
-        let removed = if c.removed {
+        let removed = if c.kept.is_empty() {
             ", so the grant is removed"
         } else {
             ""
@@ -496,12 +504,29 @@ pub(crate) fn policy_cut_lines(cut: &[PolicyCut]) -> Vec<String> {
                 c.owed.join(", ")
             ));
         }
-    }
-    if !cut.is_empty() {
-        lines.push(
-            "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init`"
-                .into(),
-        );
+        // The way back, as a command that runs as printed once the policy
+        // allows the keys: a removed grant is minted again, a kept one renewed
+        // with the scope it needs.
+        let only: String = c
+            .kept
+            .iter()
+            .chain(&c.keys)
+            .flat_map(|k| [" --only ", k.as_str()])
+            .collect();
+        let way_back = if c.kept.is_empty() {
+            format!(
+                "issue a new grant with `murk agent init --name {}{only}`",
+                c.grant
+            )
+        } else {
+            format!(
+                "renew the grant with `murk agent grant --name {}{only} --renew`",
+                c.grant
+            )
+        };
+        lines.push(format!(
+            "  fixing the policy does not give a lost key back: {way_back}; the agent then needs the new key file"
+        ));
     }
     lines
 }
@@ -3545,7 +3570,7 @@ mod tests {
             [
                 "◆ grant bot lost A: the agent policy does not allow it",
                 "  it could read A — rotate them to close it fully (`murk rotate --list` tracks them)",
-                "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init`",
+                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name bot --only B --only A --renew`; the agent then needs the new key file",
             ]
         );
     }
@@ -3569,7 +3594,7 @@ mod tests {
             policy_cut_lines(&pruned.cut),
             [
                 "◆ grant bot lost A: the agent policy does not allow it",
-                "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init`",
+                "  fixing the policy does not give a lost key back: renew the grant with `murk agent grant --name bot --only B --only A --renew`; the agent then needs the new key file",
             ]
         );
     }
@@ -3593,7 +3618,7 @@ mod tests {
             [
                 "◆ grant bot lost A, B: the agent policy does not allow them, so the grant is removed",
                 "  it could read A, B — rotate them to close it fully (`murk rotate --list` tracks them)",
-                "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init`",
+                "  fixing the policy does not give a lost key back: issue a new grant with `murk agent init --name bot --only A --only B`; the agent then needs the new key file",
             ]
         );
     }
@@ -3683,7 +3708,7 @@ mod tests {
             Some("2026-06-01T00:00:00Z")
         );
         assert_eq!(pruned.cut[0].keys, ["A"]);
-        assert!(!pruned.cut[0].removed);
+        assert_eq!(pruned.cut[0].kept, ["B"]);
     }
 
     /// A copy filed under another spelling of the grant key (an uppercase age
@@ -3725,6 +3750,28 @@ mod tests {
             assert!(vault.secrets["A"].private.contains_key("age1someoneelse"));
             assert!(vault.secrets["B"].private.contains_key(&stored), "{stored}");
         }
+    }
+
+    /// A save that removes a key deletes a grant's forbidden leftover copy of
+    /// it without reporting a cut (`murk rm` must not say a grant lost it).
+    #[test]
+    fn a_removed_key_with_a_forbidden_leftover_copy_is_not_reported() {
+        let (mut vault, state, bot) = grant_world(&["A", "B"], &["B"], LIVE);
+        vault.policy = Some(types::Policy {
+            agent_allow_tags: vec!["keep".into()],
+        });
+        vault.schema.get_mut("B").unwrap().tags = vec!["keep".into()];
+        let mut current = state.clone();
+        current.values.remove("A");
+
+        let pruned = prune_grants(&mut vault, &state, &current, june_2026())
+            .unwrap()
+            .expect("the leftover copy goes");
+
+        assert_eq!(pruned.state.grants["bot"].scope, ["B"]);
+        assert!(!bot_copy_kept(&vault, &bot, "A"));
+        assert!(pruned.cut.is_empty(), "{:?}", pruned.cut);
+        assert_eq!(vault.schema["A"].revoked_at, None);
     }
 
     /// A key owed a rotation that has no schema entry (the parser accepts

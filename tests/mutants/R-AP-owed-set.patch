@@ -1,10 +1,8 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -365,7 +365,6 @@
-             .filter(|k| still_shared(k) && held(k) && unchanged(k))
+@@ -366,5 +366,4 @@
              .cloned()
              .collect();
 -        crate::mark_revoked(vault, &owed, now);
-         if !shut_out.is_empty() {
-             cut.push(PolicyCut {
-                 grant: name.clone(),
+         // A leftover copy of a key with no shared value (removed in this
+         // save, say) goes without a word: the grant lost nothing it could use.

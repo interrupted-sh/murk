@@ -222,7 +222,7 @@ This is a check in the murk binary. An agent that can read `~/.config/murk/keys`
 Masking catches an `env` dump or a debug line, not a determined command. An encoded, transformed, partial, or file-written value isn't caught, nor is one split between the two streams. A command that wants to leak a value it was handed can.
 :::
 
-**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. The MAC covers it, so a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag. A save that tightens the policy or changes a tag, and every later save and keyed merge, takes the keys the policy no longer allows out of each grant, with the grant's copies, and says which grant lost which key. A key the grant held then owes a rotation, since the agent saw its value.
+**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. The MAC covers it, so a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag. A save that tightens the policy or changes a tag, and every later save and keyed merge, takes the keys the policy no longer allows out of each grant, with the grant's copies, and says which grant lost which key. A key the grant held then owes a rotation, since the agent saw its value, unless the same save gave it a new value.
 
 :::note[A guardrail, not access control]
 Its scope and limits:
@@ -793,7 +793,7 @@ The common ancestor must pass its MAC and signature checks. Then it's an authori
 - its signer is in this machine's current trusted set (or `MURK_TRUSTED_SIGNERS`), and wasn't recorded as removed
 - it's the same vault as the pin and both sides.
 
-With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, the merge keeps ours (apart from the agent policy cut), and nothing is signed. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore can't decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
+With an authority, the merge is three-way. Without one, the merge is two-way: every difference between ours and theirs is a conflict, the merge keeps ours (apart from the agent policy cut), and nothing is signed. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it after the agent policy cut, unless that cut leaves a grant with no key: then the merge stops with a conflict. An unsigned, forged or unreadable ancestor, and one that a removed member signed, therefore can't decide what counts as a change. The one exception is a merge where ours and theirs are both murk 0.13 files: it merges three-way over the ancestor as it is.
 
 The keyed merge then checks ours and theirs the way a load does:
 

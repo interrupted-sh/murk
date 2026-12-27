@@ -701,7 +701,7 @@ Set the agent allow-list: agents may only receive secrets carrying one of these 
 
 Each grant loses the keys the new list does not allow, with its copies, and murk says which grant lost which key. A key a grant lost owes a rotation, unless the same save gave it a new value. Loosening the list later gives nothing back.
 
-Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag and issue new grants (`murk agent init`). Do not restore the older vault file from git: murk refuses it as a rollback.
+Check the tag before you save: a mistyped tag cuts at once. To fix it, set the right tag, then follow the line murk printed for each grant: `murk agent init --name NAME --only KEY ...` for a removed grant, or `murk agent grant --name NAME --only KEY ... --renew` with every key it needs for one that kept a key. Either way the agent then needs the new key file. Do not restore the older vault file from git: murk refuses it as a rollback on any machine that has loaded the newer vault.
 
 **Usage:** `murk policy set [OPTIONS] --allow-tag <ALLOW_TAG>`
 

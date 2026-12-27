@@ -935,8 +935,12 @@ pub enum PolicyCommand {
     /// later gives nothing back.
     ///
     /// Check the tag before you save: a mistyped tag cuts at once. To fix it,
-    /// set the right tag and issue new grants (`murk agent init`). Do not
-    /// restore the older vault file from git: murk refuses it as a rollback.
+    /// set the right tag, then follow the line murk printed for each grant:
+    /// `murk agent init --name NAME --only KEY ...` for a removed grant, or
+    /// `murk agent grant --name NAME --only KEY ... --renew` with every key it
+    /// needs for one that kept a key. Either way the agent then needs the new
+    /// key file. Do not restore the older vault file from git: murk refuses it
+    /// as a rollback on any machine that has loaded the newer vault.
     Set {
         /// Tag agents are allowed to receive (repeatable, required)
         #[arg(long = "allow-tag", required = true, value_parser = NewText::LINE)]

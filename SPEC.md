@@ -1050,7 +1050,7 @@ To write on a branch before merging the upgrade, run `murk trust` there first. T
 
 ### B5. Merges with 0.13 inputs
 
-**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours (apart from the agent policy cut) and signs nothing. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it after the agent policy cut. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
+**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours (apart from the agent policy cut) and signs nothing. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it after the agent policy cut, unless that cut leaves a grant with no key: then the merge stops with a conflict. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
 
 When ours and theirs are both 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. A side's counter is not compared with it, since it has none.
 
