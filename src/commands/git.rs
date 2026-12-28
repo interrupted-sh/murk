@@ -81,7 +81,7 @@ pub(crate) fn cmd_merge_driver(
     // The merge and its write of %A run under the trust pin lock (see
     // `run_merge_driver_into`): %A is written only if the trust state and %A
     // are as the merge read them, and a failure leaves %A as it was.
-    let (output, _) = murk_cli::run_merge_driver_into(
+    let (output, written) = murk_cli::run_merge_driver_into(
         &base_contents,
         &ours_contents,
         &theirs_contents,
@@ -179,6 +179,12 @@ pub(crate) fn cmd_merge_driver(
                 ],
             );
         }
+        // Only now is the cut on disk: say so once (see `policy_cut`).
+        if written {
+            for line in &output.policy_cut {
+                eprintln!("{line}");
+            }
+        }
         eprintln!("{} vault merged cleanly", "◆".magenta());
         process::exit(0);
     } else {
@@ -198,7 +204,7 @@ pub(crate) fn cmd_merge_driver(
         // A conflicted merge never gets new integrity metadata: the written file
         // keeps ours' meta, so it verifies only where it still equals ours.
         eprintln!(
-            "  the working file {shown} holds the merge with ours kept for each conflict above, and theirs' side of those NOT merged"
+            "  the working file {shown} is only a conflict file: it keeps ours for each conflict above (apart from the agent policy cut), and theirs' side of those is NOT merged"
         );
         eprintln!(
             "  it keeps ours' integrity data, so it does not load if it differs from ours; do not commit it as it is"

@@ -213,7 +213,7 @@ complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcom
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from set" -l allow-tag -d 'Tag agents are allowed to receive (repeatable, required)' -r
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from set" -l vault -d 'Vault filename' -r
-complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help'
+complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from clear" -l vault -d 'Vault filename' -r
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from clear" -s h -l help -d 'Print help'
 complete -c murk -n "__fish_murk_using_subcommand policy; and __fish_seen_subcommand_from help" -f -a "show" -d 'Show the agent access policy (works without a key)'

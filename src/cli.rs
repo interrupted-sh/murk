@@ -290,7 +290,9 @@ pub enum Command {
     ///
     /// Each call replaces the description. It also replaces the example:
     /// omitting `--example` clears it. `--tag` replaces the tags only when
-    /// given. `--rotate-every` and `--expires` change only when given.
+    /// given. `--rotate-every` and `--expires` change only when given. If
+    /// none of the key's new tags is one the agent policy allows, the key
+    /// leaves every grant.
     Describe {
         /// Name of the secret
         key: String,
@@ -926,6 +928,24 @@ pub enum PolicyCommand {
     },
 
     /// Set the agent allow-list: agents may only receive secrets carrying one of these tags
+    ///
+    /// Each grant loses the keys the new list does not allow, with its copies,
+    /// and murk names each key a grant lost that still holds a shared or group
+    /// value. A key a grant lost owes a rotation, unless the same save
+    /// replaced the value the grant could read. Loosening the list later gives
+    /// nothing back.
+    ///
+    /// Check the tag before you save: a mistyped tag cuts at once. To fix it,
+    /// set the right tag, then run the command murk printed for the grant: a
+    /// new grant (`murk agent init`) when the grant was removed, or `murk agent
+    /// grant ... --renew` when it kept a key. The command names the grant's
+    /// own keys, its time limit and always the vault; a grant that lost only
+    /// keys outside its scope or group-only keys gets none. It writes the new
+    /// key to the default place, so add `--out` if the agent's key lives
+    /// elsewhere. The
+    /// agent then needs the new key file. Do not restore the older vault file
+    /// from git: on a branch where murk loaded the newer vault, it refuses the
+    /// older file as a rollback.
     Set {
         /// Tag agents are allowed to receive (repeatable, required)
         #[arg(long = "allow-tag", required = true, value_parser = NewText::LINE)]

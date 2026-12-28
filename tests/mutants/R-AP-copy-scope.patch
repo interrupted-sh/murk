@@ -1,0 +1,10 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -431,7 +431,6 @@
+     scope
+         .iter()
+         .filter(|k| shared(k))
+-        .chain(copies)
+         .filter(|k| !crate::policy::is_agent_key_allowed(vault, k))
+         .cloned()
+         .collect()
