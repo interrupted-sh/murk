@@ -42,9 +42,18 @@ enum Act {
     RenewValue,
     /// `agent revoke bot`.
     Revoke,
+    /// The tighter policy written by a murk without the cut, which also
+    /// sealed the grant's copy of `A` again (the same value, a new
+    /// ciphertext).
+    TightenOldReseal,
+    /// `murk rm A`.
+    Remove,
+    /// `murk policy set --allow-tag other` with this murk: the save cuts
+    /// both keys and removes the grant.
+    PolicyOther,
 }
 
-const ACTS: [Act; 9] = [
+const ACTS: [Act; 12] = [
     Act::Unchanged,
     Act::Tighten,
     Act::TightenOld,
@@ -54,6 +63,9 @@ const ACTS: [Act; 9] = [
     Act::Renew,
     Act::RenewValue,
     Act::Revoke,
+    Act::TightenOldReseal,
+    Act::Remove,
+    Act::PolicyOther,
 ];
 
 fn keep() -> Policy {
@@ -68,11 +80,11 @@ fn keep() -> Policy {
 struct Snap {
     policy: Option<Policy>,
     /// `A`'s schema entry without its rotation mark.
-    entry_a: SchemaEntry,
+    entry_a: Option<SchemaEntry>,
     a_marked: bool,
     /// `A`'s shared ciphertext and plaintext.
-    a_blob: String,
-    a_plain: String,
+    a_blob: Option<String>,
+    a_plain: Option<String>,
     grant: Option<GrantRecord>,
     /// Grant copies: (secret, grant key) → ciphertext.
     copies: BTreeMap<(String, String), String>,
@@ -81,7 +93,6 @@ struct Snap {
 }
 
 fn snap(w: &World, v: &Vault4, meta: &Meta4) -> Snap {
-    let a = &v.body.secrets["A"];
     let members = [fp_text(&w.me.fp), fp_text(&w.other.fp)];
     let mut copies = BTreeMap::new();
     for (k, e) in &v.body.secrets {
@@ -91,24 +102,39 @@ fn snap(w: &World, v: &Vault4, meta: &Meta4) -> Snap {
             }
         }
     }
-    let plain = w
-        .shared
-        .open(&w.id, &Slot::Secret("A"), &b64d(&a.shared))
-        .unwrap();
+    let a_blob = v
+        .body
+        .secrets
+        .get("A")
+        .map(|a| a.shared.clone())
+        .filter(|b| !b.is_empty());
     Snap {
         policy: v.body.policy.clone(),
-        entry_a: SchemaEntry {
+        entry_a: v.body.schema.get("A").map(|e| SchemaEntry {
             revoked_at: None,
-            ..v.body.schema["A"].clone()
-        },
-        a_marked: v.body.schema["A"].revoked_at.is_some(),
-        a_blob: a.shared.clone(),
-        a_plain: String::from_utf8(plain.to_vec()).unwrap(),
+            ..e.clone()
+        }),
+        a_marked: v
+            .body
+            .schema
+            .get("A")
+            .is_some_and(|e| e.revoked_at.is_some()),
+        a_plain: a_blob.as_deref().map(|b| shared_plain(w, b)),
+        a_blob,
         grant: meta.grants.get("bot").cloned(),
         copies,
         agents: v.body.agents.clone(),
         revoked: meta.revoked_grants.keys().cloned().collect(),
     }
+}
+
+/// The plaintext of `A`'s shared ciphertext `blob`.
+fn shared_plain(w: &World, blob: &str) -> String {
+    let plain = w
+        .shared
+        .open(&w.id, &Slot::Secret("A"), &b64d(blob))
+        .unwrap();
+    String::from_utf8(plain.to_vec()).unwrap()
 }
 
 /// The three-way pick: the side that changed; `None` when both changed
@@ -128,11 +154,11 @@ fn pick3<T: PartialEq + Clone>(b: &T, o: &T, t: &T) -> Option<T> {
 struct Expect {
     grant: Option<(String, Vec<String>)>,
     copies: BTreeMap<(String, String), String>,
-    a_plain: String,
+    a_plain: Option<String>,
     a_marked: bool,
-    /// The keys the report says the grant lost, those it says are owed, and
-    /// whether it says the grant is removed.
-    report: Option<(Vec<String>, Vec<String>, bool)>,
+    /// For each report on `bot`: the keys it says the grant lost, those it
+    /// says are owed, and whether it says the grant is removed.
+    report: Vec<(Vec<String>, Vec<String>, bool)>,
 }
 
 /// The expected merge of `b`, `o` and `t`, from the rules alone: each part
@@ -173,11 +199,11 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     let entry_a = pick3(&b.entry_a, &o.entry_a, &t.entry_a);
     let rules_known = policy.is_some() && entry_a.is_some();
     let allowed = |k: &str| match (&policy, &entry_a) {
-        (Some(Some(p)), Some(e)) if k == "A" => {
-            e.tags.iter().any(|t| p.agent_allow_tags.contains(t))
-        }
+        (Some(Some(p)), Some(e)) if k == "A" => e
+            .as_ref()
+            .is_some_and(|e| e.tags.iter().any(|t| p.agent_allow_tags.contains(t))),
         // `B` carries `keep` on every input.
-        (Some(Some(_)), _) => k == "B",
+        (Some(Some(p)), _) => k == "B" && p.agent_allow_tags.iter().any(|t| t == "keep"),
         _ => true,
     };
     let cut = |g: &Option<GrantRecord>| -> Option<GrantRecord> {
@@ -205,6 +231,27 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     let base_cut = if rules_known { cut(&b.grant) } else { None };
     let decided_by_cut =
         raw.flatten() != kept || (kept.is_some() && kept != b.grant && kept == base_cut);
+    // The grants the cut removes: the pick, when the cut leaves it nothing,
+    // and any grant key an input holds that the merge does not keep and
+    // whose record there the merged rules cut to nothing. Each is reported
+    // as a removed grant.
+    let kept_key = kept.as_ref().map(|g| g.pubkey.clone());
+    let mut cut_away: Vec<GrantRecord> = Vec::new();
+    if let Some(g) = picked.as_ref().filter(|_| kept.is_none()) {
+        cut_away.push(g.clone());
+    }
+    if rules_known {
+        for s in [o, t, b] {
+            if let Some(g) = &s.grant
+                && Some(&g.pubkey) != kept_key.as_ref()
+                && cut(&s.grant).is_none()
+                && !cut_away.iter().any(|c| c.pubkey == g.pubkey)
+            {
+                cut_away.push(g.clone());
+            }
+        }
+    }
+    let is_cut_away = |p: &String| cut_away.iter().any(|g| g.pubkey == *p);
 
     // Values, then copies, then records, then schema and policy.
     let a_blob = pick3(&b.a_blob, &o.a_blob, &t.a_blob);
@@ -226,7 +273,7 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     for key in keys {
         let (k, p) = key;
         let (x, y, z) = (b.copies.get(key), o.copies.get(key), t.copies.get(key));
-        let cut_grant = picked.as_ref().is_some_and(|g| g.pubkey == *p);
+        let cut_grant = is_cut_away(p);
         match &kept {
             Some(g) if g.pubkey == *p && !g.scope.contains(k) => {}
             Some(g) if g.pubkey == *p => match pick3(&x, &y, &z) {
@@ -255,8 +302,7 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     for p in agent_keys {
         let (x, y, z) = (b.agents.get(p), o.agents.get(p), t.agents.get(p));
         let is_kept = kept.as_ref().is_some_and(|g| g.pubkey == *p);
-        let is_cut = picked.as_ref().is_some_and(|g| g.pubkey == *p) && kept.is_none();
-        if is_cut {
+        if is_cut_away(p) {
             continue;
         }
         if !is_kept {
@@ -286,45 +332,58 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
         return Err(conflicts);
     }
 
-    // The report and the debt.
-    let report = picked.as_ref().and_then(|g| {
+    // The report and the debt, for each grant the merge keeps or the cut
+    // removes. `B` never changes and always holds its shared value.
+    let mut records: Vec<&GrantRecord> = picked.iter().collect();
+    records.extend(
+        cut_away
+            .iter()
+            .filter(|g| picked.as_ref().is_none_or(|p| p.pubkey != g.pubkey)),
+    );
+    let mut report: Vec<(Vec<String>, Vec<String>, bool)> = Vec::new();
+    for g in records {
         let p = &g.pubkey;
-        let hold = |s: &Snap| {
+        let kept_here = kept.as_ref().filter(|k| k.pubkey == *p);
+        let hold = |s: &Snap, key: &str| {
             (
                 s.grant
                     .as_ref()
-                    .is_some_and(|r| r.pubkey == *p && r.scope.iter().any(|k| k == "A")),
-                s.copies.get(&("A".to_string(), p.clone())).cloned(),
+                    .is_some_and(|r| r.pubkey == *p && r.scope.iter().any(|k| k == key)),
+                s.copies.get(&(key.to_string(), p.clone())).cloned(),
             )
         };
-        let in_kept = kept
-            .as_ref()
-            .is_some_and(|k| k.scope.iter().any(|k| k == "A"));
-        let would_hold = pick3(&hold(b), &hold(o), &hold(t))
-            .is_none_or(|(in_scope, copy)| in_scope || copy.is_some());
-        let lost = !allowed("A") && !in_kept && would_hold;
-        lost.then(|| {
-            let owed = [b, o, t].iter().any(|s| {
-                let (in_scope, copy) = hold(s);
-                (in_scope || copy.is_some()) && s.a_plain == a_plain
-            });
-            (
-                vec!["A".to_string()],
-                if owed {
-                    vec!["A".to_string()]
-                } else {
-                    Vec::new()
-                },
-                kept.is_none(),
-            )
-        })
-    });
-    let owed_now = report.as_ref().is_some_and(|(_, owed, _)| !owed.is_empty());
+        let (mut lost, mut owed) = (Vec::new(), Vec::new());
+        for key in ["A", "B"] {
+            let live = key == "B" || a_plain.is_some();
+            let in_kept = kept_here.is_some_and(|k| k.scope.iter().any(|k| k == key));
+            let would_hold = pick3(&hold(b, key), &hold(o, key), &hold(t, key))
+                .is_none_or(|(in_scope, copy)| in_scope || copy.is_some());
+            if allowed(key) || !live || in_kept || !would_hold {
+                continue;
+            }
+            lost.push(key.to_string());
+            let stands = |s: &Snap| key == "B" || s.a_plain == a_plain;
+            if [b, o, t].iter().any(|s| {
+                let (in_scope, copy) = hold(s, key);
+                (in_scope || copy.is_some()) && stands(s)
+            }) {
+                owed.push(key.to_string());
+            }
+        }
+        if !lost.is_empty() {
+            report.push((lost, owed, kept_here.is_none()));
+        }
+    }
+    report.sort();
+    let owed_now = report
+        .iter()
+        .any(|(_, owed, _)| owed.iter().any(|k| k == "A"));
     Ok(Expect {
         grant: kept.map(|g| (g.pubkey, g.scope)),
         copies,
         a_plain,
-        a_marked: o.a_marked || t.a_marked || owed_now,
+        // A mark stays with `A`'s schema entry: none when the merge drops it.
+        a_marked: matches!(entry_a, Some(Some(_))) && (o.a_marked || t.a_marked || owed_now),
         report,
     })
 }
@@ -337,9 +396,14 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
     if act == Act::Unchanged {
         return (v.clone(), meta.clone());
     }
-    if act == Act::TightenOld {
+    if matches!(act, Act::TightenOld | Act::TightenOldReseal) {
         let mut v = v.clone();
         v.body.policy = Some(keep());
+        if act == Act::TightenOldReseal {
+            let a = v.body.secrets.get_mut("A").unwrap();
+            let held = shared_plain(w, &a.shared);
+            a.private.insert(fp_text(&w.bot.fp), w.copy("A", &held));
+        }
         v.body.generation += 1;
         v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
             .unwrap();
@@ -379,7 +443,13 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
         Act::Revoke => {
             c.revoke_grants.insert("bot".into());
         }
-        Act::Unchanged | Act::TightenOld => unreachable!(),
+        Act::Remove => c.remove("A"),
+        Act::PolicyOther => {
+            c.policy = Some(Policy {
+                agent_allow_tags: vec!["other".into()],
+            });
+        }
+        Act::Unchanged | Act::TightenOld | Act::TightenOldReseal => unreachable!(),
     }
     let mut next = next_members(&o, &c, None).unwrap();
     let _ = next.take_cut();
@@ -459,14 +529,13 @@ fn observe(
             }
         }
     }
-    let plain = w
-        .shared
-        .open(
-            &w.id,
-            &Slot::Secret("A"),
-            &b64d(&m.body.secrets["A"].shared),
-        )
-        .unwrap();
+    let plain = m
+        .body
+        .secrets
+        .get("A")
+        .map(|a| a.shared.as_str())
+        .filter(|b| !b.is_empty())
+        .map(|b| shared_plain(w, b));
     // The merged file passes every load-time check.
     let mut signed = Vault4 {
         body: m.body.clone(),
@@ -498,11 +567,13 @@ fn observe(
             assert_eq!(&rec.grant, g, "the merged agents record");
         }
     }
-    let report = m
+    let mut report: Vec<(Vec<String>, Vec<String>, bool)> = m
         .cut
         .iter()
-        .find(|c| c.grant == "bot")
-        .map(|c| (c.keys.clone(), c.owed.clone(), c.removed));
+        .filter(|c| c.grant == "bot")
+        .map(|c| (c.keys.clone(), c.owed.clone(), c.removed))
+        .collect();
+    report.sort();
     Ok(Expect {
         grant: m
             .meta
@@ -510,8 +581,12 @@ fn observe(
             .get("bot")
             .map(|g| (g.pubkey.clone(), g.scope.clone())),
         copies,
-        a_plain: String::from_utf8(plain.to_vec()).unwrap(),
-        a_marked: m.body.schema["A"].revoked_at.is_some(),
+        a_plain: plain,
+        a_marked: m
+            .body
+            .schema
+            .get("A")
+            .is_some_and(|e| e.revoked_at.is_some()),
         report,
     })
 }

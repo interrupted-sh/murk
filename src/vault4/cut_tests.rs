@@ -456,3 +456,47 @@ fn the_rotation_debt_over_every_mix_in_a_4_0_save() {
         wrong.join("\n")
     );
 }
+
+/// A policy cut of an expired grant that keeps a key: the report says the
+/// grant is past its time limit (it is removed for that, not for the cut),
+/// and its way back mints it again rather than renewing it.
+#[test]
+fn a_cut_of_an_expired_grant_says_it_is_past_its_time_limit() {
+    let w = World::new();
+    let entry = |k: &str, v: &str| SecretEntry {
+        shared: w.seal(&Aud::Shared, k, v),
+        private: BTreeMap::from([(fp_text(&w.bot.fp), w.copy(k, v))]),
+        ..SecretEntry::default()
+    };
+    let (v, meta) = w.file(
+        &w.record(&["A", "B"], EXPIRED),
+        BTreeMap::from([("A".into(), entry("A", "a")), ("B".into(), entry("B", "b"))]),
+        schema(),
+    );
+    let o = w.open(&v, &meta);
+    let mut c = Changes::of(&o);
+    c.policy = Some(Policy {
+        agent_allow_tags: vec!["keep".into()],
+    });
+    let mut next = next_members(&o, &c, None).unwrap();
+    let cut = next.take_cut();
+    let (saved, saved_meta) =
+        next_revision(&o, &w.me, &c, next, v.body.bindings.clone(), 2).unwrap();
+    assert!(
+        !saved_meta.grants.contains_key("bot"),
+        "the expired grant goes"
+    );
+    assert!(saved.body.schema["A"].revoked_at.is_some());
+    assert!(saved.body.schema["B"].revoked_at.is_some());
+    let lines = crate::save::policy_cut_lines(&cut, "pq.murk");
+    assert_eq!(
+        lines[0],
+        "◆ grant bot lost A: the agent policy does not allow it; the grant is past its time limit, so it is removed"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains(
+            "issue a new grant with `murk agent grant --name=bot --only B --only A --vault=pq.murk`"
+        )),
+        "{lines:?}"
+    );
+}

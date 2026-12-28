@@ -1374,9 +1374,9 @@ fn merge(
         let scope: Vec<String> = g.scope.iter().filter(|k| allowed(k)).cloned().collect();
         (!scope.is_empty()).then(|| GrantRecord { scope, ..g.clone() })
     };
-    // Each grant the merge keeps or the cut removes, as picked, before the
-    // cut: by name.
-    let mut picked_grants: BTreeMap<String, GrantRecord> = BTreeMap::new();
+    // Each grant the merge keeps or the cut removes, as an input holds it,
+    // with its name.
+    let mut picked_grants: Vec<(String, GrantRecord)> = Vec::new();
     // The keys of the grants the cut removes.
     let mut removed_by_cut: BTreeSet<String> = BTreeSet::new();
     // The grants whose record the cut decided: no input's three-way pick
@@ -1452,13 +1452,39 @@ fn merge(
                     })
                     .cloned()
                     .unwrap_or(g);
-                picked_grants.insert(name.clone(), recorded);
+                picked_grants.push((name.clone(), recorded));
             }
             Some(_) => {}
             None => conflicts.push(format!(
                 "grants.{}: both sides changed this agent grant",
                 show(name)
             )),
+        }
+    }
+    // A grant key that an input holds and the merge does not keep, whose
+    // record the merged rules cut to nothing (a renewal the other side's
+    // policy shuts out, say), goes as the cut removes a grant: with its
+    // copies and record on every input, without a conflict, and with a
+    // revocation id.
+    if rules_known {
+        let kept_keys: BTreeSet<&String> = grants.values().map(|g| &g.pubkey).collect();
+        for meta in [Some(&o.meta), Some(&t.meta), b.map(|b| &b.meta)]
+            .into_iter()
+            .flatten()
+        {
+            for (name, g) in &meta.grants {
+                if kept_keys.contains(&g.pubkey)
+                    || removed_by_cut.contains(&g.pubkey)
+                    || cut_record(Some(g)).is_some()
+                {
+                    continue;
+                }
+                removed_by_cut.insert(g.pubkey.clone());
+                revoked_grants.entry(g.pubkey.clone()).or_insert_with(|| {
+                    BTreeSet::from([super::seal::hex(&super::seal::os_random::<16>())])
+                });
+                picked_grants.push((name.clone(), g.clone()));
+            }
         }
     }
     let grant_keys: BTreeSet<String> = grants.values().map(|g| g.pubkey.clone()).collect();
@@ -1952,7 +1978,8 @@ fn merge(
             base: &base.0,
         };
         for (name, g) in &picked_grants {
-            if let Some(c) = sides.cut(name, g, grants.get(name), &allowed, &values, &sources) {
+            let kept = grants.get(name).filter(|k| k.pubkey == g.pubkey);
+            if let Some(c) = sides.cut(name, g, kept, &allowed, &values, &sources) {
                 owed_now.extend(c.owed.iter().cloned());
                 cut.push(c);
             }
@@ -2200,9 +2227,10 @@ impl Sides<'_, '_> {
 
     /// Whether a value the grant could have known of `key` on input `i` (0
     /// the ancestor, 1 ours, 2 theirs) still stands in the result
-    /// ([`crate::debt`]). A group value the merging key cannot read stands
-    /// while the key holds any value in the result. An ancestor the merging
-    /// key cannot open stands: nothing tells what it held.
+    /// ([`crate::debt`]). A group value the merging key cannot read stands:
+    /// the key is one the cut took, so it holds a value in the result. An
+    /// ancestor the merging key cannot open stands: nothing tells what it
+    /// held.
     fn stands(
         &self,
         i: usize,
@@ -2248,13 +2276,12 @@ impl Sides<'_, '_> {
             .filter(|(aud, n)| n == key && matches!(aud, Aud::Group(_)))
             .filter_map(|(aud, _)| after(aud))
             .collect();
-        let live = values.keys().any(|(_, n)| n == key);
         crate::debt::known_value_stands(
             &crate::debt::KeyValues {
                 shared_at_load: shared_at_load.as_deref().map(Vec::as_slice),
                 unread_shared: false,
                 groups_at_load: groups_at_load.iter().map(|v| v.as_slice()).collect(),
-                unread_group_carried: unread_group && live,
+                unread_group_carried: unread_group,
                 shared_after: shared_after.as_deref().map(Vec::as_slice),
                 groups_after: groups_after.iter().map(|v| v.as_slice()).collect(),
             },

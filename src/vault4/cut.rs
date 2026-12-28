@@ -66,13 +66,14 @@ pub(crate) fn live_after(o: &Opened, changes: &Changes, key: &str) -> bool {
 }
 
 /// What `key` holds in `o` and after the save of `changes`, for its rotation
-/// debt. Every member reads every shared value, so none is unread.
+/// debt: a key the cut takes, or one an expired grant kept, so one the save
+/// does not remove. Every member reads every shared value, so none is
+/// unread.
 pub(crate) fn saved_values<'a>(
     o: &'a Opened,
     changes: &'a Changes,
     key: &str,
 ) -> KeyValues<&'a str> {
-    let removed = changes.removed.contains(key);
     KeyValues {
         shared_at_load: o.values.get(key).map(|v| v.as_str()),
         unread_shared: false,
@@ -83,17 +84,13 @@ pub(crate) fn saved_values<'a>(
             .flat_map(|m| m.values().map(|v| v.as_str()))
             .collect(),
         unread_group_carried: unread_group_carried(o, changes, key),
-        shared_after: changes
-            .values
-            .get(key)
-            .filter(|_| !removed)
-            .map(|v| v.as_str()),
+        shared_after: changes.values.get(key).map(|v| v.as_str()),
         groups_after: changes
             .grouped
             .get(key)
             .into_iter()
             .flatten()
-            .filter(|(g, _)| !removed && changes.groups.contains_key(*g))
+            .filter(|(g, _)| changes.groups.contains_key(*g))
             .map(|(_, v)| v.as_str())
             .collect(),
     }

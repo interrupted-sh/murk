@@ -247,6 +247,18 @@ fn row_pq_ap_forged_binding() {
             .ok_or("bob's private value")?;
         for strip in [false, true] {
             let form = if strip { "stripped" } else { "as it is" };
+            // The refusal must name the cause: the member's binding, or the
+            // member set this machine accepted for `shared`.
+            let cause = if strip {
+                "another member set than this machine accepted"
+            } else {
+                "which also has a bindings entry"
+            };
+            let merge_cause = if strip {
+                "the merged members of this audience differ"
+            } else {
+                cause
+            };
             let forged = forge_bob_as_grant(&v, &alice, &bob, strip)?;
             let bytes = forged.bytes();
             checkout_remote(&w, "alice", "main")?;
@@ -254,10 +266,16 @@ fn row_pq_ap_forged_binding() {
             p.reached();
             let load = driver::load(w.m("alice"));
             p.note(format!("{form}: load: {}", load.summary()));
-            p.target(load.refused(), format!("{form}: the load is refused"));
+            p.target(
+                load.refused() && load.says(cause),
+                format!("{form}: the load is refused for {cause:?}"),
+            );
             let save = driver::add(w.m("alice"), "OTHER", "o", None);
             p.note(format!("{form}: save: {}", save.summary()));
-            p.target(save.refused(), format!("{form}: the save is refused"));
+            p.target(
+                save.refused() && save.says(cause),
+                format!("{form}: the save is refused for {cause:?}"),
+            );
             let left = w.m("alice").vault();
             let kept = Vault4::parse(&left)
                 .ok()
@@ -269,7 +287,10 @@ fn row_pq_ap_forged_binding() {
             let base = v.bytes();
             let (ran, merged) = driver::merge_driver(w.m("alice"), &base, &base, &bytes, &[])?;
             p.note(format!("{form}: merge: {}", ran.summary()));
-            p.target(!ran.ok, format!("{form}: the keyed merge is refused"));
+            p.target(
+                !ran.ok && ran.says(merge_cause),
+                format!("{form}: the keyed merge is refused for {merge_cause:?}"),
+            );
             let kept = Vault4::parse(&merged)
                 .ok()
                 .and_then(|f| f.json.at(&["secrets", "MINE", "scoped", &bob_fp]).cloned());
