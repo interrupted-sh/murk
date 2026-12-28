@@ -1,9 +1,9 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -211,7 +211,7 @@
-             if !*print_key || unverify.is_some() || forget_branch.is_some() {
-                 super::trust::refuse_in_agent_context(&path);
-             }
+@@ -222,7 +222,7 @@
+             vault,
+         } if pq_vault(vault) => {
+             let path = murk_cli::resolve_vault_path(vault);
 -            if shares_identity_with.is_some() {
 +            if shares_identity_with.is_some() && false {
                  die(

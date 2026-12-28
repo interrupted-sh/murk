@@ -1,8 +1,8 @@
 --- a/src/commands/trust.rs
 +++ b/src/commands/trust.rs
-@@ -16,7 +16,7 @@
- /// `murk trust` of any vault, with any flag but `--print-key`, stops here,
- /// before it takes a lock or shows, asks or writes anything.
+@@ -17,7 +17,7 @@
+ /// before it takes a lock or shows, asks or writes anything. Called once, by
+ /// [`super::pq::route`], before the vault's format is known.
  pub(crate) fn refuse_in_agent_context(vault_path: &str) {
 -    if murk_cli::hardening::agent_context() {
 +    if murk_cli::hardening::agent_context() && false {

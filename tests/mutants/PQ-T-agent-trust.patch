@@ -1,12 +1,20 @@
 --- a/src/commands/pq.rs
 +++ b/src/commands/pq.rs
-@@ -208,9 +208,6 @@
-             vault,
-         } if pq_vault(vault) => {
-             let path = murk_cli::resolve_vault_path(vault);
--            if !*print_key || unverify.is_some() || forget_branch.is_some() {
--                super::trust::refuse_in_agent_context(&path);
--            }
-             if shares_identity_with.is_some() {
-                 die(
-                     &"`--shares-identity-with` is not available for post-quantum vaults. Keep one vault file, delete the copy, then review the kept one with `murk trust`",
+@@ -50,17 +50,6 @@
+     // An agent never decides what this machine trusts, whatever the file at
+     // the path is: refused before the format is known (a directory, a FIFO,
+     // a file that does not parse or no file at all), for 3.x and 4.0 alike.
+-    if let Command::Trust {
+-        print_key,
+-        unverify,
+-        forget_branch,
+-        vault,
+-        ..
+-    } = command
+-        && (!*print_key || unverify.is_some() || forget_branch.is_some())
+-    {
+-        super::trust::refuse_in_agent_context(&murk_cli::resolve_vault_path(vault));
+-    }
+     super::pq_members::install_place_decider(passes_yes(command));
+     // Routing reads the file through the opener that refuses a FIFO or
+     // device. When that refusal sends a command on to the 3.x code, whose

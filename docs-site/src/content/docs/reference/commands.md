@@ -338,7 +338,7 @@ With `--member`, removes a recipient from the group and re-encrypts its secrets 
 
 ## `murk verify`
 
-Verifies vault integrity (the MAC and the signature of a 3.x vault, the signature of a 4.0 vault, which has no MAC), reports whether this machine trusts the signer and why not (the same reasons a load refuses with), checks who signed the last git commit that touched the vault, and runs safety checks without exporting secrets. Exits 1 on any finding.
+Verifies vault integrity (the MAC and the signature of a 3.x vault, the signature of a 4.0 vault, which has no MAC), reports whether this machine trusts the signer and why not (the same reasons a load refuses with), for a 3.x vault checks who signed the last git commit that touched the vault, and runs safety checks without exporting secrets. Exits 1 on any finding.
 
 **Expected vault.** When verify does not refuse the vault and the vault has a vault id, it prints `ok expected vault  the value for MURK_EXPECTED_VAULT is:` on stderr and `<vault id>:<generation>` on stdout. The generation is the vault's current save counter. Store that line as the CI variable `MURK_EXPECTED_VAULT` (see [CI/CD](/guides/cicd/#name-the-expected-vault-and-a-minimum-counter)). `murk verify 2>/dev/null` prints only the value.
 

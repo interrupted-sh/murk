@@ -1804,12 +1804,15 @@ fn trust_on_terminal(m: &Machine, args: &[&str], env: &[(&str, &str)]) -> Ran {
 /// vault, at a terminal, answering yes. The cases: `--yes`, `--re-add`,
 /// `--shares-identity-with`, `--unverify`, `--forget-branch`, an empty
 /// `MURK_TRUSTED_SIGNERS` (the agent refusal comes first), a vault file that
-/// does not parse, a move from 3.x whose statements are all proven, and a
+/// does not parse, a vault path that is a directory, a FIFO (Unix) or no
+/// file at all, `--unverify` and `--forget-branch` on a cut 4.0 file and on a
+/// 3.x vault, a move from 3.x whose statements are all proven, and a
 /// recovery. Each says the same refusal and leaves every file in the home
 /// directory and checkout, `.git` included, as it was. `--print-key` still
 /// prints the pair entry.
 ///
-/// Mutant: the post-quantum `murk trust` does not check for agent context.
+/// Mutant: `murk trust` does not check for agent context before it tells
+/// the vault's format.
 #[test]
 fn row_pq_t_agent_trust() {
     check("PQ-T-agent-trust", |p| {
@@ -1904,8 +1907,58 @@ fn row_pq_t_agent_trust() {
             &before_cut,
         );
 
+        // Paths whose format murk cannot tell: the refusal comes first.
+        std::fs::create_dir(fresh.dir.join("vault.d")).map_err(|e| format!("mkdir: {e}"))?;
+        let flags: [&[&str]; 2] = [&["--unverify", &bob_fp], &["--forget-branch", "gone"]];
+        let mut odd: Vec<(String, Vec<&str>)> = vec![
+            ("a directory".into(), vec!["trust", "--vault", "vault.d"]),
+            (
+                "no vault file".into(),
+                vec!["trust", "--vault", "missing.murk"],
+            ),
+        ];
+        for flag in flags {
+            let mut args = vec!["trust"];
+            args.extend_from_slice(flag);
+            odd.push((format!("`murk trust {}` of a cut 4.0 file", flag[0]), args));
+        }
+        for (what, args) in odd {
+            let before = every_file(&fresh);
+            let ran = driver::murk_env(&fresh, &args, &agent);
+            refused_alike(p, &fresh, &what, &ran, &before);
+        }
+        #[cfg(unix)]
+        {
+            // Outside the checkout and home, so no snapshot reads it.
+            let dir = tempfile::TempDir::new().map_err(|e| e.to_string())?;
+            let fifo = dir.path().join("vault.fifo");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .map_err(|e| format!("mkfifo: {e}"))?;
+            p.require(made.success(), "mkfifo makes the FIFO")?;
+            let fifo = fifo.display().to_string();
+            let before = every_file(&fresh);
+            let ran = driver::murk_env(&fresh, &["trust", "--yes", "--vault", &fifo], &agent);
+            refused_alike(p, &fresh, "a FIFO at the vault path", &ran, &before);
+        }
+
         // A move from 3.x whose statements are all proven.
         let mut t = Team::new(&["alice", "bob"])?;
+        // `--unverify` and `--forget-branch` on a 3.x vault.
+        for flag in flags {
+            let mut args = vec!["trust"];
+            args.extend_from_slice(flag);
+            let before = every_file(t.m("bob"));
+            let ran = driver::murk_env(t.m("bob"), &args, &agent);
+            refused_alike(
+                p,
+                t.m("bob"),
+                &format!("`murk trust {}` of a 3.x vault", flag[0]),
+                &ran,
+                &before,
+            );
+        }
         for who in ["bob", "alice"] {
             t.hand_over_and_push(who)
                 .need(&format!("{who} hands over"))?;
