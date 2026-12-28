@@ -324,8 +324,8 @@ set edit:completion:arg-completer[murk] = {|@words|
         &'murk;policy;set'= {
             cand --allow-tag 'Tag agents are allowed to receive (repeatable, required)'
             cand --vault 'Vault filename'
-            cand -h 'Print help'
-            cand --help 'Print help'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
         }
         &'murk;policy;clear'= {
             cand --vault 'Vault filename'

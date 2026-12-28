@@ -118,8 +118,8 @@ function setupAgentVault() {
   )
   const agentKey = readFileSync(join(dir, 'agent.key'), 'utf8').trim()
 
-  // Tightening the policy to drop the `agents` tag leaves the agent's scoped
-  // ciphertext in place — the crypto still works, but policy should now refuse.
+  // Tightening the policy to drop the `agents` tag shuts the grant out of its
+  // only key, so the save removes the grant and its key opens nothing.
   const tightenPolicy = () =>
     runMurk(dir, ['policy', 'set', '--allow-tag', 'prod', '--vault', '.murk'], '', opEnv)
 
@@ -504,15 +504,11 @@ test('an expired grant key is refused by the binding', () => {
   assert.throws(() => get('AGENT_DB', agentVault), /grant short expired/)
 })
 
-test('tightening the policy retroactively blocks the agent get', () => {
+test('tightening the policy cuts the agent off', () => {
   agent.tightenPolicy()
   process.env.MURK_KEY = agent.agentKey
-  assert.throws(() => get('AGENT_DB', agentVault), /policy forbids/)
-})
-
-test('tightening the policy retroactively blocks the agent export', () => {
-  process.env.MURK_KEY = agent.agentKey
-  assert.throws(() => load(agentVault).export(), /policy forbids/)
+  assert.throws(() => get('AGENT_DB', agentVault), /not a recipient/)
+  assert.throws(() => load(agentVault), /not a recipient/)
 })
 
 // ── Trust: the binding applies the CLI's rules ──
