@@ -180,7 +180,7 @@ It exits with status 0 when none of these hold. The verdict is `no operator key 
 
 ## Vault trust and reserved names
 
-**Agents never sign and never decide what to trust.** A grant key is read-only. murk refuses a vault signed by a grant key, and `murk trust` refuses to run under a grant identity or under `MURK_AGENT`, with any flag except `--print-key`. `murk trust` is the human review step: a person runs it in a shell without `MURK_AGENT`. The refusal holds only while `MURK_AGENT` stays set, so do not give an agent `murk trust --yes`.
+**Grant keys never sign, and agents never decide what to trust.** A grant key is read-only. An agent that runs with a member's key, not a grant key, can still write, and its saves are signed with that key, under `MURK_AGENT` too. murk refuses a vault signed by a grant key, and `murk trust` refuses to run under a grant identity or under `MURK_AGENT`, with any flag except `--print-key`. `murk trust` is the human review step: a person runs it in a shell without `MURK_AGENT`. The refusal holds only while `MURK_AGENT` stays set, so do not give an agent `murk trust --yes`.
 
 **A fresh environment needs a trust anchor.** murk checks every vault against the trust pin of the machine it runs on. A full-recipient key in a container, a CI job or any other place with no pin gets "not trusted on this machine yet", and `murk trust` is a human step.
 
