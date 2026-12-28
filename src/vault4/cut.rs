@@ -17,9 +17,10 @@ use crate::types::{Policy, SchemaEntry, SecretEntry};
 /// The keys the agent policy `policy`, over the tags of `schema`, shuts the
 /// grant `g` out of: each key of its scope that still holds a shared value
 /// (`shared`), and each key with a stored copy for its key in `secrets`,
-/// scoped or not. Only a copy under the grant's own fingerprint counts: the
-/// load checks keep every grant key apart from every member's, so a
-/// member's private value is never one of these.
+/// scoped or not. Only a copy under the grant's own fingerprint counts. The
+/// load checks keep every grant key apart from every member's on a machine
+/// whose records know the member; one with no trust records cannot tell a
+/// forged grant record naming a member from a real one, as in 3.x.
 pub(crate) fn shut_out(
     g: &GrantRecord,
     secrets: &BTreeMap<String, SecretEntry>,
