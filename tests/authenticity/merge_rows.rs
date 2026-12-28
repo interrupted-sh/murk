@@ -3833,3 +3833,544 @@ fn row_r_ga_orphan() {
         Ok(())
     });
 }
+
+// ── R-AP-merge: a merge that brings a tighter policy together with a grant ──
+
+/// Alice's vault allows agents tag `a`; `DB_URL` and `K` carry `a` and `b`,
+/// and the grant `bot` holds `scope` (the ancestor). Theirs (alice's second
+/// laptop) narrows the policy to `b`; ours retags `DB_URL` with `a` only.
+/// Each side alone still allows both keys; merged, `DB_URL` is shut out.
+/// Merged with the real driver. Returns the merge, the grant's key, and
+/// alice, her repo and ours' file.
+fn policy_merge(
+    p: &mut Probe,
+    base: &Path,
+    scope: &[&str],
+) -> Result<(Merged, String, Machine, PathBuf, Vec<u8>), String> {
+    let (alice, repo) = alice_repo(base);
+    murk_ok(
+        &alice,
+        &repo,
+        &["describe", "DB_URL", "db", "--tag", "a", "--tag", "b"],
+    );
+    alice
+        .murk(&repo)
+        .args(["add", "K", "--tag", "a", "--tag", "b"])
+        .write_stdin("k-value\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "a"]);
+    grant_bot(alice.murk(&repo), scope, false, &base.join("bot.key"));
+    let granted = parse(&working(&repo)).unwrap();
+    let copies: Vec<&String> = granted.secrets["DB_URL"].private.keys().collect();
+    p.require(copies.len() == 1, "the grant holds the one copy of DB_URL")?;
+    let bot = copies[0].clone();
+    use_merge_driver(&repo);
+    git_ok(&repo, &["checkout", "-q", "-b", "theirs"]);
+    let second = Laptop::new(base, "second", &alice);
+    second.ok(&repo, &["trust", "--yes"]);
+    second.ok(&repo, &["policy", "set", "--allow-tag", "b"]);
+    commit(&repo, "theirs narrows the policy");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    murk_ok(&alice, &repo, &["describe", "DB_URL", "db", "--tag", "a"]);
+    commit(&repo, "ours retags DB_URL");
+    let ours_file = working(&repo);
+    git_ok(&repo, &["checkout", "-q", "theirs"]);
+    let theirs_file = working(&repo);
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    for side in [&ours_file, &theirs_file] {
+        p.require(
+            parse(side).unwrap().secrets["DB_URL"]
+                .private
+                .contains_key(&bot),
+            "each side alone keeps the grant's copy of DB_URL",
+        )?;
+    }
+
+    let merged = Merged::merge(&alice, &repo, "theirs");
+    require_ran(p, &merged, "merge")?;
+    p.note(merged.stderr.clone());
+    Ok((merged, bot, alice, repo, ours_file))
+}
+
+/// The merge of [`policy_merge`] over a grant on `DB_URL` and `K`.
+#[test]
+fn row_r_ap_merge() {
+    check("R-AP-merge", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (merged, bot, alice, repo, _) = policy_merge(p, tmp.path(), &["DB_URL", "K"])?;
+        p.reached();
+        let v = merged.vault().unwrap();
+        p.target(merged.ok, "the merge is clean");
+        p.target(merged.signed(), "the merged vault is signed");
+        p.target(
+            merged
+                .stderr
+                .contains("grant bot lost DB_URL: the agent policy does not allow it"),
+            "the merge says the grant lost DB_URL",
+        );
+        p.target(
+            !v.secrets["DB_URL"].private.contains_key(&bot),
+            "the merged vault holds no copy of DB_URL for the grant",
+        );
+        p.target(
+            v.secrets["K"].private.contains_key(&bot),
+            "the grant keeps its copy of K",
+        );
+        p.target(
+            v.schema["DB_URL"].revoked_at.is_some(),
+            "DB_URL owes a rotation",
+        );
+        let out = alice
+            .murk(&repo)
+            .args(["agent", "ls", "--json"])
+            .output()
+            .unwrap();
+        let ls = String::from_utf8_lossy(&out.stdout);
+        p.target(
+            out.status.success() && ls.contains("\"K\"") && !ls.contains("\"DB_URL\""),
+            format!("agent ls lists K only for the grant: {ls}"),
+        );
+        Ok(())
+    });
+}
+
+/// The merge of [`policy_merge`] over a grant on `DB_URL` only: the cut
+/// leaves the grant with no key, so the merge stops with the conflict for an
+/// agent key that lost its grant and signs nothing.
+#[test]
+fn row_r_ap_merge_empty() {
+    check("R-AP-merge:empty", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (merged, bot, _, _, ours) = policy_merge(p, tmp.path(), &["DB_URL"])?;
+        p.reached();
+        p.target(!merged.ok, "the merge reports a conflict");
+        p.target(
+            merged
+                .stderr
+                .contains("agent key lost its grant in the merge"),
+            "the conflict says the agent key lost its grant",
+        );
+        p.target(
+            nothing_new_signed(&merged.file, &ours),
+            "nothing new is signed",
+        );
+        p.target(
+            merged.vault().is_some_and(|v| !v.recipients.contains(&bot)),
+            "the working file does not list the agent key",
+        );
+        p.target(
+            !merged.stderr.contains("grant bot lost"),
+            "no cut is reported for a merge that was not signed",
+        );
+        Ok(())
+    });
+}
+
+/// What [`stale_two_way`] builds: alice, her repo, the ancestor, ours and
+/// theirs, and the grant's key.
+type StaleTwoWay = (Machine, PathBuf, [Vec<u8>; 3], String);
+
+/// Ours is what an older murk leaves after narrowing the policy to `keep`:
+/// the grant `bot` still holds `DB_URL`, which the policy now forbids, and
+/// `K`, which it allows. Theirs is the same content saved once more; the
+/// ancestor is a forged unsigned file, so the merge is two-way and finds no
+/// difference.
+fn stale_two_way(base: &Path) -> Result<StaleTwoWay, String> {
+    let (alice, repo) = alice_repo(base);
+    murk_ok(&alice, &repo, &["describe", "DB_URL", "db", "--tag", "a"]);
+    alice
+        .murk(&repo)
+        .args(["add", "K", "--tag", "a", "--tag", "keep"])
+        .write_stdin("k-value\n")
+        .assert()
+        .success();
+    murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "a"]);
+    grant_bot(
+        alice.murk(&repo),
+        &["DB_URL", "K"],
+        false,
+        &base.join("bot.key"),
+    );
+    let granted = working(&repo);
+    let copies: Vec<String> = parse(&granted).unwrap().secrets["DB_URL"]
+        .private
+        .keys()
+        .cloned()
+        .collect();
+    if copies.len() != 1 {
+        return Err("the grant holds the one copy of DB_URL".into());
+    }
+    let identity = murk_cli::crypto::parse_identity(&alice.secret_key()).unwrap();
+    let mut ours = parse(&granted).unwrap();
+    ours.policy = Some(murk_cli::types::Policy {
+        agent_allow_tags: vec!["keep".into()],
+    });
+    ours.generation += 1;
+    forgery::reseal(&mut ours, &identity);
+    let mut theirs = ours.clone();
+    theirs.generation += 1;
+    forgery::reseal(&mut theirs, &identity);
+    let ancestor = forged_ancestor(&alice, &granted, &["DB_URL", "K"], true);
+    Ok((
+        alice,
+        repo,
+        [ancestor, to_file(&ours), to_file(&theirs)],
+        copies[0].clone(),
+    ))
+}
+
+/// A two-way merge through the real driver makes the agent policy cut: the
+/// result is signed and written, holds no copy of `DB_URL` for the grant,
+/// marks it owed, and the driver says so.
+#[test]
+fn row_r_ap_merge_two_way() {
+    check("R-AP-merge:two-way", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (alice, repo, files, bot) = stale_two_way(tmp.path())?;
+        let dir = tmp.path().join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let [a, o, t] = &files;
+        p.require(
+            parse(o).unwrap().secrets["DB_URL"]
+                .private
+                .contains_key(&bot),
+            "ours still holds the grant's copy of DB_URL",
+        )?;
+        let driven = drive(alice.murk(&repo), &dir, [a, o, t], None);
+        p.note(driven.stderr.clone());
+        p.reached();
+        let v = parse(&driven.result);
+        p.target(driven.ok, "the merge is clean");
+        p.target(
+            v.as_ref().is_some_and(|v| v.sig.is_some()),
+            "the merged vault is signed",
+        );
+        p.target(
+            driven
+                .stderr
+                .contains("grant bot lost DB_URL: the agent policy does not allow it"),
+            "the driver says the grant lost DB_URL",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| !v.secrets["DB_URL"].private.contains_key(&bot)),
+            "the merged vault holds no copy of DB_URL for the grant",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| v.secrets["K"].private.contains_key(&bot)),
+            "the grant keeps its copy of K",
+        );
+        p.target(
+            v.as_ref()
+                .is_some_and(|v| v.schema["DB_URL"].revoked_at.is_some()),
+            "DB_URL owes a rotation",
+        );
+        Ok(())
+    });
+}
+
+/// The same two-way merge with a working file that cannot be replaced (its
+/// directory is read-only): nothing is written, so nothing is announced, and
+/// ours stays byte for byte.
+#[cfg(unix)]
+#[test]
+fn row_r_ap_merge_unwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    check("R-AP-merge:unwritten", |p| {
+        let tmp = TempDir::new().unwrap();
+        let (alice, repo, files, _) = stale_two_way(tmp.path())?;
+        let dir = tmp.path().join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let [base, ours, theirs] = ["base.murk", "ours.murk", "theirs.murk"].map(|n| dir.join(n));
+        for (path, bytes) in [&base, &ours, &theirs].into_iter().zip(&files) {
+            fs::write(path, bytes).unwrap();
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let out = alice
+            .murk(&repo)
+            .arg("merge-driver")
+            .args([&base, &ours, &theirs])
+            .arg(".murk")
+            .output()
+            .unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        p.note(stderr.clone());
+        p.require(
+            stderr.contains("writing merged vault"),
+            "the driver reached the write and failed it",
+        )?;
+        p.reached();
+        p.target(!out.status.success(), "the driver exits non-zero");
+        p.target(!stderr.contains("lost"), "no cut is announced");
+        p.target(
+            fs::read(&ours).unwrap() == files[1],
+            "ours stays byte for byte",
+        );
+        Ok(())
+    });
+}
+
+/// A member who never signed (no signing-key registry entry) holds a
+/// personal value of `X`, outside any grant. Another member forges a grant
+/// record that binds the first member's key, scoped to `K`, under a policy
+/// that forbids `X`, and signs the vault. On a machine whose pin holds that
+/// member, a load, a save (`policy set`) and a keyed merge are refused, and
+/// the personal value stays in the file byte for byte: the agent policy cut
+/// never takes a person's value.
+#[test]
+fn row_r_ap_forged_binding() {
+    check("R-AP-forged-binding", |p| {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let (alice, repo) = alice_repo(base);
+        let bob = Machine::new(base, "bob");
+        bob.init(&base.join("bob-scratch"), "bob");
+        authorize(&alice, &repo, &bob, "bob");
+        let bob_pk = bob.pubkey();
+        alice
+            .murk(&repo)
+            .args(["add", "K", "--tag", "keep"])
+            .write_stdin("k-value\n")
+            .assert()
+            .success();
+        alice.add(&repo, "X", "x-value");
+        murk_ok(&alice, &repo, &["policy", "set", "--allow-tag", "keep"]);
+
+        // Bob's personal value of X, written into the vault by alice's own
+        // code, as an older murk could: Bob never saves, so never signs.
+        let identity = murk_cli::crypto::parse_identity(&alice.secret_key()).unwrap();
+        let bob_recipient = murk_cli::crypto::parse_recipient(&bob_pk).unwrap();
+        let mut genuine = parse(&working(&repo)).unwrap();
+        let bobs_value =
+            murk_cli::encrypt_value(b"bobs-own-x", std::slice::from_ref(&bob_recipient)).unwrap();
+        genuine
+            .secrets
+            .get_mut("X")
+            .unwrap()
+            .private
+            .insert(bob_pk.clone(), bobs_value.clone());
+        genuine.generation += 1;
+        forgery::reseal(&mut genuine, &identity);
+        fs::write(repo.join(".murk"), to_file(&genuine)).unwrap();
+        p.require(
+            alice
+                .murk(&repo)
+                .args(["get", "K"])
+                .assert()
+                .try_success()
+                .is_ok(),
+            "alice's machine loads the vault with Bob's personal value",
+        )?;
+        let meta = murk_cli::decrypt_meta(&genuine, &identity)
+            .unwrap()
+            .unwrap();
+        p.require(
+            !meta.signers.contains_key(&bob_pk),
+            "Bob has no signing-key registry entry",
+        )?;
+        let genuine_file = working(&repo);
+
+        // The forgery: a grant record bound to Bob's key, with its agents
+        // record, signed by alice.
+        let forge = |generation: u64| {
+            let mut forged = parse(&genuine_file).unwrap();
+            forged.generation = generation;
+            let grant = murk_cli::types::GrantEntry {
+                pubkey: bob_pk.clone(),
+                scope: vec!["K".into()],
+                issued_at: "2026-01-01T00:00:00Z".into(),
+                expires_at: "2999-01-01T00:00:00Z".into(),
+                issuer: alice.pubkey(),
+                anchors: Vec::new(),
+            };
+            let record = murk_cli::types::AgentMeta {
+                name: "bot".into(),
+                grant: grant.clone(),
+            };
+            forged.agents.insert(
+                bob_pk.clone(),
+                murk_cli::encrypt_value(
+                    &serde_json::to_vec(&record).unwrap(),
+                    std::slice::from_ref(&bob_recipient),
+                )
+                .unwrap(),
+            );
+            forgery::rewrite_meta(&mut forged, &identity, |meta| {
+                meta.grants.insert("bot".into(), grant);
+            });
+            to_file(&forged)
+        };
+        let forged = forge(genuine.generation + 1);
+        let forged_next = forge(genuine.generation + 2);
+        let holds_bobs_value = |file: &[u8]| {
+            parse(file).is_some_and(|v| v.secrets["X"].private.get(&bob_pk) == Some(&bobs_value))
+        };
+        p.require(
+            holds_bobs_value(&forged),
+            "the forged vault holds Bob's value",
+        )?;
+        fs::write(repo.join(".murk"), &forged).unwrap();
+
+        p.reached();
+        let binds = "binds agent grant bot";
+        let load = alice.murk(&repo).args(["get", "K"]).output().unwrap();
+        let load_err = String::from_utf8_lossy(&load.stderr).into_owned();
+        p.note(format!("load: {load_err}"));
+        p.target(
+            !load.status.success() && load_err.contains(binds),
+            "the load is refused as a grant bound to a teammate",
+        );
+        let save = alice
+            .murk(&repo)
+            .args(["policy", "set", "--allow-tag", "keep"])
+            .output()
+            .unwrap();
+        let save_err = String::from_utf8_lossy(&save.stderr).into_owned();
+        p.note(format!("save: {save_err}"));
+        p.target(
+            !save.status.success() && save_err.contains(binds),
+            "the save is refused as a grant bound to a teammate",
+        );
+        p.target(
+            working(&repo) == forged,
+            "the save leaves the file byte for byte",
+        );
+        let dir = base.join("driven");
+        fs::create_dir_all(&dir).unwrap();
+        let merged = drive(
+            alice.murk(&repo),
+            &dir,
+            [&genuine_file, &forged, &forged_next],
+            None,
+        );
+        p.note(format!("merge: {}", merged.stderr));
+        p.target(
+            !merged.ok && merged.stderr.contains(binds),
+            "the merge is refused as a grant bound to a teammate",
+        );
+        p.target(
+            merged.result == forged,
+            "the merge leaves ours byte for byte",
+        );
+        p.target(
+            holds_bobs_value(&working(&repo)) && holds_bobs_value(&merged.result),
+            "Bob's personal value is still in the file",
+        );
+        Ok(())
+    });
+}
+
+/// The way-back command a merge printed after cutting grant `name`.
+fn printed_way_back(stderr: &str, name: &str) -> Option<String> {
+    let header = format!("◆ grant {name} lost");
+    stderr
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with(&header))
+        .skip(1)
+        .find(|l| l.contains("fixing the policy does not give a lost key back"))
+        .and_then(|l| l.split('`').nth(1))
+        .map(str::to_string)
+}
+
+/// A merge started in a subfolder that cuts a grant of `team/work.murk`
+/// prints a line that names that vault by its absolute path. Run as printed
+/// from the same subfolder, it renews the grant there, and the repository's
+/// own `.murk` stays byte for byte.
+#[test]
+fn a_merge_from_a_subfolder_prints_a_way_back_that_runs_there() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let (alice, repo) = alice_repo(base);
+    let team = repo.join("team");
+    fs::create_dir_all(&team).unwrap();
+    let work = |args: &[&str]| {
+        alice
+            .murk(&team)
+            .args(args)
+            .args(["--vault", "work.murk"])
+            .write_stdin("v\n")
+            .assert()
+            .success();
+    };
+    work(&["init", "--reuse-key"]);
+    work(&["add", "DB_URL", "--tag", "a", "--tag", "b"]);
+    work(&["add", "K", "--tag", "a", "--tag", "b"]);
+    work(&["policy", "set", "--allow-tag", "a"]);
+    work(&[
+        "agent", "grant", "--name", "bot", "--only", "DB_URL", "--only", "K", "--out", "bot.key",
+    ]);
+    use_merge_driver(&repo);
+    fs::write(repo.join(".gitattributes"), "*.murk merge=murk\n").unwrap();
+    commit(&repo, "every vault file merges with the driver");
+    git_ok(&repo, &["checkout", "-q", "-b", "theirs"]);
+    let second = Laptop::new(base, "second", &alice);
+    second.ok(&team, &["trust", "--yes", "--vault", "work.murk"]);
+    second.ok(
+        &team,
+        &["policy", "set", "--allow-tag", "b", "--vault", "work.murk"],
+    );
+    commit(&repo, "theirs narrows the policy");
+    git_ok(&repo, &["checkout", "-q", "main"]);
+    work(&["describe", "DB_URL", "db", "--tag", "a"]);
+    commit(&repo, "ours retags DB_URL");
+    let root_vault = working(&repo);
+
+    let (ok, stderr) = git_merge(&alice, &team, "theirs");
+    assert!(ok, "{stderr}");
+    let line = printed_way_back(&stderr, "bot").unwrap_or_else(|| panic!("no way back: {stderr}"));
+    let words = common::shell_words(&line);
+    let vault = words
+        .iter()
+        .find_map(|w| w.strip_prefix("--vault="))
+        .unwrap_or_else(|| panic!("no --vault in {line}"));
+    // One folder can have two spellings (a Windows short name, a symlinked
+    // temp dir), so compare the files the paths name, not the text.
+    assert!(Path::new(vault).is_absolute(), "{line}");
+    assert_eq!(
+        common::real_path(Path::new(vault)),
+        common::real_path(&team.join("work.murk")),
+        "{line}"
+    );
+    assert_eq!(
+        words[..words.len() - 1],
+        [
+            "murk",
+            "agent",
+            "grant",
+            "--name=bot",
+            "--only",
+            "K",
+            "--only",
+            "DB_URL",
+            "--ttl",
+            "2h",
+            "--renew"
+        ],
+        "{line}"
+    );
+
+    work(&["policy", "set", "--allow-tag", "a", "--allow-tag", "b"]);
+    let key_file = alice.key_file();
+    let ran = common::run_printed(
+        &line,
+        &team,
+        &alice.home,
+        &[("MURK_KEY_FILE", key_file.as_os_str())],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        working(&repo),
+        root_vault,
+        "the root .murk stays byte for byte"
+    );
+    let listed = alice
+        .murk(&team)
+        .args(["agent", "ls", "--json", "--vault", "work.murk"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("\"DB_URL\""), "{listed}");
+}

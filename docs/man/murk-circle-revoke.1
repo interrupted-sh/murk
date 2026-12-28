@@ -7,6 +7,8 @@ murk\-circle\-revoke \- Remove a recipient from the vault
 \fBmurk circle revoke\fR [\fB\-\-rotate\fR] [\fB\-\-values\-from\fR] [\fB\-\-force\fR] [\fB\-\-allow\-orphan\fR] [\fB\-\-delete\-groups\fR] [\fB\-\-yes\fR] [\fB\-\-vault\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPIENT\fR> 
 .SH DESCRIPTION
 Remove a recipient from the vault
+.PP
+In a 3.x vault, a GitHub name ignores case. murk removes and lists every key that matches it.
 .SH OPTIONS
 .TP
 \fB\-\-rotate\fR
@@ -31,7 +33,7 @@ Post\-quantum vaults: do not ask before deleting the groups \-\-delete\-groups n
 Vault filename
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIRECIPIENT\fR>
 Recipient pubkey, display name, or github:username

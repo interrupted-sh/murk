@@ -227,16 +227,17 @@ fn upsert_schema(
 /// Called when a recipient is revoked and rotation is deferred: the revoked
 /// recipient can still decrypt the live value from git history until it changes,
 /// so the obligation is recorded durably (and survives the user declining the
-/// rotation prompt). `doctor` surfaces it until a value write clears it. Keys
-/// without a schema entry are skipped — `rotation_health` only reads the schema,
-/// so an unschematized key could not be flagged anyway. `now` is injected to keep
-/// this testable and consistent with [`rotation_health`].
+/// rotation prompt). `doctor` and `rotate --list` surface it until a value
+/// write clears it. They read only the schema, so a key the vault holds without
+/// a schema entry gets one; a key the vault does not hold is skipped. `now` is
+/// injected to keep this testable and consistent with [`rotation_health`].
 pub fn mark_revoked(vault: &mut types::Vault, keys: &[String], now: UtcTime) {
     let ts = now.format();
     for key in keys {
-        if let Some(entry) = vault.schema.get_mut(key) {
-            entry.revoked_at = Some(ts.clone());
+        if !vault.secrets.contains_key(key) && !vault.schema.contains_key(key) {
+            continue;
         }
+        vault.schema.entry(key.clone()).or_default().revoked_at = Some(ts.clone());
     }
 }
 
@@ -1200,18 +1201,25 @@ mod tests {
     }
 
     #[test]
-    fn mark_revoked_stamps_only_existing_schema_entries() {
+    fn mark_revoked_stamps_every_key_the_vault_holds() {
         let mut vault = vault_with(types::SchemaEntry::default());
+        // A value with no schema entry, which the parser accepts.
+        vault
+            .secrets
+            .insert("UNSCHEMED".into(), types::SecretEntry::default());
         mark_revoked(
             &mut vault,
-            &["K".into(), "ABSENT".into()],
+            &["K".into(), "UNSCHEMED".into(), "ABSENT".into()],
             ts("2026-06-18T14:00:00.987654321+02:00"),
         );
-        assert_eq!(
-            vault.schema["K"].revoked_at.as_deref(),
-            Some("2026-06-18T12:00:00Z")
-        );
-        // A key with no schema entry is silently skipped — nothing to flag.
+        for key in ["K", "UNSCHEMED"] {
+            assert_eq!(
+                vault.schema[key].revoked_at.as_deref(),
+                Some("2026-06-18T12:00:00Z"),
+                "{key}"
+            );
+        }
+        // A key the vault does not hold gets no entry.
         assert!(!vault.schema.contains_key("ABSENT"));
     }
 

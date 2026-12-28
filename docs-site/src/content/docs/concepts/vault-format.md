@@ -5,11 +5,11 @@ sidebar:
   order: 2
 ---
 
-A `.murk` file is a single JSON document. Every field is plaintext except the encrypted values, the per-grant `agents` blobs and one encrypted `meta` blob. This page walks through the structure conceptually. See [SPEC.md](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#file-format) on GitHub for the exact field-by-field schema.
+A `.murk` file is a single JSON document. Every field is plaintext except the encrypted values, the per-grant `agents` blobs and one encrypted `meta` blob. This page walks through the structure of a 3.x vault conceptually. A post-quantum vault (format `4.0`) has a format of its own: see [Post-quantum vaults](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#post-quantum-vaults-format-40) in SPEC.md. See [SPEC.md](https://github.com/interrupted-sh/murk/blob/main/SPEC.md#file-format) on GitHub for the exact field-by-field schema.
 
 ## The plaintext header
 
-- **`version`**: `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal with no leading zeros, with major `2` or `3`. murk writes `3.0`. It rejects any other major version on load and accepts newer minor versions. From 0.15.4, a higher major such as `4.0` fails with "written by a newer murk", and the fix is to upgrade murk. A `2.x` vault still loads and becomes `3.0` on its next save. murk 0.13 and older refuse a `3.x` vault as an unsupported version.
+- **`version`**: `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal with no leading zeros, with major `2` or `3`. murk writes `3.0` for a 3.x vault and accepts newer minor versions. This murk also reads `4.0`, the post-quantum format. A higher major such as `5.0` fails with "written by a newer murk", and the fix is to upgrade murk. A murk release from 0.15.4 on that predates post-quantum vaults refuses a `4.0` vault the same way. A `2.x` vault still loads and becomes `3.0` on its next save. murk 0.13 and older refuse a `3.x` vault as an unsupported version.
 - **`created`, `vault_name`, `repo`**: descriptive metadata about the vault. In a `3.x` vault the MAC and the signature cover them.
 - **`vault_id`, `generation`** *(optional)*: the vault's identity and a save counter. `vault_id` is 32 lowercase hex characters, random for a vault made by `murk init`. A vault written by 0.13 has none, and the first 0.14 save derives one from its `created` timestamp and name, so teammates who upgrade separately agree on it. `generation` goes up on every save. Both are covered by the MAC and the signature, and each machine checks them against its trust pin, so another vault's file or an older revision is refused. Two vaults copied from one 0.13 vault share an id, so for them only the counter check applies. They are omitted when unset. See [Trusting a signer](/concepts/recipients-signatures/#trusting-a-signer).
 - **`recipients`**: the list of authorized public keys (age, SSH, or hardware-plugin), and nothing else. No names or emails live here. See [Recipients & signatures](/concepts/recipients-signatures/) for where those go and why.
@@ -76,3 +76,5 @@ A `.murk` file arrives through git, so murk treats it as untrusted input. Before
 ```
 
 All ciphertext is base64-encoded age output. `policy`, `agents`, `scoped` and `grouped` appear only when the vault uses them. murk writes the newest MAC version on every save, so an older vault upgrades on its next write. The bytes change on every save, because murk generates a fresh `mac_key` and re-encrypts the meta.
+
+On Unix, murk syncs the vault directory after publishing the file, even for a bare path such as `.murk`. For a 3.x vault, if this sync fails, murk warns: the file has changed, but the change may not survive a crash. For a 4.0 vault, murk does not yet warn.

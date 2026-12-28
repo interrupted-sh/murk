@@ -1,0 +1,8 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -391,5 +391,4 @@
+             .cloned()
+             .collect();
+-        crate::mark_revoked(vault, &owed, now);
+         if !lost.is_empty() {
+             let removed = expired(name, grant) || kept.is_empty();

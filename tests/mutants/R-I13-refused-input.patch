@@ -12,6 +12,6 @@
 -            };
 +            let mut refused = merge_vaults(Base::Authority(base), ours, theirs);
 +            refused.conflicts.push(MergeConflict { field: format!("refused {}", conflict.field), reason: conflict.reason });
-             return Ok((refused, false));
+             return Ok((refused, None));
          }
      };

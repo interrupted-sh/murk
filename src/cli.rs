@@ -337,7 +337,9 @@ pub enum Command {
     ///
     /// Each call replaces the description. It also replaces the example:
     /// omitting `--example` clears it. `--tag` replaces the tags only when
-    /// given. `--rotate-every` and `--expires` change only when given.
+    /// given. `--rotate-every` and `--expires` change only when given. In a
+    /// 3.x vault, if none of the key's new tags is one the agent policy
+    /// allows, the key leaves every grant.
     Describe {
         /// Name of the secret
         key: String,
@@ -446,7 +448,7 @@ pub enum Command {
     // Recipients & groups
     /// Manage recipients
     ///
-    /// With no subcommand, lists the vault's recipients.
+    /// With no subcommand, lists the vault's recipients. For a 3.x vault, the text list groups GitHub names regardless of case.
     #[command(alias = "recipients")]
     Circle {
         #[command(subcommand)]
@@ -565,7 +567,8 @@ pub enum Command {
     /// signer, an unsigned or rolled-back vault). Shows the signer's key and
     /// signing-key fingerprint, the recipient changes since this machine last
     /// trusted the vault, and asks before recording it. An unsigned vault is
-    /// signed with your key.
+    /// signed with your key. For a 3.x vault, refused under MURK_AGENT,
+    /// except --print-key: a person runs it in a shell without MURK_AGENT.
     Trust {
         /// Accept without asking, for scripts. Review the vault first
         #[arg(long)]
@@ -579,7 +582,9 @@ pub enum Command {
         /// holds as a revoked agent grant, again. In 4.0, give the full
         /// recipient fingerprint (SHA256:…) or public key. In recovery, give
         /// the full fingerprint, or the legacy key this machine's move record
-        /// maps. A 3.x vault also accepts a name. Repeat for each key. A vault
+        /// maps. A 3.x vault also accepts a name: GitHub display names ignore
+        /// case, and if the name matches more than one recorded removal or
+        /// revoked grant key, use a public key. Repeat for each key. A vault
         /// signed by or listing a removed key, or holding a revoked grant, is
         /// never trusted without it
         #[arg(long = "re-add", value_name = "KEY", conflicts_with = "print_key")]
@@ -923,6 +928,8 @@ pub enum AgentCommand {
 #[derive(Subcommand)]
 pub enum CircleCommand {
     /// Add a recipient to the vault
+    ///
+    /// GitHub usernames ignore case. murk stores new GitHub display names in lowercase.
     Authorize {
         /// Public key (age1...), ssh:path, ssh: (default ~/.ssh/id_ed25519.pub), or github:username (experimental). A post-quantum vault takes only a key bundle (`murk init --pq` prints one)
         pubkey: String,
@@ -953,6 +960,8 @@ pub enum CircleCommand {
     },
 
     /// Remove a recipient from the vault
+    ///
+    /// In a 3.x vault, a GitHub name ignores case. murk removes and lists every key that matches it.
     Revoke {
         /// Recipient pubkey, display name, or github:username
         recipient: String,
@@ -1051,7 +1060,7 @@ pub enum GroupCommand {
     Add {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to add
+        /// Recipient pubkey or display name to add. In a 3.x vault, GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: String,
         /// Post-quantum vaults: do not ask to compare the member's pair; a pair held on another member's word stays as it was
@@ -1072,7 +1081,7 @@ pub enum GroupCommand {
     Rm {
         /// Group name
         name: String,
-        /// Recipient pubkey or display name to remove (omit to delete the group)
+        /// Recipient pubkey or display name to remove (omit to delete the group). In a 3.x vault, GitHub display names ignore case and must match one key.
         #[arg(long)]
         member: Option<String>,
         /// Vault filename
@@ -1112,6 +1121,28 @@ pub enum PolicyCommand {
     },
 
     /// Set the agent allow-list: agents may only receive secrets carrying one of these tags
+    ///
+    /// In a 3.x vault, each grant loses the keys the new list does not allow,
+    /// with its copies, and murk names each key a grant lost that still holds
+    /// a shared or group value. A key a grant lost owes a rotation, unless the
+    /// same save replaced the value the grant could read. Loosening the list
+    /// later gives nothing back.
+    ///
+    /// On a 4.0 vault, the new list refuses a forbidden key when it is read,
+    /// and the copies stored in a grant stay.
+    ///
+    /// In a 3.x vault, check the tag before you save: a mistyped tag cuts at
+    /// once. To fix it, set the right tag, then run the command murk printed
+    /// for the grant: a
+    /// new grant (`murk agent init`) when the grant was removed, or `murk agent
+    /// grant ... --renew` when it kept a key. The command names the grant's
+    /// own keys, its time limit and always the vault; a grant that lost only
+    /// keys outside its scope or group-only keys gets none. It writes the new
+    /// key to the default place, so add `--out` if the agent's key lives
+    /// elsewhere. The
+    /// agent then needs the new key file. Do not restore the older vault file
+    /// from git: on a branch where murk loaded the newer vault, it refuses the
+    /// older file as a rollback.
     Set {
         /// Tag agents are allowed to receive (repeatable, required)
         #[arg(long = "allow-tag", required = true, value_parser = NewText::LINE)]

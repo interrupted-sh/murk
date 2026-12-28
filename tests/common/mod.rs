@@ -148,3 +148,80 @@ pub mod machines;
 pub mod pty;
 
 pub mod rows;
+
+/// Split a command line into words as a POSIX shell does for the forms murk
+/// prints: words separated by blanks, a single-quoted span taken literally
+/// (`'\''` included) and a backslash escaping the next character.
+// Used by the binaries that run murk's printed way-back line; unused elsewhere.
+#[allow(dead_code)]
+pub fn shell_words(line: &str) -> Vec<String> {
+    let (mut words, mut word) = (Vec::new(), String::new());
+    let (mut in_word, mut quoted) = (false, false);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                in_word = true;
+            }
+            '\\' if !quoted => {
+                word.extend(chars.next());
+                in_word = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    words
+}
+
+/// Run a `murk …` command line that murk printed, in `dir`, with `home` as
+/// the home directory and `envs` on top, and this build's murk as `murk`. On
+/// Unix the shell runs it as printed; elsewhere it is split with
+/// [`shell_words`], since a POSIX shell is not certain there.
+#[allow(dead_code)]
+pub fn run_printed(
+    line: &str,
+    dir: &Path,
+    home: &Path,
+    envs: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    let bin = Path::new(assert_cmd::cargo::cargo_bin!("murk"));
+    let mut cmd = if cfg!(unix) {
+        let path =
+            std::env::join_paths(std::iter::once(bin.parent().unwrap().to_path_buf()).chain(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            ))
+            .unwrap();
+        let mut sh = std::process::Command::new("sh");
+        sh.arg("-c").arg(line).env("PATH", path);
+        sh
+    } else {
+        let words = shell_words(line);
+        assert_eq!(words.first().map(String::as_str), Some("murk"), "{line}");
+        let mut murk = std::process::Command::new(bin);
+        murk.args(&words[1..]);
+        murk
+    };
+    for var in MURK_CONTEXT_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.current_dir(dir)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_RUNTIME_DIR", home)
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap()
+}

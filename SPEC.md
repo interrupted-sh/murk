@@ -103,6 +103,8 @@ None of this contains a process that runs as the same OS user, which can read `~
 
 ## File Format
 
+This section describes the 3.x format. A post-quantum vault has a format of its own (see [Post-quantum vaults (format 4.0)](#post-quantum-vaults-format-40)).
+
 A `.murk` file is a single JSON document. All fields are plaintext except the encrypted values, the meta blob and the per-grant `agents` blobs.
 
 ```json
@@ -168,6 +170,8 @@ A `.murk` file is a single JSON document. All fields are plaintext except the en
 
 `agents` maps an agent grant's pubkey to that grant's own record, encrypted to that grant only, and is omitted when the vault has no grants (see [Agent grants](#agent-grants)). `sig` is the signature over the rest of the file (see [Signatures](#signatures)).
 
+On Unix, murk syncs the vault's parent directory after publishing a save, including `.` for a bare path such as `.murk`. If the sync of a 3.x vault fails, murk warns and continues recording the save because the vault file has already changed.
+
 ### Vault identity and counter
 
 `vault_id` is the vault identity: 16 bytes as 32 lowercase hex characters. `murk init` mints a random one. A vault first written by murk 0.13 or older gets a derived one ([B4](#b4-vaults-from-murk-013)).
@@ -180,7 +184,7 @@ A load also refuses a `generation` more than 1,000,000 above this machine's over
 
 ### Version
 
-The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. Any other version is rejected on load: one of that shape with a major above 3 (e.g. `4.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
+The `version` field is `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (decimal, no leading zeros) with major `2` or `3`. A `4.0` vault is read as a post-quantum vault. Any other version is rejected on load: one of that shape with a major above 4 (e.g. `5.0`) fails with "written by a newer murk", and anything else as an unsupported vault version. Minor bumps (e.g. `3.1`) are accepted. murk writes `3.0`.
 
 Major 3 means the MAC (`blake3v8:`) and the signature (signed view 2) cover the header identity fields. Major 2 is the format of murk 0.13 and older ([B1](#b1-format-2x-vaults)).
 
@@ -224,13 +228,15 @@ Entries also carry optional lifecycle metadata:
 - `expires_at`: RFC 3339 UTC hard expiry for credentials with a known end-of-life (e.g. a token). `doctor` flags it as expired or expiring soon.
 - `revoked_at`: RFC 3339 UTC marker set when a recipient who could read this key is revoked and rotation is deferred, or is removed from the group holding it. Its *presence* is the obligation: they can still decrypt the live value from git history until it changes. `doctor` flags it until then. A write that replaces the shared or group value (`add`, `rotate`, `import`) clears it. Writing a personal override (`--group me`) does not, since that leaves the exposed value in place. Omitted when there is no pending rotation.
 
-`murk describe` sets the rotation and expiry fields. `revoked_at` is managed automatically by `circle revoke`, `group rm --member`, and `agent revoke` / `agent grant --renew`. All lifecycle fields are covered by the integrity MAC (see [Integrity](#integrity)), so an edit that weakens rotation policy or clears a pending-rotation flag is caught by any command that loads the vault with a key. A command that reads the header without a key shows these fields unchecked and says so (see [Header reads](#header-reads)).
+`murk describe` sets the rotation and expiry fields. `revoked_at` is managed automatically by `circle revoke`, `group rm --member`, `agent revoke` / `agent grant --renew`, and a write that cuts a grant under the agent policy (see [Policy](#policy)). All lifecycle fields are covered by the integrity MAC (see [Integrity](#integrity)), so an edit that weakens rotation policy or clears a pending-rotation flag is caught by any command that loads the vault with a key. A command that reads the header without a key shows these fields unchecked and says so (see [Header reads](#header-reads)).
 
 ### Policy
 
 Optional agent access policy, in the plaintext header so it is readable without a key and at the same trust level as the recipient list. It is **not** access control: every recipient can read every shared secret by design, and an insider can use age directly or an old murk binary. Its value is constraining what the murk binary exposes to *agents*, enforced at the agent entry points (`agent exec`, `agent grant`).
 
 - `agent_allow_tags`: in agent mode, a secret may be injected or granted only if its schema carries at least one of these tags. Once a policy is set it is default-deny: an untagged or wrong-tagged key is refused with a clear error. There is no override: the operator edits the policy. An empty list locks agents out entirely.
+
+Every save takes out of each grant's scope the shared keys the policy and tags it writes do not allow, deletes the grant's copies of them, and removes a grant left with no key. It also deletes any other copy a grant holds of a key the policy does not allow, scoped or not, under any spelling of the grant key. A key the grant held gets `revoked_at`, as after a revoke, while a value the grant could have known still stands after the save. For a key in the grant's scope that held a shared value at load, that is the shared value; for anything else (a stored copy outside the scope, or a key with no shared value at load) it is every value the key held at load, shared and group, since nothing tells which one the copy holds. A value stands when the key holds the same value after the save, in the shared tier or in any group; a value nobody here can read counts as standing only while the save carries it over. A key in the scope whose shared value goes also stays owed while a group value it held at load stands, and a key that held no value at all at load is owed. A keyed merge makes the same cut, marks each cut key that still holds a shared or group value, drops a scope entry for a key with no shared value as a save does, and stops with a conflict when a grant would be left with no key. A write names each key a grant lost that still holds a shared or group value, and deletes a leftover copy of a key with no value left without a word; a merge reports the cut only once the merged file is written. For a grant that lost a key of its recorded scope that still holds a shared value, the report ends with the command that gives the grant its scope back once the policy allows it (`murk agent init`, or `murk agent grant --renew` when the grant's record survives), with only the keys of its recorded scope, its time limit, and always the vault (by its absolute path after a merge). A grant that lost only keys outside its scope, or only group-only keys, gets no command. Loosening the policy later gives nothing back; a new grant does.
 
 `MURK_SELF_SCOPE` holds your own key to the policy, as if you were an agent. It is read like `MURK_STRICT`. `MURK_AGENT` implies it. It does nothing on a vault with no policy.
 
@@ -286,6 +292,8 @@ The `meta` field is a single age blob encrypted to every recipient except agent 
 ```
 
 `recipients` maps public keys to display names. This is the only place names are stored.
+GitHub authorization writes lowercase `user@github` labels. murk matches these labels without regard to case, even in older vaults, and matches other names exactly.
+`circle revoke github:USER` lists and removes every key labeled `USER@github` in any case, including labels from `--name` or SSH key comments, and asks first if more than one key matches unless you pass `--force`.
 
 `mac` is a keyed integrity hash over the vault's encrypted content (see [Integrity](#integrity)).
 
@@ -299,9 +307,10 @@ The `meta` field is a single age blob encrypted to every recipient except agent 
 
 The agent is excluded from the `everyone` layer and from the meta. Its access is the set of `scoped` ciphertexts encrypted to its pubkey, one per scope key, plus its own record in `agents`. `grants` is stored here (not in the header), so the grant's name, timestamps, issuer and recorded scope list stay out of the plaintext. The MAC covers it, so TTL/scope/issuer cannot be altered undetected. The agent's pubkey is still a plaintext `recipients` entry, and its `scoped` ciphertexts show which secrets it can read. The field is omitted entirely when the vault has no grants.
 
-The `expires_at` TTL is enforced by the murk binary at read time, though not cryptographically (see THREAT_MODEL.md). An expired grant, or one with no or an unreadable `expires_at`, fails closed. The next save removes an expired grant (record, recipient and scoped copies) and marks its keys as owed a rotation.
+The `expires_at` TTL is enforced by the murk binary at read time, though not cryptographically (see THREAT_MODEL.md). An expired grant, or one with no or an unreadable `expires_at`, fails closed. The next save removes an expired grant (record, recipient and scoped copies) and marks its keys as owed a rotation. It also takes keys the agent policy does not allow out of a grant (see [Policy](#policy)).
 
 `github_pins` maps a GitHub username to the SHA-256 fingerprints of the keys that `circle authorize github:USER` fetched. On the next authorize for that user, murk compares them and stops if the set changed (unless you pass `--force`). The signature covers `github_pins`, and the MAC does not. The field is omitted when empty.
+A merge compares pins by lowercase username and combines the fingerprints of aliases within each input. A two-way merge does not treat a change in the case of a GitHub display name as a name conflict.
 
 `revoked_grants` maps a canonical grant key to its revocation ids: each id is 16 random bytes as 32 lowercase hex characters. It records that the key was an agent grant in this vault and its grant record left. The signature covers it (through the meta ciphertext), and the MAC does not, so the MAC prefix stays `blake3v8:`. murk 0.15.2 and earlier parse the meta without it and drop it on their next save. The field is omitted when empty. Rule 10 under [Trust](#trust) says how loads use it. Writes follow these rules:
 
@@ -701,7 +710,7 @@ What `murk trust` does depends on the vault it accepts. A murk 0.13 file is hand
 - **Another vault's file.** Accepting it replaces the trust state for that vault.
 - **Anything else** is pinned as shown, a rollback or fork acceptance resetting the branch's mark.
 
-`murk trust` refuses vaults signed by a grant key, with a changed signing key, or with a `generation` above 2^53 − 1. It also refuses to run for a grant identity. It never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two vault files with one vault id (see `--shares-identity-with` below), or a revoked agent grant (see `--re-add` below).
+`murk trust` refuses vaults signed by a grant key, with a changed signing key, or with a `generation` above 2^53 − 1. It also refuses to run for a grant identity. For a 3.x vault, under `MURK_AGENT` it refuses to run with any flag except `--print-key`, before it asks or writes anything. Under `MURK_AGENT`, the refusals for a vault not trusted here yet, an untrusted signer, a rollback, another vault's file and a fork say that a person runs `murk trust` in a shell without `MURK_AGENT`. Some other refusals still name `murk trust` itself, and running it there gives the refusal that names the person's step. It never accepts a vault that `MURK_EXPECTED_VAULT` refuses, two vault files with one vault id (see `--shares-identity-with` below), or a revoked agent grant (see `--re-add` below).
 
 A vault signed by a key recorded in `removed` is refused on every branch, and one that lists such a key is refused where its removal applies (rule 8). It is accepted only when each such key is named with `--re-add KEY` (its public key or its name in the vault). Naming it takes the key out of `removed`. When the vault does not list a named key, `murk trust --re-add` shows that the vault does not list it, asks, clears the record and writes nothing: "K can be listed again in P on this machine. The vault file is unchanged".
 
@@ -856,7 +865,7 @@ A vault merge that would exit 0 first reads the written file back. If it does no
 
 A keyed merge authenticates all three inputs before it merges anything.
 
-**The ancestor.** The common ancestor must pass its MAC check (when the merging key can read it) and, when signed, its signature check under the key pinned for its signer. An ancestor that fails is refused (see **A failed input** below). An ancestor that passes is an **authority** only when the merging key can read it, it is signed, and `trust::ancestor_verdict` accepts it: its signer is in the current trusted set (the pin's, or `MURK_TRUSTED_SIGNERS`), was not recorded as removed, and it is the same vault as the pin and both sides. With an authority the merge is three-way. Without one it is **two-way**: the result is ours, every entry where ours and theirs differ is a conflict ("ours and theirs differ here, and no authority shows which side changed it, so the merge keeps ours"), and nothing is signed when any entry differs; a two-way merge with no differences (its content equals ours) is clean, and the merging key signs it. The first conflict names the reason ("the common ancestor is not an authority on what changed (…)"). One exception: when ours and theirs are both murk 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. That choice looks at ours and theirs only, never at the ancestor. An ancestor from before 0.14 is covered in [B5](#b5-merges-with-013-inputs).
+**The ancestor.** The common ancestor must pass its MAC check (when the merging key can read it) and, when signed, its signature check under the key pinned for its signer. An ancestor that fails is refused (see **A failed input** below). An ancestor that passes is an **authority** only when the merging key can read it, it is signed, and `trust::ancestor_verdict` accepts it: its signer is in the current trusted set (the pin's, or `MURK_TRUSTED_SIGNERS`), was not recorded as removed, and it is the same vault as the pin and both sides. With an authority the merge is three-way. Without one it is **two-way**: the result is ours (apart from the agent policy cut of a 3.x vault, see [Policy](#policy)), every entry where ours and theirs differ is a conflict ("ours and theirs differ here, and no authority shows which side changed it, so the merge keeps ours"), and nothing is signed when any entry differs; a two-way merge with no differences (its content equals ours) is clean after the agent policy cut of a 3.x vault, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. The first conflict names the reason ("the common ancestor is not an authority on what changed (…)"). One exception: when ours and theirs are both murk 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. That choice looks at ours and theirs only, never at the ancestor. An ancestor from before 0.14 is covered in [B5](#b5-merges-with-013-inputs).
 
 **The sides.** The driver then checks ours and theirs the way a load does:
 
@@ -903,7 +912,7 @@ Then you abort the merge and redo it with a key. A clean keyless merge keeps OUR
 
 ### Refusals and conflicts
 
-The refusals that write nothing (no key, the save-counter limit, an unaccepted 0.13 side, an agent grant key, an input that fails authentication, a result this machine would refuse, a failed write of the merged vault, and any other error of the vault merge) leave OURS unchanged without markers. Each says so plainly: nothing was written, the working file is still ours, theirs was not merged, and committing it as it is drops their changes. If a failed write left the file different from ours, the message says that it may hold part of the merge instead. It then says how to finish (set the key and redo the merge, or keep one side and redo the other side's changes). A merge with field conflicts exits 1 and says that the file keeps ours for each conflict, keeps ours' integrity data, and must not be committed as it is.
+The refusals that write nothing (no key, the save-counter limit, an unaccepted 0.13 side, an agent grant key, an input that fails authentication, a result this machine would refuse, a failed write of the merged vault, and any other error of the vault merge) leave OURS unchanged without markers. Each says so plainly: nothing was written, the working file is still ours, theirs was not merged, and committing it as it is drops their changes. If a failed write left the file different from ours, the message says that it may hold part of the merge instead. It then says how to finish (set the key and redo the merge, or keep one side and redo the other side's changes). A merge with field conflicts exits 1 and says that the working file is only a conflict file: it keeps ours for each conflict (apart from the agent policy cut of a 3.x vault, see [Policy](#policy)), keeps ours' integrity data, and must not be committed as it is.
 
 ### The driver in git
 
@@ -914,7 +923,7 @@ A merge done without the driver (GitHub's web merge, merge queues) either confli
 **Cherry-pick and revert.** A cherry-pick, a revert and `git apply --3way` of a vault commit run the driver with the commit's parent (for a revert, the commit itself) as the common ancestor.
 
 - When that ancestor is an authority, the change applies as in git, and the merging key signs the result. That includes a change this branch already contains or later undid: it comes back.
-- When the ancestor is not an authority, the merge is two-way and keeps ours.
+- When the ancestor is not an authority, the merge is two-way and keeps ours, apart from the agent policy cut of a 3.x vault (see [Policy](#policy)).
 - When the side's vault file is older than the ancestor's (a revert commit cherry-picked, or a file restored over later vault work), the side is refused as rolled back, and the working file stays ours byte for byte. So `git revert` of a vault commit that a later vault commit follows stops with a conflict.
 - Reverting the newest vault commit needs no merge: git writes the older file, and the next load refuses it as rolled back until `murk trust` (rule 6).
 
@@ -2096,7 +2105,7 @@ To write on a branch before merging the upgrade, run `murk trust` there first. T
 
 ### B5. Merges with 0.13 inputs
 
-**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours and signs nothing. A two-way merge with no differences (its content equals ours) is clean, and the merging key signs it. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
+**A pre-0.14 ancestor.** An unsigned ancestor is not an authority (see [Keyed merge](#keyed-merge)). So when ours or theirs is a 0.14 vault, a merge over an unsigned pre-0.14 ancestor is two-way: every difference conflicts, and the merge keeps ours (apart from the agent policy cut of a 3.x vault) and signs nothing. A two-way merge with no differences (its content equals ours) is clean after the agent policy cut of a 3.x vault, and is signed when the merging key can sign, unless that cut leaves a grant with no key: then the merge stops with a conflict. A forged pre-0.14 ancestor, for example the parent of a commit that a teammate cherry-picks or rebases, therefore cannot set values back.
 
 When ours and theirs are both 0.13 files (no `vault_id`, `generation` 0), the merge is three-way over the ancestor as it is. A side's counter is not compared with it, since it has none.
 

@@ -1,0 +1,10 @@
+diff --git a/src/merge.rs b/src/merge.rs
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -1925,5 +1925,5 @@
+     let mut users = BTreeMap::<_, Vec<_>>::new();
+     for (user, pins) in &meta.github_pins {
+         users
+-            .entry(user.to_ascii_lowercase())
++            .entry(user.clone())
+             .or_default()

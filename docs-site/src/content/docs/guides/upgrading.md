@@ -73,6 +73,18 @@ Do these steps on each machine that uses murk.
 
 ## Behavior changes to check
 
+- **GitHub names ignore case.** Revoking `github:USER` or `USER@github` now
+  removes and lists every matching key, including keys with older mixed-case names.
+  No vault migration is needed.
+  murk 0.15 and earlier still match a GitHub display name in its exact case.
+  If `murk trust --re-add NAME` matches more than one recorded key, murk now
+  refuses and asks for a public key instead of picking one.
+
+- **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
+  directory when the vault path is just `.murk`. For a 3.x vault, a sync
+  warning means the file has changed, but the change may not survive a crash.
+  For a 4.0 vault, murk does not yet warn when the sync fails.
+
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
   `MURK_KEY_FILE` were unset. murk now takes its key only from those two
@@ -119,6 +131,24 @@ Do these steps on each machine that uses murk.
   the secret, or remove the variable from the job.
 - **`MURK_STRICT`, `MURK_AGENT` and `MURK_SELF_SCOPE` that aren't valid text
   turn on.** Before, murk took such a value for unset.
+- **A tighter agent policy cuts grants in 3.x vaults.** Every save of a 3.x
+  vault now takes the keys the agent policy does not allow out of each grant,
+  with the grant's copies,
+  and prints `grant NAME lost KEY: the agent policy does not allow it`. The
+  first save after the upgrade does this for a policy or tag change an older
+  murk saved. A key a grant lost owes a rotation, unless the same save
+  replaced the value the grant could read: `murk rotate --list` shows it.
+  Check the tag before you save: a mistyped tag cuts at once. To fix it,
+  set the right tag, then run the command murk printed for each grant
+  (`murk agent init` for a removed grant, `murk agent grant ... --renew` for
+  one that kept a key). It names only the grant's own keys, its time limit
+  and the vault; the new key goes to the default place unless you add
+  `--out`. The agent then needs the new key file. Do not restore the older vault file from git: on a branch where
+  murk loaded the newer vault, it refuses the older file as a rollback.
+- **`murk trust` of a 3.x vault refuses to run under `MURK_AGENT`.** Only
+  `murk trust --print-key` still runs. A person reviews the vault and runs
+  `murk trust` in a shell without `MURK_AGENT`. CI uses
+  `MURK_TRUSTED_SIGNERS`.
 - **A member's first write cannot be a merge.** A teammate who joined with
   an age key makes one ordinary save first (for example `murk describe`),
   commits it, then merges.

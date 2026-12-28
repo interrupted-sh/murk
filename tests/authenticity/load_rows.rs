@@ -2583,3 +2583,173 @@ fn a_grant_key_that_signs_is_refused_as_a_grant_signer() {
         read.stderr
     );
 }
+
+// ── R-I25 ──
+
+/// Every file under `dir`, by path, with its bytes (none when `dir` does not
+/// exist).
+fn every_file(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                todo.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Alice's repo and a second machine of hers that has never trusted the
+/// vault: no trust pin, so every load there is refused until `murk trust`.
+fn untrusted_laptop(base: &Path) -> (Person, PathBuf) {
+    let (alice, repo) = alice_repo(base);
+    let laptop = Person::new(base, "alice-laptop", &alice.key_file());
+    (laptop, repo)
+}
+
+/// `murk <args>` on `who`'s machine in `dir`, under `MURK_AGENT=1`.
+fn as_agent(who: &Person, dir: &Path, args: &[&str], stdin: &str) -> Run {
+    let mut cmd = who.murk(dir);
+    cmd.env("MURK_AGENT", "1").args(args).write_stdin(stdin);
+    out(cmd)
+}
+
+/// An agent never decides what this machine trusts: under `MURK_AGENT`, with
+/// the operator's own key, every form of `murk trust` that can record trust
+/// is refused before it asks or writes anything, and the refusal names the
+/// human step and CI's way. `murk trust --print-key` only prints, so it still
+/// runs. Control: `MURK_STRICT` alone does not refuse it, and that `murk
+/// trust` accepts the vault, so the refusal is the agent rule and nothing
+/// else.
+#[test]
+fn row_r_i25_trust() {
+    rows::check("R-I25:trust", |p| {
+        let base = TempDir::new().unwrap();
+        let (laptop, repo) = untrusted_laptop(base.path());
+        fs::copy(repo.join(".murk"), repo.join("copy.murk")).unwrap();
+        let get = as_agent(&laptop, &repo, &["get", "DB_URL"], "");
+        p.require(
+            refused(&get, "prod-db") && get.stderr.contains("not trusted on this machine yet"),
+            format!("the laptop does not trust the vault yet: {}", get.said()),
+        )?;
+        let print = as_agent(&laptop, &repo, &["trust", "--print-key"], "");
+        p.require(
+            print.ok && print.stdout.starts_with("age1"),
+            format!(
+                "murk trust --print-key runs under MURK_AGENT: {}",
+                print.said()
+            ),
+        )?;
+        let pubkey = print.stdout.split(':').next().unwrap().trim().to_string();
+        let home_before = every_file(laptop.home());
+        let repo_before = every_file(&repo);
+
+        p.reached();
+        let forms: [&[&str]; 5] = [
+            &["trust", "--yes"],
+            &["trust"],
+            &["trust", "--vault", ".murk", "--yes"],
+            &["trust", "--yes", "--re-add", &pubkey],
+            &["trust", "--yes", "--shares-identity-with", "copy.murk"],
+        ];
+        for args in forms {
+            let run = as_agent(&laptop, &repo, args, "y\n");
+            p.note(run.stderr.clone());
+            p.target(
+                !run.ok
+                    && run.stderr.contains("refused under MURK_AGENT")
+                    && run.stderr.contains("a person must review")
+                    && run.stderr.contains("in a shell without MURK_AGENT")
+                    && run.stderr.contains("MURK_TRUSTED_SIGNERS"),
+                format!(
+                    "murk {} is refused, naming the human step and CI's way",
+                    args.join(" ")
+                ),
+            );
+            p.target(
+                !run.stderr.contains("trust this vault")
+                    && !run.stderr.contains("needs confirmation"),
+                format!(
+                    "murk {} refuses before it shows or asks anything",
+                    args.join(" ")
+                ),
+            );
+        }
+        p.target(
+            every_file(laptop.home()) == home_before && every_file(&repo) == repo_before,
+            "the refused trust writes nothing: no pin, no lock, no vault change",
+        );
+        let after = as_agent(&laptop, &repo, &["get", "DB_URL"], "");
+        p.target(
+            refused(&after, "prod-db"),
+            "the vault is still not trusted under MURK_AGENT",
+        );
+
+        let mut strict = laptop.murk(&repo);
+        strict.env("MURK_STRICT", "1").args(["trust", "--yes"]);
+        let strict = out(strict);
+        p.require(
+            strict.ok,
+            format!(
+                "MURK_STRICT alone does not refuse murk trust: {}",
+                strict.said()
+            ),
+        )?;
+        p.require(
+            printed(&laptop.run(&repo, &["get", "DB_URL"]), "prod-db"),
+            "after the person's murk trust the laptop reads the vault",
+        )?;
+        Ok(())
+    });
+}
+
+/// The refusal of a vault this machine does not trust yet ends with the step
+/// that accepts it. Under `MURK_AGENT` that step is a person's, in a shell
+/// without `MURK_AGENT`, since the agent's own `murk trust` is refused.
+/// Control: outside agent context the hint stays "run `murk trust` if you
+/// accept it".
+#[test]
+fn row_r_i25_hint() {
+    rows::check("R-I25:hint", |p| {
+        let base = TempDir::new().unwrap();
+        let (laptop, repo) = untrusted_laptop(base.path());
+        let plain = laptop.get(&repo, ".murk", "DB_URL");
+        p.require(
+            refused(&plain, "prod-db")
+                && plain
+                    .stderr
+                    .contains("then run `murk trust --vault .murk` if you accept it"),
+            format!(
+                "outside agent context the hint is the user's own murk trust: {}",
+                plain.said()
+            ),
+        )?;
+        p.reached();
+        let agent = as_agent(&laptop, &repo, &["get", "DB_URL"], "");
+        p.note(agent.stderr.clone());
+        p.target(
+            refused(&agent, "prod-db") && agent.stderr.contains("not trusted on this machine yet"),
+            "the agent's load is refused",
+        );
+        p.target(
+            agent.stderr.contains("a person must review")
+                && agent
+                    .stderr
+                    .contains("run `murk trust --vault .murk` in a shell without MURK_AGENT"),
+            "the hint names a person's murk trust in a shell without MURK_AGENT",
+        );
+        p.target(
+            !agent.stderr.contains("if you accept it"),
+            "the hint does not send the agent to its own murk trust",
+        );
+        Ok(())
+    });
+}

@@ -1,0 +1,10 @@
+diff --git a/src/commands/trust.rs b/src/commands/trust.rs
+--- a/src/commands/trust.rs
++++ b/src/commands/trust.rs
+@@ -566,5 +566,5 @@
+         .collect();
+     let shown = murk_cli::terminal_text(arg, false);
+-    if matches.len() > 1 {
++    if matches.len() > 2 {
+         let mut message = format!(
+             "ambiguous name \"{shown}\" matches {} recorded keys\nuse a public key with --re-add:",

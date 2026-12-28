@@ -95,6 +95,28 @@ pub fn parse_ttl(s: &str) -> Result<SignedDuration, MurkError> {
     }
 }
 
+/// The time limit of a grant issued at `issued_at` and expiring at
+/// `expires_at`, as a `--ttl` value [`parse_ttl`] accepts: in the largest unit
+/// that keeps it exact, and never longer than the original (or than
+/// [`MAX_TTL_DAYS`]). `None` when either time does not parse or the limit is
+/// not positive.
+pub(crate) fn ttl_arg(issued_at: &str, expires_at: &str) -> Option<String> {
+    let issued = UtcTime::parse(issued_at)?;
+    let expires = UtcTime::parse(expires_at)?;
+    let secs = expires
+        .duration_since(issued)
+        .as_secs()
+        .min(MAX_TTL_DAYS * 86_400);
+    if secs <= 0 {
+        return None;
+    }
+    let (n, unit) = [(86_400, "d"), (3_600, "h"), (60, "m")]
+        .into_iter()
+        .find(|(size, _)| secs % size == 0)
+        .map_or((secs, "s"), |(size, unit)| (secs / size, unit));
+    Some(format!("{n}{unit}"))
+}
+
 /// Create an agent grant in the working state. The caller mints the ephemeral
 /// identity, adds `agent_pubkey` to the vault recipients, and registers its
 /// display name *before* calling this. Encrypts a private copy of each scope
@@ -188,6 +210,42 @@ pub fn remove_grant(current: &mut types::Murk, name: &str) -> Result<types::Gran
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttl_arg_gives_the_original_limit_in_a_form_parse_ttl_takes() {
+        let at = |t: &str| format!("2026-01-01T{t}Z");
+        for (expires, want) in [
+            ("00:15:00", Some("15m")),
+            ("02:00:00", Some("2h")),
+            ("00:01:30", Some("90s")),
+            ("00:01:01", Some("61s")),
+            ("00:00:00", None),
+        ] {
+            let got = ttl_arg(&at("00:00:00"), &at(expires));
+            assert_eq!(got.as_deref(), want, "{expires}");
+            if let Some(ttl) = got {
+                let back = parse_ttl(&ttl).unwrap();
+                assert_eq!(
+                    back.as_secs(),
+                    UtcTime::parse(&at(expires))
+                        .unwrap()
+                        .duration_since(UtcTime::parse(&at("00:00:00")).unwrap())
+                        .as_secs()
+                );
+            }
+        }
+        assert_eq!(
+            ttl_arg("2026-01-01T00:00:00Z", "2026-01-08T00:00:00Z").as_deref(),
+            Some("7d")
+        );
+        // Never longer than murk accepts, and never longer than the original.
+        assert_eq!(
+            ttl_arg("2026-01-01T00:00:00Z", "2999-01-01T00:00:00Z").as_deref(),
+            Some("365d")
+        );
+        assert_eq!(ttl_arg("2026-01-01T00:00:00Z", "not a time"), None);
+        assert_eq!(ttl_arg("", "2026-01-01T00:00:00Z"), None);
+    }
     use zeroize::Zeroizing;
 
     fn murk_with(keys: &[(&str, &str)]) -> types::Murk {
