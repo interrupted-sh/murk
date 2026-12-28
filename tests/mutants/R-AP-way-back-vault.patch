@@ -1,0 +1,9 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -632,6 +632,4 @@
+             args.push_str(" --renew");
+         }
+-        args.push_str(" --vault=");
+-        args.push_str(&crate::env::shell_escape(vault_path));
+         let command = if way.renew {
+             format!("renew the grant with `murk agent grant {args}`")

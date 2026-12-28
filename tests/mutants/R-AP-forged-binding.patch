@@ -1,0 +1,9 @@
+--- a/src/trust.rs
++++ b/src/trust.rs
+@@ -1646,5 +1646,5 @@
+             || registry.contains(&key)
+             || external_signers.is_some_and(|e| e.contains_key(&key))
+-            || pin.is_some_and(|p| {
++            || false && pin.is_some_and(|p| {
+                 !p.grants.contains(&key)
+                     && (p.trusted.contains(&key) || p.ever_trusted.contains(&key))
