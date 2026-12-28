@@ -224,7 +224,7 @@ Now `agent exec` and `agent grant` work only for keys tagged `agents`. A request
 
 The policy denies by default only once you set it. With no policy, every key a grant can read is allowed: `murk policy show` then reports `no agent policy — agent mode is unrestricted`.
 
-The policy lives in the vault header. The vault MAC covers it, and `murk policy show` reads it without a key, so it travels with the repository and applies in CI. The murk binary enforces the policy as a guardrail, not as access control (see [THREAT_MODEL.md](../THREAT_MODEL.md)).
+The policy lives in the vault header. In a 3.x vault the MAC covers it, in a 4.0 vault the signature does, and `murk policy show` reads it without a key, so it travels with the repository and applies in CI. The murk binary enforces the policy as a guardrail, not as access control (see [THREAT_MODEL.md](../THREAT_MODEL.md)).
 
 A granted agent is held to the policy however it reads: `murk get`, `murk agent exec`, or the Python and Node bindings (`murk-secrets`). The bindings' `get()` and `export()` refuse a forbidden key, as the CLI does.
 
