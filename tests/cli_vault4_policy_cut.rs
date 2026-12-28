@@ -138,7 +138,8 @@ fn row_pq_ap_policy_set() {
             "the grant keeps its copy of B",
         );
         p.target(
-            said.matches("◆ grant bot lost A: the agent policy does not allow it")
+            said.lines()
+                .filter(|l| *l == "◆ grant bot lost A: the agent policy does not allow it")
                 .count()
                 == 1,
             "the save says once that bot lost A",

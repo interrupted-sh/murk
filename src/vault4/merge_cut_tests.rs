@@ -48,12 +48,17 @@ enum Act {
     TightenOldReseal,
     /// `murk rm A`.
     Remove,
+    /// The grant's `agents` record sealed again as it is (a new
+    /// ciphertext, the same record).
+    Reseal,
+    /// `agent revoke bot` and the tighter policy in one save.
+    RevokeTighten,
     /// `murk policy set --allow-tag other` with this murk: the save cuts
     /// both keys and removes the grant.
     PolicyOther,
 }
 
-const ACTS: [Act; 12] = [
+const ACTS: [Act; 14] = [
     Act::Unchanged,
     Act::Tighten,
     Act::TightenOld,
@@ -66,6 +71,8 @@ const ACTS: [Act; 12] = [
     Act::TightenOldReseal,
     Act::Remove,
     Act::PolicyOther,
+    Act::Reseal,
+    Act::RevokeTighten,
 ];
 
 fn keep() -> Policy {
@@ -309,6 +316,7 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
             let cut_only = |s: &Snap| {
                 b.grant.as_ref().is_some_and(|g| g.pubkey == *p)
                     && base_cut.is_some()
+                    && base_cut != b.grant
                     && s.grant == base_cut
             };
             let y = y.filter(|_| !cut_only(o));
@@ -396,6 +404,19 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
     if act == Act::Unchanged {
         return (v.clone(), meta.clone());
     }
+    if act == Act::Reseal {
+        let mut v = v.clone();
+        let g = meta.grants.get("bot").unwrap();
+        v.body.agents.insert(
+            fp_text(&w.bot.fp),
+            super::super::changes::seal_agent_record(&w.id, w.bot.fp, &w.bot.recipient, "bot", g)
+                .unwrap(),
+        );
+        v.body.generation += 1;
+        v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
+            .unwrap();
+        return (v, meta.clone());
+    }
     if matches!(act, Act::TightenOld | Act::TightenOldReseal) {
         let mut v = v.clone();
         v.body.policy = Some(keep());
@@ -444,12 +465,16 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
             c.revoke_grants.insert("bot".into());
         }
         Act::Remove => c.remove("A"),
+        Act::RevokeTighten => {
+            c.revoke_grants.insert("bot".into());
+            c.policy = Some(keep());
+        }
         Act::PolicyOther => {
             c.policy = Some(Policy {
                 agent_allow_tags: vec!["other".into()],
             });
         }
-        Act::Unchanged | Act::TightenOld | Act::TightenOldReseal => unreachable!(),
+        Act::Unchanged | Act::TightenOld | Act::TightenOldReseal | Act::Reseal => unreachable!(),
     }
     let mut next = next_members(&o, &c, None).unwrap();
     let _ = next.take_cut();

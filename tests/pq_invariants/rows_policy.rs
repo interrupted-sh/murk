@@ -90,7 +90,8 @@ fn row_pq_ap_merge_renewed() {
         p.target(copy_of(&v, "B", &rk), "the renewed key keeps its copy of B");
         p.target(v.revoked_at("A").is_some(), "A owes a rotation");
         p.target(
-            said.matches("◆ grant bot lost A: the agent policy does not allow it")
+            said.lines()
+                .filter(|l| *l == "◆ grant bot lost A: the agent policy does not allow it")
                 .count()
                 == 1
                 && said.contains("it could read A — rotate them"),

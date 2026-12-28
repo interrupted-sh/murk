@@ -1918,9 +1918,11 @@ fn merge(
             // A side whose change to a grant the merge drops is the cut of
             // the ancestor's record changed nothing the merge loses.
             let record_of = |m: &Meta4| m.grants.values().find(|g| g.pubkey == *k).cloned();
+            let base = record_of(b_meta);
             let base_cut = rules_known
-                .then(|| cut_record(record_of(b_meta).as_ref()))
-                .flatten();
+                .then(|| cut_record(base.as_ref()))
+                .flatten()
+                .filter(|c| Some(c) != base.as_ref());
             let cut_only = |s: &Side<'_>| base_cut.is_some() && record_of(&s.meta) == base_cut;
             let y = y.filter(|_| !cut_only(o));
             let z = z.filter(|_| !cut_only(t));
