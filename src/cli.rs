@@ -567,8 +567,8 @@ pub enum Command {
     /// signer, an unsigned or rolled-back vault). Shows the signer's key and
     /// signing-key fingerprint, the recipient changes since this machine last
     /// trusted the vault, and asks before recording it. An unsigned vault is
-    /// signed with your key. For a 3.x vault, refused under MURK_AGENT,
-    /// except --print-key: a person runs it in a shell without MURK_AGENT.
+    /// signed with your key. Refused under MURK_AGENT, except --print-key: a
+    /// person runs it in a shell without MURK_AGENT.
     Trust {
         /// Accept without asking, for scripts. Review the vault first
         #[arg(long)]

@@ -8,7 +8,7 @@ murk\-trust \- Review who signed the vault and what changed, then trust it on th
 .SH DESCRIPTION
 Review who signed the vault and what changed, then trust it on this machine
 .PP
-Needed once per vault on a new clone, whenever a teammate\*(Aqs first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled\-back vault). Shows the signer\*(Aqs key and signing\-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key. For a 3.x vault, refused under MURK_AGENT, except \-\-print\-key: a person runs it in a shell without MURK_AGENT.
+Needed once per vault on a new clone, whenever a teammate\*(Aqs first signed write arrives, and whenever murk refuses a vault (an unfamiliar signer, an unsigned or rolled\-back vault). Shows the signer\*(Aqs key and signing\-key fingerprint, the recipient changes since this machine last trusted the vault, and asks before recording it. An unsigned vault is signed with your key. Refused under MURK_AGENT, except \-\-print\-key: a person runs it in a shell without MURK_AGENT.
 .SH OPTIONS
 .TP
 \fB\-\-yes\fR
