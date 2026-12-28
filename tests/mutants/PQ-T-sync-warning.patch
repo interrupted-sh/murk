@@ -1,0 +1,15 @@
+--- a/src/fsutil.rs
++++ b/src/fsutil.rs
+@@ -42,11 +42,7 @@
+ pub(crate) fn sync_dir(dir: &Path) {
+     #[cfg(unix)]
+     if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+-        let _ = writeln!(
+-            std::io::stderr(),
+-            "warn vault written, but could not sync directory {}: {e}. The save may not survive a crash",
+-            dir.display()
+-        );
++        let _ = (e, dir);
+     }
+     #[cfg(not(unix))]
+     let _ = dir;

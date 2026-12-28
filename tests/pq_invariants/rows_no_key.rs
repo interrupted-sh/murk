@@ -144,7 +144,9 @@ fn row_pq_k_no_key_terminal() {
                 let says = if i == 0 {
                     ran.says("no key configured")
                 } else {
-                    ran.says("MURK_STRICT") || ran.says("in agent context")
+                    ran.says("MURK_STRICT")
+                        || ran.says("in agent context")
+                        || ran.says("murk trust is refused under MURK_AGENT")
                 };
                 p.target(
                     says,

@@ -103,7 +103,7 @@ fn forget_branch_asks_and_refuses_what_it_must() {
         .env("MURK_AGENT", "1");
     let ran = Ran::of(&agent.output().expect("murk runs"));
     assert!(
-        ran.refused() && ran.says("agent context"),
+        ran.refused() && ran.says("murk trust is refused under MURK_AGENT"),
         "agent context: {}",
         ran.summary()
     );

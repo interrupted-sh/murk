@@ -12,9 +12,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 
-pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>, vault_path: &str) {
-    // An agent never decides what this machine trusts: refuse every form
-    // before anything is shown, asked or written (the lock below is a write).
+/// An agent never decides what this machine trusts: under `MURK_AGENT`,
+/// `murk trust` of any vault, with any flag but `--print-key`, stops here,
+/// before it takes a lock or shows, asks or writes anything. Called once, by
+/// [`super::pq::route`], before the vault's format is known.
+pub(crate) fn refuse_in_agent_context(vault_path: &str) {
     if murk_cli::hardening::agent_context() {
         die(
             &format_args!(
@@ -24,6 +26,9 @@ pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>,
             1,
         );
     }
+}
+
+pub(crate) fn cmd_trust(yes: bool, re_add: &[String], shares_with: Option<&str>, vault_path: &str) {
     // Hold the vault lock: accepting an unsigned vault re-signs it. Lock
     // order: this vault lock first, then the trust pin lock, which each pin
     // update below and the re-signing save take and release in turn (see

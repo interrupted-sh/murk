@@ -81,9 +81,8 @@ Do these steps on each machine that uses murk.
   refuses and asks for a public key instead of picking one.
 
 - **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
-  directory when the vault path is just `.murk`. For a 3.x vault, a sync
-  warning means the file has changed, but the change may not survive a crash.
-  For a 4.0 vault, murk does not yet warn when the sync fails.
+  directory when the vault path is just `.murk`. A sync warning means the file
+  has changed, but the change may not survive a crash.
 
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and
@@ -146,7 +145,7 @@ Do these steps on each machine that uses murk.
   new key file. Do not restore the older vault file from git: on a branch
   where murk loaded the newer vault, it refuses the older file as a
   rollback.
-- **`murk trust` of a 3.x vault refuses to run under `MURK_AGENT`.** Only
+- **`murk trust` refuses to run under `MURK_AGENT`.** Only
   `murk trust --print-key` still runs. A person reviews the vault and runs
   `murk trust` in a shell without `MURK_AGENT`. CI uses
   `MURK_TRUSTED_SIGNERS`.
