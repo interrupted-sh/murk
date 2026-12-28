@@ -81,8 +81,9 @@ Do these steps on each machine that uses murk.
   refuses and asks for a public key instead of picking one.
 
 - **Vault directory sync works for `.murk`.** On Unix, murk syncs the current
-  directory when the vault path is just `.murk`. A sync warning means the file
-  has changed, but the change may not survive a crash.
+  directory when the vault path is just `.murk`. For a 3.x vault, a sync
+  warning means the file has changed, but the change may not survive a crash.
+  For a 4.0 vault, murk does not yet warn when the sync fails.
 
 - **murk uses only a key you configure.** murk 0.15 and earlier found your
   stored key in `~/.config/murk/keys` by itself when `MURK_KEY` and

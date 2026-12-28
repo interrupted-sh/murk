@@ -1128,8 +1128,12 @@ pub enum PolicyCommand {
     /// same save replaced the value the grant could read. Loosening the list
     /// later gives nothing back.
     ///
-    /// Check the tag before you save: a mistyped tag cuts at once. To fix it,
-    /// set the right tag, then run the command murk printed for the grant: a
+    /// On a 4.0 vault, the new list refuses a forbidden key when it is read,
+    /// and the copies stored in a grant stay.
+    ///
+    /// In a 3.x vault, check the tag before you save: a mistyped tag cuts at
+    /// once. To fix it, set the right tag, then run the command murk printed
+    /// for the grant: a
     /// new grant (`murk agent init`) when the grant was removed, or `murk agent
     /// grant ... --renew` when it kept a key. The command names the grant's
     /// own keys, its time limit and always the vault; a grant that lost only
