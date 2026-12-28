@@ -2201,6 +2201,28 @@ impl Sides<'_, '_> {
         if lost.is_empty() {
             return None;
         }
+        // The way back gives back what an input's record of this grant key
+        // granted, not only the picked record: a side that already cut a
+        // key leaves it out of the pick, while the other side's record still
+        // grants it and its change is what the merge cuts.
+        let records: Vec<(&[String], &str, &str)> = [
+            self.b.map(|b| &b.meta),
+            Some(&self.o.meta),
+            Some(&self.t.meta),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.grants.get(name))
+        .chain([g])
+        .filter(|r| r.pubkey == *p)
+        .map(|r| {
+            (
+                r.scope.as_slice(),
+                r.issued_at.as_str(),
+                r.expires_at.as_str(),
+            )
+        })
+        .collect();
         let owed: Vec<String> = lost
             .iter()
             .filter(|k| {
@@ -2213,8 +2235,8 @@ impl Sides<'_, '_> {
             .collect();
         Some(crate::save::PolicyCut {
             grant: name.to_string(),
-            way_back: crate::save::WayBack::for_record(
-                (&g.scope, &g.issued_at, &g.expires_at),
+            way_back: crate::save::WayBack::for_records(
+                &records,
                 &kept_scope,
                 &lost,
                 kept.is_some(),

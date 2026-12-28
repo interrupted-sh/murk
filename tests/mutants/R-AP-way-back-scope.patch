@@ -1,9 +1,9 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -613,5 +613,5 @@
+@@ -617,5 +617,5 @@
          let regained: Vec<String> = lost
              .iter()
--            .filter(|k| scope.contains(k) && grantable(k))
+-            .filter(|k| records.iter().any(|(scope, ..)| scope.contains(k)) && grantable(k))
 +            .filter(|k| grantable(k))
              .cloned()
              .collect();

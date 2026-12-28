@@ -1,8 +1,8 @@
 --- a/src/save.rs
 +++ b/src/save.rs
-@@ -623,5 +623,5 @@
-             only: kept.iter().cloned().chain(regained).collect(),
-             ttl: crate::grants::ttl_arg(issued_at, expires_at),
+@@ -632,5 +632,5 @@
+                     .collect::<Vec<_>>(),
+             ),
 -            init: false,
 +            init: true,
          })

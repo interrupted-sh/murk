@@ -212,8 +212,8 @@ fn prune_grants(
             p.owed.extend(owed.iter().cloned());
             p.cut.push(crate::save::PolicyCut {
                 grant: name.clone(),
-                way_back: crate::save::WayBack::for_record(
-                    (&g.scope, &g.issued_at, &g.expires_at),
+                way_back: crate::save::WayBack::for_records(
+                    &[(&g.scope, &g.issued_at, &g.expires_at)],
                     &kept,
                     &lost,
                     !(expired || kept.is_empty()),

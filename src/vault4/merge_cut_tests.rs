@@ -70,9 +70,14 @@ enum Act {
     ValueOld,
     /// `agent grant --renew` over `A` alone (not in the matrix).
     RenewOnlyA,
+    /// The grant's record, the same key and scope, written again with a
+    /// longer time limit (365 days instead of 30; no murk command does
+    /// that, an edit by hand does), then a new value of `A` (and the grant's
+    /// copy follows it).
+    LongerValue,
 }
 
-const ACTS: [Act; 19] = [
+const ACTS: [Act; 20] = [
     Act::Unchanged,
     Act::Tighten,
     Act::TightenOld,
@@ -92,6 +97,7 @@ const ACTS: [Act; 19] = [
     Act::ToShared,
     Act::RenewTightenOld,
     Act::ValueOld,
+    Act::LongerValue,
 ];
 
 /// What `A` holds in the ancestor. `bot` holds `A` in its scope (with a
@@ -231,6 +237,16 @@ fn pick3<T: PartialEq + Clone>(b: &T, o: &T, t: &T) -> Option<T> {
     }
 }
 
+/// A report on `bot`: the keys it says the grant lost, those it says are
+/// owed, whether it says the grant is removed, and its way back (the keys
+/// it names, its `--ttl`, and whether it renews).
+type Report = (
+    Vec<String>,
+    Vec<String>,
+    bool,
+    Option<(Vec<String>, Option<String>, bool)>,
+);
+
 /// What the merge should give.
 #[derive(Debug, PartialEq)]
 struct Expect {
@@ -239,9 +255,7 @@ struct Expect {
     /// `A`'s ciphertext by slot.
     a: BTreeMap<String, String>,
     a_marked: bool,
-    /// For each report on `bot`: the keys it says the grant lost, those it
-    /// says are owed, and whether it says the grant is removed.
-    report: Vec<(Vec<String>, Vec<String>, bool)>,
+    report: Vec<Report>,
 }
 
 /// The expected merge of `b`, `o` and `t`, from the rules alone: each part
@@ -269,6 +283,12 @@ struct Expect {
 /// - `A` owes a rotation when it is lost and an input on which the grant
 ///   held it had the value that stands in the result; a mark a side carries
 ///   stays.
+/// - The way back names the keys the grant keeps, then each key it lost
+///   that some input's record of its key had in its scope and that holds a
+///   shared value after the merge; there is none when no lost key is such.
+///   It renews a grant the merge keeps and mints one the cut removed. Its
+///   time limit is the shortest of the inputs' records of the key, in days,
+///   at most 365: never longer than any of them.
 ///
 /// From the product it takes only the conflict texts' field names, the
 /// order in which the merge stops (members, grants and groups first, then
@@ -430,9 +450,14 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
             .iter()
             .filter(|g| picked.as_ref().is_none_or(|p| p.pubkey != g.pubkey)),
     );
-    let mut report: Vec<(Vec<String>, Vec<String>, bool)> = Vec::new();
+    let mut report: Vec<Report> = Vec::new();
     for g in records {
         let p = &g.pubkey;
+        let records_of_key: Vec<&GrantRecord> = [b, o, t]
+            .iter()
+            .filter_map(|s| s.grant.as_ref())
+            .filter(|r| r.pubkey == *p)
+            .collect();
         let kept_here = kept.as_ref().filter(|k| k.pubkey == *p);
         let hold = |s: &Snap, key: &str| {
             (
@@ -460,13 +485,27 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
             }
         }
         if !lost.is_empty() {
-            report.push((lost, owed, kept_here.is_none()));
+            let back: Vec<String> = lost
+                .iter()
+                .filter(|key| {
+                    records_of_key.iter().any(|r| r.scope.contains(key))
+                        && (*key == "B" || a.contains_key("shared"))
+                })
+                .cloned()
+                .collect();
+            let way_back = (!back.is_empty()).then(|| {
+                let mut only: Vec<String> = kept_here.map(|k| k.scope.clone()).unwrap_or_default();
+                only.extend(back);
+                let days = records_of_key.iter().map(|r| days_of(r)).min();
+                (only, days.map(|d| format!("{d}d")), kept_here.is_some())
+            });
+            report.push((lost, owed, kept_here.is_none(), way_back));
         }
     }
     report.sort();
     let owed_now = report
         .iter()
-        .any(|(_, owed, _)| owed.iter().any(|k| k == "A"));
+        .any(|(_, owed, ..)| owed.iter().any(|k| k == "A"));
     Ok(Expect {
         grant: kept.map(|g| (g.pubkey, g.scope)),
         copies,
@@ -475,6 +514,15 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
         a_marked: matches!(entry_a, Some(Some(_))) && (o.a_marked || t.a_marked || owed_now),
         report,
     })
+}
+
+/// The time limit of record `r` in whole days, at most 365. Every record
+/// here runs a whole number of days.
+fn days_of(r: &GrantRecord) -> i64 {
+    let at = |t: &str| t.parse::<jiff::Timestamp>().unwrap().as_second();
+    let secs = at(&r.expires_at) - at(&r.issued_at);
+    assert_eq!(secs % 86_400, 0, "{r:?}");
+    (secs / 86_400).min(365)
 }
 
 /// Whether a value of `A` the grant could have known on input `s` is still
@@ -539,6 +587,14 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
         v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
             .unwrap();
         return (v, meta.clone());
+    }
+    if act == Act::LongerValue {
+        let g = GrantRecord {
+            issued_at: "2026-01-01T00:00:00Z".into(),
+            ..meta.grants["bot"].clone()
+        };
+        let (v, meta) = w.file(&g, v.body.secrets.clone(), v.body.schema.clone());
+        return side(w, &v, &meta, Act::Value, seed, value);
     }
     if act == Act::RenewTightenOld {
         let (mut v, meta) = side(w, v, meta, Act::Renew, seed, value);
@@ -638,7 +694,8 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
         | Act::TightenOldReseal
         | Act::Reseal
         | Act::ValueOld
-        | Act::RenewTightenOld => unreachable!(),
+        | Act::RenewTightenOld
+        | Act::LongerValue => unreachable!(),
     }
     let mut next = next_members(&o, &c, None).unwrap();
     let _ = next.take_cut();
@@ -656,7 +713,7 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
 /// The ancestor: `A` (tag `a`, values by `layout`) and `B` (tag `keep`, a
 /// shared value), no policy, and the grant `bot` holding both, `A` in its
 /// scope (with a copy of its shared value) or, `stray`, only as a copy of
-/// its first value.
+/// its first value. The grant's time limit is 30 days.
 fn ancestor(w: &World, layout: Layout, stray: bool) -> (Vault4, Meta4) {
     let scope: &[&str] = if stray { &["B"] } else { &["A", "B"] };
     let mut a = SecretEntry::default();
@@ -695,7 +752,10 @@ fn ancestor(w: &World, layout: Layout, stray: bool) -> (Vault4, Meta4) {
         })
         .collect();
     w.file(
-        &w.record(scope, LIVE),
+        &GrantRecord {
+            issued_at: "2998-12-02T00:00:00Z".into(),
+            ..w.record(scope, LIVE)
+        },
         BTreeMap::from([("A".into(), a), ("B".into(), b)]),
         schema,
     )
@@ -777,11 +837,20 @@ fn observe(
             assert_eq!(&rec.grant, g, "the merged agents record");
         }
     }
-    let mut report: Vec<(Vec<String>, Vec<String>, bool)> = m
+    let mut report: Vec<Report> = m
         .cut
         .iter()
         .filter(|c| c.grant == "bot")
-        .map(|c| (c.keys.clone(), c.owed.clone(), c.removed))
+        .map(|c| {
+            (
+                c.keys.clone(),
+                c.owed.clone(),
+                c.removed,
+                c.way_back
+                    .as_ref()
+                    .map(|w| (w.only.clone(), w.ttl.clone(), w.renew)),
+            )
+        })
         .collect();
     report.sort();
     Ok(Expect {
@@ -865,21 +934,64 @@ fn owned(v: &[&str]) -> Vec<String> {
 
 /// Merges whose result is written out by hand, not worked out by the
 /// oracle, so a wrong rule in both cannot hide. The ancestor holds `A` (tag
-/// `a`) and `B` (tag `keep`) shared, and `bot` (key `k1`) holds both in its
-/// scope; "Tighten" is `policy set --allow-tag keep`, which forbids `A`. A
-/// cut against a renewal with a new value is row PQ-AP-merge:renewed.
+/// `a`) and `B` (tag `keep`) shared, and `bot` (key `k1`, a time limit of 30
+/// days) holds both in its scope; "Tighten" is `policy set --allow-tag
+/// keep`, which forbids `A`. A renewal's key (k2) has a time limit of 365
+/// days. A cut against a renewal with a new value is row
+/// PQ-AP-merge:renewed.
 #[test]
 fn merges_with_results_written_out() {
     let w = World::new();
     let k1 = fp_text(&w.bot.fp);
     let base = ancestor(&w, Layout::Shared, false);
 
+    // A cut against a new value of A: ours already cut A, so the picked
+    // record is ours' (B alone), but theirs' record still grants A and its
+    // new copy is what the merge cuts. k1 keeps B, says it lost A, A is owed,
+    // and the way back renews k1 over B and A, as the ancestor granted.
+    let m = merged(&w, &base, Act::Tighten, Act::Value);
+    assert_eq!(m.grant, Some((k1.clone(), owned(&["B"]))));
+    assert_eq!(copy_keys(&m), vec![("B".to_string(), k1.clone())]);
+    assert_eq!(
+        m.report,
+        vec![(
+            owned(&["A"]),
+            owned(&["A"]),
+            false,
+            Some((owned(&["B", "A"]), Some("30d".into()), true))
+        )]
+    );
+    assert!(m.a_marked);
+
+    // The same, where theirs also wrote k1's record again with 365 days: the
+    // way back keeps the shorter limit of the ancestor's and ours' record.
+    let m = merged(&w, &base, Act::Tighten, Act::LongerValue);
+    assert_eq!(m.grant, Some((k1.clone(), owned(&["B"]))));
+    assert_eq!(
+        m.report,
+        vec![(
+            owned(&["A"]),
+            owned(&["A"]),
+            false,
+            Some((owned(&["B", "A"]), Some("30d".into()), true))
+        )]
+    );
+
     // A cut against a renewal over the forbidden key alone: the renewed key
-    // (k2) keeps nothing, so it is removed, says it lost A, and A is owed.
+    // (k2) keeps nothing, so it is removed, says it lost A, and A is owed;
+    // the way back mints it again over A.
     let m = merged(&w, &base, Act::Tighten, Act::RenewOnlyA);
     assert_eq!(m.grant, None);
     assert_eq!(copy_keys(&m), Vec::<(String, String)>::new());
-    assert_eq!(m.report, vec![(owned(&["A"]), owned(&["A"]), true)]);
+    assert_eq!(
+        m.report,
+        vec![(
+            owned(&["A"]),
+            owned(&["A"]),
+            true,
+            Some((owned(&["A"]), Some("365d".into()), false))
+        )]
+    );
     assert!(m.a_marked);
 
     // A cut against a revoke: the grant is gone; the revoke and the cut
@@ -914,7 +1026,12 @@ fn merges_with_results_written_out() {
         );
         assert_eq!(
             m.report,
-            vec![(owned(&["A"]), owned(&["A"]), false)],
+            vec![(
+                owned(&["A"]),
+                owned(&["A"]),
+                false,
+                Some((owned(&["B", "A"]), Some("365d".into()), true))
+            )],
             "{theirs:?}"
         );
         assert!(m.a_marked, "{theirs:?}");

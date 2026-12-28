@@ -111,6 +111,103 @@ fn row_pq_ap_merge_renewed() {
     });
 }
 
+/// Row PQ-AP-merge:way-back. alice on `main` sets the policy to `keep`, so
+/// her save cuts `A` from `bot`; bob on `b` gives `A` a new value, so his
+/// save gives `bot` a new copy of `A`. The decisive step is alice's keyed
+/// merge of `b`: the merge cuts bob's copy and says so with a way back,
+/// although the record it picks is alice's (`B` alone), since bob's record
+/// of the same key still grants `A`. Run exactly as printed, from a
+/// subfolder, in a shell whose `MURK_VAULT` names another vault, it renews
+/// `bot` over `B` and `A` in the merged vault and leaves the other alone.
+///
+/// Mutant: build the way back from the picked record alone.
+#[test]
+fn row_pq_ap_merge_way_back() {
+    check("PQ-AP-merge:way-back", |p| {
+        let w = granted_team()?;
+        w.branch("bob", "b")?;
+        driver::murk_in(w.m("bob"), &["add", "A"], "a-2\n").need("bob changes A")?;
+        w.commit_push("bob", "change A")?;
+        driver::murk(w.m("alice"), &["policy", "set", "--allow-tag", "keep"])
+            .need("alice tightens the policy")?;
+        w.commit_push("alice", "tighten")?;
+        let s = merge_stops(p, &w, "alice", "main", "b")?;
+        let said = s.ran.stderr.clone();
+        p.note(said.clone());
+        p.require(s.ran.ok, format!("the merge is clean: {}", s.ran.summary()))?;
+        p.require(
+            said.lines()
+                .any(|l| l == "◆ grant bot lost A: the agent policy does not allow it"),
+            "the merge says bot lost A",
+        )?;
+        let line = said
+            .lines()
+            .find(|l| l.contains("murk agent grant --name=bot"))
+            .and_then(|l| l.split('`').nth(1))
+            .map(str::to_string);
+        let alice = w.m("alice");
+        let dir = alice.dir.canonicalize().unwrap_or_default();
+        let want = format!(
+            "murk agent grant --name=bot --only B --only A --renew --vault={}",
+            dir.join(".murk").display()
+        );
+        p.target(
+            line.as_deref().is_some_and(|l| {
+                l.starts_with("murk agent grant --name=bot --only B --only A --ttl ")
+                    && l.ends_with(&format!("--renew --vault={}", dir.join(".murk").display()))
+            }),
+            format!("the way back renews bot over B and A in the merged vault ({want}): {line:?}"),
+        );
+        driver::murk(
+            alice,
+            &["policy", "set", "--allow-tag", "a", "--allow-tag", "keep"],
+        )
+        .need("alice allows A again")?;
+        let sub = alice.dir.join("sub");
+        std::fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+        let other = alice.home.join("other.murk");
+        driver::murk_in(
+            alice,
+            &["init", "--pq", "--vault", &other.display().to_string()],
+            "alice\n",
+        )
+        .need("alice makes another vault")?;
+        let other_before = std::fs::read(&other).map_err(|e| e.to_string())?;
+        let ran = crate::common::run_printed(
+            line.as_deref().unwrap_or("false"),
+            &sub,
+            &alice.home,
+            &[
+                ("MURK_KEY_FILE", alice.key_file.as_os_str()),
+                ("MURK_VAULT", other.as_os_str()),
+            ],
+        );
+        p.target(
+            ran.status.success(),
+            format!(
+                "the way back runs as printed: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            ),
+        );
+        p.target(
+            std::fs::read(&other).map_err(|e| e.to_string())? == other_before,
+            "the vault MURK_VAULT names is unchanged",
+        );
+        let v = w.vault("alice")?;
+        let me = w.key("alice");
+        let got = grant_of(&v, &me, "bot");
+        p.target(
+            got.as_ref().is_some_and(|(k, scope)| {
+                scope.contains(&"A".to_string())
+                    && scope.contains(&"B".to_string())
+                    && copy_of(&v, "A", k)
+            }),
+            format!("bot holds A and B again, with a copy of A: {got:?}"),
+        );
+        Ok(())
+    });
+}
+
 /// Row PQ-AP-merge:copy-scope. alice on `main` sets the policy to `keep`, so
 /// her save cuts `A` from `bot`; bob on `b` tags `A` `keep` and gives it a
 /// new value, so `bot` gets a new copy of `A`. The decisive step is alice's

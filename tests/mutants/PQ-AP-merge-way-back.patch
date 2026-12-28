@@ -1,0 +1,9 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -2237,5 +2237,5 @@
+             grant: name.to_string(),
+             way_back: crate::save::WayBack::for_records(
+-                &records,
++                &[(&g.scope, &g.issued_at, &g.expires_at)],
+                 &kept_scope,
+                 &lost,

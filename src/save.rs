@@ -559,7 +559,8 @@ pub(crate) struct PolicyCut {
     /// write leaves it unchanged.
     pub(crate) owed: Vec<String>,
     /// The command that gives the grant its keys back once the policy allows
-    /// them; `None` when every key it lost was outside its scope.
+    /// them; `None` when every key it lost was outside the scope its records
+    /// gave it.
     pub(crate) way_back: Option<WayBack>,
 }
 
@@ -591,8 +592,8 @@ impl WayBack {
         renew: bool,
         grantable: impl Fn(&String) -> bool,
     ) -> Option<Self> {
-        Self::for_record(
-            (&grant.scope, &grant.issued_at, &grant.expires_at),
+        Self::for_records(
+            &[(&grant.scope, &grant.issued_at, &grant.expires_at)],
             kept,
             lost,
             renew,
@@ -601,10 +602,13 @@ impl WayBack {
         .map(|w| Self { init: true, ..w })
     }
 
-    /// The way back for a grant whose recorded scope, issue time and expiry
-    /// are `recorded`, minted again (if it is) by `murk agent grant`.
-    pub(crate) fn for_record(
-        (scope, issued_at, expires_at): (&[String], &str, &str),
+    /// The way back for a grant key whose records (each its scope, issue
+    /// time and expiry) are `records`, minted again (if it is) by `murk agent
+    /// grant`. It gives back a lost key only when one of the records has it
+    /// in its scope, and the shortest time limit of them all: a merge reads
+    /// one record of the key on each input, and they may differ.
+    pub(crate) fn for_records(
+        records: &[(&[String], &str, &str)],
         kept: &[String],
         lost: &[String],
         renew: bool,
@@ -612,7 +616,7 @@ impl WayBack {
     ) -> Option<Self> {
         let regained: Vec<String> = lost
             .iter()
-            .filter(|k| scope.contains(k) && grantable(k))
+            .filter(|k| records.iter().any(|(scope, ..)| scope.contains(k)) && grantable(k))
             .cloned()
             .collect();
         if regained.is_empty() {
@@ -621,7 +625,12 @@ impl WayBack {
         Some(Self {
             renew,
             only: kept.iter().cloned().chain(regained).collect(),
-            ttl: crate::grants::ttl_arg(issued_at, expires_at),
+            ttl: crate::grants::ttl_arg(
+                &records
+                    .iter()
+                    .map(|(_, issued_at, expires_at)| (*issued_at, *expires_at))
+                    .collect::<Vec<_>>(),
+            ),
             init: false,
         })
     }
