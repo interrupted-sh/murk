@@ -56,9 +56,23 @@ enum Act {
     /// `murk policy set --allow-tag other` with this murk: the save cuts
     /// both keys and removes the grant.
     PolicyOther,
+    /// `A` gets a new value in group `ops`.
+    GroupValue,
+    /// `A`'s shared value moves into group `ops` (its shared value goes).
+    ToGroup,
+    /// `A`'s value in group `ops` moves into the shared tier.
+    ToShared,
+    /// A renewal with this murk, then the tighter policy written by a murk
+    /// without the cut.
+    RenewTightenOld,
+    /// A new shared value of `A` written by a murk that leaves the grant's
+    /// copies as they were.
+    ValueOld,
+    /// `agent grant --renew` over `A` alone (not in the matrix).
+    RenewOnlyA,
 }
 
-const ACTS: [Act; 14] = [
+const ACTS: [Act; 19] = [
     Act::Unchanged,
     Act::Tighten,
     Act::TightenOld,
@@ -73,7 +87,71 @@ const ACTS: [Act; 14] = [
     Act::PolicyOther,
     Act::Reseal,
     Act::RevokeTighten,
+    Act::GroupValue,
+    Act::ToGroup,
+    Act::ToShared,
+    Act::RenewTightenOld,
+    Act::ValueOld,
 ];
+
+/// What `A` holds in the ancestor. `bot` holds `A` in its scope (with a
+/// copy of the shared value) or, `stray`, only as a copy of its first value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// A shared value.
+    Shared,
+    /// A shared value and another value in group `ops`.
+    SharedGroup,
+    /// A shared value and the same value in group `ops`.
+    SharedSameGroup,
+    /// A shared value and a value in group `sec`, which `me` cannot read.
+    SharedUnread,
+    /// A value in group `ops` alone (only a stray copy can hold it).
+    GroupOnly,
+    /// A value in group `sec` alone.
+    UnreadOnly,
+}
+
+/// Each layout, with `A` in the grant's scope (`false`) or held only as a
+/// stray copy (`true`). A scope key needs a shared value.
+const BASES: [(Layout, bool); 9] = [
+    (Layout::Shared, false),
+    (Layout::Shared, true),
+    (Layout::SharedGroup, false),
+    (Layout::SharedGroup, true),
+    (Layout::SharedSameGroup, false),
+    (Layout::SharedUnread, false),
+    (Layout::SharedUnread, true),
+    (Layout::GroupOnly, true),
+    (Layout::UnreadOnly, true),
+];
+
+/// The audiences `A` can have a value in, by the label conflicts name.
+const SLOTS: [&str; 4] = ["shared", "group:ops", "group:dev", "group:sec"];
+
+/// `A`'s ciphertext in the slot labelled `label` of `e`.
+fn slot<'e>(e: &'e SecretEntry, label: &str) -> Option<&'e String> {
+    match label.strip_prefix("group:") {
+        Some(g) => e.grouped.get(g),
+        None => Some(&e.shared).filter(|b| !b.is_empty()),
+    }
+}
+
+/// The plaintext of `A`'s ciphertext `blob` in slot `label`, when the
+/// merging key reads it (`sec` it does not).
+fn slot_plain(w: &World, label: &str, blob: &str) -> Option<String> {
+    let aud = match label.strip_prefix("group:") {
+        Some("sec") => return None,
+        Some(g) => Aud::Group(g.into()),
+        None => Aud::Shared,
+    };
+    let key = match &aud {
+        Aud::Group(g) => &w.groups[g],
+        _ => &w.shared,
+    };
+    let plain = key.open(&w.id, &Slot::Secret("A"), &b64d(blob)).unwrap();
+    Some(String::from_utf8(plain.to_vec()).unwrap())
+}
 
 fn keep() -> Policy {
     Policy {
@@ -89,9 +167,9 @@ struct Snap {
     /// `A`'s schema entry without its rotation mark.
     entry_a: Option<SchemaEntry>,
     a_marked: bool,
-    /// `A`'s shared ciphertext and plaintext.
-    a_blob: Option<String>,
-    a_plain: Option<String>,
+    /// `A`'s values by slot: ciphertext, and plaintext when the merging key
+    /// reads it.
+    a: BTreeMap<String, (String, Option<String>)>,
     grant: Option<GrantRecord>,
     /// Grant copies: (secret, grant key) → ciphertext.
     copies: BTreeMap<(String, String), String>,
@@ -109,12 +187,19 @@ fn snap(w: &World, v: &Vault4, meta: &Meta4) -> Snap {
             }
         }
     }
-    let a_blob = v
+    let a = v
         .body
         .secrets
         .get("A")
-        .map(|a| a.shared.clone())
-        .filter(|b| !b.is_empty());
+        .map(|e| {
+            SLOTS
+                .iter()
+                .filter_map(|l| {
+                    slot(e, l).map(|b| (l.to_string(), (b.clone(), slot_plain(w, l, b))))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Snap {
         policy: v.body.policy.clone(),
         entry_a: v.body.schema.get("A").map(|e| SchemaEntry {
@@ -126,22 +211,12 @@ fn snap(w: &World, v: &Vault4, meta: &Meta4) -> Snap {
             .schema
             .get("A")
             .is_some_and(|e| e.revoked_at.is_some()),
-        a_plain: a_blob.as_deref().map(|b| shared_plain(w, b)),
-        a_blob,
+        a,
         grant: meta.grants.get("bot").cloned(),
         copies,
         agents: v.body.agents.clone(),
         revoked: meta.revoked_grants.keys().cloned().collect(),
     }
-}
-
-/// The plaintext of `A`'s shared ciphertext `blob`.
-fn shared_plain(w: &World, blob: &str) -> String {
-    let plain = w
-        .shared
-        .open(&w.id, &Slot::Secret("A"), &b64d(blob))
-        .unwrap();
-    String::from_utf8(plain.to_vec()).unwrap()
 }
 
 /// The three-way pick: the side that changed; `None` when both changed
@@ -161,7 +236,8 @@ fn pick3<T: PartialEq + Clone>(b: &T, o: &T, t: &T) -> Option<T> {
 struct Expect {
     grant: Option<(String, Vec<String>)>,
     copies: BTreeMap<(String, String), String>,
-    a_plain: Option<String>,
+    /// `A`'s ciphertext by slot.
+    a: BTreeMap<String, String>,
     a_marked: bool,
     /// For each report on `bot`: the keys it says the grant lost, those it
     /// says are owed, and whether it says the grant is removed.
@@ -261,15 +337,21 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     let is_cut_away = |p: &String| cut_away.iter().any(|g| g.pubkey == *p);
 
     // Values, then copies, then records, then schema and policy.
-    let a_blob = pick3(&b.a_blob, &o.a_blob, &t.a_blob);
-    if a_blob.is_none() {
-        conflicts.insert("secrets.A (shared)".into());
+    // Each value of `A` merges by ciphertext; its plaintext is the input's
+    // that holds that ciphertext.
+    let mut a: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    for label in SLOTS {
+        let get = |s: &Snap| s.a.get(label).cloned();
+        match pick3(&get(b), &get(o), &get(t)) {
+            Some(Some(v)) => {
+                a.insert(label.to_string(), v);
+            }
+            Some(None) => {}
+            None => {
+                conflicts.insert(format!("secrets.A ({label})"));
+            }
+        }
     }
-    let a_plain = match &a_blob {
-        Some(x) if *x == o.a_blob => o.a_plain.clone(),
-        Some(x) if *x == t.a_blob => t.a_plain.clone(),
-        _ => b.a_plain.clone(),
-    };
     let mut copies = BTreeMap::new();
     let keys: BTreeSet<&(String, String)> = b
         .copies
@@ -362,7 +444,7 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
         };
         let (mut lost, mut owed) = (Vec::new(), Vec::new());
         for key in ["A", "B"] {
-            let live = key == "B" || a_plain.is_some();
+            let live = key == "B" || !a.is_empty();
             let in_kept = kept_here.is_some_and(|k| k.scope.iter().any(|k| k == key));
             let would_hold = pick3(&hold(b, key), &hold(o, key), &hold(t, key))
                 .is_none_or(|(in_scope, copy)| in_scope || copy.is_some());
@@ -370,10 +452,9 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
                 continue;
             }
             lost.push(key.to_string());
-            let stands = |s: &Snap| key == "B" || s.a_plain == a_plain;
             if [b, o, t].iter().any(|s| {
                 let (in_scope, copy) = hold(s, key);
-                (in_scope || copy.is_some()) && stands(s)
+                (in_scope || copy.is_some()) && (key == "B" || a_still_in_use(s, in_scope, &a))
             }) {
                 owed.push(key.to_string());
             }
@@ -389,17 +470,51 @@ fn oracle(b: &Snap, o: &Snap, t: &Snap) -> Result<Expect, BTreeSet<String>> {
     Ok(Expect {
         grant: kept.map(|g| (g.pubkey, g.scope)),
         copies,
-        a_plain,
+        a: a.into_iter().map(|(l, (blob, _))| (l, blob)).collect(),
         // A mark stays with `A`'s schema entry: none when the merge drops it.
         a_marked: matches!(entry_a, Some(Some(_))) && (o.a_marked || t.a_marked || owed_now),
         report,
     })
 }
 
+/// Whether a value of `A` the grant could have known on input `s` is still
+/// in use in the merged values `after` (by slot: ciphertext, plaintext when
+/// readable), so `A` owes a rotation. The grant could have known the shared
+/// value, when `A` was in its scope there and held one; else every value
+/// `A` held there, since nothing tells which one its copy holds. A known
+/// value is in use when a readable value after the merge has its plaintext.
+/// A known value nobody here can read is in use, since nothing tells it is
+/// gone (the key still holds a value: it was cut). So is a known shared
+/// value whose key lost its shared value while a group value it held there
+/// is in use or unreadable. When `A` held nothing there, nothing tells
+/// either: owed.
+fn a_still_in_use(
+    s: &Snap,
+    in_scope: bool,
+    after: &BTreeMap<String, (String, Option<String>)>,
+) -> bool {
+    let in_use = |plain: &Option<String>| match plain {
+        None => true,
+        Some(p) => after.values().any(|(_, q)| q.as_ref() == Some(p)),
+    };
+    let shared = s.a.get("shared");
+    let groups: Vec<&Option<String>> =
+        s.a.iter()
+            .filter(|(l, _)| l.starts_with("group:"))
+            .map(|(_, (_, p))| p)
+            .collect();
+    if in_scope && let Some((_, plain)) = shared {
+        return in_use(plain)
+            || (!after.contains_key("shared") && groups.iter().any(|p| in_use(p)));
+    }
+    s.a.is_empty() || s.a.values().any(|(_, p)| in_use(p))
+}
+
 /// The side `act` makes of the ancestor `(v, meta)`, saved by `w.me` with
 /// this murk's save (or, for [`Act::TightenOld`], edited as an older murk
 /// would write it). `seed` makes a renewal's key; `value` is the side's new
 /// value of `A`.
+#[allow(clippy::too_many_lines)] // one arm per side change
 fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) -> (Vault4, Meta4) {
     if act == Act::Unchanged {
         return (v.clone(), meta.clone());
@@ -417,13 +532,34 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
             .unwrap();
         return (v, meta.clone());
     }
+    if act == Act::ValueOld {
+        let mut v = v.clone();
+        v.body.secrets.get_mut("A").unwrap().shared = w.seal(&Aud::Shared, "A", value);
+        v.body.generation += 1;
+        v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
+            .unwrap();
+        return (v, meta.clone());
+    }
+    if act == Act::RenewTightenOld {
+        let (mut v, meta) = side(w, v, meta, Act::Renew, seed, value);
+        v.body.policy = Some(keep());
+        v.body.generation += 1;
+        v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
+            .unwrap();
+        return (v, meta);
+    }
     if matches!(act, Act::TightenOld | Act::TightenOldReseal) {
         let mut v = v.clone();
         v.body.policy = Some(keep());
         if act == Act::TightenOldReseal {
             let a = v.body.secrets.get_mut("A").unwrap();
-            let held = shared_plain(w, &a.shared);
-            a.private.insert(fp_text(&w.bot.fp), w.copy("A", &held));
+            let first = SLOTS
+                .iter()
+                .find_map(|l| slot(a, l).map(|b| slot_plain(w, l, b)));
+            if let Some(held) = first {
+                let held = held.unwrap_or_else(|| "unread".into());
+                a.private.insert(fp_text(&w.bot.fp), w.copy("A", &held));
+            }
         }
         v.body.generation += 1;
         v.sign(&w.me.recipient_fp(), &w.me.seed.signing_key())
@@ -442,7 +578,7 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
             c.schema.get_mut("A").unwrap().tags = vec!["keep".into()];
             c.values.insert("A".into(), Zeroizing::new(value.into()));
         }
-        Act::Renew | Act::RenewValue => {
+        Act::Renew | Act::RenewValue | Act::RenewOnlyA => {
             let key = Member::new(MemberSeed::from_bytes([seed; 32]));
             c.revoke_grants.insert("bot".into());
             c.grants.push(NewGrant {
@@ -450,7 +586,11 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
                 recipient: key.recipient.clone(),
                 record: GrantRecord {
                     pubkey: fp_text(&key.fp),
-                    scope: vec!["A".into(), "B".into()],
+                    scope: if act == Act::RenewOnlyA {
+                        vec!["A".into()]
+                    } else {
+                        vec!["A".into(), "B".into()]
+                    },
                     issued_at: "2026-06-01T00:00:00Z".into(),
                     expires_at: LIVE.into(),
                     issuer: fp_text(&w.me.fp),
@@ -465,6 +605,25 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
             c.revoke_grants.insert("bot".into());
         }
         Act::Remove => c.remove("A"),
+        Act::GroupValue => {
+            c.grouped
+                .entry("A".into())
+                .or_default()
+                .insert("ops".into(), Zeroizing::new(format!("g-{value}")));
+        }
+        Act::ToGroup => {
+            if let Some(v) = c.values.remove("A") {
+                c.grouped
+                    .entry("A".into())
+                    .or_default()
+                    .insert("ops".into(), v);
+            }
+        }
+        Act::ToShared => {
+            if let Some(v) = c.grouped.get_mut("A").and_then(|m| m.remove("ops")) {
+                c.values.insert("A".into(), v);
+            }
+        }
         Act::RevokeTighten => {
             c.revoke_grants.insert("bot".into());
             c.policy = Some(keep());
@@ -474,7 +633,12 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
                 agent_allow_tags: vec!["other".into()],
             });
         }
-        Act::Unchanged | Act::TightenOld | Act::TightenOldReseal | Act::Reseal => unreachable!(),
+        Act::Unchanged
+        | Act::TightenOld
+        | Act::TightenOldReseal
+        | Act::Reseal
+        | Act::ValueOld
+        | Act::RenewTightenOld => unreachable!(),
     }
     let mut next = next_members(&o, &c, None).unwrap();
     let _ = next.take_cut();
@@ -489,13 +653,33 @@ fn side(w: &World, v: &Vault4, meta: &Meta4, act: Act, seed: u8, value: &str) ->
     .unwrap()
 }
 
-/// The ancestor: `A` (tag `a`) and `B` (tag `keep`), no policy, and the
-/// grant `bot` holding both, `A` in its scope or (`stray`) only as a copy.
-fn ancestor(w: &World, stray: bool) -> (Vault4, Meta4) {
+/// The ancestor: `A` (tag `a`, values by `layout`) and `B` (tag `keep`, a
+/// shared value), no policy, and the grant `bot` holding both, `A` in its
+/// scope (with a copy of its shared value) or, `stray`, only as a copy of
+/// its first value.
+fn ancestor(w: &World, layout: Layout, stray: bool) -> (Vault4, Meta4) {
     let scope: &[&str] = if stray { &["B"] } else { &["A", "B"] };
-    let entry = |k: &str, v: &str| SecretEntry {
-        shared: w.seal(&Aud::Shared, k, v),
-        private: BTreeMap::from([(fp_text(&w.bot.fp), w.copy(k, v))]),
+    let mut a = SecretEntry::default();
+    let (shared, group) = match layout {
+        Layout::Shared => (Some("v1"), None),
+        Layout::SharedGroup => (Some("v1"), Some(("ops", "g1"))),
+        Layout::SharedSameGroup => (Some("v1"), Some(("ops", "v1"))),
+        Layout::SharedUnread => (Some("v1"), Some(("sec", "s1"))),
+        Layout::GroupOnly => (None, Some(("ops", "g1"))),
+        Layout::UnreadOnly => (None, Some(("sec", "s1"))),
+    };
+    if let Some(v) = shared {
+        a.shared = w.seal(&Aud::Shared, "A", v);
+    }
+    if let Some((g, v)) = group {
+        a.grouped
+            .insert(g.into(), w.seal(&Aud::Group(g.into()), "A", v));
+    }
+    let held = shared.or(group.map(|(_, v)| v)).unwrap();
+    a.private.insert(fp_text(&w.bot.fp), w.copy("A", held));
+    let b = SecretEntry {
+        shared: w.seal(&Aud::Shared, "B", "b"),
+        private: BTreeMap::from([(fp_text(&w.bot.fp), w.copy("B", "b"))]),
         ..SecretEntry::default()
     };
     let schema = [("A", "a"), ("B", "keep")]
@@ -512,10 +696,7 @@ fn ancestor(w: &World, stray: bool) -> (Vault4, Meta4) {
         .collect();
     w.file(
         &w.record(scope, LIVE),
-        BTreeMap::from([
-            ("A".into(), entry("A", "v1")),
-            ("B".into(), entry("B", "b")),
-        ]),
+        BTreeMap::from([("A".into(), a), ("B".into(), b)]),
         schema,
     )
 }
@@ -554,13 +735,17 @@ fn observe(
             }
         }
     }
-    let plain = m
+    let a: BTreeMap<String, String> = m
         .body
         .secrets
         .get("A")
-        .map(|a| a.shared.as_str())
-        .filter(|b| !b.is_empty())
-        .map(|b| shared_plain(w, b));
+        .map(|e| {
+            SLOTS
+                .iter()
+                .filter_map(|l| slot(e, l).map(|b| (l.to_string(), b.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
     // The merged file passes every load-time check.
     let mut signed = Vault4 {
         body: m.body.clone(),
@@ -606,7 +791,7 @@ fn observe(
             .get("bot")
             .map(|g| (g.pubkey.clone(), g.scope.clone())),
         copies,
-        a_plain: plain,
+        a,
         a_marked: m
             .body
             .schema
@@ -616,15 +801,15 @@ fn observe(
     })
 }
 
-/// Every pair of side changes, with `A` in the grant's scope or held only
-/// as a copy, merged, against [`oracle`].
+/// Every pair of side changes, over every layout of `A`'s values, with `A`
+/// in the grant's scope or held only as a copy, merged, against [`oracle`].
 #[test]
 fn the_policy_cut_over_every_pair_of_side_changes_in_a_4_0_merge() {
     let w = World::new();
     eprintln!("ROW PQ-AP-merge:matrix DECISIVE");
     let (mut clean, mut conflicted, mut wrong) = (0, 0, Vec::new());
-    for stray in [false, true] {
-        let base = ancestor(&w, stray);
+    for (layout, stray) in BASES {
+        let base = ancestor(&w, layout, stray);
         for ours in ACTS {
             for theirs in ACTS {
                 let o = side(&w, &base.0, &base.1, ours, 41, "v-ours");
@@ -641,7 +826,7 @@ fn the_policy_cut_over_every_pair_of_side_changes_in_a_4_0_merge() {
                 }
                 if got != want {
                     wrong.push(format!(
-                        "stray {stray}, ours {ours:?}, theirs {theirs:?}:\n  got  {got:?}\n  want {want:?}"
+                        "{layout:?}, stray {stray}, ours {ours:?}, theirs {theirs:?}:\n  got  {got:?}\n  want {want:?}"
                     ));
                 }
             }
@@ -655,4 +840,117 @@ fn the_policy_cut_over_every_pair_of_side_changes_in_a_4_0_merge() {
         clean + conflicted,
         wrong.join("\n")
     );
+}
+
+/// The key a side's renewal with `seed` mints.
+fn renewed(seed: u8) -> String {
+    fp_text(&Member::new(MemberSeed::from_bytes([seed; 32])).fp)
+}
+
+/// The merge of `ours` and `theirs` over `base`, which must be clean.
+fn merged(w: &World, base: &(Vault4, Meta4), ours: Act, theirs: Act) -> Expect {
+    let o = side(w, &base.0, &base.1, ours, 41, "v-ours");
+    let t = side(w, &base.0, &base.1, theirs, 42, "v-theirs");
+    observe(w, base, &o, &t).unwrap_or_else(|c| panic!("{ours:?}/{theirs:?}: conflicts {c:?}"))
+}
+
+/// The keys a merge left copies of, by secret and grant key.
+fn copy_keys(e: &Expect) -> Vec<(String, String)> {
+    e.copies.keys().cloned().collect()
+}
+
+fn owned(v: &[&str]) -> Vec<String> {
+    v.iter().map(ToString::to_string).collect()
+}
+
+/// Merges whose result is written out by hand, not worked out by the
+/// oracle, so a wrong rule in both cannot hide. The ancestor holds `A` (tag
+/// `a`) and `B` (tag `keep`) shared, and `bot` (key `k1`) holds both in its
+/// scope; "Tighten" is `policy set --allow-tag keep`, which forbids `A`. A
+/// cut against a renewal with a new value is row PQ-AP-merge:renewed.
+#[test]
+fn merges_with_results_written_out() {
+    let w = World::new();
+    let k1 = fp_text(&w.bot.fp);
+    let base = ancestor(&w, Layout::Shared, false);
+
+    // A cut against a renewal over the forbidden key alone: the renewed key
+    // (k2) keeps nothing, so it is removed, says it lost A, and A is owed.
+    let m = merged(&w, &base, Act::Tighten, Act::RenewOnlyA);
+    assert_eq!(m.grant, None);
+    assert_eq!(copy_keys(&m), Vec::<(String, String)>::new());
+    assert_eq!(m.report, vec![(owned(&["A"]), owned(&["A"]), true)]);
+    assert!(m.a_marked);
+
+    // A cut against a revoke: the grant is gone; the revoke and the cut
+    // each reported on their side, and the merge says nothing. A stays owed.
+    let m = merged(&w, &base, Act::Tighten, Act::Revoke);
+    assert_eq!(m.grant, None);
+    assert_eq!(copy_keys(&m), Vec::<(String, String)>::new());
+    assert_eq!(m.report, Vec::new());
+    assert!(m.a_marked);
+
+    // The same cut on both sides: k1 keeps B and its copy, no conflict,
+    // nothing more to report, A owed from the sides.
+    let m = merged(&w, &base, Act::Tighten, Act::Tighten);
+    assert_eq!(m.grant, Some((k1.clone(), owned(&["B"]))));
+    assert_eq!(copy_keys(&m), vec![("B".to_string(), k1.clone())]);
+    assert_eq!(m.report, Vec::new());
+    assert!(m.a_marked);
+
+    // The grant held only B. Ours tightens: nothing to cut, so ours owes
+    // nothing. Theirs renews over A and B. The merge keeps the renewed key
+    // (k2) with B only, says it lost A, and only the merge marks A owed, the
+    // value unchanged or new.
+    let base = only_b(&w);
+    let k2 = renewed(42);
+    for theirs in [Act::Renew, Act::RenewValue] {
+        let m = merged(&w, &base, Act::Tighten, theirs);
+        assert_eq!(m.grant, Some((k2.clone(), owned(&["B"]))), "{theirs:?}");
+        assert_eq!(
+            copy_keys(&m),
+            vec![("B".to_string(), k2.clone())],
+            "{theirs:?}"
+        );
+        assert_eq!(
+            m.report,
+            vec![(owned(&["A"]), owned(&["A"]), false)],
+            "{theirs:?}"
+        );
+        assert!(m.a_marked, "{theirs:?}");
+    }
+}
+
+/// The ancestor of [`merges_with_results_written_out`] where `bot` holds
+/// `B` alone, with no copy of `A`.
+fn only_b(w: &World) -> (Vault4, Meta4) {
+    let entry = |k: &str, v: &str, copy: bool| SecretEntry {
+        shared: w.seal(&Aud::Shared, k, v),
+        private: if copy {
+            BTreeMap::from([(fp_text(&w.bot.fp), w.copy(k, v))])
+        } else {
+            BTreeMap::new()
+        },
+        ..SecretEntry::default()
+    };
+    let schema = [("A", "a"), ("B", "keep")]
+        .into_iter()
+        .map(|(k, t)| {
+            (
+                k.to_string(),
+                SchemaEntry {
+                    tags: vec![t.into()],
+                    ..SchemaEntry::default()
+                },
+            )
+        })
+        .collect();
+    w.file(
+        &w.record(&["B"], LIVE),
+        BTreeMap::from([
+            ("A".into(), entry("A", "v1", false)),
+            ("B".into(), entry("B", "b", true)),
+        ]),
+        schema,
+    )
 }
