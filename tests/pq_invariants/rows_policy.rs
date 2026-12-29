@@ -12,6 +12,24 @@ use super::rows_branches::{checkout_remote, merge_stops};
 use super::vault4::{self, Aud, Slot, Vault4};
 use super::world::World;
 use crate::common::rows::check;
+use std::path::Path;
+
+/// The way-back command in `line` (between backquotes), split as a shell
+/// splits it, without its `--vault=` word, and whether that word names
+/// `file` by an absolute path. murk quotes a path with a backslash or a
+/// colon (any Windows path), and one folder has two spellings (Windows'
+/// verbatim `\\?\` form, a symlinked temp dir), so the words are compared
+/// after the shell's quoting and the path by the file it names.
+fn way_back_words(line: &str, file: &Path) -> Option<(Vec<String>, bool)> {
+    let mut words = crate::common::shell_words(line.split('`').nth(1)?);
+    let at = words.iter().position(|w| w.starts_with("--vault="))?;
+    let vault = words.remove(at);
+    let vault = Path::new(&vault["--vault=".len()..]);
+    let names = vault.is_absolute()
+        && vault.exists()
+        && crate::common::real_path(vault) == crate::common::real_path(file);
+    Some((words, names))
+}
 
 /// The grant `name`'s record in `v` as `who` reads the meta: its key and
 /// scope.
@@ -97,14 +115,26 @@ fn row_pq_ap_merge_renewed() {
                 && said.contains("it could read A — rotate them"),
             "the driver says once that bot lost A and that A is owed",
         );
-        let dir = w.m("alice").dir.canonicalize().unwrap_or_default();
-        let want = format!("--vault={}", dir.join(".murk").display());
+        let file = w.m("alice").dir.join(".murk");
         p.target(
             said.lines().any(|l| {
-                l.contains("murk agent grant --name=bot --only B --only A") && l.contains(&want)
+                way_back_words(l, &file).is_some_and(|(words, names)| {
+                    names
+                        && words.starts_with(&[
+                            "murk".to_string(),
+                            "agent".into(),
+                            "grant".into(),
+                            "--name=bot".into(),
+                            "--only".into(),
+                            "B".into(),
+                            "--only".into(),
+                            "A".into(),
+                        ])
+                })
             }),
             format!(
-                "the way back renews bot in the vault named by its absolute path ({want}): {said}"
+                "the way back renews bot in the vault named by its absolute path ({}): {said}",
+                file.display()
             ),
         );
         Ok(())
@@ -140,23 +170,29 @@ fn row_pq_ap_merge_way_back() {
                 .any(|l| l == "◆ grant bot lost A: the agent policy does not allow it"),
             "the merge says bot lost A",
         )?;
-        let line = said
+        let printed = said
             .lines()
-            .find(|l| l.contains("murk agent grant --name=bot"))
+            .find(|l| l.contains("murk agent grant --name=bot"));
+        let line = printed
             .and_then(|l| l.split('`').nth(1))
             .map(str::to_string);
         let alice = w.m("alice");
-        let dir = alice.dir.canonicalize().unwrap_or_default();
-        let want = format!(
-            "murk agent grant --name=bot --only B --only A --renew --vault={}",
-            dir.join(".murk").display()
-        );
+        let file = alice.dir.join(".murk");
+        // Any `--ttl` value: the oracle of the merge tests pins it.
+        let want = "murk agent grant --name=bot --only B --only A --ttl * --renew";
         p.target(
-            line.as_deref().is_some_and(|l| {
-                l.starts_with("murk agent grant --name=bot --only B --only A --ttl ")
-                    && l.ends_with(&format!("--renew --vault={}", dir.join(".murk").display()))
-            }),
-            format!("the way back renews bot over B and A in the merged vault ({want}): {line:?}"),
+            printed
+                .and_then(|l| way_back_words(l, &file))
+                .is_some_and(|(mut words, names)| {
+                    if let Some(ttl) = words.get_mut(9) {
+                        *ttl = "*".into();
+                    }
+                    names && words.join(" ") == want
+                }),
+            format!(
+                "the way back is `{want} --vault=` the merged vault ({}): {line:?}",
+                file.display()
+            ),
         );
         driver::murk(
             alice,
