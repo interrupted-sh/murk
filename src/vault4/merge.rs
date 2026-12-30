@@ -30,6 +30,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
 
+use super::format::GrantRecord;
 use super::seal::{self, Aud, AudienceKey, Slot};
 use super::{
     GroupRecords, Input, KnownKeys, MAX_GENERATION_STEP, Member, Meta4, Vault4, b64d, check,
@@ -44,8 +45,10 @@ use crate::validate::show;
 /// How a 4.0 merge ended.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The merged vault is written over the target.
-    Merged,
+    /// The merged vault is written over the target. `policy_cut` is what
+    /// to say about the grants the agent policy cut, to print once it is
+    /// written.
+    Merged { policy_cut: Vec<String> },
     /// Nothing was written: the working file is still ours. A keyless merge
     /// that found nothing of theirs to add exits 0 with it (`clean`).
     Kept { clean: bool, lines: Vec<String> },
@@ -693,6 +696,8 @@ struct Merged {
     /// The input (1 ours, 2 theirs) each audience value of the result
     /// comes from, by audience label and name, before any re-seal.
     sources: BTreeMap<(String, String), usize>,
+    /// The grants the agent policy cut, to report once the file is written.
+    cut: Vec<crate::save::PolicyCut>,
 }
 
 /// Judge the inputs against `records` (rules 3, 4 and 10, and the side
@@ -996,6 +1001,8 @@ fn keyed(
         "the members and group members the merge removes, and the revoked agent grants it writes",
     )?;
     let at = pqtrust::At::Listing(&cleared);
+    // Each attempt replaces it, so the one published is the one reported.
+    let cut = std::cell::RefCell::new(Vec::new());
     let result = publish_locked(path, target, &id, "merge", at, false, |token| {
         if token.file.as_deref() != Some(ours_bytes) {
             return Err(format!(
@@ -1046,7 +1053,9 @@ fn keyed(
             groups,
             dropped,
             sources,
+            cut: merged_cut,
         } = m;
+        *cut.borrow_mut() = merged_cut;
         body.generation = generation;
         let mut file = Vault4 { body, sig: None };
         file.sign(&me.recipient_fp(), &me.seed.signing_key())?;
@@ -1216,7 +1225,16 @@ fn keyed(
         ))
     });
     match result {
-        Ok(()) => Ok(Outcome::Merged),
+        Ok(()) => {
+            // The driver runs at the top of the work tree and `%P` is
+            // relative to it: name the vault file by its absolute path, so
+            // the line runs from any folder.
+            let shown = std::path::absolute(vault_path)
+                .map_or_else(|_| vault_path.to_string(), |p| p.display().to_string());
+            Ok(Outcome::Merged {
+                policy_cut: crate::save::policy_cut_lines(&cut.into_inner(), &shown),
+            })
+        }
         Err(e) if e == CONFLICT => {
             conflicts.extend(write_conflicted(
                 sides,
@@ -1293,6 +1311,50 @@ fn merge(
         .cloned()
         .collect();
 
+    // ── Schema and policy ──
+    // Picked first: the agent policy cut of the grants judges them by the
+    // merged policy and tags. Their conflicts are listed where they were.
+    let mut rule_conflicts: Vec<String> = Vec::new();
+    let bare = |e: Option<&SchemaEntry>| {
+        e.map(|e| SchemaEntry {
+            revoked_at: None,
+            ..e.clone()
+        })
+    };
+    let mut schema = BTreeMap::new();
+    let snames: BTreeSet<&String> = [b.map(|b| b.v), Some(o.v), Some(t.v)]
+        .into_iter()
+        .flatten()
+        .flat_map(|v| v.body.schema.keys())
+        .collect();
+    for k in snames {
+        let (x, y, z) = (
+            base.0.body.schema.get(k),
+            o.v.body.schema.get(k),
+            t.v.body.schema.get(k),
+        );
+        match pick(&bare(x), &bare(y), &bare(z)) {
+            Some(Some(mut e)) => {
+                e.revoked_at = y
+                    .and_then(|e| e.revoked_at.clone())
+                    .or_else(|| z.and_then(|e| e.revoked_at.clone()));
+                schema.insert(k.clone(), e);
+            }
+            Some(None) => {}
+            None => rule_conflicts.push(format!("schema.{}: changed on both sides", show(k))),
+        }
+    }
+    let policy = match pick(&base.0.body.policy, &o.v.body.policy, &t.v.body.policy) {
+        Some(p) => p,
+        None => {
+            rule_conflicts.push("policy: changed on both sides".into());
+            None
+        }
+    };
+    // The rules the cut judges by, when both picked cleanly.
+    let rules_known = rule_conflicts.is_empty();
+    let allowed = |k: &String| crate::policy::agent_key_allowed(policy.as_ref(), &schema, k);
+
     // ── Grants ──
     // Both sides' ids and this machine's, less the ids it re-admitted
     // (rule 11): the set the grant pick judges and the result writes.
@@ -1303,8 +1365,23 @@ fn merge(
             .or_default()
             .extend(ids.iter().cloned());
     }
-    let revoked_grants = super::revoked_set(&union, records);
+    let mut revoked_grants = super::revoked_set(&union, records);
     let mut grants = BTreeMap::new();
+    // A grant record with only the scope keys the merged policy and tags
+    // allow; `None` when none is left.
+    let cut_record = |g: Option<&GrantRecord>| -> Option<GrantRecord> {
+        let g = g?;
+        let scope: Vec<String> = g.scope.iter().filter(|k| allowed(k)).cloned().collect();
+        (!scope.is_empty()).then(|| GrantRecord { scope, ..g.clone() })
+    };
+    // Each grant the merge keeps or the cut removes, as an input holds it,
+    // with its name.
+    let mut picked_grants: Vec<(String, GrantRecord)> = Vec::new();
+    // The keys of the grants the cut removes.
+    let mut removed_by_cut: BTreeSet<String> = BTreeSet::new();
+    // The grants whose record the cut decided: no input's three-way pick
+    // gives it as it is.
+    let mut decided_by_cut: BTreeSet<String> = BTreeSet::new();
     let names: BTreeSet<&String> = b_meta
         .grants
         .keys()
@@ -1317,7 +1394,15 @@ fn merge(
             o.meta.grants.get(name),
             t.meta.grants.get(name),
         );
-        match pick(&gb, &go, &gt) {
+        // The record is decided first. A side's own cut and the other
+        // side's change meet as one change when each input is cut alike.
+        let raw = pick(&gb, &go, &gt);
+        let picked = match raw {
+            Some(g) => Some(g.cloned()),
+            None if rules_known => pick(&cut_record(gb), &cut_record(go), &cut_record(gt)),
+            None => None,
+        };
+        match picked {
             Some(Some(g)) if !revoked_grants.contains_key(&g.pubkey) => {
                 // A grant that trusts a removed member is revoked with them.
                 let trusts_removed = g.anchors.iter().any(|a| {
@@ -1325,9 +1410,49 @@ fn merge(
                         .nth(1)
                         .is_some_and(|k| dropped.contains(k))
                 });
-                if !trusts_removed {
-                    grants.insert(name.clone(), g.clone());
+                if trusts_removed {
+                    continue;
                 }
+                let kept = if rules_known {
+                    cut_record(Some(&g))
+                } else {
+                    Some(g.clone())
+                };
+                // The cut decided the record when no input's pick gives it,
+                // or when the change the sides made is the cut itself (each
+                // changed side holds the ancestor's record, cut).
+                let is_cut_of_base = rules_known
+                    && kept.is_some()
+                    && gb.is_some_and(|gb| kept.as_ref() != Some(gb))
+                    && kept == cut_record(gb);
+                if raw.flatten() != kept.as_ref() || is_cut_of_base {
+                    decided_by_cut.insert(name.clone());
+                }
+                match kept {
+                    Some(kept) => {
+                        grants.insert(name.clone(), kept);
+                    }
+                    // Left with no key: removed, with a revocation id, as a
+                    // save removes it.
+                    None => {
+                        removed_by_cut.insert(g.pubkey.clone());
+                        revoked_grants.entry(g.pubkey.clone()).or_insert_with(|| {
+                            BTreeSet::from([super::seal::hex(&super::seal::os_random::<16>())])
+                        });
+                    }
+                }
+                // The way back names the record as an input holds it.
+                let recorded = raw
+                    .flatten()
+                    .or_else(|| {
+                        [go, gt, gb]
+                            .into_iter()
+                            .flatten()
+                            .find(|x| cut_record(Some(x)).as_ref() == Some(&g))
+                    })
+                    .cloned()
+                    .unwrap_or(g);
+                picked_grants.push((name.clone(), recorded));
             }
             Some(_) => {}
             None => conflicts.push(format!(
@@ -1336,7 +1461,37 @@ fn merge(
             )),
         }
     }
+    // A grant key that an input holds and the merge does not keep, whose
+    // record the merged rules cut to nothing (a renewal the other side's
+    // policy shuts out, say), goes as the cut removes a grant: with its
+    // copies and record on every input, without a conflict, and with a
+    // revocation id.
+    if rules_known {
+        let kept_keys: BTreeSet<&String> = grants.values().map(|g| &g.pubkey).collect();
+        for meta in [Some(&o.meta), Some(&t.meta), b.map(|b| &b.meta)]
+            .into_iter()
+            .flatten()
+        {
+            for (name, g) in &meta.grants {
+                if kept_keys.contains(&g.pubkey)
+                    || removed_by_cut.contains(&g.pubkey)
+                    || cut_record(Some(g)).is_some()
+                {
+                    continue;
+                }
+                removed_by_cut.insert(g.pubkey.clone());
+                revoked_grants.entry(g.pubkey.clone()).or_insert_with(|| {
+                    BTreeSet::from([super::seal::hex(&super::seal::os_random::<16>())])
+                });
+                picked_grants.push((name.clone(), g.clone()));
+            }
+        }
+    }
     let grant_keys: BTreeSet<String> = grants.values().map(|g| g.pubkey.clone()).collect();
+    // Each kept grant's scope, by its key: a copy of any other key is never
+    // picked.
+    let grant_scope: BTreeMap<&String, &Vec<String>> =
+        grants.values().map(|g| (&g.pubkey, &g.scope)).collect();
 
     // ── Groups ──
     let mut groups_meta: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1674,6 +1829,15 @@ fn merge(
         let ks: BTreeSet<&String> = pb.keys().chain(po.keys()).chain(pt.keys()).collect();
         for k in ks {
             let (x, y, z) = (pb.get(k), po.get(k), pt.get(k));
+            // A copy of a key outside the merged scope of its grant, or of a
+            // grant the cut removes, goes on every input, without a conflict.
+            if removed_by_cut.contains(k)
+                || grant_scope
+                    .get(k)
+                    .is_some_and(|scope| !scope.contains(name))
+            {
+                continue;
+            }
             if !keep_private(k) {
                 if y != x && y.is_some() || z != x && z.is_some() {
                     conflicts.push(format!(
@@ -1747,7 +1911,21 @@ fn merge(
             o.v.body.agents.get(k),
             t.v.body.agents.get(k),
         );
+        if removed_by_cut.contains(k) {
+            continue;
+        }
         if !grant_keys.contains(k) {
+            // A side whose change to a grant the merge drops is the cut of
+            // the ancestor's record changed nothing the merge loses.
+            let record_of = |m: &Meta4| m.grants.values().find(|g| g.pubkey == *k).cloned();
+            let base = record_of(b_meta);
+            let base_cut = rules_known
+                .then(|| cut_record(base.as_ref()))
+                .flatten()
+                .filter(|c| Some(c) != base.as_ref());
+            let cut_only = |s: &Side<'_>| base_cut.is_some() && record_of(&s.meta) == base_cut;
+            let y = y.filter(|_| !cut_only(o));
+            let z = z.filter(|_| !cut_only(t));
             if y != x && y.is_some() || z != x && z.is_some() {
                 conflicts.push(format!(
                     "agents.{k}: the record of a grant the merged vault no longer holds changed on a side; {RECOVER}"
@@ -1755,45 +1933,63 @@ fn merge(
             }
             continue;
         }
-        match pick(&x, &y, &z) {
-            Some(Some(v)) => {
-                agents.insert(k.clone(), v.clone());
+        let (name, record) = grants
+            .iter()
+            .find(|(_, g)| g.pubkey == *k)
+            .expect("a grant key is a kept grant's");
+        if !decided_by_cut.contains(name) {
+            match pick(&x, &y, &z) {
+                Some(Some(v)) => {
+                    agents.insert(k.clone(), v.clone());
+                }
+                Some(None) => {}
+                None => conflicts.push(format!("agents.{k}: changed on both sides")),
             }
-            Some(None) => {}
-            None => conflicts.push(format!("agents.{k}: changed on both sides")),
+            continue;
+        }
+        // A record the cut decided: the `agents` record the inputs that hold
+        // it as it is agree on, else that record sealed again to the grant.
+        let holding: BTreeSet<&String> = [Some(o), Some(t), b]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.meta.grants.get(name) == Some(record))
+            .filter_map(|s| s.v.body.agents.get(k))
+            .collect();
+        let blob = match holding.first().filter(|_| holding.len() == 1) {
+            Some(blob) => (*blob).clone(),
+            None => {
+                let gfp = fp_of(k);
+                let to =
+                    o.h.recipient(&gfp)
+                        .or_else(|| t.h.recipient(&gfp))
+                        .expect("a kept grant is a recipient of a side");
+                super::changes::seal_agent_record(&id, gfp, to, name, record)?
+            }
+        };
+        agents.insert(k.clone(), blob);
+    }
+
+    // ── The agent policy cut: what it takes, and the debt it leaves ──
+    let mut cut = Vec::new();
+    let mut owed_now: BTreeSet<String> = BTreeSet::new();
+    if rules_known {
+        let sides = Sides {
+            b,
+            o,
+            t,
+            base: &base.0,
+        };
+        for (name, g) in &picked_grants {
+            let kept = grants.get(name).filter(|k| k.pubkey == g.pubkey);
+            if let Some(c) = sides.cut(name, g, kept, &allowed, &values, &sources) {
+                owed_now.extend(c.owed.iter().cloned());
+                cut.push(c);
+            }
         }
     }
 
-    // ── Schema and policy ──
-    let bare = |e: Option<&SchemaEntry>| {
-        e.map(|e| SchemaEntry {
-            revoked_at: None,
-            ..e.clone()
-        })
-    };
-    let mut schema = BTreeMap::new();
-    let snames: BTreeSet<&String> = [b.map(|b| b.v), Some(o.v), Some(t.v)]
-        .into_iter()
-        .flatten()
-        .flat_map(|v| v.body.schema.keys())
-        .collect();
-    for k in snames {
-        let (x, y, z) = (
-            base.0.body.schema.get(k),
-            o.v.body.schema.get(k),
-            t.v.body.schema.get(k),
-        );
-        match pick(&bare(x), &bare(y), &bare(z)) {
-            Some(Some(mut e)) => {
-                e.revoked_at = y
-                    .and_then(|e| e.revoked_at.clone())
-                    .or_else(|| z.and_then(|e| e.revoked_at.clone()));
-                schema.insert(k.clone(), e);
-            }
-            Some(None) => {}
-            None => conflicts.push(format!("schema.{}: changed on both sides", show(k))),
-        }
-    }
+    // ── Schema and policy, picked above ──
+    conflicts.append(&mut rule_conflicts);
     let now = crate::time::UtcTime::now().format();
     for k in &revoked_now {
         if let Some(e) = schema.get_mut(k)
@@ -1802,13 +1998,13 @@ fn merge(
             e.revoked_at = Some(now.clone());
         }
     }
-    let policy = match pick(&base.0.body.policy, &o.v.body.policy, &t.v.body.policy) {
-        Some(p) => p,
-        None => {
-            conflicts.push("policy: changed on both sides".into());
-            None
+    for k in &owed_now {
+        if let Some(e) = schema.get_mut(k)
+            && e.revoked_at.is_none()
+        {
+            e.revoked_at = Some(now.clone());
         }
-    };
+    }
     if !conflicts.is_empty() {
         return Ok(None);
     }
@@ -1914,7 +2110,208 @@ fn merge(
         groups,
         dropped,
         sources,
+        cut,
     }))
+}
+
+/// The three inputs of a merge, for its agent policy cut.
+struct Sides<'s, 'a> {
+    b: Option<&'s Side<'a>>,
+    o: &'s Side<'a>,
+    t: &'s Side<'a>,
+    /// The ancestor as read, for what `b` cannot open.
+    base: &'s Vault4,
+}
+
+/// What a grant holds of one key on an input: the key is in the scope of
+/// its record there, and the copy stored for it.
+type Holding<'v> = (bool, Option<&'v String>);
+
+impl Sides<'_, '_> {
+    /// What grant `name` with key `pubkey` holds of `key` on input `v`, whose
+    /// meta is `meta` (`None` when the merging key cannot open it).
+    fn holding<'v>(
+        v: &'v Vault4,
+        meta: Option<&Meta4>,
+        name: &str,
+        pubkey: &str,
+        key: &str,
+    ) -> Holding<'v> {
+        let in_scope = meta
+            .and_then(|m| m.grants.get(name))
+            .filter(|r| r.pubkey == pubkey)
+            .is_some_and(|r| r.scope.iter().any(|k| k == key));
+        (
+            in_scope,
+            v.body.secrets.get(key).and_then(|e| e.private.get(pubkey)),
+        )
+    }
+
+    /// The policy cut of grant `name`, picked as `g` and kept as `kept`
+    /// (`None`: the cut removes it), in a result whose values are `values`
+    /// from the inputs `sources` names. The keys it loses are those the
+    /// merged `allowed` forbids, that still hold a value, and that the merge
+    /// would have given it without the cut: the three-way pick of what it
+    /// holds of the key (scope and copy) holds it, or both sides changed
+    /// that. A key a side already cut is that side's report. `None` when it
+    /// loses nothing.
+    fn cut(
+        &self,
+        name: &str,
+        g: &GrantRecord,
+        kept: Option<&GrantRecord>,
+        allowed: &dyn Fn(&String) -> bool,
+        values: &BTreeMap<(Aud, String), String>,
+        sources: &BTreeMap<(String, String), usize>,
+    ) -> Option<crate::save::PolicyCut> {
+        let p = &g.pubkey;
+        let kept_scope: Vec<String> = kept.map(|k| k.scope.clone()).unwrap_or_default();
+        let inputs: [(Option<&Vault4>, Option<&Meta4>); 3] = [
+            (Some(self.base), self.b.map(|b| &b.meta)),
+            (Some(self.o.v), Some(&self.o.meta)),
+            (Some(self.t.v), Some(&self.t.meta)),
+        ];
+        let hold = |i: usize, key: &str| -> Holding<'_> {
+            let (v, meta) = inputs[i];
+            Self::holding(v.expect("every input is read"), meta, name, p, key)
+        };
+        let mut candidates: BTreeSet<&String> = BTreeSet::new();
+        for s in [self.o, self.t] {
+            if let Some(r) = s.meta.grants.get(name).filter(|r| r.pubkey == *p) {
+                candidates.extend(&r.scope);
+            }
+            candidates.extend(
+                s.v.body
+                    .secrets
+                    .iter()
+                    .filter(|(_, e)| e.private.contains_key(p))
+                    .map(|(k, _)| k),
+            );
+        }
+        let live = |key: &str| values.keys().any(|(_, n)| n == key);
+        let lost: Vec<String> = candidates
+            .into_iter()
+            .filter(|k| !kept_scope.contains(k) && !allowed(k) && live(k))
+            .filter(|k| {
+                pick(&hold(0, k), &hold(1, k), &hold(2, k))
+                    .is_none_or(|(in_scope, copy)| in_scope || copy.is_some())
+            })
+            .cloned()
+            .collect();
+        if lost.is_empty() {
+            return None;
+        }
+        // The way back gives back what an input's record of this grant key
+        // granted, not only the picked record: a side that already cut a
+        // key leaves it out of the pick, while the other side's record still
+        // grants it and its change is what the merge cuts.
+        let records: Vec<(&[String], &str, &str)> = [
+            self.b.map(|b| &b.meta),
+            Some(&self.o.meta),
+            Some(&self.t.meta),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.grants.get(name))
+        .chain([g])
+        .filter(|r| r.pubkey == *p)
+        .map(|r| {
+            (
+                r.scope.as_slice(),
+                r.issued_at.as_str(),
+                r.expires_at.as_str(),
+            )
+        })
+        .collect();
+        let owed: Vec<String> = lost
+            .iter()
+            .filter(|k| {
+                (0..3).any(|i| {
+                    let (in_scope, copy) = hold(i, k);
+                    (in_scope || copy.is_some()) && self.stands(i, k, in_scope, values, sources)
+                })
+            })
+            .cloned()
+            .collect();
+        Some(crate::save::PolicyCut {
+            grant: name.to_string(),
+            way_back: crate::save::WayBack::for_records(
+                &records,
+                &kept_scope,
+                &lost,
+                kept.is_some(),
+                |k| values.contains_key(&(Aud::Shared, k.clone())),
+            ),
+            removed: kept.is_none(),
+            expired: false,
+            keys: lost,
+            owed,
+        })
+    }
+
+    /// Whether a value the grant could have known of `key` on input `i` (0
+    /// the ancestor, 1 ours, 2 theirs) still stands in the result
+    /// ([`crate::debt`]). A group value the merging key cannot read stands:
+    /// the key is one the cut took, so it holds a value in the result. An
+    /// ancestor the merging key cannot open stands: nothing tells what it
+    /// held.
+    fn stands(
+        &self,
+        i: usize,
+        key: &str,
+        in_scope: bool,
+        values: &BTreeMap<(Aud, String), String>,
+        sources: &BTreeMap<(String, String), usize>,
+    ) -> bool {
+        let Some(side) = [self.b, Some(self.o), Some(self.t)][i] else {
+            return true;
+        };
+        let groups_of = |s: &Side<'_>| -> Vec<String> {
+            s.v.body
+                .secrets
+                .get(key)
+                .map(|e| e.grouped.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let mut unread_group = false;
+        let mut groups_at_load: Vec<Zeroizing<Vec<u8>>> = Vec::new();
+        for g in groups_of(side) {
+            match side.plain(&Aud::Group(g), key) {
+                Ok(Some(v)) => groups_at_load.push(v),
+                Ok(None) => {}
+                Err(()) => unread_group = true,
+            }
+        }
+        let shared_at_load = side.plain(&Aud::Shared, key).ok().flatten();
+        // A result value, opened on the input it comes from.
+        let after = |aud: &Aud| -> Option<Zeroizing<Vec<u8>>> {
+            let from = match sources.get(&(aud.label(), key.to_string()))? {
+                1 => self.o,
+                _ => self.t,
+            };
+            from.plain(aud, key).ok().flatten()
+        };
+        let shared_after = values
+            .contains_key(&(Aud::Shared, key.to_string()))
+            .then(|| after(&Aud::Shared))
+            .flatten();
+        let groups_after: Vec<Zeroizing<Vec<u8>>> = values
+            .keys()
+            .filter(|(aud, n)| n == key && matches!(aud, Aud::Group(_)))
+            .filter_map(|(aud, _)| after(aud))
+            .collect();
+        crate::debt::known_value_stands(
+            &crate::debt::KeyValues {
+                shared_at_load: shared_at_load.as_deref().map(Vec::as_slice),
+                unread_shared: false,
+                groups_at_load: groups_at_load.iter().map(|v| v.as_slice()).collect(),
+                unread_group_carried: unread_group,
+                shared_after: shared_after.as_deref().map(Vec::as_slice),
+                groups_after: groups_after.iter().map(|v| v.as_slice()).collect(),
+            },
+            in_scope,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -2100,3 +2497,7 @@ mod tests {
         assert_eq!(ancestor_groups(&v, &h, &me), meta.groups);
     }
 }
+
+#[cfg(test)]
+#[path = "merge_cut_tests.rs"]
+mod cut_tests;

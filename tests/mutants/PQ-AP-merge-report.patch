@@ -1,0 +1,9 @@
+--- a/src/vault4/merge.rs
++++ b/src/vault4/merge.rs
+@@ -2166,5 +2166,5 @@
+             .filter(|k| {
+                 pick(&hold(0, k), &hold(1, k), &hold(2, k))
+-                    .is_none_or(|(in_scope, copy)| in_scope || copy.is_some())
++                    .is_some_and(|(in_scope, copy)| in_scope || copy.is_some())
+             })
+             .cloned()

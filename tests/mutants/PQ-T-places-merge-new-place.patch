@@ -1,7 +1,6 @@
 --- a/src/vault4/merge.rs
 +++ b/src/vault4/merge.rs
-@@ -999,14 +999,8 @@
-         records.as_ref(),
+@@ -994,12 +994,6 @@
          super::places::Cache::Write,
      );
 -    let cleared = place_for_write_at(
@@ -14,6 +13,5 @@
 -    let at = pqtrust::At::Listing(&cleared);
 +    let _ = (&info, place_for_write_at);
 +    let at = pqtrust::At::Unlisted;
-     let result = publish_locked(path, target, &id, "merge", at, false, |token| {
-         if token.file.as_deref() != Some(ours_bytes) {
-             return Err(format!(
+     // Each attempt replaces it, so the one published is the one reported.
+     let cut = std::cell::RefCell::new(Vec::new());

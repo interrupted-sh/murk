@@ -1,0 +1,9 @@
+--- a/src/vault4/cut.rs
++++ b/src/vault4/cut.rs
+@@ -36,5 +36,5 @@
+         .filter(|k| shared(k))
+         .chain(copies)
+-        .filter(|k| !crate::policy::agent_key_allowed(policy, schema, k))
++        .filter(|_| false)
+         .cloned()
+         .collect()

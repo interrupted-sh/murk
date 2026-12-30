@@ -1,0 +1,9 @@
+--- a/src/save.rs
++++ b/src/save.rs
+@@ -632,5 +632,5 @@
+                     .collect::<Vec<_>>(),
+             ),
+-            init: false,
++            init: true,
+         })
+     }

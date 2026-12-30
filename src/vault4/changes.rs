@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use super::format::{self, Meta4, Vault4};
 use super::seal::{self, Aud, AudienceKey, FORMAT_DIRECT, Slot};
-use super::{Member, Opened, WRITE_LIMIT, check, fp_of, grant, registry};
+use super::{Member, Opened, WRITE_LIMIT, check, cut, fp_of, grant, registry};
 use crate::pq::fp_text;
 use crate::pqtrust::PqTrust;
 use crate::types::SchemaEntry;
@@ -106,16 +106,22 @@ impl Changes {
 
 /// The grants a save keeps, as 3.0's `prune_grants` does: an expired grant
 /// (or one with an unreadable expiry), and one none of whose scope keys
-/// still has a shared value, is removed with its recipient, `agents`
-/// record and copies, and gets a revocation id; a grant some of whose scope
-/// keys left the shared tier keeps the others, and its record is sealed
-/// again. An expired grant's scope keys whose value this save leaves
-/// unchanged are owed a rotation.
+/// still has a shared value or is allowed by the agent policy, is removed
+/// with its recipient, `agents` record and copies, and gets a revocation id;
+/// a grant some of whose scope keys left the shared tier or the policy keeps
+/// the others, and its record is sealed again. A grant's copies follow its
+/// scope ([`next_revision`]), so a key the policy cut loses its copy, and so
+/// does a copy outside the scope. A key the policy cut, and a key an expired
+/// grant kept, owes a rotation while a value the grant could have known
+/// still stands ([`crate::debt`]); a revoked grant's kept keys owe one when
+/// this save leaves their shared value unchanged.
 struct Pruned {
     meta: Meta4,
     agents: BTreeMap<String, String>,
     recipients: Vec<String>,
     owed: Vec<String>,
+    /// The grants the agent policy cut, to report once the file is written.
+    cut: Vec<crate::save::PolicyCut>,
 }
 
 /// The revoked-grant ids a save or keyed merge starts from: `held` (the
@@ -158,6 +164,7 @@ fn prune_grants(
         agents: o.file.body.agents.clone(),
         recipients: o.file.body.recipients.clone(),
         owed: Vec::new(),
+        cut: Vec::new(),
     };
     for k in &changes.revoked {
         p.meta.recipients.remove(k);
@@ -166,16 +173,58 @@ fn prune_grants(
             p.recipients.retain(|x| *x != r);
         }
     }
+    let shared_after = |k: &String| changes.values.contains_key(k);
     for (name, g) in &o.meta.grants {
         let expired = crate::time::UtcTime::parse(&g.expires_at).is_none_or(|e| e <= now);
         let revoked = changes.revoke_grants.contains(name);
+        // A revoked grant (a revoke, or a renewal's old key) goes whole, with
+        // the revoke's own debt: no policy cut is reported for it.
+        let shut = if revoked {
+            BTreeSet::new()
+        } else {
+            cut::shut_out(
+                g,
+                &o.file.body.secrets,
+                shared_after,
+                changes.policy.as_ref(),
+                &changes.schema,
+            )
+        };
         let kept: Vec<String> = g
             .scope
             .iter()
-            .filter(|k| changes.values.contains_key(*k))
+            .filter(|k| shared_after(k) && !shut.contains(*k))
             .cloned()
             .collect();
         let gfp = fp_of(&g.pubkey);
+        let stands = |k: &String| {
+            crate::debt::known_value_stands(&cut::saved_values(o, changes, k), g.scope.contains(k))
+        };
+        // A copy of a key with no value left (removed in this save, say)
+        // goes without a word: no rotation could settle it.
+        let lost: Vec<String> = shut
+            .iter()
+            .filter(|k| cut::live_after(o, changes, k))
+            .cloned()
+            .collect();
+        if !lost.is_empty() {
+            let owed: Vec<String> = lost.iter().filter(|k| stands(k)).cloned().collect();
+            p.owed.extend(owed.iter().cloned());
+            p.cut.push(crate::save::PolicyCut {
+                grant: name.clone(),
+                way_back: crate::save::WayBack::for_records(
+                    &[(&g.scope, &g.issued_at, &g.expires_at)],
+                    &kept,
+                    &lost,
+                    !(expired || kept.is_empty()),
+                    shared_after,
+                ),
+                removed: kept.is_empty(),
+                expired: !kept.is_empty() && expired,
+                keys: lost,
+                owed,
+            });
+        }
         if expired || revoked || kept.is_empty() {
             p.meta.grants.remove(name);
             p.meta.recipients.remove(&g.pubkey);
@@ -188,11 +237,13 @@ fn prune_grants(
                 .revoked_grants
                 .entry(g.pubkey.clone())
                 .or_insert_with(|| BTreeSet::from([seal::hex(&seal::os_random::<16>())]));
-            if expired || revoked {
+            if revoked {
                 p.owed.extend(
                     kept.into_iter()
                         .filter(|k| o.values.get(k) == changes.values.get(k)),
                 );
+            } else if expired {
+                p.owed.extend(kept.into_iter().filter(|k| stands(k)));
             }
         } else if kept != g.scope {
             let mut record = g.clone();
@@ -242,7 +293,7 @@ fn mint_grants(p: &mut Pruned, o: &Opened, changes: &Changes) -> Result<(), Stri
 
 /// The `agents` record of the grant `name` (`record`, key `gfp`) of vault
 /// `id`, sealed to the grant key `to` alone, in base64.
-fn seal_agent_record(
+pub(super) fn seal_agent_record(
     id: &[u8; 16],
     gfp: [u8; 32],
     to: &age::pq::Recipient,
@@ -274,6 +325,14 @@ pub(super) struct Next {
     pub(super) shared: BTreeSet<[u8; 32]>,
     /// Each group's members.
     pub(super) groups: check::Groups,
+}
+
+impl Next {
+    /// The grants the agent policy cut in this save, taken out to report
+    /// once the file is written.
+    pub(super) fn take_cut(&mut self) -> Vec<crate::save::PolicyCut> {
+        std::mem::take(&mut self.pruned.cut)
+    }
 }
 
 /// Work out [`Next`] for `changes` on `o`: the grants pruned, the added

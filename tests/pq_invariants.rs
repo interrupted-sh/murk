@@ -87,6 +87,8 @@ mod rows_migration;
 mod rows_no_key;
 #[path = "pq_invariants/rows_places.rs"]
 mod rows_places;
+#[path = "pq_invariants/rows_policy.rs"]
+mod rows_policy;
 #[path = "pq_invariants/rows_properties.rs"]
 mod rows_properties;
 #[path = "pq_invariants/rows_registry.rs"]

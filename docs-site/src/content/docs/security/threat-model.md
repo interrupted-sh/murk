@@ -222,13 +222,13 @@ This is a check in the murk binary. An agent that can read `~/.config/murk/keys`
 Masking catches an `env` dump or a debug line, not a determined command. An encoded, transformed, partial, or file-written value isn't caught, nor is one split between the two streams. A command that wants to leak a value it was handed can.
 :::
 
-**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. The MAC covers it, so a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag. In a 3.x vault, a save that tightens the policy or changes a tag, and every later save and keyed merge, takes the keys the policy no longer allows out of each grant, with the grant's copies, and names each key a grant lost that still holds a shared or group value (a leftover copy of a key with no value left goes without a line). A key the grant held then owes a rotation, since the agent saw its value, unless the same save replaced the value the grant could read.
+**Agent access policy.** `murk policy set --allow-tag TAG` records a tag allow-list in the plaintext header. In a 3.x vault the MAC covers it; a 4.0 vault has no MAC, and its signature covers it. Either way, a keyed load catches it being stripped or weakened. A keyless read is unverified (see **Keyless reads of the header are unauthenticated** under [Non-goals](#non-goals)). In agent mode (`agent exec`, `agent grant`), a secret can be injected or granted only if it carries an allowed tag. Anything else is refused, with no override flag. A save that tightens the policy or changes a tag, and every later save and keyed merge, takes the keys the policy no longer allows out of each grant, with the grant's copies, and names each key a grant lost that still holds a shared or group value (a leftover copy of a key with no value left goes without a line). A key the grant held then owes a rotation, since the agent saw its value, unless the same save replaced the value the grant could read.
 
 :::note[A guardrail, not access control]
 Its scope and limits:
 
 - It constrains the *murk binary*. It does nothing against a human insider using age directly, or an older murk build that predates the policy MAC version.
-- A murk release from before the cut ignores the policy when it saves a 3.x vault. A teammate on one keeps encrypting new values of a key to a grant the policy shuts out, while the grant still holds the key, until a current murk saves the vault.
+- A murk release from before the cut ignores the policy when it saves a vault. A teammate on one keeps encrypting new values of a key to a grant the policy shuts out, while the grant still holds the key, until a current murk saves the vault.
 - It gates what reaches agents, not what recipients can decrypt.
 - It travels with the repo, so the same constraint applies in CI.
 

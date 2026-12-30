@@ -674,7 +674,7 @@ pub(crate) fn lock(vault_path: &str) -> murk_cli::vault::VaultLock {
 }
 
 pub(crate) fn save(vault_path: &str, o: &Opened, me: &Member, changes: &Changes) {
-    try_or_die(vault4::save(Path::new(vault_path), o, me, changes));
+    try_or_die(vault4::save(Path::new(vault_path), o, me, changes)).report();
 }
 
 // ── init --pq ──

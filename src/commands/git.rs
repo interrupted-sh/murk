@@ -251,8 +251,12 @@ fn merge_pq(sides: &[Vec<u8>; 3], ours_path: &str, vault_path: Option<&str>, tar
         &vault_path,
         Path::new(ours_path),
     ) {
-        Ok(murk_cli::vault4::merge::Outcome::Merged) => {
+        Ok(murk_cli::vault4::merge::Outcome::Merged { policy_cut }) => {
             eprintln!("{} merged {shown}", "◆".magenta());
+            // Only now is the cut on disk: say so once.
+            for line in &policy_cut {
+                eprintln!("{line}");
+            }
             process::exit(0);
         }
         Ok(murk_cli::vault4::merge::Outcome::Kept { clean: true, .. }) => process::exit(0),

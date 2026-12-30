@@ -1,0 +1,9 @@
+--- a/src/vault4/changes.rs
++++ b/src/vault4/changes.rs
+@@ -244,5 +244,5 @@
+                 );
+             } else if expired {
+-                p.owed.extend(kept.into_iter().filter(|k| stands(k)));
++                p.owed.extend(kept.into_iter().filter(|k| o.values.get(k) == changes.values.get(k)));
+             }
+         } else if kept != g.scope {

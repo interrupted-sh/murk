@@ -15,6 +15,7 @@ pub mod bundle;
 mod changes;
 pub mod check;
 pub mod copy;
+mod cut;
 pub mod diff;
 mod forget;
 pub mod format;
@@ -59,7 +60,7 @@ use record::{accept, accept_as, record_load, record_vault, replace_groups};
 pub use review::{Review, ReviewMember, Trusted, trust};
 pub(crate) use values::{group_label, private_label};
 use writing::{RETRY, publish_locked, read_target, rename_with_pending};
-pub use writing::{create, save, save_grant_revoke, save_with};
+pub use writing::{Saved, create, save, save_grant_revoke, save_with};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1078,5 +1079,7 @@ pub(crate) fn place_for_write_at(
     )
 }
 
+#[cfg(test)]
+mod cut_tests;
 #[cfg(test)]
 mod tests;
